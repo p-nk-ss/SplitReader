@@ -29,6 +29,7 @@ final class ReaderController: UIViewController {
             MainActor.assumeIsolated { self?.save() }
         }
         FrameMetrics.shared.start(model: model)
+        Pane.restAnchorEnabled = !ProcessInfo.processInfo.arguments.contains("-noRestAnchor")
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }

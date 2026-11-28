@@ -151,6 +151,8 @@ final class Pane: NSObject, UICollectionViewDataSource, UICollectionViewDelegate
     // MARK: Jump + hold
 
     static let holdSeconds: TimeInterval = 10
+    /// `-noRestAnchor` turns the rest anchor off (seen-failing runs only).
+    static var restAnchorEnabled = true
 
     /// Scrolls to `p` and keeps re-anchoring on it for up to 10 s while row heights change; the
     /// first user drag ends it.
@@ -211,7 +213,7 @@ final class Pane: NSObject, UICollectionViewDataSource, UICollectionViewDelegate
         // The rest anchor: while nobody touches the list, keep the reader's place. Without it, a row
         // straddling the top that grows (its translation arriving) moved 25:60:37 to 25:60:65:
         // UIKit shifts contentOffset when a row that starts above the top changes height.
-        if hold == nil, let r = rest, !applying, !collectionView.isTracking, !collectionView.isDragging,
+        if Pane.restAnchorEnabled, hold == nil, let r = rest, !applying, !collectionView.isTracking, !collectionView.isDragging,
            !collectionView.isDecelerating, let y = offset(for: r), abs(collectionView.contentOffset.y - y) > 0.25 {
             HoldStats.shared.restFix(from: collectionView.contentOffset.y, to: y)
             setOffset(y)

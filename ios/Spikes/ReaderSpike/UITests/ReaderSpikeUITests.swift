@@ -156,27 +156,60 @@ final class ReaderSpikeUITests: XCTestCase {
         return (id, moved, (app.descendants(matching: .any)[id].firstMatch.frame.minY - y0) - moved)
     }
 
-    /// Side by side, at rest, no hold: the row straddling the top (25:60, offset 37; 52-character
-    /// original, 138-character translation) gets its translation and grows. With `-instant` every
-    /// other row is final; 25:60's translation lands 14 s after it appears, after the 10 s hold.
-    func test9_readingWithoutAHoldKeepsTheTextStill() throws {
-        try XCTSkipUnless(isPad, "side-by-side (regular width) only")
-        let app = launch(["-reset", "-instant", "-lateFor", "25:60:14", "-jump", target])
-        waitHoldEnded(app)
+    /// The `-lateFor` paragraph straddles the top, is pending at the first sample and has arrived by the
+    /// last; through the arrival both its on-screen text top (`frame.minY`, read by XCUITest, ±1 pt) and
+    /// the app-reported position (±1) stay put.
+    private func checkTopRowGrowsInPlace(_ app: XCUIApplication, _ para: String, seconds: Int) {
+        let el = app.descendants(matching: .any)["p." + para.replacingOccurrences(of: ":", with: ".")].firstMatch
+        XCTAssertTrue(el.exists, "no element for \(para)")
         let lateAtStart = value(app, "spike.late")
         let start = position(app)
-        let samples = sampleEverySecond(app, for: 8)
+        let y0 = el.frame.minY
+        let samples = sampleEverySecond(app, for: seconds)
+        let y1 = el.frame.minY
         let lateAtEnd = value(app, "spike.late")
-        debug(app, "start=\(start) late: \(lateAtStart) -> \(lateAtEnd)")
-        XCTAssertEqual(lateAtStart, "pending", "25:60's translation arrived before sampling began")
-        XCTAssertEqual(lateAtEnd, "arrived", "25:60's translation did not arrive while sampling")
-        XCTAssertEqual(paragraph(start), "25:60", "25:60 does not straddle the top")
+        debug(app, "start=\(start) late: \(lateAtStart) -> \(lateAtEnd) textTop: \(y0) -> \(y1)")
+        XCTAssertEqual(lateAtStart, "pending", "\(para)'s translation arrived before sampling began")
+        XCTAssertEqual(lateAtEnd, "arrived", "\(para)'s translation did not arrive while sampling")
+        XCTAssertEqual(paragraph(start), para, "\(para) is not the top paragraph: \(start)")
+        XCTAssertLessThanOrEqual(abs(y1 - y0), 1, "\(para)'s text moved on screen: \(y0) -> \(y1)")
         let s = start.split(separator: ":").compactMap { Int($0) }
         for (i, sample) in samples.enumerated() {
             let p = sample.split(separator: ":").compactMap { Int($0) }
             XCTAssertEqual(Array(p.prefix(2)), Array(s.prefix(2)), "sample \(i): \(start) became \(sample)")
             XCTAssertLessThanOrEqual(abs((p.last ?? 0) - (s.last ?? 0)), 1, "sample \(i): \(start) became \(sample)")
         }
+    }
+
+    /// Side by side, the anchor set when the jump's hold expires (`rest = hold target`): 25:60 straddles
+    /// the top at offset 37 (52-character original, 138-character translation); with `-instant` every
+    /// other row is final; 25:60's translation lands 14 s after it appears, after the 10 s hold.
+    func test9_anchorAfterHoldExpiryKeepsAGrowingTopRowStill() throws {
+        try XCTSkipUnless(isPad, "side-by-side (regular width) only")
+        let app = launch(["-reset", "-instant", "-lateFor", "25:60:14", "-jump", target])
+        waitHoldEnded(app)
+        checkTopRowGrowsInPlace(app, "25:60", seconds: 8)
+    }
+
+    /// Side by side, the anchor set when a user scroll ends (`rest = currentPosition()`), the reading
+    /// case: after the hold, one slow drag (finger held, lifted without a fling) brings 25:63
+    /// (135 → 327 characters) to straddle the top about 30 pt into its row; its translation lands 18 s
+    /// after launch, inside the 12 s sampled after the drag.
+    func test13_anchorAfterUserScrollKeepsAGrowingTopRowStill() throws {
+        try XCTSkipUnless(isPad, "side-by-side (regular width) only")
+        let app = launch(["-reset", "-instant", "-lateFor", "25:63:18", "-jump", target])
+        waitHoldEnded(app)
+        let el = app.descendants(matching: .any)["p.25.63"].firstMatch
+        XCTAssertTrue(el.exists, "25:63 is not on screen after the jump")
+        let top = list(app).frame.minY
+        // Content to move so the text top lands 22 pt above the list top (row top ≈ 30 pt above),
+        // plus ~16 pt touch slop the content lags the finger by (test 10).
+        let move = el.frame.minY - (top - 22) + 16
+        let start = list(app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
+        start.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -move)),
+                    withVelocity: .slow, thenHoldForDuration: 0.5)
+        Thread.sleep(forTimeInterval: 0.5)
+        checkTopRowGrowsInPlace(app, "25:63", seconds: 12)
     }
 
     /// Side by side: after a far jump the rows above the top are still at their 160 pt estimate.
@@ -232,7 +265,7 @@ final class ReaderSpikeUITests: XCTestCase {
     }
 
     /// Side by side: 25:60 is laid out with its one-line placeholder, then scrolled off the top before
-    /// its translation lands (6 s), so its row keeps a stale height. Scrolling back down to it must
+    /// its translation lands (12 s after launch), so its row keeps a stale height. Scrolling back down to it must
     /// still move the text with the finger, and the list must stay put at rest after the arrival.
     func test12_scrollingBackIntoARowThatGrewOffScreen() throws {
         try XCTSkipUnless(isPad, "side-by-side (regular width) only")
@@ -266,6 +299,8 @@ final class ReaderSpikeUITests: XCTestCase {
         let app = XCUIApplication()
         var args = arguments
         if ProcessInfo.processInfo.environment["SPIKE_SWIFTUI"] == "1" { args.append("-swiftui") }
+        // Seen-failing runs only: TEST_RUNNER_SPIKE_NO_ANCHOR=1 turns the rest anchor off.
+        if ProcessInfo.processInfo.environment["SPIKE_NO_ANCHOR"] == "1" { args.append("-noRestAnchor") }
         app.launchArguments = args
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["spike.position"].waitForExistence(timeout: 10))
