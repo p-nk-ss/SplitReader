@@ -127,10 +127,10 @@ final class ReaderSpikeUITests: XCTestCase {
         return end.screenPoint.y - start.screenPoint.y
     }
 
-    private func arrivals(_ app: XCUIApplication) -> Int {
-        let label = value(app, "spike.debug")
-        guard let r = label.range(of: "arrivals=") else { return -1 }
-        return Int(label[r.upperBound...].prefix { $0.isNumber }) ?? -1
+    private func waitLate(_ app: XCUIApplication, _ state: String, timeout: TimeInterval) -> Bool {
+        let e = app.descendants(matching: .any)["spike.late"].firstMatch
+        let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", state), object: e)
+        return XCTWaiter().wait(for: [done], timeout: timeout) == .completed
     }
 
     /// An original-text element that stays on screen through the drag: the topmost one for a
@@ -145,25 +145,32 @@ final class ReaderSpikeUITests: XCTestCase {
         return lowerHalf ? texts[texts.count - 1] : texts[0]
     }
 
-    /// Side by side: after the hold is over, a drag brings new rows on screen whose translations
-    /// arrive 0.2–8 s later and grow those rows. The text at the top must not move.
+    /// Drags the list slowly; returns the tracked element, the finger travel, and the error: how far
+    /// the tracked text moved minus how far the finger moved.
+    private func measuredDrag(_ app: XCUIApplication, fromY: CGFloat, toY: CGFloat) -> (String, CGFloat, CGFloat) {
+        let text = trackable(app, lowerHalf: toY < fromY)
+        let id = text.identifier
+        let y0 = text.frame.minY
+        let moved = drag(app, fromY: fromY, toY: toY)
+        Thread.sleep(forTimeInterval: 0.5)
+        return (id, moved, (app.descendants(matching: .any)[id].firstMatch.frame.minY - y0) - moved)
+    }
+
+    /// Side by side, at rest, no hold: the row straddling the top (25:60, offset 37; 52-character
+    /// original, 138-character translation) gets its translation and grows. With `-instant` every
+    /// other row is final; 25:60's translation lands 14 s after it appears, after the 10 s hold.
     func test9_readingWithoutAHoldKeepsTheTextStill() throws {
         try XCTSkipUnless(isPad, "side-by-side (regular width) only")
-        // -lateMin 5: rows the drags bring on screen are still waiting when sampling starts.
-        let app = launch(["-reset", "-lateMin", "5", "-jump", target])
-        waitSettled(app)
+        let app = launch(["-reset", "-instant", "-lateFor", "25:60:14", "-jump", target])
         waitHoldEnded(app)
-        let before = arrivals(app)
-        // Two long drags: one of ~460 pt stayed inside rows already displayed (no new arrivals).
-        _ = drag(app, fromY: 0.85, toY: 0.15)
-        _ = drag(app, fromY: 0.85, toY: 0.15)
-        let pendingAfterDrag = !app.descendants(matching: .any)["spike.settled"].exists
+        let lateAtStart = value(app, "spike.late")
         let start = position(app)
-        let samples = sampleEverySecond(app, for: 12)
-        let during = arrivals(app) - before
-        debug(app, "start=\(start) pendingAfterDrag=\(pendingAfterDrag) arrivalsAfterDrag=\(during)")
-        XCTAssertTrue(pendingAfterDrag, "the drag brought no row with a pending translation")
-        XCTAssertGreaterThan(during, 0, "no translation arrived while sampling")
+        let samples = sampleEverySecond(app, for: 8)
+        let lateAtEnd = value(app, "spike.late")
+        debug(app, "start=\(start) late: \(lateAtStart) -> \(lateAtEnd)")
+        XCTAssertEqual(lateAtStart, "pending", "25:60's translation arrived before sampling began")
+        XCTAssertEqual(lateAtEnd, "arrived", "25:60's translation did not arrive while sampling")
+        XCTAssertEqual(paragraph(start), "25:60", "25:60 does not straddle the top")
         let s = start.split(separator: ":").compactMap { Int($0) }
         for (i, sample) in samples.enumerated() {
             let p = sample.split(separator: ":").compactMap { Int($0) }
@@ -181,52 +188,76 @@ final class ReaderSpikeUITests: XCTestCase {
         waitSettled(app)
         waitHoldEnded(app)
         var report: [String] = []
-        var worst: (into: CGFloat, back: CGFloat) = (0, 0)
+        var into: [CGFloat] = [], back: [CGFloat] = []
         let drags: [(CGFloat, CGFloat)] = Array(repeating: (0.3, 0.6), count: 4) + Array(repeating: (0.6, 0.3), count: 4)
         for (i, (from, to)) in drags.enumerated() {
-            // Track a paragraph that stays on screen: in the upper half for a downward drag, the
-            // lower half for an upward one.
-            let text = trackable(app, lowerHalf: to < from)
-            let id = text.identifier
-            let y0 = text.frame.minY
-            let moved = drag(app, fromY: from, toY: to)
-            Thread.sleep(forTimeInterval: 0.5)
-            let error = (app.descendants(matching: .any)[id].firstMatch.frame.minY - y0) - moved
+            let (id, moved, error) = measuredDrag(app, fromY: from, toY: to)
             report.append(String(format: "%@ %@ finger=%.0f error=%.1f", i < 4 ? "into" : "back", id, moved, error))
-            if i < 4 { worst.into = max(worst.into, abs(error)) } else { worst.back = max(worst.back, abs(error)) }
+            if i < 4 { into.append(error) } else { back.append(error) }
         }
         debug(app, report.joined(separator: " | "))
-        // Every drag lags the finger by the pan recognizer's touch slop (measured 15.9–16.4 pt, both
-        // directions, also over measured rows). A row corrected from its 160 pt estimate would show
-        // up as tens to hundreds of points more, so: slop ≤ 20, and drags into estimated rows no
-        // worse than the control + 2 pt.
-        XCTAssertLessThanOrEqual(worst.back, 20, "control drags over measured rows: \(report)")
-        XCTAssertLessThanOrEqual(worst.into, worst.back + 2, "drags into estimated rows: \(report)")
+        // The text lags the finger by the pan recognizer's touch slop (measured 12–16 pt): a downward
+        // drag gives an error in [-20, 0], an upward one [0, 20]. Signed, so a push in the finger's
+        // direction (a row corrected from its estimate) fails instead of hiding inside abs().
+        XCTAssertTrue(back.allSatisfy { (0...20).contains($0) }, "control drags over measured rows: \(report)")
+        XCTAssertTrue(into.allSatisfy { (-20...0).contains($0) }, "drags into estimated rows: \(report)")
     }
 
-    /// Stacked: the translation pane's top paragraph is the original pane's, also while its rows grow
-    /// from a one-line placeholder to the full translation.
+    /// Stacked: the translation pane follows the original pane — same paragraph, same offset — also
+    /// while its top row (25:60) grows from the placeholder to the full translation (4 s after it
+    /// appears, inside the sampled 12 s; `-instant` for every other row).
     func test11_stackedPanesShowTheSameParagraph() throws {
         try XCTSkipIf(isPad, "stacked (compact width) only")
-        // Sampled from launch, not after settling: the translation rows grow (placeholder → full
-        // text, 0.2–8 s) during these 12 s, which is what this checks.
-        let app = launch(["-reset", "-jump", target])
-        let before = arrivals(app)
+        let app = launch(["-reset", "-instant", "-lateFor", "25:60:4", "-jump", target])
+        let lateAtStart = value(app, "spike.late")
         var samples: [String] = []
         let startAt = Date()
         for i in 0..<12 {
             let wait = startAt.addingTimeInterval(Double(i + 1)).timeIntervalSinceNow
             if wait > 0 { Thread.sleep(forTimeInterval: wait) }
-            samples.append(value(app, "spike.position2"))
+            samples.append(value(app, "spike.position2") + "|" + position(app))
         }
-        let during = arrivals(app) - before
-        debug(app, "position2 samples=\(samples.joined(separator: ",")) arrivalsWhileSampling=\(during)")
-        XCTAssertGreaterThan(during, 0, "no translation arrived while sampling")
+        let lateAtEnd = value(app, "spike.late")
+        debug(app, "position2|position samples=\(samples.joined(separator: ",")) late: \(lateAtStart) -> \(lateAtEnd)")
+        XCTAssertEqual(lateAtStart, "pending", "25:60's translation arrived before sampling began")
+        XCTAssertEqual(lateAtEnd, "arrived", "25:60's translation did not arrive while sampling")
         for (i, sample) in samples.enumerated() {
-            XCTAssertEqual(paragraph(sample), "25:60", "translation pane sample \(i) was \(sample)")
+            let pair = sample.split(separator: "|").map(String.init)
+            XCTAssertEqual(paragraph(pair[0]), "25:60", "translation pane sample \(i) was \(sample)")
+            // The follower keeps the original's offset into the same paragraph.
+            let o2 = Int(pair[0].split(separator: ":").last ?? "") ?? .min
+            let o1 = Int(pair[1].split(separator: ":").last ?? "") ?? .max
+            XCTAssertLessThanOrEqual(abs(o2 - o1), 1, "sample \(i): translation|original = \(sample)")
         }
-        waitSettled(app)
-        XCTAssertEqual(paragraph(value(app, "spike.position2")), "25:60", "translation pane after settling")
+    }
+
+    /// Side by side: 25:60 is laid out with its one-line placeholder, then scrolled off the top before
+    /// its translation lands (6 s), so its row keeps a stale height. Scrolling back down to it must
+    /// still move the text with the finger, and the list must stay put at rest after the arrival.
+    func test12_scrollingBackIntoARowThatGrewOffScreen() throws {
+        try XCTSkipUnless(isPad, "side-by-side (regular width) only")
+        let app = launch(["-reset", "-instant", "-lateFor", "25:60:12", "-jump", target])
+        _ = drag(app, fromY: 0.85, toY: 0.15)
+        _ = drag(app, fromY: 0.85, toY: 0.15)
+        let leftTop = position(app)
+        XCTAssertEqual(value(app, "spike.late"), "pending", "25:60's translation arrived before it left the screen")
+        XCTAssertTrue(waitLate(app, "arrived", timeout: 16), "25:60's translation never arrived")
+        let restSamples = sampleEverySecond(app, for: 2)
+        var report: [String] = []
+        var errors: [CGFloat] = []
+        var sawRow = false
+        for _ in 0..<7 {
+            let (id, moved, error) = measuredDrag(app, fromY: 0.3, toY: 0.6)
+            let rowOnScreen = app.descendants(matching: .any)["p.25.60"].exists
+            sawRow = sawRow || rowOnScreen
+            report.append(String(format: "%@ finger=%.0f error=%.1f 25:60=%@ pos=%@", id, moved, error,
+                                 rowOnScreen ? "on" : "off", position(app)))
+            errors.append(error)
+        }
+        debug(app, "leftTop=\(leftTop) rest=\(restSamples) | " + report.joined(separator: " | "))
+        XCTAssertEqual(Set(restSamples).count, 1, "the list moved at rest after the arrival: \(restSamples)")
+        XCTAssertTrue(sawRow, "never scrolled back to 25:60: \(report)")
+        XCTAssertTrue(errors.allSatisfy { (-20...0).contains($0) }, "scrolling back into the grown row: \(report)")
     }
 
     // MARK: - Helpers

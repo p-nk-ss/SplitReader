@@ -40,6 +40,7 @@ private struct StatusElements: View {
         VStack(alignment: .leading, spacing: 0) {
             hidden(model.position, "spike.position")
             hidden(model.position2, "spike.position2")
+            hidden(model.late.isEmpty ? " " : model.late, "spike.late")
             hidden(model.word.isEmpty ? " " : model.word, "spike.word")
             hidden(model.barsShown ? "shown" : "hidden", "spike.bars")
             if model.settled { hidden("settled", "spike.settled") }

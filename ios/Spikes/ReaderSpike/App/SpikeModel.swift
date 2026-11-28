@@ -10,6 +10,8 @@ struct LaunchOptions {
     let measure: Bool
     /// `-lateMin <s>`: no translation arrives sooner than this after its row appears.
     let lateMin: Double
+    /// `-lateFor c:p:s`: that paragraph's translation arrives exactly s seconds after its row appears.
+    let lateFor: Position?
 
     static let current: LaunchOptions = {
         let args = ProcessInfo.processInfo.arguments
@@ -17,8 +19,11 @@ struct LaunchOptions {
         if let i = args.firstIndex(of: "-jump"), i + 1 < args.count { jump = Position(args[i + 1]) }
         var lateMin = 0.0
         if let i = args.firstIndex(of: "-lateMin"), i + 1 < args.count { lateMin = Double(args[i + 1]) ?? 0 }
+        var lateFor: Position?
+        if let i = args.firstIndex(of: "-lateFor"), i + 1 < args.count { lateFor = Position(args[i + 1]) }
         return LaunchOptions(jump: jump, reset: args.contains("-reset"), instant: args.contains("-instant"),
-                             swiftUI: args.contains("-swiftui"), measure: args.contains("-measure"), lateMin: lateMin)
+                             swiftUI: args.contains("-swiftui"), measure: args.contains("-measure"), lateMin: lateMin,
+                             lateFor: lateFor)
     }()
 }
 
@@ -45,6 +50,8 @@ final class SpikeModel {
     /// A jump's hold is still re-anchoring.
     var holding = false
     var metrics = ""
+    /// The `-lateFor` paragraph's translation: "pending" / "arrived" ("" without `-lateFor`).
+    var late = ""
 
     let book: Book = {
         let t = Date()
@@ -57,7 +64,15 @@ final class SpikeModel {
 
     init() {
         if options.reset { SavedPosition.clear() }
-        translations = Translations(book: book, instant: options.instant, lateMin: options.lateMin)
+        var late: (global: Int, delay: Double)?
+        if let l = options.lateFor {
+            late = (global: book.global(chapter: l.chapter, paragraph: l.paragraph), delay: l.offset)
+        }
+        translations = Translations(book: book, instant: options.instant, lateMin: options.lateMin, late: late)
+        if let late {
+            self.late = "pending"
+            translations.onArrive.append { [weak self] g in if g == late.global { self?.late = "arrived" } }
+        }
     }
 
     /// Where to open: the `-jump` target, else the saved position, else the start.

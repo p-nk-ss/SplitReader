@@ -32,6 +32,8 @@ final class Pane: NSObject, UICollectionViewDataSource, UICollectionViewDelegate
         var follower: Bool { deadline == .distantFuture }
     }
     private var hold: Hold?
+    /// Where the list came to rest (hold over, or a user scroll ended); kept until the next drag.
+    private var rest: Position?
     private var applying = false
     private var laidOutSize: CGSize = .zero
     /// The last position seen at the current width (a width change re-anchors on it).
@@ -154,6 +156,7 @@ final class Pane: NSObject, UICollectionViewDataSource, UICollectionViewDelegate
     /// first user drag ends it.
     func jump(to p: Position) {
         hold = Hold(target: p, deadline: Date().addingTimeInterval(Pane.holdSeconds))
+        rest = nil
         // A far jump lands on estimated heights; the cells there size themselves on the first pass,
         // which moves the target. A few synchronous passes settle what is on screen now.
         for i in 0..<6 {
@@ -199,10 +202,19 @@ final class Pane: NSObject, UICollectionViewDataSource, UICollectionViewDelegate
             // while cells self-size, so an offset the hold did not set is not a user scroll on iOS.
             if Date() > h.deadline {
                 hold = nil
+                if !h.follower { rest = h.target }
             } else if !applying, let y = offset(for: h.target) {
                 if abs(collectionView.contentOffset.y - y) > 0.25 { HoldStats.shared.fix(from: collectionView.contentOffset.y, to: y) }
                 setOffset(y)   // the re-anchoring loop
             }
+        }
+        // The rest anchor: while nobody touches the list, keep the reader's place. Without it, a row
+        // straddling the top that grows (its translation arriving) moved 25:60:37 to 25:60:65:
+        // UIKit shifts contentOffset when a row that starts above the top changes height.
+        if hold == nil, let r = rest, !applying, !collectionView.isTracking, !collectionView.isDragging,
+           !collectionView.isDecelerating, let y = offset(for: r), abs(collectionView.contentOffset.y - y) > 0.25 {
+            HoldStats.shared.restFix(from: collectionView.contentOffset.y, to: y)
+            setOffset(y)
         }
         reportPosition()
         onLayout?()
@@ -219,6 +231,12 @@ final class Pane: NSObject, UICollectionViewDataSource, UICollectionViewDelegate
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         hold = nil
+        rest = nil
+    }
+
+    /// The list came to rest after the user scrolled: anchor on where it stopped.
+    private func cameToRest() {
+        if role != .translation { rest = currentPosition() }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -227,12 +245,14 @@ final class Pane: NSObject, UICollectionViewDataSource, UICollectionViewDelegate
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate { onScrollEnd?() }
+        if !decelerate { cameToRest(); onScrollEnd?() }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         FrameMetrics.shared.scrolling = false
-        onScrollEnd?()    }
+        cameToRest()
+        onScrollEnd?()
+    }
 
     /// Global paragraph indices of the paragraph rows on screen.
     func visibleParagraphs() -> [Int] {
