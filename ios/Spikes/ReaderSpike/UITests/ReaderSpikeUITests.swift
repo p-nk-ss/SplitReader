@@ -1,7 +1,8 @@
 import XCTest
 
-/// The eight reader-list checks of the Phase 0 spike. Run on an iPad simulator (side-by-side) and an
-/// iPhone simulator (stacked). Pass `SPIKE_SWIFTUI=1` in the test environment to run them against the
+/// The reader-list checks of the Phase 0 spike: the brief's eight (tests 1–8) plus tests 9–13 added
+/// in review. Run on an iPad simulator (side-by-side) and an iPhone simulator (stacked); tests 9, 10,
+/// 12, 13 run on the iPad only, test 11 on the iPhone only. Pass `SPIKE_SWIFTUI=1` in the test environment to run them against the
 /// pure-SwiftUI list (`-swiftui`) instead.
 final class ReaderSpikeUITests: XCTestCase {
     /// The jump target `<P>`: chapter 25, paragraph 60, offset 37.
@@ -212,9 +213,9 @@ final class ReaderSpikeUITests: XCTestCase {
         checkTopRowGrowsInPlace(app, "25:63", seconds: 12)
     }
 
-    /// Side by side: after a far jump the rows above the top are still at their 160 pt estimate.
-    /// Dragging down into them must move the text with the finger. Then dragging back up over rows
-    /// now measured is the control.
+    /// Side by side: after a far jump the rows above the top are assumed (not checked) to be still at
+    /// their 160 pt estimate. Dragging down into them must move the text with the finger. Then dragging
+    /// back up over the rows just passed (assumed measured by then) is the control.
     func test10_scrollingBackIntoEstimatedRows() throws {
         try XCTSkipUnless(isPad, "side-by-side (regular width) only")
         let app = launch(["-reset", "-instant", "-jump", target])
@@ -231,7 +232,7 @@ final class ReaderSpikeUITests: XCTestCase {
         debug(app, report.joined(separator: " | "))
         // The text lags the finger by the pan recognizer's touch slop (measured 12–16 pt): a downward
         // drag gives an error in [-20, 0], an upward one [0, 20]. Signed, so a push in the finger's
-        // direction (a row corrected from its estimate) fails instead of hiding inside abs().
+        // direction (as a row corrected from its estimate would give) fails instead of hiding inside abs().
         XCTAssertTrue(back.allSatisfy { (0...20).contains($0) }, "control drags over measured rows: \(report)")
         XCTAssertTrue(into.allSatisfy { (-20...0).contains($0) }, "drags into estimated rows: \(report)")
     }
@@ -265,8 +266,9 @@ final class ReaderSpikeUITests: XCTestCase {
     }
 
     /// Side by side: 25:60 is laid out with its one-line placeholder, then scrolled off the top before
-    /// its translation lands (12 s after launch), so its row keeps a stale height. Scrolling back down to it must
-    /// still move the text with the finger, and the list must stay put at rest after the arrival.
+    /// its translation lands (12 s after launch); its row is assumed (not checked) to keep a stale cached
+    /// height. Scrolling back down to it must still move the text with the finger. The "stays put at rest
+    /// after the arrival" check is vacuous: an off-screen arrival triggers no layout.
     func test12_scrollingBackIntoARowThatGrewOffScreen() throws {
         try XCTSkipUnless(isPad, "side-by-side (regular width) only")
         let app = launch(["-reset", "-instant", "-lateFor", "25:60:12", "-jump", target])
