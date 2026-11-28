@@ -1,0 +1,50 @@
+{
+  "file": "classic-h2.mobi",
+  "fails": false,
+  "title": "Classic H2 Test",
+  "author": "Unknown",
+  "synopsis": "Chapter 1 opens here, on a quiet morning by the old mill, where nothing much happened for a very long time.",
+  "hasCover": false,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Chapter 1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Chapter 1 opens here, on a quiet morning by the old mill, where nothing much happened for a very long time.",
+        "Second paragraph of chapter 1, added only so the chapter has more than one line of text to show."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Chapter 2",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Chapter 2 opens here, on a bright morning by the old mill, where nothing much happened for a very long time.",
+        "Second paragraph of chapter 2, added only so the chapter has more than one line of text to show."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Chapter 3",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Chapter 3 opens here, on a quiet morning by the old mill, where nothing much happened for a very long time.",
+        "Second paragraph of chapter 3, added only so the chapter has more than one line of text to show."
+      ],
+      "images": []
+    },
+    {
+      "index": 3,
+      "title": "Chapter 4",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Chapter 4 opens here, on a bright morning by the old mill, where nothing much happened for a very long time.",
+        "Second paragraph of chapter 4, added only so the chapter has more than one line of text to show."
+      ],
+      "images": []
+    }
+  ]
+}

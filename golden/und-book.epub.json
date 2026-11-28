@@ -1,0 +1,32 @@
+{
+  "file": "und-book.epub",
+  "fails": false,
+  "title": "Undetectable Text Sample",
+  "author": "Test Author",
+  "synopsis": "A book whose text carries no detectable natural language.",
+  "hasCover": false,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Section One",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "1234567890 -- 2026/11/07 §¶ 42 100% 3.14159 ####### @@@ ~~~ ::: ;;; <<<>>> [[[ ]]] ((( )))",
+        "00 11 22 33 44 55 66 77 88 99 -- 10 20 30 40 50 60 70 80 90 -- ### $$$ %%% ^^^ &&& *** +++ ===",
+        "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35"
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Section Two",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "1234567890 -- 2026/11/07 §¶ 42 100% 3.14159 ####### @@@ ~~~ ::: ;;; <<<>>> [[[ ]]] ((( )))",
+        "00 11 22 33 44 55 66 77 88 99 -- 10 20 30 40 50 60 70 80 90 -- ### $$$ %%% ^^^ &&& *** +++ ===",
+        "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35"
+      ],
+      "images": []
+    }
+  ]
+}

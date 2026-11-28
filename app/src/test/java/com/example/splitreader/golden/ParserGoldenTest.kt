@@ -1,0 +1,116 @@
+package com.example.splitreader.golden
+
+import android.app.Application
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+/**
+ * The parser golden: every committed fixture book in `e2e/books/` parsed by the production parsers
+ * and written as `golden/<file>.json`. The iOS parsers are checked against the same files, because
+ * reading positions and bookmarks are chapter/paragraph coordinates that must agree on both platforms.
+ *
+ * `-Pgolden=write` regenerates the files; `-PgoldenExtraDir=<dir> -PgoldenExtraOut=<dir>` also exports
+ * every book in an arbitrary folder (e.g. `e2e/books/fetched`) to a folder outside the repo.
+ * Unit tests run with working dir `app/`, so the repo root is `..`.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class ParserGoldenTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val repoRoot = File("..")
+    private val fixtureDir = File(repoRoot, "e2e/books")
+    private val goldenDir = File(repoRoot, "golden")
+    private val writeMode = System.getProperty("golden.mode") == "write"
+
+    private fun fixture(name: String) = File(fixtureDir, name)
+
+    private suspend fun exported(file: File, workDir: File = tmp.newFolder()): String =
+        GoldenExporter.export(file, workDir).toJson()
+
+    @Test
+    fun `golden matches the parsers`() = runTest {
+        val fixtures = GoldenExporter.booksIn(fixtureDir)
+        assertTrue("no fixture books found in ${fixtureDir.canonicalPath}", fixtures.isNotEmpty())
+        if (writeMode) goldenDir.mkdirs()
+
+        for (book in fixtures) {
+            val json = exported(book)
+            val golden = File(goldenDir, "${book.name}.json")
+            if (writeMode) golden.writeText(json)
+            assertTrue(
+                "no golden for ${book.name}: run ./gradlew :app:testDebugUnitTest --tests '*ParserGoldenTest*' -Pgolden=write",
+                golden.isFile,
+            )
+            assertEquals("golden/${golden.name} differs from the parsers", golden.readText(), json)
+        }
+
+        val fixtureNames = fixtures.map { "${it.name}.json" }.toSet()
+        val orphans = goldenDir.listFiles { f -> f.name.endsWith(".json") }.orEmpty()
+            .map { it.name }.filter { it !in fixtureNames }.sorted()
+        assertTrue("golden files without a fixture in e2e/books: $orphans", orphans.isEmpty())
+
+        exportExtraFolder()
+    }
+
+    /** `-PgoldenExtraDir`/`-PgoldenExtraOut`: one JSON per book of an arbitrary folder, written outside the repo. */
+    private suspend fun exportExtraFolder() {
+        val extraDir = System.getProperty("golden.extraDir")?.takeIf { it.isNotBlank() } ?: return
+        val extraOut = System.getProperty("golden.extraOut")?.takeIf { it.isNotBlank() }
+            ?: error("-PgoldenExtraDir needs -PgoldenExtraOut=<folder outside the repo>")
+        val out = File(extraOut).canonicalFile
+        assertFalse(
+            "-PgoldenExtraOut must be outside the repo: $out",
+            out.path.startsWith(repoRoot.canonicalPath + File.separator) || out == repoRoot.canonicalFile,
+        )
+        out.mkdirs()
+        val books = GoldenExporter.booksIn(File(extraDir))
+        assertTrue("no books found in $extraDir", books.isNotEmpty())
+        for (book in books) File(out, "${book.name}.json").writeText(exported(book))
+    }
+
+    @Test
+    fun `export twice gives identical bytes`() = runTest {
+        for (name in listOf("en-novel.epub", "full-features.fb2")) {
+            val first = exported(fixture(name), tmp.newFolder())
+            val second = exported(fixture(name), tmp.newFolder())
+            assertEquals(name, first, second)
+        }
+    }
+
+    @Test
+    fun `unparseable book is recorded as fails`() = runTest {
+        assertEquals(
+            "{\n  \"file\": \"corrupt.epub\",\n  \"fails\": true\n}\n",
+            exported(fixture("corrupt.epub")),
+        )
+    }
+
+    @Test
+    fun `japanese text is written raw`() = runTest {
+        val json = exported(fixture("ja-novel.epub"))
+        assertTrue("no kana in the export", json.any { it in '぀'..'ヿ' })
+        assertFalse("kana written as \\u escapes", json.contains("\\u30"))
+    }
+
+    @Test
+    fun `images are identified by content`() = runTest {
+        val workDir = tmp.newFolder()
+        val json = exported(fixture("image-chapter.epub"), workDir)
+        val hashes = Regex("\"sha256\": \"([^\"]*)\"").findAll(json).map { it.groupValues[1] }.toList()
+        assertTrue("no image in the export:\n$json", hashes.isNotEmpty())
+        hashes.forEach { assertTrue("not a sha256: $it", it.matches(Regex("[0-9a-f]{64}"))) }
+        for (path in listOf(workDir.path, workDir.canonicalPath, tmp.root.path, tmp.root.canonicalPath)) {
+            assertFalse("the export contains the work dir path $path", json.contains(path))
+        }
+    }
+}

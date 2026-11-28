@@ -1,0 +1,28 @@
+{
+  "file": "letter-prague.epub",
+  "fails": false,
+  "title": "A Letter from Prague",
+  "author": "Test Author",
+  "synopsis": "An English narrative with a Czech letter inside it.",
+  "hasCover": false,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "The Letter",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "It was late in the autumn when the letter finally arrived at the old house by the river, and nobody in the family could remember who had last written to the professor.",
+        "He opened it slowly, reading the first lines aloud to his daughter, who had been waiting by the window for most of the afternoon.",
+        "Lieber Freund, ich schreibe dir aus Berlin, wo der Winter schon früh begonnen hat. Die Straßen sind voller Schnee, und ich denke oft an unsere Gespräche am Fluss.",
+        "His daughter laughed and asked him to read the rest, but the next page was in another hand entirely, and in another language too.",
+        "Mon cher ami, je vous écris de Paris pour vous dire que votre livre est enfin arrivé chez l'imprimeur. Tout le monde ici attend la suite avec impatience.",
+        "At the bottom of the envelope there was a small card with a line of verse that the professor had copied out many years before.",
+        "Arma virumque cano, Troiae qui primus ab oris Italiam, fato profugus, Laviniaque venit litora, multum ille et terris iactatus et alto.",
+        "And finally, folded twice, a note from an old colleague in Prague, which did not need translating for anyone at the table.",
+        "Milý příteli, píši ti z Prahy, kde už napadl první sníh. Na Karlově mostě je ticho a já často vzpomínam na naše dlouhé procházky podél řeky.",
+        "He put the letters away and went to make tea, while the rain began again outside and the river rose a little higher against the stones."
+      ],
+      "images": []
+    }
+  ]
+}

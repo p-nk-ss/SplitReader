@@ -1,0 +1,20 @@
+{
+  "file": "plain.mobi",
+  "fails": false,
+  "title": "Plain MOBI Test",
+  "author": "Unknown",
+  "synopsis": "There are no headings and no page breaks anywhere in this short book, which exists only to prove that a classic MOBI with neither still opens as a single chapter, without a crash.",
+  "hasCover": false,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Chapter 1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "There are no headings and no page breaks anywhere in this short book, which exists only to prove that a classic MOBI with neither still opens as a single chapter, without a crash.",
+        "This is the second and final paragraph of that one chapter."
+      ],
+      "images": []
+    }
+  ]
+}

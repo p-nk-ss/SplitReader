@@ -1,0 +1,41 @@
+{
+  "file": "es-book.epub",
+  "fails": false,
+  "title": "Una tarde de otoño en Madrid",
+  "author": "Autor de Prueba",
+  "synopsis": "A short es novel, written for the Mirrolit E2E suite.",
+  "hasCover": false,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Capítulo primero",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Aquella tarde una niebla cálida permaneció largo tiempo sobre la ciudad, y los faroles del paseo brillaban suaves como tras una tela fina.",
+        "Ana caminaba despacio junto al río pensando en la carta que había recibido esa mañana de un viejo amigo de un pueblo lejano.",
+        "En la carta él contaba que el viejo jardín junto a la escuela había florecido de nuevo, aunque todos creían que los árboles ya no vivirían."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Capítulo segundo",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Sonrió al recordar cómo de niños recogían manzanas allí y se escondían de la lluvia bajo el gran peral del fondo.",
+        "En casa la esperaba un té caliente de menta, y en el alféizar dormía un gato rojo enroscado como un cálido ovillo."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Capítulo tercero",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "A la mañana siguiente Ana decidió responder largamente y contar todo lo que había ocurrido en la ciudad aquel otoño.",
+        "Escribió en la mesa mientras salía el sol, y el rasguido de la pluma era el único sonido en la habitación silenciosa."
+      ],
+      "images": []
+    }
+  ]
+}

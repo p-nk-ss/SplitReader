@@ -1,0 +1,26 @@
+{
+  "file": "pictures-only.epub",
+  "fails": false,
+  "title": "Pictures Only",
+  "author": "Test Author",
+  "synopsis": null,
+  "hasCover": false,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Chapter 1",
+      "epigraphCount": 0,
+      "paragraphs": [],
+      "images": [
+        {
+          "anchorParagraph": 0,
+          "sha256": "5a5dafc3d9e591bf15ba8d039d32f4d455efc964cf9f405bedbec9c7d04208ca"
+        },
+        {
+          "anchorParagraph": 0,
+          "sha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d"
+        }
+      ]
+    }
+  ]
+}

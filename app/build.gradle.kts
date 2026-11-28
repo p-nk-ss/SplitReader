@@ -90,6 +90,25 @@ android {
             // alone is 1078x10500, and Roborazzi holds the actual, the golden and the diff at once
             // — ~135 MB of bitmap. The default test heap cannot fit that.
             all { it.maxHeapSize = "2g" }
+            // Parser golden (ParserGoldenTest, golden/README.md): -Pgolden=write regenerates golden/*.json;
+            // -PgoldenExtraDir=<dir> -PgoldenExtraOut=<dir> exports every book of a folder outside the repo.
+            all { test ->
+                // The goldens and fixtures are read from disk, not the classpath: declare them so an
+                // edited golden or fixture re-runs the test instead of leaving it UP-TO-DATE.
+                test.inputs.files(
+                    rootProject.fileTree("golden") { include("*.json") },
+                    rootProject.fileTree("e2e/books") { include("*.epub", "*.fb2", "*.mobi", "*.azw3") },
+                )
+                    .withPathSensitivity(PathSensitivity.RELATIVE)
+                    .withPropertyName("parserGoldenFiles")
+                mapOf(
+                    "golden" to "golden.mode",
+                    "goldenExtraDir" to "golden.extraDir",
+                    "goldenExtraOut" to "golden.extraOut",
+                ).forEach { (gradleProperty, systemProperty) ->
+                    project.findProperty(gradleProperty)?.let { test.systemProperty(systemProperty, it.toString()) }
+                }
+            }
         }
     }
 }

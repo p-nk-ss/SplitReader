@@ -1,0 +1,39 @@
+{
+  "file": "english-with-french.epub",
+  "fails": false,
+  "title": "An English Novel",
+  "author": "Test Author",
+  "synopsis": "An English novel with one embedded French passage in chapter 1.",
+  "hasCover": false,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Chapter 1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar.",
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all.",
+        "In the long grass behind the chapel there was a stone with no name on it, and the children had decided among themselves, without ever discussing it, never to step on that patch of ground.",
+        "The schoolmaster kept a ledger of the weather going back thirty years, and on wet days he read from it aloud, as if the numbers themselves were a kind of story worth telling.",
+        "Mon cher ami, je vous écris de Paris pour vous dire que votre livre est enfin arrivé chez l'imprimeur, et que tout le monde ici attend la suite avec une impatience grandissante.",
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Chapter 2",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar.",
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all.",
+        "In the long grass behind the chapel there was a stone with no name on it, and the children had decided among themselves, without ever discussing it, never to step on that patch of ground.",
+        "The schoolmaster kept a ledger of the weather going back thirty years, and on wet days he read from it aloud, as if the numbers themselves were a kind of story worth telling."
+      ],
+      "images": []
+    }
+  ]
+}

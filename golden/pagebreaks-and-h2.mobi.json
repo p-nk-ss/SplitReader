@@ -1,0 +1,37 @@
+{
+  "file": "pagebreaks-and-h2.mobi",
+  "fails": false,
+  "title": "PB+H2 Test",
+  "author": "Unknown",
+  "synopsis": "Region 1 begins with its own h2 heading, which must not subdivide the page-break-based chapter it lives inside.",
+  "hasCover": false,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Inner Heading 1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Region 1 begins with its own h2 heading, which must not subdivide the page-break-based chapter it lives inside."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Inner Heading 2",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Region 2 begins with its own h2 heading, which must not subdivide the page-break-based chapter it lives inside."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Inner Heading 3",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Region 3 begins with its own h2 heading, which must not subdivide the page-break-based chapter it lives inside."
+      ],
+      "images": []
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "file": "de-book.epub",
+  "fails": false,
+  "title": "Ein Herbstabend in Berlin",
+  "author": "Testautor",
+  "synopsis": "A short de novel, written for the Mirrolit E2E suite.",
+  "hasCover": false,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Erstes Kapitel",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "An jenem Abend hing lange ein warmer Nebel über der Stadt, und die Laternen am Ufer leuchteten weich wie durch dünnen Stoff.",
+        "Anna ging langsam am Fluss entlang und dachte an den Brief, den sie morgens von einem alten Freund aus einem fernen Dorf erhalten hatte.",
+        "Im Brief schrieb er, der alte Garten neben der Schule sei wieder erblüht, obwohl alle glaubten, die Bäume würden nie wieder leben."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Zweites Kapitel",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Sie lächelte, als sie sich erinnerte, wie sie als Kinder dort Äpfel sammelten und sich vor dem Regen unter dem großen Birnbaum versteckten.",
+        "Zu Hause wartete heißer Pfefferminztee auf sie, und auf der Fensterbank schlief eine rote Katze, zu einem warmen Knäuel zusammengerollt."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Drittes Kapitel",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Am nächsten Morgen beschloss Anna, ausführlich zu antworten und alles zu erzählen, was in der Stadt geschehen war.",
+        "Sie schrieb am Tisch, während die Sonne aufging, und das Kratzen der Feder war das einzige Geräusch im stillen Zimmer."
+      ],
+      "images": []
+    }
+  ]
+}
