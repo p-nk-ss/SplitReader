@@ -151,7 +151,8 @@ store and verify vocab and shortlist hashes.
   installed with that in mind. Marian's SIGSEGV handler is compiled only under `__unix__`, so it
   is not installed on Apple platforms.
 - A successful `bergamot_load` does not prove the model file is readable. Treat the first
-  translate's failure like a load failure: delete and re-download the pack.
+  translate's failure like a load failure: unload and load again, and delete and re-download the
+  pack only if the fresh load and its first translate fail again (see "Open items for Phase 2").
 - Marian's loggers are off (bergamot sets level `off`), so ABORT messages reach only
   `bergamot_last_error()`, not stderr.
 
@@ -190,7 +191,7 @@ None of them breaks the Phase 0 tests.
 ## Licences
 
 The repo-root `THIRD_PARTY_LICENSES.md` is the authoritative list (name, licence, copyright holder,
-source URL). The iOS build links the same pinned components as the Android one, from the same
+source URL). The iOS build links the same pinned components as the Android arm64-v8a build, from the same
 commits; the only differences are the patches (`ios/tools/bergamot/patches/0101`–`0105`, plus
 Android's `0004`) and the wrapper (`bergamot_c.cpp` here, the JNI wrapper on Android). In summary:
 

@@ -1,7 +1,7 @@
 # Mirrolit for iOS
 
 A native Swift / SwiftUI port of the Android app, in progress. It lives in `ios/`, beside the
-Android app in `app/`. Design: `docs/superpowers/specs/2026-11-28-ios-port-design.md`.
+Android app in `app/`.
 
 ## Layout
 
@@ -26,7 +26,7 @@ ios/
 - **XcodeGen**: `brew install xcodegen` (2.46.0 was used).
 - **CMake 4.1.2 and its Ninja from the Android SDK** (`~/Library/Android/sdk/cmake/4.1.2/bin`,
   installed by Android Studio's SDK Manager), for the Bergamot build only. Another location can be
-  given with `SDK_CMAKE_BIN=…`; see `tools/bergamot/README.md`.
+  given with `SDK_CMAKE_BIN=…`; see `ios/tools/bergamot/README.md`.
 
 ## First-time setup (in this order, from the repository root)
 
@@ -50,7 +50,7 @@ ios/
 | MirrolitCore tests (macOS) | `swift test --package-path ios/Packages/MirrolitCore` |
 | MirrolitData tests (simulator, with packs) | `cd ios/Packages/MirrolitData && TEST_RUNNER_BERGAMOT_PACKS=$PWD/../../tools/bergamot/packs xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | MirrolitData tests (simulator, without packs: the pack tests are skipped) | `cd ios/Packages/MirrolitData && xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
-| BergamotKit tests | see `tools/bergamot/README.md` |
+| BergamotKit tests | see `ios/tools/bergamot/README.md` |
 | App build | `xcodebuild -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build build` |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
