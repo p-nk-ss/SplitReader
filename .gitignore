@@ -44,6 +44,7 @@ app/google-services.json
 
 # iOS port (generated project, build output, Bergamot work dirs)
 ios/**/.build
+ios/**/.swiftpm
 ios/Mirrolit.xcodeproj
 ios/build
 ios/tools/bergamot/work
