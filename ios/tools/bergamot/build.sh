@@ -96,6 +96,7 @@ IOS_PATCH_LIST=(
   "3rd_party/marian-dev:0102-zlib-no-fdopen-macro-on-apple.patch"
   "3rd_party/ssplit-cpp:0103-ssplit-pcre2-ios-cross-build-no-jit.patch"
   "3rd_party/marian-dev:0104-marian-callstack-constexpr-array-sizes.patch"
+  "3rd_party/marian-dev:0105-marian-binary-model-bounds-check.patch"
 )
 for entry in ${IOS_PATCH_LIST[@]+"${IOS_PATCH_LIST[@]}"}; do
   [ -n "$entry" ] || continue

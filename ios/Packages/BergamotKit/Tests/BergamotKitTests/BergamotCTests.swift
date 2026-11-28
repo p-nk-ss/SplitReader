@@ -12,14 +12,11 @@ private let needsPacks = Testing.ConditionTrait.enabled(
 )
 
 /// The same YAML shape the Android app loads packs with (BergamotConfig.kt), without a prefix file.
-private func configYaml(pair: String) -> String {
-    let dir = URL(fileURLWithPath: packsRoot!).appendingPathComponent(pair)
-    func path(_ name: String) -> String { dir.appendingPathComponent(name).path }
-    let target = FileManager.default.fileExists(atPath: path("vocab.trg.spm")) ? path("vocab.trg.spm") : path("vocab.spm")
+private func configYaml(model: String, vocab: String, targetVocab: String, shortlist: String) -> String {
     return """
-    models: [\(path("model.bin"))]
-    vocabs: [\(path("vocab.spm")), \(target)]
-    shortlist: [\(path("lex.s2t.bin")), false]
+    models: [\(model)]
+    vocabs: [\(vocab), \(targetVocab)]
+    shortlist: [\(shortlist), false]
     beam-size: 1
     normalize: 1.0
     word-penalty: 0
@@ -34,6 +31,25 @@ private func configYaml(pair: String) -> String {
     gemm-precision: int8shiftAlphaAll
     alignment: soft
     """
+}
+
+private func packPath(_ pair: String, _ name: String) -> String {
+    URL(fileURLWithPath: packsRoot!).appendingPathComponent(pair).appendingPathComponent(name).path
+}
+
+private func configYaml(pair: String) -> String {
+    let trg = FileManager.default.fileExists(atPath: packPath(pair, "vocab.trg.spm")) ? "vocab.trg.spm" : "vocab.spm"
+    return configYaml(
+        model: packPath(pair, "model.bin"), vocab: packPath(pair, "vocab.spm"),
+        targetVocab: packPath(pair, trg), shortlist: packPath(pair, "lex.s2t.bin")
+    )
+}
+
+/// A fresh temporary directory for files a test writes.
+private func tempDir() throws -> URL {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bergamot-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
 }
 
 private func lastError() -> String { String(cString: bergamot_last_error()) }
@@ -77,6 +93,34 @@ private let paragraph600 = """
     @Test("unload of unknown handle is a no-op")
     func unloadUnknown() {
         bergamot_unload(12345)
+    }
+
+    @Test("valid config with missing files fails without crashing")
+    func missingFiles() {
+        let missing = "/nonexistent/bergamot-\(UUID().uuidString)"
+        let yaml = configYaml(
+            model: "\(missing)/model.bin", vocab: "\(missing)/vocab.spm",
+            targetVocab: "\(missing)/vocab.spm", shortlist: "\(missing)/lex.s2t.bin"
+        )
+        #expect(bergamot_load(yaml) == 0)
+        #expect(!lastError().isEmpty)
+    }
+
+    @Test("garbage pack files fail without crashing")
+    func garbageFiles() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let garbage = Data((0..<4096).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
+        for name in ["model.bin", "vocab.spm", "lex.s2t.bin"] {
+            try garbage.write(to: dir.appendingPathComponent(name))
+        }
+        func path(_ name: String) -> String { dir.appendingPathComponent(name).path }
+        let yaml = configYaml(
+            model: path("model.bin"), vocab: path("vocab.spm"),
+            targetVocab: path("vocab.spm"), shortlist: path("lex.s2t.bin")
+        )
+        #expect(bergamot_load(yaml) == 0)
+        #expect(!lastError().isEmpty)
     }
 
     @Test("translates english to german", needsPacks)
@@ -129,5 +173,31 @@ private let paragraph600 = """
         #expect(translate(second, "Good morning.")?.isEmpty == false, "\(lastError())")
         #expect(translate(first, "Good morning.") == nil)
         #expect(!lastError().isEmpty)
+    }
+
+    @Test("truncated model fails, then a good load still translates", needsPacks)
+    func truncatedModel() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = try Data(contentsOf: URL(fileURLWithPath: packPath("ende", "model.bin")))
+        let truncated = dir.appendingPathComponent("model.bin")
+        try model.prefix(model.count / 2).write(to: truncated)
+        let yaml = configYaml(
+            model: truncated.path, vocab: packPath("ende", "vocab.spm"),
+            targetVocab: packPath("ende", "vocab.spm"), shortlist: packPath("ende", "lex.s2t.bin")
+        )
+        let bad = bergamot_load(yaml)
+        if bad == 0 {
+            #expect(!lastError().isEmpty)
+        } else {
+            // Loading may be lazy; then the first translation must fail instead.
+            defer { bergamot_unload(bad) }
+            #expect(translate(bad, "The weather is nice today.") == nil)
+            #expect(!lastError().isEmpty)
+        }
+
+        let good = try loadEnDe()
+        defer { bergamot_unload(good) }
+        #expect(translate(good, "The weather is nice today.")?.contains("Wetter") == true, "\(lastError())")
     }
 }

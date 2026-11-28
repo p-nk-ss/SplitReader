@@ -54,6 +54,7 @@ faiss) are not applied.
 | `0102-zlib-no-fdopen-macro-on-apple.patch` | marian-dev (bundled zlib) | `zutil.h` defines `fdopen(fd,mode)` as `NULL` when `TARGET_OS_MAC` is set, which breaks the SDK's `<stdio.h>` declaration. Only classic `MACOS` gets that macro now, as in newer zlib. Other iOS builds of this code reported the problem. It was applied before the first build, so the failure was not reproduced here. |
 | `0103-ssplit-pcre2-ios-cross-build-no-jit.patch` | ssplit-cpp | Without this, pcre2's ExternalProject sub-build is built for the macOS host. The patch passes the iOS sysroot, arch and deployment target to it, turns off JIT (iOS does not allow W+X pages) and skips pcre2grep and the tests. |
 | `0104-marian-callstack-constexpr-array-sizes.patch` | marian-dev | `ExceptionWithCallStack.cpp` declares stack arrays with non-const sizes, and Xcode 26 clang makes that an error under marian's `-Werror` (`-Wvla-cxx-extension`). The sizes are now `constexpr`. |
+| `0105-marian-binary-model-bounds-check.patch` | marian-dev | `io::binary::loadItems` parsed `model.bin` with no bounds checks, so a truncated file (an interrupted download, or a file cut short by a full disk) crashed with SIGSEGV on the first translate. Every read is now checked against the file size and ABORTs, which the wrapper turns into an error. In-memory loads stay unbounded, as before. |
 
 These CMake flags are needed on top of the Android flag set. They are not patches:
 
@@ -94,6 +95,42 @@ after load is included in the test's 0.5 s total.
 ## C API contract
 
 See `bergamot_c.h`. Handles are keys in a table, not pointers, so an unknown, zero or unloaded
-handle fails cleanly (`translate`) or does nothing (`unload`). One global mutex serialises every
-call into the engine, as in the JNI wrapper. Every entry point catches all exceptions, and the
-last error is kept per thread.
+handle fails (`translate`) or does nothing (`unload`). One global mutex serialises every call into
+the engine, as in the JNI wrapper. Every entry point catches all exceptions.
+
+Marian reports missing or corrupt files through `ABORT`, which by default calls `std::abort()`.
+The wrapper calls `marian::setThrowExceptionOnAbort(true)` so they become exceptions. It also
+creates the translation service, and with it marian's loggers, before the first load. Otherwise
+a failed load registers spdlog's `general` logger and every later translate fails with "logger
+with name 'general' already exists".
+
+What comes back as 0 / NULL plus an error:
+- malformed YAML;
+- a missing or corrupt vocab or shortlist (at `bergamot_load`);
+- a missing, truncated or wrong-version `model.bin` (at the first `bergamot_translate`, because
+  marian reads the model lazily, so `bergamot_load` succeeds on a bad model);
+- an unknown handle or NULL arguments.
+
+The tests pin each of these.
+
+What still terminates the process:
+- an `ABORT` or throw inside a destructor or `noexcept` code;
+- a `model.bin` of plausible length whose item headers contradict each other. Item lengths are
+  checked against the file size, not against the tensor shapes.
+
+So verify packs by checksum before loading, as Android does.
+
+### Notes for Phase 2 (the Swift engine)
+
+- `bergamot_last_error()` is **thread-local** and reset by the next `load`/`translate`/`unload`
+  on that thread. Read it synchronously, right after the failing call, on the same thread: no
+  `await` or other suspension point in between, because a Swift task may resume on another thread.
+- The first time marian constructs a service (the first `bergamot_load`), it installs a
+  process-wide `std::set_terminate` handler (`marian-dev/src/common/logging.cpp`,
+  `setErrorHandlers`). A crash reporter added later that also hooks `std::terminate` must be
+  installed with that in mind. Marian's SIGSEGV handler is compiled only under `__unix__`, so it
+  is not installed on Apple platforms.
+- A successful `bergamot_load` does not prove the model file is readable. Treat the first
+  translate's failure like a load failure: delete and re-download the pack.
+- Marian's loggers are off (bergamot sets level `off`), so ABORT messages reach only
+  `bergamot_last_error()`, not stderr.

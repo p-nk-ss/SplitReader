@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "common/logging.h"
 #include "translator/parser.h"
 #include "translator/response.h"
 #include "translator/response_options.h"
@@ -63,6 +64,14 @@ int64_t bergamot_load(const char *config_yaml) {
       return 0;
     }
     std::lock_guard<std::mutex> lock(gMutex);
+    // Marian reports a missing or corrupt model/vocab/shortlist through ABORT, which calls
+    // std::abort() unless this is set; with it, ABORT throws MarianRuntimeException, caught below.
+    // Every engine call follows a load, so setting it here covers translate too.
+    marian::setThrowExceptionOnAbort(true);
+    // Create the service (and with it marian's spdlog loggers) before anything can ABORT: an ABORT
+    // with no "general" logger registers one, and the service's own logger setup then throws
+    // "logger with name 'general' already exists" on every later translate.
+    service();
     // validate=false: the config is a decoder config, not a full marian training config.
     auto options = parseOptionsFromString(std::string(config_yaml), /*validate=*/false);
     // Empty MemoryBundle => parameters, vocabs and shortlist are read from the paths in the config.
