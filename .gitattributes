@@ -1,0 +1,2 @@
+# Parser golden (golden/README.md): the bytes are a cross-platform contract, never CRLF.
+golden/*.json text eol=lf

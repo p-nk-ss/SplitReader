@@ -41,3 +41,13 @@ app/google-services.json
 
 # Built release bundles (see copyReleaseBundle in app/build.gradle.kts)
 /releases/
+
+# iOS port (generated project, build output, Bergamot work dirs)
+ios/**/.build
+ios/**/.swiftpm
+ios/Mirrolit.xcodeproj
+ios/build
+ios/tools/bergamot/work
+ios/tools/bergamot/packs
+# ~70 MB, over the 60 MB commit limit: rebuild with ios/tools/bergamot/build.sh (see its README)
+ios/Packages/BergamotKit/BergamotKit.xcframework

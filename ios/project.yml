@@ -1,0 +1,89 @@
+name: Mirrolit
+options:
+  bundleIdPrefix: io.mirrolit
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  MirrolitCore:
+    path: Packages/MirrolitCore
+  MirrolitData:
+    path: Packages/MirrolitData
+targets:
+  Mirrolit:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App
+        type: syncedFolder
+      # The Offline HQ manifest, bundled by reference from the Android app (one source of truth).
+      - path: ../app/src/main/assets/bergamot/manifest.json
+        buildPhase: resources
+    dependencies:
+      - package: MirrolitCore
+      - package: MirrolitData
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.app.dev
+        # BergamotKit's simulator slice is arm64 only (Apple-silicon Macs); Release would also build x86_64.
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        PRODUCT_NAME: Mirrolit
+        SWIFT_VERSION: "6"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Mirrolit
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  ReaderSpike:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Spikes/ReaderSpike/App
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.spike.reader
+        PRODUCT_NAME: ReaderSpike
+        SWIFT_VERSION: "6"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: ReaderSpike
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  ReaderSpikeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Spikes/ReaderSpike/UITests
+    dependencies:
+      - target: ReaderSpike
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.spike.reader.uitests
+        SWIFT_VERSION: "6"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Mirrolit:
+    build:
+      targets:
+        Mirrolit: all
+    test:
+      targets: []
+  ReaderSpike:
+    build:
+      targets:
+        ReaderSpike: all
+        ReaderSpikeUITests: [test]
+    test:
+      targets:
+        - ReaderSpikeUITests

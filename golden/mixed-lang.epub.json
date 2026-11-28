@@ -1,0 +1,34 @@
+{
+  "file": "mixed-lang.epub",
+  "fails": false,
+  "title": "Letters in Many Tongues",
+  "author": "Test Author",
+  "synopsis": "An English narrative with embedded letters in six other languages.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "The Letter",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "It was late in the autumn when the letter finally arrived at the old house by the river, and nobody in the family could remember who had last written to the professor.",
+        "He opened it slowly, reading the first lines aloud to his daughter, who had been waiting by the window for most of the afternoon.",
+        "Lieber Freund, ich schreibe dir aus Berlin, wo der Winter schon früh begonnen hat. Die Straßen sind voller Schnee, und ich denke oft an unsere Gespräche am Fluss.",
+        "His daughter laughed and asked him to read the rest, but the next page was in another hand entirely, and in another language too.",
+        "Mon cher ami, je vous écris de Paris pour vous dire que votre livre est enfin arrivé chez l'imprimeur. Tout le monde ici attend la suite avec impatience.",
+        "At the bottom of the envelope there was a small card with a line of verse that the professor had copied out many years before, in a language older than any of the letters.",
+        "Arma virumque cano, Troiae qui primus ab oris Italiam, fato profugus, Laviniaque venit litora, multum ille et terris iactatus et alto.",
+        "And finally, folded twice, a note from his old colleague in Moscow, which he did not need to translate for anyone in the room.",
+        "Дорогой друг, пишу тебе из Москвы. Здесь всё по-прежнему, только зима в этом году пришла раньше обычного.",
+        "Tucked inside that last letter was a single small card bearing one short line, clipped from somewhere else entirely:",
+        "我今天早上在图书馆看书，下午去公园散步，晚上回家吃饭。",
+        "And under it, in a different hand, a short line that was not translated either:",
+        "わたしは毎朝こうえんを散歩して、それから図書館で本を読みます。",
+        "He put the letters away and went to make tea, while the rain began again outside and the river rose a little higher against the stones.",
+        "Et sic finis."
+      ],
+      "images": []
+    }
+  ]
+}

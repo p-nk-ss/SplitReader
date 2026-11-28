@@ -1,0 +1,21 @@
+{
+  "file": "palmdoc-distance0.mobi",
+  "fails": false,
+  "title": "Distance0 Test",
+  "author": "Unknown",
+  "synopsis": "The paragraph just before the crafted token reads normally, with nothing unusual in it at all, so a reader would not notice anything from the text alone.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Distance Zero",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The paragraph just before the crafted token reads normally, with nothing unusual in it at all, so a reader would not notice anything from the text alone.",
+        "The second paragraph, just after the crafted distance-0 token, must also read normally: no corruption, no hang, no extra garbage bytes appended anywhere nearby."
+      ],
+      "images": []
+    }
+  ]
+}

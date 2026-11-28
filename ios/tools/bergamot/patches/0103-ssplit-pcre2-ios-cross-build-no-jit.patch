@@ -1,0 +1,34 @@
+diff --git a/cmake/FindPCRE2.cmake b/cmake/FindPCRE2.cmake
+index 8ea55cb..3bc9192 100644
+--- a/cmake/FindPCRE2.cmake
++++ b/cmake/FindPCRE2.cmake
+@@ -29,7 +29,8 @@ if(SSPLIT_USE_INTERNAL_PCRE2)
+   endif()
+ 
+   # Set configure options for internal pcre2 depeding on compiler
+-  if(CMAKE_CXX_COMPILER MATCHES "/em\\+\\+(-[a-zA-Z0-9.])?$")
++  if(CMAKE_CXX_COMPILER MATCHES "/em\\+\\+(-[a-zA-Z0-9.])?$" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    # jit compilation isn't supported by wasm, and iOS forbids writable+executable pages
+     # jit compilation isn't supported by wasm
+     set(PCRE2_JIT_OPTION  "-DPCRE2_SUPPORT_JIT=OFF")
+   else()
+@@ -63,6 +64,19 @@ if(SSPLIT_USE_INTERNAL_PCRE2)
+     )
+   endif(ANDROID)
+ 
++  # Without a toolchain file the iOS target lives in these variables; the sub-build needs them too,
++  # or pcre2 is built for the macOS host.
++  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    LIST(APPEND PCRE2_CONFIGURE_OPTIONS
++      -DCMAKE_SYSTEM_NAME=iOS
++      -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}
++      -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
++      -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
++      -DPCRE2_BUILD_PCRE2GREP=OFF
++      -DPCRE2_BUILD_TESTS=OFF
++    )
++  endif()
++
+ 
+   # set include dirs and libraries for PCRE2
+   set(PCRE2_LIBRARIES ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/${CMAKE_STATIC_LIBRARY_PREFIX}pcre2-8${CMAKE_STATIC_LIBRARY_SUFFIX})

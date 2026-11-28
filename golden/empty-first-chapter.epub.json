@@ -1,0 +1,29 @@
+{
+  "file": "empty-first-chapter.epub",
+  "fails": false,
+  "title": "Empty First Chapter",
+  "author": "Test Author",
+  "synopsis": "The first chapter has a heading but zero paragraphs.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "An Empty Chapter",
+      "epigraphCount": 0,
+      "paragraphs": [],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Chapter Two",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar.",
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all."
+      ],
+      "images": []
+    }
+  ]
+}

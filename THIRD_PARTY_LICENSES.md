@@ -11,7 +11,8 @@ Jsoup dependencies are resolved by Gradle from their published artifacts under t
 
 ## Source offer (MPL-2.0 §3.2)
 
-`libbergamot_jni.so` statically links MPL-2.0 code. Complete corresponding source for those files —
+`libbergamot_jni.so` (Android) and `libbergamot.a` in `BergamotKit.xcframework` (iOS) statically link
+MPL-2.0 code. Both are built from the same commit. Complete corresponding source for those files —
 in the exact revision the shipped library was built from — is available at:
 
 **<https://github.com/browsermt/bergamot-translator/tree/9271618ebbdc5d21ac4dc4df9e72beb7ce644774>**
@@ -19,6 +20,12 @@ in the exact revision the shipped library was built from — is available at:
 That commit is pinned as `BERGAMOT_COMMIT` in `tools/bergamot/build.sh`, together with the four
 patches in `tools/bergamot/patches/` that are applied to it. Its recursive submodules pin every
 component listed below; `tools/bergamot/README.md` documents how to reproduce the build.
+
+The iOS build pins the same commit as `BERGAMOT_COMMIT` in `ios/tools/bergamot/build.sh` and applies
+the five patches in `ios/tools/bergamot/patches/` (`0101`–`0105`) plus Android's
+`0004-sentencepiece-trainer-kanytype-const.patch`; `ios/tools/bergamot/README.md` documents that build.
+The iOS build links the same components as the arm64-v8a build (ruy and `simd_utils`, no `intgemm`
+kernels).
 
 ## The native engine
 
@@ -38,6 +45,8 @@ component listed below; `tools/bergamot/README.md` documents how to reproduce th
 | cpuinfo | BSD-2-Clause | Google LLC (2019), Facebook Inc. (2017–2018), Georgia Institute of Technology (2012–2017), Marat Dukhan (2010–2012) | <https://github.com/pytorch/cpuinfo/tree/5916273f79a21551890fd3d56fc5375a78d1598d> |
 | PCRE2 10.39 | BSD-3-Clause | University of Cambridge, Philip Hazel, Zoltan Herczeg | <https://github.com/PCRE2Project/pcre2/tree/pcre2-10.39> |
 | yaml-cpp (vendored in marian-dev) | MIT | Jesse Beder (2008–2015) | <https://github.com/jbeder/yaml-cpp> |
+| spdlog 0.13.0 (vendored in marian-dev as `3rd_party/spdlog`, header-only, included by `common/logging.h`; compiled into both platforms' libraries) | MIT (`3rd_party/spdlog/LICENSE`: "The MIT License (MIT)") | Gabi Melman (2016) | <https://github.com/gabime/spdlog> |
+| fmt (bundled inside spdlog as `include/spdlog/fmt/bundled`) | two-clause BSD-style terms in `format.h`'s header comment; no `LICENSE` file in the bundled copy, and the comment names no licence | Victor Zverovich (2012–2016) | <https://github.com/fmtlib/fmt> |
 | zlib (vendored in marian-dev) | zlib License | Jean-loup Gailly and Mark Adler (1995–2017) | see upstream — <https://github.com/madler/zlib>; no `LICENSE` file in the vendored copy, licence text is embedded in `zlib.h`'s header comment |
 | pathie-cpp (vendored in marian-dev) | BSD-2-Clause | Marvin Gülker (2015, 2017) | <https://github.com/Quintus/pathie-cpp> |
 | faiss (vendored in marian-dev) | MIT | Facebook, Inc. and its affiliates | <https://github.com/facebookresearch/faiss> |
@@ -55,9 +64,10 @@ Per-ABI note: `intgemm` (real SIMD matrix-multiply kernels) is compiled and link
 **ruy** for quantized matmul, so `intgemm`'s licence terms above apply to the x86_64 `.so` only, while
 `simd_utils` (above) is the mirror case — compiled only into the **arm64-v8a** `.so`, gated on NEON.
 
-`spdlog` is vendored under `3rd_party/spdlog` but is **not** linked into `libbergamot_jni.so`: it is
-referenced only from spdlog's own `bench/`/test sources, never from marian's actual library sources, and
-no `spdlog*.o` object file exists in either ABI's build tree — so it is omitted from the table above.
+`spdlog` has no object file of its own because it is header-only; its code is compiled into marian's
+objects. Both `libbergamot_jni.so` (arm64-v8a: `spdlog::details::registry_t<…>::instance()` in its
+dynamic symbol table) and the iOS `libbergamot.a` (spdlog and fmt functions in its symbol table)
+contain it.
 
 ### NOTICE files
 

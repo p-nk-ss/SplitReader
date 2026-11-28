@@ -1,0 +1,7 @@
+module BergamotKit {
+    header "bergamot_c.h"
+    // The static library is C++ and pathie-cpp (marian's path library) converts with iconv.
+    link "c++"
+    link "iconv"
+    export *
+}

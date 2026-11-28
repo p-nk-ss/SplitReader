@@ -1,0 +1,68 @@
+# Mirrolit for iOS
+
+A native Swift / SwiftUI port of the Android app, in progress. It lives in `ios/`, beside the
+Android app in `app/`.
+
+## Layout
+
+```
+ios/
+├── project.yml              # XcodeGen spec; Mirrolit.xcodeproj is generated from it, never committed
+├── App/                     # the Mirrolit app target (SwiftUI); App/Debug holds the Bergamot probe screen
+├── Packages/
+│   ├── MirrolitCore/        # Foundation only, no dependencies; golden model (tests read the root golden/)
+│   ├── MirrolitData/        # depends on MirrolitCore + BergamotKit; Swift bridge to the engine
+│   └── BergamotKit/         # binary target: BergamotKit.xcframework (built locally, gitignored)
+├── Spikes/ReaderSpike/      # throwaway reader-list spike; FINDINGS.md is its result
+└── tools/
+    ├── gen.sh               # generates the Xcode project
+    └── bergamot/            # builds bergamot-translator for iOS; see its README.md
+```
+
+## Prerequisites
+
+- An Apple-silicon Mac with **Xcode 26.6** (iOS 26.5 SDKs and simulators). The deployment target is
+  iOS 26.0. The simulator slice of BergamotKit is arm64 only.
+- **XcodeGen**: `brew install xcodegen` (2.46.0 was used).
+- **CMake 4.1.2 and its Ninja from the Android SDK** (`~/Library/Android/sdk/cmake/4.1.2/bin`,
+  installed by Android Studio's SDK Manager), for the Bergamot build only. Another location can be
+  given with `SDK_CMAKE_BIN=…`; see `ios/tools/bergamot/README.md`.
+
+## First-time setup (in this order, from the repository root)
+
+1. `ios/tools/bergamot/build.sh` — clones the pinned bergamot-translator into
+   `ios/tools/bergamot/work`, patches it and builds
+   `ios/Packages/BergamotKit/BergamotKit.xcframework` (about 2 minutes plus the clone). The
+   xcframework is about 70 MB and gitignored, so **a fresh clone has none, and neither
+   BergamotKit nor MirrolitData (nor the app) resolves until this has run.** After a change of the
+   pinned commit, delete `ios/tools/bergamot/work` first.
+2. `ios/tools/bergamot/fetch-pack.sh en de` — optional: downloads the en→de model pack into
+   `ios/tools/bergamot/packs` (gitignored) for the tests that need a real model.
+3. `ios/tools/gen.sh` — generates `ios/Mirrolit.xcodeproj`. Run it again after adding a target,
+   a package or a file outside the synced `App/` folder. Re-running it clears a signing team picked
+   in Xcode.
+
+## Commands (from the repository root)
+
+| Purpose | Command |
+|---------|---------|
+| Generate the Xcode project | `ios/tools/gen.sh` |
+| MirrolitCore tests (macOS) | `swift test --package-path ios/Packages/MirrolitCore` |
+| MirrolitData tests (simulator, with packs) | `cd ios/Packages/MirrolitData && TEST_RUNNER_BERGAMOT_PACKS=$PWD/../../tools/bergamot/packs xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
+| MirrolitData tests (simulator, without packs: the pack tests are skipped) | `cd ios/Packages/MirrolitData && xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
+| BergamotKit tests | see `ios/tools/bergamot/README.md` |
+| App build | `xcodebuild -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build build` |
+| Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
+
+MirrolitData depends on BergamotKit, which has iOS slices only, so its tests run on the simulator
+with `xcodebuild`, not with `swift test` on macOS. Any installed iOS 26.5 simulator works
+(`xcrun simctl list devices available`). Build output goes to `ios/build` (gitignored).
+
+## Related documents
+
+- `golden/README.md` (repository root): the parser golden the Android tests write and the Swift
+  tests read; the iOS parsers must reproduce it.
+- `tools/bergamot/README.md` (in `ios/`): the engine build, its C API contract, open items for
+  Phase 2 and licences.
+- `Spikes/ReaderSpike/FINDINGS.md`: what the reader-list spike measured, and its limits.
+- `THIRD_PARTY_LICENSES.md` (repository root): third-party licences of the native engine.

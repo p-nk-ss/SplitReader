@@ -1,0 +1,10 @@
+{
+  "file": "empty-book.epub",
+  "fails": false,
+  "title": "Empty Book",
+  "author": "Test Author",
+  "synopsis": "A valid EPUB container with no extractable content.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": []
+}

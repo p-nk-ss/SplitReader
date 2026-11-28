@@ -1,0 +1,42 @@
+{
+  "file": "no-book.epub",
+  "fails": false,
+  "title": "En høstkveld i Oslo",
+  "author": "Testforfatter",
+  "synopsis": "A short no novel, written for the Mirrolit E2E suite.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Første kapittel",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Den kvelden lå en varm tåke lenge over byen, og lyktene langs brygga lyste svakt, som gjennom et tynt stoff.",
+        "Anna gikk sakte langs elven og tenkte på brevet hun hadde fått om morgenen fra en gammel venn i en fjern landsby.",
+        "I brevet skrev han at den gamle hagen ved skolen hadde blomstret igjen, selv om alle trodde trærne aldri ville leve mer."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Andre kapittel",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Hun smilte da hun husket hvordan de som barn plukket epler der og gjemte seg for regnet under det store pæretreet.",
+        "Hjemme ventet en varm peppermynteteen på henne, og på vinduskarmen sov en rød katt, krøllet sammen som en varm dott."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Tredje kapittel",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Neste morgen bestemte Anna seg for å svare utfyllende og fortelle alt som hadde hendt i byen den høsten.",
+        "Hun skrev ved bordet mens solen stod opp, og pennens skraping var den eneste lyden i det stille rommet."
+      ],
+      "images": []
+    }
+  ]
+}
