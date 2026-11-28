@@ -3,12 +3,14 @@
 // (built by ios/tools/bergamot/build.sh; see ios/tools/bergamot/README.md).
 //
 // Contract: no C++ exception crosses this boundary. These failures come back as 0 / NULL with a
-// message in bergamot_last_error(): malformed YAML; a missing, garbage or truncated vocab or
-// shortlist (at load); a missing, empty, truncated or wrong-version model.bin (at the first
-// translate: the model is read lazily, so a load can succeed on a bad model); unknown handles;
-// NULL arguments; any engine exception. Marian's ABORTs are turned into exceptions for this.
-// A handle whose translate failed is retired: every later translate on it returns NULL until it
-// is unloaded. Other handles are unaffected.
+// message in bergamot_last_error(): malformed YAML; a missing or garbage vocab; a missing or
+// truncated shortlist (at load); a missing, empty, truncated or wrong-version model.bin (at the
+// first translate: the model is read lazily, so a load can succeed on a bad model); unknown
+// handles; NULL arguments (checked in the code, no test); any engine exception. Marian's ABORTs
+// are turned into exceptions for this.
+// A handle whose translate threw inside the engine is retired: every later translate on it
+// returns NULL until it is unloaded. Other handles are unaffected. Other NULL returns (NULL text,
+// unknown handle, empty response, out of memory copying the result) leave the handle as it was.
 // Not covered: an ABORT or throw inside a destructor or `noexcept` code still terminates the
 // process; a model.bin of plausible length with inconsistent headers can still read out of
 // bounds; a shortlist with a damaged magic number is read as a text shortlist (garbage output).
@@ -30,7 +32,7 @@ int64_t bergamot_load(const char *config_yaml);
 
 /// Translates plain text with the model behind `handle`. Returns a malloc'd UTF-8 string that the
 /// caller frees with bergamot_free_string, or NULL on failure (unknown or retired handle, NULL
-/// text, engine error; an engine error retires the handle).
+/// text, engine error, empty response; only an engine error retires the handle).
 char *bergamot_translate(int64_t handle, const char *text);
 
 /// Frees a string returned by bergamot_translate. NULL is a no-op.

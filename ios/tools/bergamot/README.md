@@ -39,7 +39,8 @@ iOS devices and the iOS simulator as a static-library xcframework,
   `lex.s2t.bin`). It checks the model's sha256 and size from the manifest (the manifest has no
   checksums for vocab or shortlist files). Downloads resume, and verified files are skipped.
 - The tests read `BERGAMOT_PACKS`, which xcodebuild passes from `TEST_RUNNER_BERGAMOT_PACKS`.
-  The simulator reads host paths. Without it, the four pack tests are skipped with a message.
+  The simulator reads host paths. Without it, the ten pack-dependent tests (of 15) are skipped
+  with a message.
   The en→de test prints `BERGAMOT_TIMING:` for a 602-character paragraph.
 
 ## Patches
@@ -91,6 +92,8 @@ plus the first clone.
 Translation speed in the iPhone 17 simulator (iOS 26.5), en→de base-memory pack: the
 602-character paragraph took **0.13–0.20 s** over several runs. The first sentence-level call
 after load is included in the test's 0.5 s total.
+
+Device result: pending (to be recorded after the user's run).
 
 ## C API contract
 
@@ -151,3 +154,55 @@ store and verify vocab and shortlist hashes.
   translate's failure like a load failure: delete and re-download the pack.
 - Marian's loggers are off (bergamot sets level `off`), so ABORT messages reach only
   `bergamot_last_error()`, not stderr.
+
+## Open items for Phase 2
+
+Known hazards of this build and wrapper that the Swift engine (or a later rebuild) must deal with.
+None of them breaks the Phase 0 tests.
+
+- **`gModels` is destroyed at process exit.** It is a static `std::map` of models; its destructor
+  runs at exit, the same hazard class as the service-at-exit crash already fixed (see
+  "C API contract"). Unload every model before exit, or make the table immortal like the service.
+- **The static library exports marian, protobuf-lite, pcre2, zlib and yaml-cpp symbols.** A later
+  SDK or dependency that links its own copy may give duplicate symbols. Hiding them needs a
+  prelinked object (`ld -r`) with an exported-symbols list of the five `bergamot_*` functions.
+- **`module.modulemap` sits at the root of the xcframework's `Headers`.** A second static
+  xcframework laid out the same way would collide with it; move it into a `BergamotKit/`
+  subdirectory if that happens.
+- **Any engine exception retires the handle**, even a transient one (for example out of memory).
+  The engine must unload and load the pack again, and delete the pack only if a fresh load (and
+  its first translate) fails again.
+- **`bergamot_load` holds the global mutex while it reads vocab and shortlist files**, so a load
+  blocks every translate on other handles for that time.
+- **Size:** `libsentencepiece_train.a` and ruy's avx stub archives are merged into
+  `libbergamot.a` although nothing calls them. Leaving them out would shrink the archive (the linked
+  app is dead-stripped, so the gain is in download and build size).
+- **Vocab and shortlist have no hash in the manifest.** A damaged shortlist gives garbage output
+  silently (see "What is not caught"). The engine should hash-check every pack file, not only
+  `model.bin`, which needs the hashes added to the manifest.
+- **Call the bridge from one dedicated serial executor**, not the cooperative thread pool: every
+  call blocks for the whole load or translate, and `bergamot_last_error()` is per thread.
+- **A pin bump needs `work/` deleted** (`ios/tools/bergamot/work`): `build.sh` skips patches it
+  already applied and configures incrementally.
+- **A fresh clone must run `build.sh` before any package resolves**: the xcframework is
+  gitignored, and `MirrolitData` and the app depend on it.
+
+## Licences
+
+The repo-root `THIRD_PARTY_LICENSES.md` is the authoritative list (name, licence, copyright holder,
+source URL). The iOS build links the same pinned components as the Android one, from the same
+commits; the only differences are the patches (`ios/tools/bergamot/patches/0101`–`0105`, plus
+Android's `0004`) and the wrapper (`bergamot_c.cpp` here, the JNI wrapper on Android). In summary:
+
+- **bergamot-translator** — MPL-2.0, © the Bergamot project contributors.
+- **marian-nmt** (vendored), with its vendored **spdlog** — MIT.
+- **ssplit-cpp** — Apache-2.0, © University of Edinburgh. Its `nonbreaking_prefixes` data files are
+  LGPL-2.1 (read at runtime, not compiled in).
+- **sentencepiece**, **ruy**, **abseil** — Apache-2.0, © Google.
+- **pcre2** — BSD-3-Clause; **protobuf-lite**, **cpuinfo**, **darts-clone** — BSD-style.
+- **Translation models** — Mozilla's [translations](https://github.com/mozilla/translations)
+  models, MPL-2.0, downloaded at run time, not bundled.
+
+MPL-2.0 obliges us to offer the source of the covered files. It is the pinned upstream commit —
+`browsermt/bergamot-translator@9271618ebbdc5d21ac4dc4df9e72beb7ce644774` — recorded in the Pins
+table above and in `THIRD_PARTY_LICENSES.md`.

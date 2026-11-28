@@ -2,7 +2,7 @@
 import PackageDescription
 
 // Depends on BergamotKit, a binary xcframework with iOS slices only: build and test this package
-// for the iOS simulator with xcodebuild (see ios/CLAUDE.md), not with `swift test` on macOS.
+// for the iOS simulator with xcodebuild (see ios/README.md), not with `swift test` on macOS.
 let package = Package(
     name: "MirrolitData",
     platforms: [.iOS(.v26), .macOS(.v15)],

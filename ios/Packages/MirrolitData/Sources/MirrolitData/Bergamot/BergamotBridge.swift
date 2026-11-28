@@ -13,8 +13,10 @@ import Foundation
 public protocol NativeBridge: Sendable {
     /// Loads a model from a Marian YAML config. A handle > 0, or 0 on failure (see `lastError()`).
     func load(configYaml: String) -> Int64
-    /// The translation, or nil on failure (see `lastError()`). A failed translate retires the handle:
-    /// every later translate on it fails until it is unloaded and the pack loaded again.
+    /// The translation, or nil on failure (see `lastError()`). A translate that throws inside the
+    /// engine retires the handle: every later translate on it fails until it is unloaded and the
+    /// pack loaded again. An unknown handle, an empty response or a failure outside the engine call
+    /// (out of memory copying the result) returns nil and leaves the handle as it was.
     func translate(handle: Int64, text: String) -> String?
     /// Releases a model. An unknown, zero or already unloaded handle is a no-op.
     func unload(handle: Int64)
@@ -37,8 +39,8 @@ extension NativeBridge {
         return handle
     }
 
-    /// `translate`, throwing the message of this very call on failure. The handle is then retired:
-    /// unload it and load the pack again.
+    /// `translate`, throwing the message of this very call on failure. If the engine threw, the
+    /// handle is now retired (see `translate`): unload it and load the pack again.
     public func translateOrThrow(handle: Int64, text: String) throws(BergamotError) -> String {
         guard let out = translate(handle: handle, text: text) else {
             throw Self.error(lastError(), call: "bergamot_translate")
