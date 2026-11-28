@@ -3,14 +3,16 @@
 // (built by ios/tools/bergamot/build.sh; see ios/tools/bergamot/README.md).
 //
 // Contract: no C++ exception crosses this boundary. These failures come back as 0 / NULL with a
-// message in bergamot_last_error(): malformed YAML; a missing, unreadable or corrupt vocab or
-// shortlist (at load); a missing, truncated or wrong-version model.bin (at the first translate,
-// because the model is read lazily, so a load can succeed on a bad model); unknown handles; NULL
-// arguments; any engine exception. Marian's ABORTs are turned into exceptions for this.
+// message in bergamot_last_error(): malformed YAML; a missing, garbage or truncated vocab or
+// shortlist (at load); a missing, empty, truncated or wrong-version model.bin (at the first
+// translate: the model is read lazily, so a load can succeed on a bad model); unknown handles;
+// NULL arguments; any engine exception. Marian's ABORTs are turned into exceptions for this.
+// A handle whose translate failed is retired: every later translate on it returns NULL until it
+// is unloaded. Other handles are unaffected.
 // Not covered: an ABORT or throw inside a destructor or `noexcept` code still terminates the
-// process, and a model.bin that is the right length but has corrupt contents can still read
-// out of bounds (lengths are checked against the file size, not against each other). Verify
-// packs by checksum before loading.
+// process; a model.bin of plausible length with inconsistent headers can still read out of
+// bounds; a shortlist with a damaged magic number is read as a text shortlist (garbage output).
+// Verify packs by checksum before loading.
 // Calls are serialised inside the library, so any thread may call any function. Strings are
 // UTF-8; malformed input bytes are passed to the engine as they are.
 #ifndef BERGAMOT_C_H
@@ -27,13 +29,14 @@ extern "C" {
 int64_t bergamot_load(const char *config_yaml);
 
 /// Translates plain text with the model behind `handle`. Returns a malloc'd UTF-8 string that the
-/// caller frees with bergamot_free_string, or NULL on failure (unknown handle, NULL text, engine error).
+/// caller frees with bergamot_free_string, or NULL on failure (unknown or retired handle, NULL
+/// text, engine error; an engine error retires the handle).
 char *bergamot_translate(int64_t handle, const char *text);
 
 /// Frees a string returned by bergamot_translate. NULL is a no-op.
 void bergamot_free_string(char *s);
 
-/// Releases a model. An unknown, zero or already unloaded handle is a no-op.
+/// Releases a model (or forgets a retired handle). An unknown, zero or already unloaded handle is a no-op.
 void bergamot_unload(int64_t handle);
 
 /// Why the calling thread's most recent call failed, or "" if it succeeded (load, translate and unload reset it).

@@ -54,7 +54,7 @@ faiss) are not applied.
 | `0102-zlib-no-fdopen-macro-on-apple.patch` | marian-dev (bundled zlib) | `zutil.h` defines `fdopen(fd,mode)` as `NULL` when `TARGET_OS_MAC` is set, which breaks the SDK's `<stdio.h>` declaration. Only classic `MACOS` gets that macro now, as in newer zlib. Other iOS builds of this code reported the problem. It was applied before the first build, so the failure was not reproduced here. |
 | `0103-ssplit-pcre2-ios-cross-build-no-jit.patch` | ssplit-cpp | Without this, pcre2's ExternalProject sub-build is built for the macOS host. The patch passes the iOS sysroot, arch and deployment target to it, turns off JIT (iOS does not allow W+X pages) and skips pcre2grep and the tests. |
 | `0104-marian-callstack-constexpr-array-sizes.patch` | marian-dev | `ExceptionWithCallStack.cpp` declares stack arrays with non-const sizes, and Xcode 26 clang makes that an error under marian's `-Werror` (`-Wvla-cxx-extension`). The sizes are now `constexpr`. |
-| `0105-marian-binary-model-bounds-check.patch` | marian-dev | `io::binary::loadItems` parsed `model.bin` with no bounds checks, so a truncated file (an interrupted download, or a file cut short by a full disk) crashed with SIGSEGV on the first translate. Every read is now checked against the file size and ABORTs, which the wrapper turns into an error. In-memory loads stay unbounded, as before. |
+| `0105-marian-binary-model-bounds-check.patch` | marian-dev | `io::binary::loadItems` parsed `model.bin` with no bounds checks, so a truncated or empty file (an interrupted download, or a file cut short by a full disk) crashed with SIGSEGV on the first translate. Every read is now counted against the bytes left in the file, before each length is used to allocate, and an overrun ABORTs, which the wrapper turns into an error. In-memory loads stay unbounded, as before. |
 
 These CMake flags are needed on top of the Android flag set. They are not patches:
 
@@ -104,21 +104,38 @@ creates the translation service, and with it marian's loggers, before the first 
 a failed load registers spdlog's `general` logger and every later translate fails with "logger
 with name 'general' already exists".
 
-What comes back as 0 / NULL plus an error:
+If a translate throws, the wrapper retires that handle. Later translates on it fail with "this
+model failed earlier and must be loaded again", until it is unloaded. The wrapper also replaces
+the service. Otherwise the service's queue keeps the failed model and its unbatched sentences, and
+the next translate on another handle (the normal case when pivoting through English) runs them,
+fails with the wrong error, and leaves its own request queued with a callback into a returned
+stack frame. Models keep no reference to the service, so other live handles keep working. The
+old service's loggers are dropped with it, so the new service registers them again without the
+"already exists" error. The service is also never destroyed at exit: as a static `unique_ptr` it
+outlived spdlog's registry, and its destructor called `std::terminate` on every process exit.
+
+What comes back as 0 / NULL plus an error, each pinned by a test:
 - malformed YAML;
-- a missing or corrupt vocab or shortlist (at `bergamot_load`);
-- a missing, truncated or wrong-version `model.bin` (at the first `bergamot_translate`, because
-  marian reads the model lazily, so `bergamot_load` succeeds on a bad model);
-- an unknown handle or NULL arguments.
+- missing files (vocab first);
+- garbage vocab;
+- a truncated shortlist (at `bergamot_load`);
+- a missing, empty, truncated or wrong-version `model.bin`. These fail at the first
+  `bergamot_translate`, because marian reads the model lazily and `bergamot_load` succeeds on a
+  bad model;
+- a failed multi-batch translate while another handle is loaded (the other handle stays correct);
+- unknown and zero handles.
 
-The tests pin each of these.
+What is not caught:
+- A shortlist whose magic number is damaged is silently read as a *text* shortlist, and
+  translations come out as garbage.
+- The shortlist checksum is off, because the config passes `shortlist: [path, false]`, as
+  Android does.
+- A `model.bin` of plausible length whose item headers contradict the tensor shapes can still
+  read out of bounds.
+- An `ABORT` or throw inside a destructor or `noexcept` code still terminates the process.
 
-What still terminates the process:
-- an `ABORT` or throw inside a destructor or `noexcept` code;
-- a `model.bin` of plausible length whose item headers contradict each other. Item lengths are
-  checked against the file size, not against the tensor shapes.
-
-So verify packs by checksum before loading, as Android does.
+So verify packs by checksum before loading, as Android does for the model. Phase 2 should also
+store and verify vocab and shortlist hashes.
 
 ### Notes for Phase 2 (the Swift engine)
 

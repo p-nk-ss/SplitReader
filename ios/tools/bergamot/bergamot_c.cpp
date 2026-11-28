@@ -28,20 +28,56 @@ namespace {
 // BlockingService and TranslationModel are both documented not thread-safe, so every call that
 // touches them (and the handle table) runs under this one lock, as in the JNI wrapper.
 std::mutex gMutex;
-std::unique_ptr<BlockingService> gService;
+// A raw pointer on purpose: the service is replaced at run time (resetService) but never destroyed
+// at exit. As a static unique_ptr it was destroyed after spdlog's registry, and ~Logger's
+// spdlog::drop then threw from a destructor -> std::terminate on every process exit.
+BlockingService *gService = nullptr;
 // Handles are table keys, never pointers: an unknown or stale handle is just a missing key.
 std::map<int64_t, std::shared_ptr<TranslationModel>> gModels;
+// Handles whose translate threw, with the reason. They stay failed until unloaded.
+std::map<int64_t, std::string> gRetired;
 int64_t gNextHandle = 1;
 
 thread_local std::string tLastError;
 
 BlockingService &service() {
-  if (!gService) {
+  if (gService == nullptr) {
     BlockingService::Config cfg;
     cfg.cacheSize = 0;  // the app caches translations itself; no native cache
-    gService = std::make_unique<BlockingService>(cfg);
+    gService = new BlockingService(cfg);
   }
   return *gService;
+}
+
+// After a throw out of translateMultiple the service's queue still holds the failed model (and
+// any of its sentences not yet batched); the next translate on another handle would run them,
+// throw again, and leave that handle's request queued with a callback into a returned stack
+// frame. So the service is discarded and a fresh one made. Its loggers go with it (~Logger drops
+// them from spdlog), so the new service can register them again. Models keep no reference to the
+// service; the only model with queued sentences is the failed one, which the caller retires.
+void resetService() noexcept {
+  try {
+    delete gService;
+  } catch (...) {
+  }
+  gService = nullptr;
+  try {
+    service();  // re-create now, before anything can ABORT and register a logger of its own
+  } catch (...) {
+    gService = nullptr;  // the next call tries again
+  }
+}
+
+// Retires a model whose translate threw (its own batching pool may still hold sentences) and
+// discards the service's queued state. Caller holds gMutex.
+void retire(std::map<int64_t, std::shared_ptr<TranslationModel>>::iterator it, const char *why) noexcept {
+  const int64_t handle = it->first;
+  try {
+    gRetired[handle] = why;
+  } catch (...) {
+  }
+  gModels.erase(it);  // the model dies when the old service's queue lets go of it below
+  resetService();
 }
 
 void setError(const char *what) {
@@ -96,6 +132,11 @@ char *bergamot_translate(int64_t handle, const char *text) {
       return nullptr;
     }
     std::lock_guard<std::mutex> lock(gMutex);
+    auto retired = gRetired.find(handle);
+    if (retired != gRetired.end()) {
+      setError(("this model failed earlier and must be loaded again: " + retired->second).c_str());
+      return nullptr;
+    }
     auto it = gModels.find(handle);
     if (it == gModels.end()) {
       setError("translate on an unknown handle");
@@ -106,7 +147,19 @@ char *bergamot_translate(int64_t handle, const char *text) {
     opts.HTML = false;
     // translateMultiple takes one ResponseOptions per input string.
     std::vector<ResponseOptions> perInput{opts};
-    auto responses = service().translateMultiple(it->second, std::move(inputs), perInput);
+    std::vector<Response> responses;
+    BlockingService &svc = service();
+    try {
+      responses = svc.translateMultiple(it->second, std::move(inputs), perInput);
+    } catch (const std::exception &e) {
+      setError(e.what());
+      retire(it, e.what());
+      return nullptr;
+    } catch (...) {
+      setError("unknown native error in translate");
+      retire(it, "unknown native error in translate");
+      return nullptr;
+    }
     if (responses.empty()) {
       setError("translate returned no response");
       return nullptr;
@@ -131,11 +184,14 @@ void bergamot_unload(int64_t handle) {
     std::shared_ptr<TranslationModel> released;
     {
       std::lock_guard<std::mutex> lock(gMutex);
+      gRetired.erase(handle);
       auto it = gModels.find(handle);
       if (it == gModels.end()) return;
       released = std::move(it->second);
       gModels.erase(it);
-      // The model is destroyed here, still under the lock, so it never dies mid-translation.
+      // The service's queue is empty between calls (a call drains it, or the service is reset
+      // when one throws), so this is the last reference: the model is destroyed here, still
+      // under the lock, never mid-translation.
       released.reset();
     }
   } catch (const std::exception &e) {

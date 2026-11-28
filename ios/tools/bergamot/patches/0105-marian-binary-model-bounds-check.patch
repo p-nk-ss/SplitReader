@@ -1,24 +1,25 @@
 diff --git a/src/common/binary.cpp b/src/common/binary.cpp
-index 472f5a2b..7350d51e 100644
+index 472f5a2b..4a1ebc02 100644
 --- a/src/common/binary.cpp
 +++ b/src/common/binary.cpp
-@@ -27,21 +27,30 @@ const T* get(const void*& current, uint64_t num = 1) {
+@@ -27,35 +27,45 @@ const T* get(const void*& current, uint64_t num = 1) {
    return ptr;
  }
  
 -void loadItems(const void* current, std::vector<io::Item>& items, bool mapped) {
 -  uint64_t binaryFileVersion = *get<uint64_t>(current);
-+// get<T>, but ABORTs instead of reading past `end` (nullptr: unbounded, as before). A truncated
-+// model file would otherwise be read out of bounds.
++// get<T>, but ABORTs instead of reading past the `remaining` bytes, which it counts down. A
++// truncated or empty model file would otherwise be read out of bounds.
 +template <typename T>
-+const T* getChecked(const void*& current, const char* end, uint64_t num = 1) {
-+  ABORT_IF(end != nullptr && num > (uint64_t)(end - (const char*)current) / sizeof(T),
-+           "Model file is truncated or corrupt");
++const T* getChecked(const void*& current, uint64_t& remaining, uint64_t num = 1) {
++  ABORT_IF(num > remaining / sizeof(T), "Model file is truncated or corrupt");
++  remaining -= num * sizeof(T);
 +  return get<T>(current, num);
 +}
 +
-+static void loadItemsBounded(const void* current, const char* end, std::vector<io::Item>& items, bool mapped) {
-+  uint64_t binaryFileVersion = *getChecked<uint64_t>(current, end);
++// `remaining` is the buffer size; UINT64_MAX keeps the old unbounded behaviour.
++static void loadItemsBounded(const void* current, uint64_t remaining, std::vector<io::Item>& items, bool mapped) {
++  uint64_t binaryFileVersion = *getChecked<uint64_t>(current, remaining);
    ABORT_IF(binaryFileVersion != BINARY_FILE_VERSION,
             "Binary file versions do not match: {} (file) != {} (expected)",
             binaryFileVersion,
@@ -26,61 +27,62 @@ index 472f5a2b..7350d51e 100644
  
 -  uint64_t numHeaders = *get<uint64_t>(current); // number of item headers that follow
 -  const Header* headers = get<Header>(current, numHeaders); // read that many headers
-+  uint64_t numHeaders = *getChecked<uint64_t>(current, end); // number of item headers that follow
-+  const Header* headers = getChecked<Header>(current, end, numHeaders); // read that many headers
++  uint64_t numHeaders = *getChecked<uint64_t>(current, remaining); // number of item headers that follow
++  const Header* headers = getChecked<Header>(current, remaining, numHeaders); // read that many headers
  
    // prepopulate items with meta data from headers
    items.resize(numHeaders);
    for(int i = 0; i < numHeaders; ++i) {
      items[i].type = (Type)headers[i].type;
 -    items[i].name = get<char>(current, headers[i].nameLength);
-+    items[i].name = getChecked<char>(current, end, headers[i].nameLength);
++    items[i].name = getChecked<char>(current, remaining, headers[i].nameLength);
      items[i].mapped = mapped;
    }
  
-@@ -49,13 +58,13 @@ void loadItems(const void* current, std::vector<io::Item>& items, bool mapped) {
+   // read in actual shape and data
    for(int i = 0; i < numHeaders; ++i) {
      uint64_t len = headers[i].shapeLength;
++    const int* arr = getChecked<int>(current, remaining, len); // read shape
      items[i].shape.resize(len); 
 -    const int* arr = get<int>(current, len); // read shape
-+    const int* arr = getChecked<int>(current, end, len); // read shape
      std::copy(arr, arr + len, items[i].shape.begin()); // copy to Item::shape 
    }
  
    // move by offset bytes, aligned to 256-bytes boundary
 -  uint64_t offset = *get<uint64_t>(current);
 -  get<char>(current, offset);
-+  uint64_t offset = *getChecked<uint64_t>(current, end);
-+  getChecked<char>(current, end, offset);
++  uint64_t offset = *getChecked<uint64_t>(current, remaining);
++  getChecked<char>(current, remaining, offset);
  
    for(int i = 0; i < numHeaders; ++i) {
      //if(items[i].mapped && !isIntgemm(items[i].type)) { // memory-mapped, hence only set pointer. At the moment it intgemm matrices can't be used without processing
-@@ -67,7 +76,7 @@ void loadItems(const void* current, std::vector<io::Item>& items, bool mapped) {
+@@ -66,8 +76,8 @@ void loadItems(const void* current, std::vector<io::Item>& items, bool mapped) {
+                               // We are preparing some things on demand (the bottom portion of this code). Once we stop doing that, we can use the full mmap codepath
                                // Also when using the full mmap codepath, we need to uncomment expression_graph.h:582
      uint64_t len = headers[i].dataLength;
++    const char* ptr = getChecked<char>(current, remaining, len);
      items[i].bytes.resize(len);
 -    const char* ptr = get<char>(current, len);
-+    const char* ptr = getChecked<char>(current, end, len);
      if (matchType<intgemm8>(items[i].type)) {
        if (items[i].name.find("Wemb") != std::string::npos) { // Since Wemb need to be dequantised, we have a special case for them
          items[i].type = Type::float32;
-@@ -90,6 +99,10 @@ void loadItems(const void* current, std::vector<io::Item>& items, bool mapped) {
+@@ -90,6 +100,10 @@ void loadItems(const void* current, std::vector<io::Item>& items, bool mapped) {
    }
  }
  
 +void loadItems(const void* current, std::vector<io::Item>& items, bool mapped) {
-+  loadItemsBounded(current, nullptr, items, mapped);
++  loadItemsBounded(current, UINT64_MAX, items, mapped);
 +}
 +
  void loadItems(const std::string& fileName, std::vector<io::Item>& items) {
    // Read file into buffer
    uint64_t fileSize = filesystem::fileSize(fileName);
-@@ -107,7 +120,7 @@ void loadItems(const std::string& fileName, std::vector<io::Item>& items) {
+@@ -107,7 +121,7 @@ void loadItems(const std::string& fileName, std::vector<io::Item>& items) {
  #endif
  
    // Load items from buffer without mapping
 -  loadItems(buf.data(), items, false);
-+  loadItemsBounded(buf.data(), buf.data() + buf.size(), items, false);
++  loadItemsBounded(buf.data(), buf.size(), items, false);
  }
  
  io::Item getItem(const void* current, const std::string& varName) {

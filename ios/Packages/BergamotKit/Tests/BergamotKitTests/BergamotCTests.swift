@@ -67,6 +67,41 @@ private func loadEnDe() throws -> Int64 {
     return handle
 }
 
+/// Writes `model` (nil: no file) and optionally a replacement shortlist into a temp dir and returns
+/// a config using them with the real en→de vocab (and the real shortlist unless replaced).
+private func enDeConfig(in dir: URL, model: Data?, shortlist: Data? = nil) throws -> String {
+    let modelURL = dir.appendingPathComponent("model.bin")
+    if let model { try model.write(to: modelURL) }
+    var shortlistPath = packPath("ende", "lex.s2t.bin")
+    if let shortlist {
+        let url = dir.appendingPathComponent("lex.s2t.bin")
+        try shortlist.write(to: url)
+        shortlistPath = url.path
+    }
+    return configYaml(
+        model: modelURL.path, vocab: packPath("ende", "vocab.spm"),
+        targetVocab: packPath("ende", "vocab.spm"), shortlist: shortlistPath
+    )
+}
+
+/// A bad pack must fail at load (0) or, because marian reads model.bin lazily, at the first
+/// translate (NULL), each with an error, and never crash. Returns the handle if load succeeded
+/// (still loaded), else 0.
+private func expectFailsCleanly(_ yaml: String, _ what: Comment) -> Int64 {
+    let handle = bergamot_load(yaml)
+    if handle == 0 {
+        #expect(!lastError().isEmpty, what)
+        return 0
+    }
+    #expect(translate(handle, "The weather is nice today.") == nil, what)
+    #expect(!lastError().isEmpty, what)
+    return handle
+}
+
+/// About 2,600 words in 240 short sentences: several batches at `mini-batch-words: 1024`.
+private let multiBatchText = (0..<240).map { "Sentence number \($0) says that the weather is nice today." }
+    .joined(separator: " ")
+
 private let paragraph600 = """
     The old lighthouse keeper climbed the narrow stairs every evening, carrying a lamp and a small \
     notebook in which he wrote down the colour of the sea. For forty years he had watched the ships \
@@ -199,5 +234,67 @@ private let paragraph600 = """
         let good = try loadEnDe()
         defer { bergamot_unload(good) }
         #expect(translate(good, "The weather is nice today.")?.contains("Wetter") == true, "\(lastError())")
+    }
+
+    @Test("empty model fails cleanly", needsPacks)
+    func emptyModel() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        bergamot_unload(expectFailsCleanly(try enDeConfig(in: dir, model: Data()), "empty model.bin"))
+    }
+
+    @Test("missing model fails cleanly", needsPacks)
+    func missingModel() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        bergamot_unload(expectFailsCleanly(try enDeConfig(in: dir, model: nil), "missing model.bin"))
+    }
+
+    @Test("wrong-version model fails cleanly", needsPacks)
+    func wrongVersionModel() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var model = try Data(contentsOf: URL(fileURLWithPath: packPath("ende", "model.bin")))
+        model[model.startIndex] ^= 0xFF  // the first uint64 is the binary file version
+        bergamot_unload(expectFailsCleanly(try enDeConfig(in: dir, model: model), "wrong-version model.bin"))
+    }
+
+    // A shortlist with a damaged magic number is not caught: marian then reads it as a *text*
+    // shortlist and translates with garbage (see README). A truncated one is caught by its size check.
+    @Test("truncated shortlist fails cleanly", needsPacks)
+    func truncatedShortlist() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = try Data(contentsOf: URL(fileURLWithPath: packPath("ende", "model.bin")))
+        let shortlist = try Data(contentsOf: URL(fileURLWithPath: packPath("ende", "lex.s2t.bin")))
+        let yaml = try enDeConfig(in: dir, model: model, shortlist: shortlist.prefix(shortlist.count / 2))
+        bergamot_unload(expectFailsCleanly(yaml, "truncated shortlist"))
+    }
+
+    @Test("a failed multi-batch translate leaves other handles working", needsPacks)
+    func failedTranslateWithOtherHandles() throws {
+        let good = try loadEnDe()
+        defer { bergamot_unload(good) }
+        let weather = "The weather is nice today."
+        let expected = try #require(translate(good, weather), "translate failed: \(lastError())")
+        #expect(expected.contains("Wetter"))
+
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = try Data(contentsOf: URL(fileURLWithPath: packPath("ende", "model.bin")))
+        let bad = bergamot_load(try enDeConfig(in: dir, model: model.prefix(model.count / 2)))
+        try #require(bad != 0, "expected a lazy model load: \(lastError())")
+        defer { bergamot_unload(bad) }
+
+        #expect(translate(bad, multiBatchText) == nil)
+        #expect(!lastError().isEmpty)
+        for round in 1...2 {
+            let out = translate(good, weather)
+            #expect(out == expected, "round \(round): \(out ?? "nil") / \(lastError())")
+        }
+        #expect(translate(bad, weather) == nil, "a handle whose translate failed stays failed")
+        #expect(!lastError().isEmpty)
+        bergamot_unload(bad)
+        #expect(translate(good, weather) == expected, "\(lastError())")
     }
 }
