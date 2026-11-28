@@ -20,6 +20,8 @@ final class Pane: NSObject, UICollectionViewDataSource, UICollectionViewDelegate
 
     /// Called whenever the position at the top may have changed.
     var onPosition: ((Position) -> Void)?
+    /// The translation pane's own top position (stacked layout; for `spike.position2`).
+    var onPosition2: ((Position) -> Void)?
     var onLayout: (() -> Void)?
     var onScrollEnd: (() -> Void)?
 
@@ -207,8 +209,8 @@ final class Pane: NSObject, UICollectionViewDataSource, UICollectionViewDelegate
     }
 
     private func reportPosition() {
-        guard role != .translation, collectionView.bounds.size == laidOutSize,
-              let p = currentPosition() else { return }
+        guard collectionView.bounds.size == laidOutSize, let p = currentPosition() else { return }
+        if role == .translation { onPosition2?(p); return }
         lastPosition = p
         onPosition?(p)
     }

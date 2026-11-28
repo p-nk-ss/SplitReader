@@ -68,6 +68,14 @@ final class ReaderController: UIViewController {
         }
         panes.last?.collectionView.isScrollEnabled = !isCompact   // stacked: the bottom pane follows
         primary?.onPosition = { [weak self] p in self?.positionChanged(p) }
+        if isCompact {
+            panes.last?.onPosition2 = { [weak self] p in
+                guard let self, self.model.position2 != p.label else { return }
+                self.model.position2 = p.label
+            }
+        } else {
+            model.position2 = "-"
+        }
         FrameMetrics.shared.flingTarget = primary?.collectionView
         layoutPanes()
         if let carried { primary?.jump(to: carried) }

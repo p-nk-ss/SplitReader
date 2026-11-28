@@ -114,6 +114,121 @@ final class ReaderSpikeUITests: XCTestCase {
         XCTAssertEqual(bars(app), "hidden", "a word tap also toggled the bars")
     }
 
+    // MARK: - Review round 1 (not part of the brief's eight)
+
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    /// A slow drag that ends with the finger held still, so the list does not fling.
+    private func drag(_ app: XCUIApplication, fromY: CGFloat, toY: CGFloat) -> CGFloat {
+        let l = list(app)
+        let start = l.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: fromY))
+        let end = l.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: toY))
+        start.press(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
+        return end.screenPoint.y - start.screenPoint.y
+    }
+
+    private func arrivals(_ app: XCUIApplication) -> Int {
+        let label = value(app, "spike.debug")
+        guard let r = label.range(of: "arrivals=") else { return -1 }
+        return Int(label[r.upperBound...].prefix { $0.isNumber }) ?? -1
+    }
+
+    /// An original-text element that stays on screen through the drag: the topmost one for a
+    /// downward drag, the bottom-most one starting on screen for an upward drag.
+    private func trackable(_ app: XCUIApplication, lowerHalf: Bool) -> XCUIElement {
+        let frame = list(app).frame
+        let texts = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'p.'")).allElementsBoundByIndex
+            .filter { $0.frame.maxY > frame.minY && $0.frame.minY < frame.maxY - 40 }
+            .sorted { $0.frame.minY < $1.frame.minY }
+        XCTAssertFalse(texts.isEmpty, "no paragraph on screen")
+        return lowerHalf ? texts[texts.count - 1] : texts[0]
+    }
+
+    /// Side by side: after the hold is over, a drag brings new rows on screen whose translations
+    /// arrive 0.2–8 s later and grow those rows. The text at the top must not move.
+    func test9_readingWithoutAHoldKeepsTheTextStill() throws {
+        try XCTSkipUnless(isPad, "side-by-side (regular width) only")
+        // -lateMin 5: rows the drags bring on screen are still waiting when sampling starts.
+        let app = launch(["-reset", "-lateMin", "5", "-jump", target])
+        waitSettled(app)
+        waitHoldEnded(app)
+        let before = arrivals(app)
+        // Two long drags: one of ~460 pt stayed inside rows already displayed (no new arrivals).
+        _ = drag(app, fromY: 0.85, toY: 0.15)
+        _ = drag(app, fromY: 0.85, toY: 0.15)
+        let pendingAfterDrag = !app.descendants(matching: .any)["spike.settled"].exists
+        let start = position(app)
+        let samples = sampleEverySecond(app, for: 12)
+        let during = arrivals(app) - before
+        debug(app, "start=\(start) pendingAfterDrag=\(pendingAfterDrag) arrivalsAfterDrag=\(during)")
+        XCTAssertTrue(pendingAfterDrag, "the drag brought no row with a pending translation")
+        XCTAssertGreaterThan(during, 0, "no translation arrived while sampling")
+        let s = start.split(separator: ":").compactMap { Int($0) }
+        for (i, sample) in samples.enumerated() {
+            let p = sample.split(separator: ":").compactMap { Int($0) }
+            XCTAssertEqual(Array(p.prefix(2)), Array(s.prefix(2)), "sample \(i): \(start) became \(sample)")
+            XCTAssertLessThanOrEqual(abs((p.last ?? 0) - (s.last ?? 0)), 1, "sample \(i): \(start) became \(sample)")
+        }
+    }
+
+    /// Side by side: after a far jump the rows above the top are still at their 160 pt estimate.
+    /// Dragging down into them must move the text with the finger. Then dragging back up over rows
+    /// now measured is the control.
+    func test10_scrollingBackIntoEstimatedRows() throws {
+        try XCTSkipUnless(isPad, "side-by-side (regular width) only")
+        let app = launch(["-reset", "-instant", "-jump", target])
+        waitSettled(app)
+        waitHoldEnded(app)
+        var report: [String] = []
+        var worst: (into: CGFloat, back: CGFloat) = (0, 0)
+        let drags: [(CGFloat, CGFloat)] = Array(repeating: (0.3, 0.6), count: 4) + Array(repeating: (0.6, 0.3), count: 4)
+        for (i, (from, to)) in drags.enumerated() {
+            // Track a paragraph that stays on screen: in the upper half for a downward drag, the
+            // lower half for an upward one.
+            let text = trackable(app, lowerHalf: to < from)
+            let id = text.identifier
+            let y0 = text.frame.minY
+            let moved = drag(app, fromY: from, toY: to)
+            Thread.sleep(forTimeInterval: 0.5)
+            let error = (app.descendants(matching: .any)[id].firstMatch.frame.minY - y0) - moved
+            report.append(String(format: "%@ %@ finger=%.0f error=%.1f", i < 4 ? "into" : "back", id, moved, error))
+            if i < 4 { worst.into = max(worst.into, abs(error)) } else { worst.back = max(worst.back, abs(error)) }
+        }
+        debug(app, report.joined(separator: " | "))
+        // Every drag lags the finger by the pan recognizer's touch slop (measured 15.9–16.4 pt, both
+        // directions, also over measured rows). A row corrected from its 160 pt estimate would show
+        // up as tens to hundreds of points more, so: slop ≤ 20, and drags into estimated rows no
+        // worse than the control + 2 pt.
+        XCTAssertLessThanOrEqual(worst.back, 20, "control drags over measured rows: \(report)")
+        XCTAssertLessThanOrEqual(worst.into, worst.back + 2, "drags into estimated rows: \(report)")
+    }
+
+    /// Stacked: the translation pane's top paragraph is the original pane's, also while its rows grow
+    /// from a one-line placeholder to the full translation.
+    func test11_stackedPanesShowTheSameParagraph() throws {
+        try XCTSkipIf(isPad, "stacked (compact width) only")
+        // Sampled from launch, not after settling: the translation rows grow (placeholder → full
+        // text, 0.2–8 s) during these 12 s, which is what this checks.
+        let app = launch(["-reset", "-jump", target])
+        let before = arrivals(app)
+        var samples: [String] = []
+        let startAt = Date()
+        for i in 0..<12 {
+            let wait = startAt.addingTimeInterval(Double(i + 1)).timeIntervalSinceNow
+            if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+            samples.append(value(app, "spike.position2"))
+        }
+        let during = arrivals(app) - before
+        debug(app, "position2 samples=\(samples.joined(separator: ",")) arrivalsWhileSampling=\(during)")
+        XCTAssertGreaterThan(during, 0, "no translation arrived while sampling")
+        for (i, sample) in samples.enumerated() {
+            XCTAssertEqual(paragraph(sample), "25:60", "translation pane sample \(i) was \(sample)")
+        }
+        waitSettled(app)
+        XCTAssertEqual(paragraph(value(app, "spike.position2")), "25:60", "translation pane after settling")
+    }
+
     // MARK: - Helpers
 
     private func launch(_ arguments: [String]) -> XCUIApplication {

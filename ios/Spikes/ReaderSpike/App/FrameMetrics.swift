@@ -19,6 +19,8 @@ final class FrameMetrics: NSObject {
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
     private var frames = 0
+    /// The display link's actual frame interval (targetTimestamp − timestamp).
+    private var interval: CFTimeInterval = 0
     private var dropped = 0
     private var peakBytes: UInt64 = 0
     private var firstRowMs: Double?
@@ -41,6 +43,7 @@ final class FrameMetrics: NSObject {
 
     @objc private func tick(_ link: CADisplayLink) {
         let expected = link.targetTimestamp - link.timestamp
+        interval = expected
         if startedAt == 0 { startedAt = link.timestamp }
         if let fling = autoFling, let target = flingTarget, last > 0 {
             if !fling, link.timestamp - startedAt > 2 { autoFling = true; scrolling = true }
@@ -65,9 +68,9 @@ final class FrameMetrics: NSObject {
     private func publish() {
         let total = frames + dropped
         let pct = total == 0 ? 0 : Double(dropped) * 100 / Double(total)
-        model?.metrics = String(format: "row=%d frames=%d dropped=%d dropPct=%.1f peakMB=%.0f firstRowMs=%.0f bookMs=%.0f",
+        model?.metrics = String(format: "row=%d frames=%d dropped=%d dropPct=%.1f peakMB=%.0f firstRowMs=%.0f bookMs=%.0f hz=%.0f",
                                 topParagraph, frames, dropped, pct, Double(peakBytes) / 1_048_576, firstRowMs ?? -1,
-                                FrameMetrics.bookMs)
+                                FrameMetrics.bookMs, interval > 0 ? 1 / interval : 0)
     }
 
     static func footprint() -> UInt64 {

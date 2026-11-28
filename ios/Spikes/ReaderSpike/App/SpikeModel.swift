@@ -8,13 +8,17 @@ struct LaunchOptions {
     let instant: Bool
     let swiftUI: Bool
     let measure: Bool
+    /// `-lateMin <s>`: no translation arrives sooner than this after its row appears.
+    let lateMin: Double
 
     static let current: LaunchOptions = {
         let args = ProcessInfo.processInfo.arguments
         var jump: Position?
         if let i = args.firstIndex(of: "-jump"), i + 1 < args.count { jump = Position(args[i + 1]) }
+        var lateMin = 0.0
+        if let i = args.firstIndex(of: "-lateMin"), i + 1 < args.count { lateMin = Double(args[i + 1]) ?? 0 }
         return LaunchOptions(jump: jump, reset: args.contains("-reset"), instant: args.contains("-instant"),
-                             swiftUI: args.contains("-swiftui"), measure: args.contains("-measure"))
+                             swiftUI: args.contains("-swiftui"), measure: args.contains("-measure"), lateMin: lateMin)
     }()
 }
 
@@ -33,6 +37,8 @@ enum SavedPosition {
 @Observable
 final class SpikeModel {
     var position = "-"
+    /// Stacked layout: the translation (bottom) pane's top position; "-" side by side.
+    var position2 = "-"
     var word = ""
     var settled = false
     var barsShown = false
@@ -51,7 +57,7 @@ final class SpikeModel {
 
     init() {
         if options.reset { SavedPosition.clear() }
-        translations = Translations(book: book, instant: options.instant)
+        translations = Translations(book: book, instant: options.instant, lateMin: options.lateMin)
     }
 
     /// Where to open: the `-jump` target, else the saved position, else the start.

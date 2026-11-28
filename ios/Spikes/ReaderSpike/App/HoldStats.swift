@@ -10,6 +10,13 @@ final class HoldStats {
     private var fixes = 0
     private var biggest: Double = 0
     private var last = ""
+    private var arrivals = 0
+
+    /// A late translation arrived (any pane).
+    func arrived() {
+        arrivals += 1
+        publish()
+    }
     /// Free-form probe values from the SwiftUI list.
     var probe = "" { didSet { publish() } }
 
@@ -27,6 +34,6 @@ final class HoldStats {
     }
 
     private func publish() {
-        text = String(format: "jumpPasses=%d holdFixes=%d biggestFix=%.1f", passes, fixes, biggest) + last + probe
+        text = String(format: "jumpPasses=%d holdFixes=%d biggestFix=%.1f", passes, fixes, biggest) + " arrivals=\(arrivals)" + last + probe
     }
 }
