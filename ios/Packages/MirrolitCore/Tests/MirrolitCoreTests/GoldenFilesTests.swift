@@ -78,6 +78,18 @@ private func loadAll() throws -> [GoldenBook] {
         }
     }
 
+    @Test func loadOrderFollowsTheFileField() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("golden-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // File names sort a < b, but their `file` values sort the other way round.
+        try Data(#"{"file":"zebra.epub","fails":true}"#.utf8).write(to: dir.appendingPathComponent("a.json"))
+        try Data(#"{"file":"apple.epub","fails":true}"#.utf8).write(to: dir.appendingPathComponent("b.json"))
+        let books = try GoldenFiles.load(from: dir)
+        #expect(books.map(\.file) == ["apple.epub", "zebra.epub"])
+    }
+
     @Test func loaderNamesTheBrokenFile() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("golden-\(UUID().uuidString)", isDirectory: true)
