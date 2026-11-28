@@ -293,7 +293,8 @@ private let paragraph600 = """
             #expect(out == expected, "round \(round): \(out ?? "nil") / \(lastError())")
         }
         #expect(translate(bad, weather) == nil, "a handle whose translate failed stays failed")
-        #expect(!lastError().isEmpty)
+        // The retired-handle error, not a fresh model failure: the handle was not tried again.
+        #expect(lastError().contains("failed earlier"), "\(lastError())")
         bergamot_unload(bad)
         #expect(translate(good, weather) == expected, "\(lastError())")
     }

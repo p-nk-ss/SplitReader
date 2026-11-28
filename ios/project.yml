@@ -16,12 +16,17 @@ targets:
     sources:
       - path: App
         type: syncedFolder
+      # The Offline HQ manifest, bundled by reference from the Android app (one source of truth).
+      - path: ../app/src/main/assets/bergamot/manifest.json
+        buildPhase: resources
     dependencies:
       - package: MirrolitCore
       - package: MirrolitData
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.app.dev
+        # BergamotKit's simulator slice is arm64 only (Apple-silicon Macs); Release would also build x86_64.
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         PRODUCT_NAME: Mirrolit
         SWIFT_VERSION: "6"
         TARGETED_DEVICE_FAMILY: "1,2"
