@@ -5,6 +5,7 @@
   "author": "Test Author",
   "synopsis": "A content file with only an illustration, before the first text chapter.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

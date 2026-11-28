@@ -5,6 +5,7 @@
   "author": "Test Author",
   "synopsis": "A single chapter with 500+ paragraphs, for fling/jump tests.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

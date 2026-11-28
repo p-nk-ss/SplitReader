@@ -5,6 +5,7 @@
   "author": "Test Author",
   "synopsis": "A short single-chapter English novel (~30 paragraphs).",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

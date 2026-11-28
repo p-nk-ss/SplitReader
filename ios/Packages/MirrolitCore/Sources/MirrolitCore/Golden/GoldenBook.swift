@@ -9,6 +9,8 @@ public struct GoldenBook: Codable, Equatable, Sendable {
     public var author: String?
     public var synopsis: String?
     public var hasCover: Bool?
+    /// SHA-256 (lowercase hex) of the cover file's bytes when `hasCover` is true, else nil.
+    public var coverSha256: String?
     public var chapters: [GoldenChapter]?
 }
 

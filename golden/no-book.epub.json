@@ -5,6 +5,7 @@
   "author": "Testforfatter",
   "synopsis": "A short no novel, written for the Mirrolit E2E suite.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

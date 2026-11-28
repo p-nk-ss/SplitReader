@@ -5,6 +5,7 @@
   "author": "Test Author",
   "synopsis": "A plain English novel: 22 chapters, chapter 1 has 40+ paragraphs, chapter 3 runs long, used as the general-purpose long English fixture.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

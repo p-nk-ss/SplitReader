@@ -5,6 +5,7 @@
   "author": "Unknown",
   "synopsis": "The paragraph just before the crafted token reads normally, with nothing unusual in it at all, so a reader would not notice anything from the text alone.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

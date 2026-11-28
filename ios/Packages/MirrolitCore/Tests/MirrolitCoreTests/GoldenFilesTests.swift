@@ -53,6 +53,20 @@ private func loadAll() throws -> [GoldenBook] {
         }
     }
 
+    @Test func aCoverIsIdentifiedByItsHash() throws {
+        let parsed = try loadAll().filter { !$0.fails }
+        #expect(parsed.contains { $0.hasCover == true }, "no golden book has a cover")
+        let hex = Set("0123456789abcdef")
+        for book in parsed {
+            if book.hasCover == true {
+                let hash = book.coverSha256 ?? ""
+                #expect(hash.count == 64 && hash.allSatisfy(hex.contains), "\(book.file): \(hash)")
+            } else {
+                #expect(book.coverSha256 == nil, "\(book.file)")
+            }
+        }
+    }
+
     @Test func emptyBooksParseToZeroChapters() throws {
         let books = try loadAll()
         for name in ["empty.epub", "empty-book.epub"] {

@@ -5,6 +5,7 @@
   "author": "测试作者",
   "synopsis": "A long Chinese novel chapter (2000+ weighted chars) for sentence tests.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

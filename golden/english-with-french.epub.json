@@ -5,6 +5,7 @@
   "author": "Test Author",
   "synopsis": "An English novel with one embedded French passage in chapter 1.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

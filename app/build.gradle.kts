@@ -108,6 +108,8 @@ android {
                 ).forEach { (gradleProperty, systemProperty) ->
                     project.findProperty(gradleProperty)?.let { test.systemProperty(systemProperty, it.toString()) }
                 }
+                // Write mode prints the books it wrote as `fails`, so a failure caused by the harness shows.
+                if (project.findProperty("golden")?.toString() == "write") test.testLogging.showStandardStreams = true
                 // Corpus mode writes outside the build: track the books and always run, so a repeat writes again.
                 project.findProperty("goldenExtraDir")?.let { extraDir ->
                     test.inputs.dir(file(extraDir.toString()))

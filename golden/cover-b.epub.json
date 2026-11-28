@@ -5,6 +5,7 @@
   "author": "Test Author",
   "synopsis": "A small EPUB with its own, visibly different (blue) cover.",
   "hasCover": true,
+  "coverSha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d",
   "chapters": [
     {
       "index": 0,

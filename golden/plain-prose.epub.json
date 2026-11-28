@@ -5,6 +5,7 @@
   "author": "Test Author",
   "synopsis": "Plain prose, no tables — a position-regression fixture.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

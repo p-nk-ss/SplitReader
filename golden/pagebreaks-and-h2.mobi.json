@@ -5,6 +5,7 @@
   "author": "Unknown",
   "synopsis": "Region 1 begins with its own h2 heading, which must not subdivide the page-break-based chapter it lives inside.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

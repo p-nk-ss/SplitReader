@@ -5,6 +5,7 @@
   "author": "Test Author",
   "synopsis": "An English narrative with a Czech letter inside it.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

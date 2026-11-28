@@ -14,6 +14,8 @@ data class GoldenBook(
     val author: String? = null,
     val synopsis: String? = null,
     val hasCover: Boolean? = null,
+    /** SHA-256 (lowercase hex) of the cover file's bytes when [hasCover] is true, else null. */
+    val coverSha256: String? = null,
     val chapters: List<GoldenChapter>? = null,
 ) {
     fun toJson(): String {

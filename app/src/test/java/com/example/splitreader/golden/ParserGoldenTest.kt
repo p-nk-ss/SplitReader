@@ -47,15 +47,22 @@ class ParserGoldenTest {
 
         val missing = mutableListOf<String>()
         val differing = mutableListOf<String>()
+        val writtenAsFails = mutableListOf<String>()
         for (book in fixtures) {
             val json = exported(book)
             val golden = File(goldenDir, "${book.name}.json")
-            if (writeMode) golden.writeText(json)
+            if (writeMode) {
+                golden.writeText(json)
+                if (json.contains("\n  \"fails\": true\n")) writtenAsFails += golden.name
+            }
             when {
                 !golden.isFile -> missing += golden.name
                 golden.readText() != json -> differing += golden.name
             }
         }
+        // A parse that failed for a reason of the harness (not of the book) is written as `fails` too:
+        // print the list so whoever regenerates can check it is the expected one.
+        if (writeMode) println("golden write: ${writtenAsFails.size} books written as fails: $writtenAsFails")
 
         val fixtureNames = fixtures.map { "${it.name}.json" }.toSet()
         val orphans = goldenDir.listFiles { f -> f.name.endsWith(".json") }.orEmpty()
@@ -116,6 +123,31 @@ class ParserGoldenTest {
         val json = exported(fixture("ja-novel.epub"))
         assertTrue("no kana in the export", json.any { it in '぀'..'ヿ' })
         assertFalse("kana written as \\u escapes", json.contains("\\u30"))
+    }
+
+    private fun coverSha256Of(json: String): String? {
+        val match = Regex("\"coverSha256\": (null|\"([^\"]*)\")").find(json)
+        assertTrue("no coverSha256 key in the export:\n$json", match != null)
+        return requireNotNull(match).groupValues[2].takeIf { match.groupValues[1] != "null" }
+    }
+
+    @Test
+    fun `a cover is identified by content`() = runTest {
+        for (name in listOf("cover-b.epub", "full-features.fb2")) {
+            val first = exported(fixture(name), tmp.newFolder())
+            assertTrue("$name: no cover", first.contains("\"hasCover\": true"))
+            val hash = coverSha256Of(first)
+            assertTrue("$name: coverSha256 is not a sha256: $hash", hash != null && hash.matches(Regex("[0-9a-f]{64}")))
+            val again = coverSha256Of(exported(fixture(name), tmp.newFolder()))
+            assertEquals("$name: the cover hash differs between two exports", hash, again)
+        }
+    }
+
+    @Test
+    fun `a book without a cover has a null cover hash`() = runTest {
+        val json = exported(fixture("de-book.epub"))
+        assertTrue("de-book.epub has a cover", json.contains("\"hasCover\": false"))
+        assertTrue("coverSha256 is not JSON null:\n$json", json.contains("\"hasCover\": false,\n  \"coverSha256\": null,\n"))
     }
 
     @Test

@@ -5,6 +5,7 @@
   "author": "Test Author",
   "synopsis": "A book whose text carries no detectable natural language.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

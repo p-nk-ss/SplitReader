@@ -47,23 +47,27 @@ object GoldenExporter {
         }
     }
 
-    private fun golden(fileName: String, book: Book) = GoldenBook(
-        file = fileName,
-        fails = false,
-        title = book.title,
-        author = book.author,
-        synopsis = book.synopsis,
-        hasCover = book.coverPath?.let { File(it).exists() } ?: false,
-        chapters = book.chapters.map { chapter ->
-            GoldenChapter(
-                index = chapter.index,
-                title = chapter.title,
-                epigraphCount = chapter.epigraphCount,
-                paragraphs = chapter.paragraphs,
-                images = chapter.images.map { GoldenImage(it.anchorParagraph, sha256(File(it.path))) },
-            )
-        },
-    )
+    private fun golden(fileName: String, book: Book): GoldenBook {
+        val cover = book.coverPath?.let(::File)?.takeIf { it.exists() }
+        return GoldenBook(
+            file = fileName,
+            fails = false,
+            title = book.title,
+            author = book.author,
+            synopsis = book.synopsis,
+            hasCover = cover != null,
+            coverSha256 = cover?.let(::sha256),
+            chapters = book.chapters.map { chapter ->
+                GoldenChapter(
+                    index = chapter.index,
+                    title = chapter.title,
+                    epigraphCount = chapter.epigraphCount,
+                    paragraphs = chapter.paragraphs,
+                    images = chapter.images.map { GoldenImage(it.anchorParagraph, sha256(File(it.path))) },
+                )
+            },
+        )
+    }
 
     private fun sha256(file: File): String =
         MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }

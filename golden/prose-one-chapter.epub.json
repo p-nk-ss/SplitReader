@@ -5,6 +5,7 @@
   "author": "Test Author",
   "synopsis": "Plain prose, 56 paragraphs in a single chapter.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,

@@ -5,6 +5,7 @@
   "author": "テスト作者",
   "synopsis": "A long Japanese novel chapter for sentence-splitting/engine tests.",
   "hasCover": false,
+  "coverSha256": null,
   "chapters": [
     {
       "index": 0,
