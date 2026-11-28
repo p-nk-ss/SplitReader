@@ -38,6 +38,7 @@ struct BergamotProbeView: View {
     }
 
     private func download() async {
+        guard !busy else { return }
         busy = true
         defer { busy = false }
         error = ""
@@ -52,6 +53,7 @@ struct BergamotProbeView: View {
     }
 
     private func translate() async {
+        guard !busy else { return }
         busy = true
         defer { busy = false }
         error = ""
@@ -62,7 +64,8 @@ struct BergamotProbeView: View {
         switch outcome {
         case .success(let result):
             german = result.text
-            timing = "Translated \(BergamotProbe.paragraph.count) characters in \(result.translateMs) ms (load \(result.loadMs) ms)"
+            timing = "Load \(result.loadMs) ms · model read \(result.modelReadMs) ms · "
+                + "translate \(BergamotProbe.paragraph.count) characters in \(result.translateMs) ms"
         case .failure(let failure):
             error = failure.message
         }
@@ -76,6 +79,7 @@ struct ProbeFailure: Error, Sendable {
 struct ProbeResult: Sendable {
     let text: String
     let loadMs: Int
+    let modelReadMs: Int
     let translateMs: Int
 }
 
@@ -219,7 +223,11 @@ enum BergamotProbe {
 
     // MARK: Translate
 
-    /// Blocks: call off the main actor. Loads the pack, translates `paragraph`, unloads.
+    /// Read with the model's first translate: marian loads model.bin lazily (bergamot_c.h).
+    private static let warmUp = "The weather is nice today."
+
+    /// Blocks: call off the main actor. Loads the pack (vocab and shortlist), translates `warmUp`
+    /// (reads the model), then times `paragraph` alone, and unloads.
     static func translateParagraph() -> Result<ProbeResult, ProbeFailure> {
         let bridge = BergamotBridge()
         let model = packDir.appendingPathComponent("model.bin")
@@ -228,15 +236,26 @@ enum BergamotProbe {
         }
         let clock = ContinuousClock()
         let loadStart = clock.now
-        let handle = bridge.load(configYaml: configYaml())
-        guard handle != 0 else { return .failure(ProbeFailure(message: "Load failed: \(bridge.lastError())")) }
-        defer { bridge.unload(handle: handle) }
-        let translateStart = clock.now
-        guard let text = bridge.translate(handle: handle, text: paragraph) else {
-            return .failure(ProbeFailure(message: "Translate failed: \(bridge.lastError())"))
+        let handle: Int64
+        do {
+            handle = try bridge.loadOrThrow(configYaml: configYaml())
+        } catch {
+            return .failure(ProbeFailure(message: "Load failed: \(error.message)"))
         }
-        let end = clock.now
-        return .success(ProbeResult(text: text, loadMs: ms(translateStart - loadStart), translateMs: ms(end - translateStart)))
+        defer { bridge.unload(handle: handle) }
+        do {
+            let warmUpStart = clock.now
+            _ = try bridge.translateOrThrow(handle: handle, text: warmUp)
+            let translateStart = clock.now
+            let text = try bridge.translateOrThrow(handle: handle, text: paragraph)
+            let end = clock.now
+            return .success(ProbeResult(
+                text: text, loadMs: ms(warmUpStart - loadStart),
+                modelReadMs: ms(translateStart - warmUpStart), translateMs: ms(end - translateStart)
+            ))
+        } catch {
+            return .failure(ProbeFailure(message: "Translate failed: \(error.message)"))
+        }
     }
 
     private static func ms(_ duration: Duration) -> Int {

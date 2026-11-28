@@ -60,7 +60,7 @@ private func onNewThread<T: Sendable>(_ body: @escaping @Sendable () -> T) -> T 
         #expect(!bridge.lastError().isEmpty)
     }
 
-    @Test("lastError is the calling thread's own, captured at the failing call")
+    @Test("lastError is the calling thread's own (the C library keeps it per thread)")
     func lastErrorIsPerThread() {
         let bridge = self.bridge
         let (mine, afterOtherThread, other, afterUnload) = onNewThread { () -> (String, String, String, String) in
@@ -99,5 +99,83 @@ private func onNewThread<T: Sendable>(_ body: @escaping @Sendable () -> T) -> T 
         let text = "She waved 👋🏽 and said «Привет, мир» to the café owner 🎉."
         let out = bridge.translate(handle: handle, text: text)
         #expect(out != nil, "\(bridge.lastError())")
+    }
+
+    @Test("the throwing surface carries the real bridge's message for that call")
+    func realBridgeThrows() {
+        var thrown: BergamotError?
+        do { _ = try bridge.loadOrThrow(configYaml: "not: [valid") } catch { thrown = error }
+        #expect(thrown?.message.contains("yaml") == true, "\(String(describing: thrown))")
+        #expect(thrown?.message == bridge.lastError())
+
+        thrown = nil
+        do { _ = try bridge.translateOrThrow(handle: 0, text: "Hello") } catch { thrown = error }
+        #expect(thrown?.message.contains("unknown handle") == true, "\(String(describing: thrown))")
+    }
+
+    @Test("the throwing surface returns the translation", needsPacks)
+    func realBridgeThrowingSurfaceTranslates() throws {
+        let handle = try bridge.loadOrThrow(configYaml: enDeConfigYaml())
+        defer { bridge.unload(handle: handle) }
+        #expect(try bridge.translateOrThrow(handle: handle, text: "The weather is nice today.").contains("Wetter"))
+    }
+}
+
+/// A `NativeBridge` whose calls succeed or fail as scripted. Each call sets `error` the way the C
+/// library does (its own message on failure, "" on success); it starts with a stale message.
+private final class FakeBridge: NativeBridge, @unchecked Sendable {  // used from one test thread
+    var loadHandle: Int64 = 0
+    var translation: String?
+    var failure = ""
+    private var error = "stale error from an earlier call"
+
+    func load(configYaml: String) -> Int64 {
+        error = loadHandle == 0 ? failure : ""
+        return loadHandle
+    }
+
+    func translate(handle: Int64, text: String) -> String? {
+        error = translation == nil ? failure : ""
+        return translation
+    }
+
+    func unload(handle: Int64) { error = "" }
+
+    func lastError() -> String { error }
+}
+
+struct NativeBridgeThrowingTests {
+    @Test("a failing load throws the message reported for that call")
+    func loadThrows() {
+        let fake = FakeBridge()
+        fake.failure = "vocab missing"
+        #expect(throws: BergamotError(message: "vocab missing")) { try fake.loadOrThrow(configYaml: "x") }
+    }
+
+    @Test("a failing translate throws the message reported for that call")
+    func translateThrows() {
+        let fake = FakeBridge()
+        fake.failure = "model failed earlier"
+        #expect(throws: BergamotError(message: "model failed earlier")) { try fake.translateOrThrow(handle: 7, text: "x") }
+    }
+
+    @Test("a failure without a message still throws a non-empty one")
+    func emptyMessage() {
+        let fake = FakeBridge()
+        #expect(throws: BergamotError(message: "bergamot_load failed without a message")) {
+            try fake.loadOrThrow(configYaml: "x")
+        }
+        #expect(throws: BergamotError(message: "bergamot_translate failed without a message")) {
+            try fake.translateOrThrow(handle: 7, text: "x")
+        }
+    }
+
+    @Test("succeeding calls return the value")
+    func successReturns() throws {
+        let fake = FakeBridge()
+        fake.loadHandle = 42
+        fake.translation = "Das Wetter ist schön."
+        #expect(try fake.loadOrThrow(configYaml: "x") == 42)
+        #expect(try fake.translateOrThrow(handle: 42, text: "x") == "Das Wetter ist schön.")
     }
 }

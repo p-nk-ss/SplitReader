@@ -3,8 +3,13 @@ import Foundation
 
 /// The engine's face of bergamot-translator (the port of Android's `NativeBridge`), fakeable in tests.
 ///
-/// Every call blocks until the engine is done (a load reads vocab and shortlist, a translate runs the
-/// model): never call it on the main actor.
+/// Every call blocks until the engine is done (a load reads vocab and shortlist, the first translate
+/// reads the model): never call it on the main actor.
+///
+/// **Engine code uses only `loadOrThrow` / `translateOrThrow` (and `unload`).** They read the error in
+/// the same synchronous call as the failing one. `lastError()` exists for parity with Android's
+/// `NativeBridge`: the error is kept per thread, so reading it later, or after an `await` (the task
+/// may resume on another thread), can return "" or another call's error.
 public protocol NativeBridge: Sendable {
     /// Loads a model from a Marian YAML config. A handle > 0, or 0 on failure (see `lastError()`).
     func load(configYaml: String) -> Int64
@@ -17,44 +22,55 @@ public protocol NativeBridge: Sendable {
     func lastError() -> String
 }
 
-/// `NativeBridge` over BergamotKit's C API.
-///
-/// The C library keeps its last error per thread and resets it on the next call. So each call here
-/// reads `bergamot_last_error()` synchronously, on the same thread, right after the C call returns,
-/// and stores a copy in this thread's dictionary; `lastError()` returns that copy for the calling
-/// thread. A caller therefore cannot see a stale C pointer or another thread's error, as long as it
-/// calls `lastError()` on the thread that made the failing call (in an async function: with no
-/// `await` in between).
-public struct BergamotBridge: NativeBridge {
-    private static let errorKey = "io.mirrolit.bergamot.lastError"
+/// A failed `load` or `translate`, with the engine's message for that call.
+public struct BergamotError: Error, Equatable, Sendable {
+    public let message: String
 
-    public init() {}
+    public init(message: String) { self.message = message }
+}
 
-    public func load(configYaml: String) -> Int64 {
-        let handle = bergamot_load(configYaml)
-        Self.captureError()
+extension NativeBridge {
+    /// `load`, throwing the message of this very call on failure. Use this, not `load` + `lastError()`.
+    public func loadOrThrow(configYaml: String) throws(BergamotError) -> Int64 {
+        let handle = load(configYaml: configYaml)
+        guard handle != 0 else { throw Self.error(lastError(), call: "bergamot_load") }
         return handle
     }
 
+    /// `translate`, throwing the message of this very call on failure. The handle is then retired:
+    /// unload it and load the pack again.
+    public func translateOrThrow(handle: Int64, text: String) throws(BergamotError) -> String {
+        guard let out = translate(handle: handle, text: text) else {
+            throw Self.error(lastError(), call: "bergamot_translate")
+        }
+        return out
+    }
+
+    private static func error(_ message: String, call: String) -> BergamotError {
+        BergamotError(message: message.isEmpty ? "\(call) failed without a message" : message)
+    }
+}
+
+/// `NativeBridge` over BergamotKit's C API. Returned strings are copied and freed at once;
+/// `lastError()` copies the C library's per-thread error for the calling thread.
+public struct BergamotBridge: NativeBridge {
+    public init() {}
+
+    public func load(configYaml: String) -> Int64 {
+        bergamot_load(configYaml)
+    }
+
     public func translate(handle: Int64, text: String) -> String? {
-        let out = bergamot_translate(handle, text)
-        Self.captureError()
-        guard let out else { return nil }
+        guard let out = bergamot_translate(handle, text) else { return nil }
         defer { bergamot_free_string(out) }
         return String(cString: out)
     }
 
     public func unload(handle: Int64) {
         bergamot_unload(handle)
-        Self.captureError()
     }
 
     public func lastError() -> String {
-        Thread.current.threadDictionary[Self.errorKey] as? String ?? ""
-    }
-
-    private static func captureError() {
-        let message = bergamot_last_error().map { String(cString: $0) } ?? ""
-        Thread.current.threadDictionary[errorKey] = message
+        bergamot_last_error().map { String(cString: $0) } ?? ""
     }
 }
