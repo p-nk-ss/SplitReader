@@ -41,3 +41,11 @@ app/google-services.json
 
 # Built release bundles (see copyReleaseBundle in app/build.gradle.kts)
 /releases/
+
+# iOS port (generated project, build output, Bergamot work dirs)
+ios/**/.build
+ios/Mirrolit.xcodeproj
+ios/build
+ios/tools/bergamot/work
+ios/tools/bergamot/packs
+!ios/CLAUDE.md

@@ -1,0 +1,41 @@
+name: Mirrolit
+options:
+  bundleIdPrefix: io.mirrolit
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  MirrolitCore:
+    path: Packages/MirrolitCore
+  MirrolitData:
+    path: Packages/MirrolitData
+targets:
+  Mirrolit:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App
+        type: syncedFolder
+    dependencies:
+      - package: MirrolitCore
+      - package: MirrolitData
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.app.dev
+        PRODUCT_NAME: Mirrolit
+        SWIFT_VERSION: "6"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Mirrolit
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+schemes:
+  Mirrolit:
+    build:
+      targets:
+        Mirrolit: all
+    test:
+      targets: []
