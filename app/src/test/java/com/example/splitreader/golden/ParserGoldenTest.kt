@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -12,14 +13,15 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * The parser golden: every committed fixture book in `e2e/books/` parsed by the production parsers
  * and written as `golden/<file>.json`. The iOS parsers are checked against the same files, because
  * reading positions and bookmarks are chapter/paragraph coordinates that must agree on both platforms.
  *
- * `-Pgolden=write` regenerates the files; `-PgoldenExtraDir=<dir> -PgoldenExtraOut=<dir>` also exports
- * every book in an arbitrary folder (e.g. `e2e/books/fetched`) to a folder outside the repo.
+ * `-Pgolden=write` regenerates the files; `-PgoldenExtraDir=<dir> -PgoldenExtraOut=<dir>` enables the
+ * corpus test, which exports every book in an arbitrary folder (e.g. `e2e/books/fetched`) outside the repo.
  * Unit tests run with working dir `app/`, so the repo root is `..`.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -43,28 +45,42 @@ class ParserGoldenTest {
         assertTrue("no fixture books found in ${fixtureDir.canonicalPath}", fixtures.isNotEmpty())
         if (writeMode) goldenDir.mkdirs()
 
+        val missing = mutableListOf<String>()
+        val differing = mutableListOf<String>()
         for (book in fixtures) {
             val json = exported(book)
             val golden = File(goldenDir, "${book.name}.json")
             if (writeMode) golden.writeText(json)
-            assertTrue(
-                "no golden for ${book.name}: run ./gradlew :app:testDebugUnitTest --tests '*ParserGoldenTest*' -Pgolden=write",
-                golden.isFile,
-            )
-            assertEquals("golden/${golden.name} differs from the parsers", golden.readText(), json)
+            when {
+                !golden.isFile -> missing += golden.name
+                golden.readText() != json -> differing += golden.name
+            }
         }
 
         val fixtureNames = fixtures.map { "${it.name}.json" }.toSet()
         val orphans = goldenDir.listFiles { f -> f.name.endsWith(".json") }.orEmpty()
             .map { it.name }.filter { it !in fixtureNames }.sorted()
-        assertTrue("golden files without a fixture in e2e/books: $orphans", orphans.isEmpty())
 
-        exportExtraFolder()
+        val problems = buildList {
+            if (missing.isNotEmpty()) add("no golden for: $missing")
+            if (differing.isNotEmpty()) add("golden differs from the parsers: $differing")
+            if (orphans.isNotEmpty()) add("golden files without a fixture in e2e/books: $orphans")
+        }
+        assertTrue(
+            problems.joinToString("\n") +
+                "\nIf the parser change is intended, run ./gradlew :app:testDebugUnitTest --tests '*ParserGoldenTest*' -Pgolden=write",
+            problems.isEmpty(),
+        )
     }
 
-    /** `-PgoldenExtraDir`/`-PgoldenExtraOut`: one JSON per book of an arbitrary folder, written outside the repo. */
-    private suspend fun exportExtraFolder() {
-        val extraDir = System.getProperty("golden.extraDir")?.takeIf { it.isNotBlank() } ?: return
+    /**
+     * Corpus mode, `-PgoldenExtraDir=<books> -PgoldenExtraOut=<out>`: one JSON per book of an arbitrary
+     * folder, written outside the repo. Skipped unless the folder is given; independent of `golden/`.
+     */
+    @Test
+    fun `corpus mode exports every book of a folder`() = runTest(timeout = 30.minutes) {
+        val extraDir = System.getProperty("golden.extraDir")?.takeIf { it.isNotBlank() }
+        assumeTrue("corpus mode is off (no -PgoldenExtraDir)", extraDir != null)
         val extraOut = System.getProperty("golden.extraOut")?.takeIf { it.isNotBlank() }
             ?: error("-PgoldenExtraDir needs -PgoldenExtraOut=<folder outside the repo>")
         val out = File(extraOut).canonicalFile
@@ -73,7 +89,7 @@ class ParserGoldenTest {
             out.path.startsWith(repoRoot.canonicalPath + File.separator) || out == repoRoot.canonicalFile,
         )
         out.mkdirs()
-        val books = GoldenExporter.booksIn(File(extraDir))
+        val books = GoldenExporter.booksIn(File(requireNotNull(extraDir)))
         assertTrue("no books found in $extraDir", books.isNotEmpty())
         for (book in books) File(out, "${book.name}.json").writeText(exported(book))
     }

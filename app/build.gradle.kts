@@ -108,6 +108,13 @@ android {
                 ).forEach { (gradleProperty, systemProperty) ->
                     project.findProperty(gradleProperty)?.let { test.systemProperty(systemProperty, it.toString()) }
                 }
+                // Corpus mode writes outside the build: track the books and always run, so a repeat writes again.
+                project.findProperty("goldenExtraDir")?.let { extraDir ->
+                    test.inputs.dir(file(extraDir.toString()))
+                        .withPathSensitivity(PathSensitivity.RELATIVE)
+                        .withPropertyName("parserGoldenExtraDir")
+                    test.outputs.upToDateWhen { false }
+                }
             }
         }
     }
