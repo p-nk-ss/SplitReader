@@ -49,3 +49,5 @@ ios/Mirrolit.xcodeproj
 ios/build
 ios/tools/bergamot/work
 ios/tools/bergamot/packs
+# ~70 MB, over the 60 MB commit limit: rebuild with ios/tools/bergamot/build.sh (see its README)
+ios/Packages/BergamotKit/BergamotKit.xcframework

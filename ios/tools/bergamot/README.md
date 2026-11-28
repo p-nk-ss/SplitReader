@@ -1,0 +1,99 @@
+# bergamot-translator for iOS (BergamotKit)
+
+The iOS twin of `tools/bergamot/` (Android). It builds the same pinned bergamot-translator for
+iOS devices and the iOS simulator as a static-library xcframework,
+`ios/Packages/BergamotKit/BergamotKit.xcframework`, behind a 5-function C API
+(`ios/Packages/BergamotKit/include/bergamot_c.h`). Swift code does `import BergamotKit`.
+
+## Pins
+
+| What | Value |
+|------|-------|
+| bergamot-translator | `9271618ebbdc5d21ac4dc4df9e72beb7ce644774` (v0.4.5+9271618, 2024-05-12): the same commit Android uses |
+| marian-dev (submodule at that pin) | `2781d735d4a10dca876d61be587afdab2726293c` |
+| ssplit-cpp (submodule) | `a311f9865ade34db1e8e080e6cc146f55dafb067` |
+| pcre2 (downloaded by ssplit's CMake) | 10.39 |
+| Slices | `ios-arm64` (devices), `ios-arm64-simulator` (Apple-silicon simulator only, no x86_64) |
+| Deployment target | iOS 26.0, no bitcode |
+| Toolchain used | Xcode 26.6 (iOS 26.5 SDKs), Android SDK CMake 4.1.2 + its Ninja |
+| GEMM path | ruy SGEMM + simd_utils NEON (`-DARM -DSSE -DFMA -DUSE_RUY_SGEMM=1`), the same as Android arm64. Marian's Apple Accelerate path is switched off. |
+
+## Commands (from the repository root)
+
+| Purpose | Command |
+|---------|---------|
+| Build the xcframework (clone, patch, both slices) | `ios/tools/bergamot/build.sh` |
+| Only clone + patch (to write a new patch) | `ios/tools/bergamot/build.sh --checkout-only` |
+| Download the en→de test pack | `ios/tools/bergamot/fetch-pack.sh en de` |
+| Run the tests | `cd ios/Packages/BergamotKit && TEST_RUNNER_BERGAMOT_PACKS=$PWD/../../tools/bergamot/packs xcodebuild test -scheme BergamotKit -destination 'platform=iOS Simulator,name=iPhone 17'` |
+
+- `build.sh` clones into `ios/tools/bergamot/work` (gitignored) and can be re-run: patches already
+  applied are skipped and CMake configures incrementally. If you change a CMake cache flag that
+  CMake fixes at first configure (such as `CMAKE_SYSTEM_PROCESSOR`), delete `work/build-*` first.
+  It fetches only the submodules the build compiles. The onnxjs/eigen, fbgemm, nccl, pybind11,
+  websocket and test-suite submodules are set to `update=none`, because marian's CMake runs
+  `git submodule update --init --recursive` at configure time. Network steps are retried.
+- `fetch-pack.sh <src> <tgt>` reads the app's pinned `app/src/main/assets/bergamot/manifest.json`,
+  downloads that pair into `ios/tools/bergamot/packs/<src><tgt>/` (gitignored), gunzips it and
+  names the files as Android does (`model.bin`, `vocab.spm`, `vocab.trg.spm` for en→zh/ja/ko,
+  `lex.s2t.bin`). It checks the model's sha256 and size from the manifest (the manifest has no
+  checksums for vocab or shortlist files). Downloads resume, and verified files are skipped.
+- The tests read `BERGAMOT_PACKS`, which xcodebuild passes from `TEST_RUNNER_BERGAMOT_PACKS`.
+  The simulator reads host paths. Without it, the four pack tests are skipped with a message.
+  The en→de test prints `BERGAMOT_TIMING:` for a 602-character paragraph.
+
+## Patches
+
+`build.sh` applies these in order. Android's `0001`/`0002` (bionic iconv/glob) and `0003` (x86
+faiss) are not applied.
+
+| Patch | Repository | Why |
+|-------|------------|-----|
+| `tools/bergamot/patches/0004-sentencepiece-trainer-kanytype-const.patch` (Android's) | sentencepiece | Recent clang rejects the `constexpr` enum cast in the trainer. |
+| `0101-marian-targetarch-accept-arm64.patch` | marian-dev | `TargetArch.cmake` fails with `Invalid OS X arch name: arm64` on Apple and never selects the ARM path (ruy, simd_utils, `-DARM`). It now maps `arm64` to `armv8`. |
+| `0102-zlib-no-fdopen-macro-on-apple.patch` | marian-dev (bundled zlib) | `zutil.h` defines `fdopen(fd,mode)` as `NULL` when `TARGET_OS_MAC` is set, which breaks the SDK's `<stdio.h>` declaration. Only classic `MACOS` gets that macro now, as in newer zlib. Other iOS builds of this code reported the problem. It was applied before the first build, so the failure was not reproduced here. |
+| `0103-ssplit-pcre2-ios-cross-build-no-jit.patch` | ssplit-cpp | Without this, pcre2's ExternalProject sub-build is built for the macOS host. The patch passes the iOS sysroot, arch and deployment target to it, turns off JIT (iOS does not allow W+X pages) and skips pcre2grep and the tests. |
+| `0104-marian-callstack-constexpr-array-sizes.patch` | marian-dev | `ExceptionWithCallStack.cpp` declares stack arrays with non-const sizes, and Xcode 26 clang makes that an error under marian's `-Werror` (`-Wvla-cxx-extension`). The sizes are now `constexpr`. |
+
+These CMake flags are needed on top of the Android flag set. They are not patches:
+
+- `-DCMAKE_SYSTEM_PROCESSOR=arm64`: CMake leaves this empty for an iOS build without a toolchain
+  file, and cpuinfo then leaves out its arm/mach sources (link error: undefined `_cpuinfo_isa`).
+- `-DCMAKE_MACOSX_BUNDLE=OFF`: otherwise sentencepiece's `spm_*` tools fail to configure as app bundles.
+- `-DGIT_SUBMODULE=OFF`: stops bergamot's CMake from fetching every submodule recursively.
+- `-DUSE_APPLE_ACCELERATE=OFF -DUSE_RUY_SGEMM=ON`: marian's Accelerate branch hard-codes the
+  macOS Command Line Tools SDK headers.
+
+## Module map
+
+The xcframework's `Headers` holds `bergamot_c.h` and `module.modulemap` (copied from
+`ios/Packages/BergamotKit/include`). The module map declares `module BergamotKit` and autolinks
+`c++` and `iconv` (pathie-cpp uses iconv, which iOS provides). There is no wrapper target:
+`Package.swift` has a binary target and a test target. Accelerate is not needed.
+
+## Sizes and speed (measured 2026-11-28)
+
+| Item | Size |
+|------|------|
+| `ios-arm64/libbergamot.a` (debug symbols stripped with `strip -S`) | 36.3 MB |
+| `ios-arm64-simulator/libbergamot.a` (`strip -S`) | 36.3 MB |
+| `BergamotKit.xcframework` | ≈ 70 MB on disk (one slice gzips to 10.5 MB) |
+| Linked into the test bundle (simulator, Debug, dead-stripped) | 9.4 MB executable |
+
+`strip -S -x` saves only 1 MB more, because marian's template code (30 MB of `libmarian.a`)
+dominates. **The xcframework is over the 60 MB commit limit, so it is gitignored and not
+committed**, unlike Android's `.so`. Run `build.sh` once after cloning.
+
+Build time: about 2 minutes for both slices from a clean `work/build-*` on an Apple-silicon Mac,
+plus the first clone.
+
+Translation speed in the iPhone 17 simulator (iOS 26.5), en→de base-memory pack: the
+602-character paragraph took **0.13–0.20 s** over several runs. The first sentence-level call
+after load is included in the test's 0.5 s total.
+
+## C API contract
+
+See `bergamot_c.h`. Handles are keys in a table, not pointers, so an unknown, zero or unloaded
+handle fails cleanly (`translate`) or does nothing (`unload`). One global mutex serialises every
+call into the engine, as in the JNI wrapper. Every entry point catches all exceptions, and the
+last error is kept per thread.
