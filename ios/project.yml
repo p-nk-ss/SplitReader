@@ -32,6 +32,41 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  ReaderSpike:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Spikes/ReaderSpike/App
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.spike.reader
+        PRODUCT_NAME: ReaderSpike
+        SWIFT_VERSION: "6"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: ReaderSpike
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  ReaderSpikeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Spikes/ReaderSpike/UITests
+    dependencies:
+      - target: ReaderSpike
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.spike.reader.uitests
+        SWIFT_VERSION: "6"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   Mirrolit:
     build:
@@ -39,3 +74,11 @@ schemes:
         Mirrolit: all
     test:
       targets: []
+  ReaderSpike:
+    build:
+      targets:
+        ReaderSpike: all
+        ReaderSpikeUITests: [test]
+    test:
+      targets:
+        - ReaderSpikeUITests
