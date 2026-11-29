@@ -113,11 +113,31 @@ import Testing
         expectEvents(try events([0x3C, 0x70, 0x3E, 0xD0, 0x9F, 0xD1, 0x80] + Array("</p>".utf8)), ["S p", "T \u{D0}\u{FFFD}р", "E p"])
     }
 
+    // ── Errors: which side produced them ──
+
+    /// An error `KXmlInput` / the scan produce themselves (KXmlParser's own words, no line).
+    private func expectOwnError(_ xml: String, _ message: String, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(throws: XmlPullParserException(message: message), "\(xml)", sourceLocation: sourceLocation) { try events(xml) }
+    }
+
+    /// An error libxml2 reported: its message (captured in `parseErrorOccurred`) and its line.
+    private func expectLibxml2Error(_ xml: String, _ prefix: String, sourceLocation: SourceLocation = #_sourceLocation) {
+        do {
+            _ = try events(xml)
+            Issue.record("expected libxml2's \"\(prefix)…\" for \(xml)", sourceLocation: sourceLocation)
+        } catch let error as XmlPullParserException {
+            #expect(error.message.hasPrefix(prefix) && error.message.kotlinContains(" (line "), "\(error.message)", sourceLocation: sourceLocation)
+        } catch {
+            Issue.record("expected an XmlPullParserException, got \(error)", sourceLocation: sourceLocation)
+        }
+    }
+
     @Test("an unknown encoding, a declaration over 8192 chars or an unquoted encoding fails")
     func badDeclarations() throws {
-        #expect(throws: (any Error).self) { try events("<?xml version=\"1.0\" encoding=\"x-bogus\"?>\n<FictionBook><p>hi</p></FictionBook>") }
-        #expect(throws: (any Error).self) { try events("<?xml version=\"1.0\"" + String(repeating: " ", count: 9000) + "?><FictionBook><p>x</p></FictionBook>") }
-        #expect(throws: (any Error).self) { try events("<?xml version='1.0' encoding=windows-1251?><FictionBook/>") }
+        expectLibxml2Error("<?xml version=\"1.0\" encoding=\"x-bogus\"?>\n<FictionBook><p>hi</p></FictionBook>", "Unsupported encoding x-bogus")
+        expectOwnError("<?xml version=\"1.0\"" + String(repeating: " ", count: 9000) + "?><FictionBook><p>x</p></FictionBook>",
+                       "Invalid stream or encoding: java.lang.ArrayIndexOutOfBoundsException")
+        expectOwnError("<?xml version='1.0' encoding=windows-1251?><FictionBook/>", "Invalid stream or encoding: java.lang.StringIndexOutOfBoundsException")
         // Up to 8192 chars is fine.
         expectEvents(try events("<?xml version=\"1.0\"" + String(repeating: " ", count: 8000) + "encoding=\"windows-1251\"?><FictionBook><p>x</p></FictionBook>"),
                      ["S FictionBook", "S p", "T x", "E p", "E FictionBook"])
@@ -140,46 +160,177 @@ import Testing
         expectEvents(try events("<FictionBook><p>x</p>&amp;"), ["S FictionBook", "S p", "T x", "E p", "T &"])
     }
 
-    @Test("a < among the last three chars is \"Dangling <\"; input that stops inside markup fails")
-    func truncatedInsideMarkupFails() throws {
-        for xml in [
-            "<FictionBook><body><section><p>one</p></section><p>",  // "<p>" at the end
-            "<FictionBook><a>",
-            "<FictionBook><a></a><a>",
-            "<FictionBook><body><section><p>one</p></section><",
-            "<FictionBook><body><section><p>one</p></section></bo",
-            "<FictionBook><body><section><p>one &am",
-            "<FictionBook><p a=\"x",
-            "<FictionBook><!-- c",
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\">\n<description>\n<t\n",
-        ] {
-            #expect(throws: (any Error).self, "\(xml)") { try events(xml) }
-        }
-        #expect(throws: XmlPullParserException(message: "Dangling <")) { try events("<FictionBook><a>") }
+    @Test("a truncated book longer than one read ends the document without an error")
+    func truncatedLongBook() throws {
+        let long = String(repeating: "Длинный абзац. ", count: 20_000) // ~ 540 KB, many 64 KB reads
+        let xml = "<FictionBook><body><section><p>" + long + "</p></section><section><p>tw"
+        expectEvents(try events(xml), ["S FictionBook", "S body", "S section", "S p", "T " + long, "E p", "E section", "S section", "S p", "T tw"])
     }
 
-    @Test("malformed XML in the middle, or anything after the root element, fails")
+    @Test("a < among the last three chars is \"Dangling <\"; input that stops inside markup fails")
+    func truncatedInsideMarkupFails() throws {
+        expectOwnError("<FictionBook><body><section><p>one</p></section><p>", "Dangling <") // "<p>" at the end
+        expectOwnError("<FictionBook><a>", "Dangling <")
+        expectOwnError("<FictionBook><a></a><a>", "Dangling <")
+        expectOwnError("<FictionBook><body><section><p>one</p></section><", "Dangling <")
+        // corrupt.fb2: KXmlParser says "Dangling <" too.
+        expectOwnError("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\">\n<description>\n<t\n", "Dangling <")
+        expectLibxml2Error("<FictionBook><body><section><p>one</p></section></bo", "expected '>'")
+        expectLibxml2Error("<FictionBook><body><section><p>one &am", "EntityRef: expecting ';'")
+        expectLibxml2Error("<FictionBook><p a=\"x", "Unescaped '<' not allowed in attributes values")
+        expectLibxml2Error("<FictionBook><!-- c", "Comment not terminated")
+    }
+
+    @Test("malformed XML in the middle, or anything after the root element, fails with libxml2's message")
     func malformedFails() throws {
-        for xml in [
-            "<FictionBook><p>one</p><p>two</q><p>three</p></FictionBook>",
-            "<FictionBook><p>one</p></FictionBook>\ntrail<x/>",
-            "<FictionBook><p a=\"x<y\">t</p></FictionBook>",
-            "<FictionBook><p>a & b</p></FictionBook>",
-            "<FictionBook><p>a > b ]]> c</p></FictionBook>",
-            "\n<?xml version=\"1.0\"?><FictionBook/>",
-            "hello world",
+        expectLibxml2Error("<FictionBook><p>one</p><p>two</q><p>three</p></FictionBook>", "Opening and ending tag mismatch: p line 1 and q")
+        expectLibxml2Error("<FictionBook><p>one</p></FictionBook>\ntrail<x/>", "Extra content at the end of the document")
+        expectLibxml2Error("<FictionBook><p a=\"x<y\">t</p></FictionBook>", "Unescaped '<' not allowed in attributes values")
+        expectLibxml2Error("<FictionBook><p>a & b</p></FictionBook>", "xmlParseEntityRef: no name")
+        expectLibxml2Error("<FictionBook><p>a > b ]]> c</p></FictionBook>", "Sequence ']]>' not allowed in content")
+        expectLibxml2Error("\n<?xml version=\"1.0\"?><FictionBook/>", "XML declaration allowed only at the start of the document")
+        expectLibxml2Error("hello world", "Document is empty")
+        // Character references to control chars still fail (KXmlParser keeps them; accepted).
+        expectLibxml2Error("<FictionBook><p>a&#1;b</p></FictionBook>", "xmlParseCharRef: invalid xmlChar value 1")
+    }
+
+    @Test("an input with no element at all ends without an error, as KXmlParser's END_DOCUMENT")
+    func emptyDocuments() throws {
+        // KXmlParser: END_DOCUMENT for each of these (task-5 follow-up probe).
+        for input: [UInt8] in [
+            [], Array("  \n\t\r\n ".utf8), Array("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n".utf8), Array("<!-- c -->\n".utf8),
+            Array("<!DOCTYPE FictionBook>\n".utf8), Array("<?pi x?>".utf8), [0, 0, 0], [0xEF, 0xBB, 0xBF] + Array("\n  \n".utf8),
         ] {
-            #expect(throws: (any Error).self, "\(xml)") { try events(xml) }
+            #expect(try events(input).isEmpty, "\(input)")
         }
+        // ...but not text, nor a lone BOM (three bytes: KXmlParser reads them as the chars "ï»¿"), nor an open comment.
+        expectLibxml2Error("hello", "Document is empty")
+        #expect(throws: XmlPullParserException.self) { try events([0xEF, 0xBB, 0xBF]) }
+        expectLibxml2Error("<!-- c", "Comment not terminated")
     }
 
     // ── Entities and hostile input ──
 
     @Test("an undefined entity fails; a declared entity is refused before it is expanded")
     func entities() throws {
-        #expect(throws: (any Error).self) { try events("<FictionBook><p>a&nbsp;b</p></FictionBook>") }
-        #expect(throws: (any Error).self) { try events("<?xml version=\"1.0\"?>\n<!DOCTYPE FictionBook [<!ENTITY e \"EXP<b>in</b>\">]>\n<FictionBook><p>a&e;z</p></FictionBook>") }
-        #expect(throws: (any Error).self) { try events("<?xml version=\"1.0\"?>\n<!DOCTYPE x [<!ENTITY ext SYSTEM \"file:///etc/hosts\">]>\n<FictionBook><p>a&ext;b</p></FictionBook>") }
+        expectLibxml2Error("<FictionBook><p>a&nbsp;b</p></FictionBook>", "Entity 'nbsp' not defined")
+        expectLibxml2Error("<?xml version=\"1.0\"?>\n<!DOCTYPE FictionBook [ ]>\n<FictionBook><p>a&nbsp;b</p></FictionBook>", "Entity 'nbsp' not defined")
+        expectOwnError("<?xml version=\"1.0\"?>\n<!DOCTYPE FictionBook [<!ENTITY e \"EXP<b>in</b>\">]>\n<FictionBook><p>a&e;z</p></FictionBook>",
+                       "unsupported entity declaration")
+        expectOwnError("<?xml version=\"1.0\"?>\n<!DOCTYPE x [<!ENTITY ext SYSTEM \"file:///etc/hosts\">]>\n<FictionBook><p>a&ext;b</p></FictionBook>",
+                       "unsupported entity declaration")
+        expectOwnError("<?xml version=\"1.0\"?>\n<!DOCTYPE x [ <!ENTITY % pe SYSTEM \"file:///etc/hosts\"> %pe; ]>\n<FictionBook><p>a</p></FictionBook>",
+                       "unsupported entity declaration")
+    }
+
+    @Test("a declaration is found past a comment, a PI or a quoted string holding <x, and inside the subset")
+    func entityDeclarationAfterMarkup() throws {
+        // KXmlParser: "unresolved: &ext;" for each; XMLParser alone opens them with "a&ext;b" read as "a".
+        let ext = "<!ENTITY ext SYSTEM \"file:///etc/hosts\">"
+        for prolog in [
+            "<!-- <x -->\n<!DOCTYPE x [\(ext)]>",
+            "<?pi <x ?>\n<!DOCTYPE x [\(ext)]>",
+            "<!DOCTYPE x [ <!-- <y --> \(ext) ]>",
+            "<!DOCTYPE x [ <?pi <y ?> \(ext) ]>",
+        ] {
+            expectOwnError("<?xml version=\"1.0\"?>\n\(prolog)\n<FictionBook><p>a&ext;b</p></FictionBook>", "unsupported entity declaration")
+        }
+        // In UTF-16 (bytes passed on to libxml2) the scan follows code units.
+        var utf16: [UInt8] = [0xFF, 0xFE]
+        for unit in "<?xml version=\"1.0\" encoding=\"utf-16\"?><!-- <x --><!DOCTYPE x [\(ext)]><FictionBook><p>a&ext;b</p></FictionBook>".utf16 {
+            utf16 += [UInt8(unit & 0xFF), UInt8(unit >> 8)]
+        }
+        #expect(throws: XmlPullParserException(message: "unsupported entity declaration")) { try events(utf16) }
+        // A comment, PI or literal that only mentions it is not a declaration: KXmlParser opens these.
+        expectEvents(try events("<?xml version=\"1.0\"?>\n<!-- see <!ENTITY x \"y\"> -->\n<FictionBook><p>a</p></FictionBook>"),
+                     ["S FictionBook", "S p", "T a", "E p", "E FictionBook"])
+        expectEvents(try events("<?xml version=\"1.0\"?>\n<?pi <!ENTITY x \"y\"> ?>\n<FictionBook><p>a</p></FictionBook>"),
+                     ["S FictionBook", "S p", "T a", "E p", "E FictionBook"])
+        expectEvents(try events("<!DOCTYPE FictionBook SYSTEM \"<!ENTITY\">\n<FictionBook><p>a</p></FictionBook>"),
+                     ["S FictionBook", "S p", "T a", "E p", "E FictionBook"])
+    }
+
+    @Test("a DOCTYPE naming an external DTD turns an undeclared entity into nothing, as on Android")
+    func externalDtdUndeclaredEntity() throws {
+        // KXmlParser: "abc" and href "#ab" (follow-up probe); the DTD is read on neither side.
+        expectEvents(try events("<?xml version=\"1.0\"?>\n<!DOCTYPE FictionBook SYSTEM \"fb2.dtd\">\n<FictionBook><p>a&nbsp;b&mdash;c</p></FictionBook>"),
+                     ["S FictionBook", "S p", "T abc", "E p", "E FictionBook"])
+        expectEvents(try events("<?xml version=\"1.0\"?>\n<!DOCTYPE FictionBook PUBLIC \"-//x//y\" \"fb2.dtd\">\n<FictionBook><image l:href=\"#a&nbsp;b\"/></FictionBook>"),
+                     ["S FictionBook", "S image l:href=#ab", "E image", "E FictionBook"])
+    }
+
+    // ── Raw C0 control chars ──
+
+    @Test("raw C0 chars are kept in text, attribute values, CDATA and a binary, as KXmlParser keeps them")
+    func rawControlCharsKept() throws {
+        let h = Array("<?xml version=\"1.0\" encoding=\"utf-8\"?>".utf8)
+        // KXmlParser (follow-up probe) for each input.
+        expectEvents(try events(h + Array("<FictionBook><p>a\u{0C}b\u{01}c\u{1F}d\u{0B}e</p></FictionBook>".utf8)),
+                     ["S FictionBook", "S p", "T a\u{0C}b\u{01}c\u{1F}d\u{0B}e", "E p", "E FictionBook"])
+        expectEvents(try events(h + Array("<FictionBook><p>a".utf8) + [0] + Array("b</p></FictionBook>".utf8)),
+                     ["S FictionBook", "S p", "T a\u{0}b", "E p", "E FictionBook"])
+        expectEvents(try events(h + Array("<FictionBook><image l:href=\"#a\u{01}b\" id=\"x".utf8) + [0] + Array("y\"/></FictionBook>".utf8)),
+                     ["S FictionBook", "S image id=x\u{0}y l:href=#a\u{01}b", "E image", "E FictionBook"])
+        expectEvents(try events(h + Array("<FictionBook><p><![CDATA[a\u{02}b]]></p></FictionBook>".utf8)),
+                     ["S FictionBook", "S p", "T a\u{02}b", "E p", "E FictionBook"])
+        expectEvents(try events(h + Array("<FictionBook><binary id=\"a\">QU\u{01}JD</binary></FictionBook>".utf8)),
+                     ["S FictionBook", "S binary id=a", "T QU\u{01}JD", "E binary", "E FictionBook"])
+        // In a comment it goes with the comment; inside a tag it is a space (`<p\u{1}>` is `<p>`).
+        expectEvents(try events(h + Array("<FictionBook><p>a<!-- x\u{01}y -->b</p></FictionBook>".utf8)),
+                     ["S FictionBook", "S p", "T ab", "E p", "E FictionBook"])
+        expectEvents(try events(h + Array("<FictionBook><p\u{01}>a</p\u{01}><p a=\"1\"\u{01}b=\"2\">c</p></FictionBook>".utf8)),
+                     ["S FictionBook", "S p", "T a", "E p", "S p a=1 b=2", "T c", "E p", "E FictionBook"])
+        // A truncated book padded with NULs inside the root: they are text.
+        expectEvents(try events(h + Array("<FictionBook><p>a".utf8) + [0, 0, 0, 0, 0]),
+                     ["S FictionBook", "S p", "T a\u{0}\u{0}\u{0}\u{0}\u{0}"])
+    }
+
+    @Test("C0 chars outside the root element are ignored: NUL padding after the book, junk before it")
+    func rawControlCharsOutsideTheRootIgnored() throws {
+        let h = Array("<?xml version=\"1.0\" encoding=\"utf-8\"?>".utf8)
+        let book = Array("<FictionBook><p>a</p></FictionBook>".utf8)
+        let expected = ["S FictionBook", "S p", "T a", "E p", "E FictionBook"]
+        expectEvents(try events(h + book + [UInt8](repeating: 0, count: 100_000)), expected)
+        expectEvents(try events(h + book + Array("\n".utf8) + [0] + Array("\n".utf8) + [0, 0]), expected)
+        expectEvents(try events(h + book + [1, 2]), expected)
+        expectEvents(try events([0, 0] + book), expected)
+        expectEvents(try events(h + Array("\n".utf8) + [1] + book), expected)
+        // A self-closing element does not open a level: the padding after the root is still outside it.
+        expectEvents(try events(Array("<FictionBook><p>a</p><empty-line/></FictionBook>".utf8) + [0, 0, 0]),
+                     ["S FictionBook", "S p", "T a", "E p", "S empty-line", "E empty-line", "E FictionBook"])
+    }
+
+    @Test("the C0 substitute is reversible: a book holding U+10FFFD and U+10FF01 gets them back exactly")
+    func substituteIsReversible() throws {
+        let h = Array("<?xml version=\"1.0\" encoding=\"utf-8\"?>".utf8)
+        // KXmlParser: "a\u{10FFFD}b\u{10FF01}c\u{1}d" (follow-up probe).
+        let tricky = "a\u{10FFFD}b\u{10FF01}c\u{01}d\u{10FFFD}\u{10FFFD}\u{10FF00}\u{10FFFD}"
+        expectEvents(try events(h + Array("<FictionBook><p>\(tricky)</p><image l:href=\"#\(tricky)\"/><p><![CDATA[\(tricky)]]></p></FictionBook>".utf8)),
+                     ["S FictionBook", "S p", "T \(tricky)", "E p", "S image l:href=#\(tricky)", "E image", "S p", "T \(tricky)", "E p", "E FictionBook"])
+    }
+
+    @Test("the text bound counts the unescaped text: a node of C0 chars at the bound is one event")
+    func boundCountsUnescapedText() throws {
+        // 50 000 NULs = 50 000 units = 100 000 bytes: at the bound, though libxml2 saw 200 000 units.
+        let atBound = try events(Array("<FictionBook><p>".utf8) + [UInt8](repeating: 0, count: 50_000) + Array("</p></FictionBook>".utf8),
+                                 maxTextBytes: 100_000)
+        #expect(atBound.count == 5)
+        #expect(throws: BookTooLargeException(message: "Book is too large to open safely.")) {
+            try events(Array("<FictionBook><p>".utf8) + [UInt8](repeating: 0, count: 50_001) + Array("</p></FictionBook>".utf8), maxTextBytes: 100_000)
+        }
+    }
+
+    // ── Reading in chunks ──
+
+    @Test("multi-byte text crossing a 64 KB read boundary arrives whole, at every alignment")
+    func multiByteAcrossReads() throws {
+        let special = "Пр😀𠀋e\u{301}ж"
+        for shift in 0..<12 {
+            let filler = String(repeating: "x", count: 65_536 - 20 + shift)
+            let text = filler + special + filler
+            let all = try events("<FictionBook><p>" + text + "</p></FictionBook>")
+            expectEvents(all, ["S FictionBook", "S p", "T " + text, "E p", "E FictionBook"])
+        }
     }
 
     @Test("an entity expansion bomb fails before anything is expanded")
@@ -192,7 +343,7 @@ import Testing
         }
         xml += "]>\n<FictionBook><p>&lol9;</p></FictionBook>"
         var seen: [String] = []
-        #expect(throws: XmlPullParserException(message: "unsupported entity declaration: lol")) {
+        #expect(throws: XmlPullParserException(message: "unsupported entity declaration")) {
             seen = try events(xml)
         }
         #expect(seen.isEmpty)

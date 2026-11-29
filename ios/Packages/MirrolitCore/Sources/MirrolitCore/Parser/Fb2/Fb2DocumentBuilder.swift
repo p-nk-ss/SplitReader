@@ -67,7 +67,25 @@ public final class Fb2DocumentBuilder {
         }
     }
 
-    private func inside(_ name: ExactKey) -> Bool { elementStack.contains(name) }
+    /// How often each name is on `elementStack`, and how many of them are TEXT_LEAVES: Kotlin's
+    /// `elementStack.contains(name)` / `elementStack.any { it in TEXT_LEAVES }` without walking the
+    /// stack on every event (10 000 nested elements made that quadratic: 19 s).
+    private var onStack: [ExactKey: Int] = [:]
+    private var textLeavesOnStack = 0
+
+    private func inside(_ name: ExactKey) -> Bool { onStack[name, default: 0] > 0 }
+
+    private func push(_ name: ExactKey) {
+        elementStack.append(name)
+        onStack[name, default: 0] += 1
+        if Self.TEXT_LEAVES.contains(name) { textLeavesOnStack += 1 }
+    }
+
+    private func pop() {
+        let name = elementStack.removeLast()
+        onStack[name, default: 0] -= 1
+        if Self.TEXT_LEAVES.contains(name) { textLeavesOnStack -= 1 }
+    }
 
     private func onStart(name: ExactKey, href: String?, id: String?) {
         // A <p>/<v> inside a <title> is transparent — its text feeds the title, so don't reset here.
@@ -98,7 +116,7 @@ public final class Fb2DocumentBuilder {
         default:
             break
         }
-        elementStack.append(name)
+        push(name)
     }
 
     private func onText(_ t: String) throws {
@@ -115,13 +133,13 @@ public final class Fb2DocumentBuilder {
         if inside(Self.ANNOTATION) {
             annotation.append(t)
             annotation.append(" ")
-        } else if elementStack.contains(where: { Self.TEXT_LEAVES.contains($0) }) {
+        } else if textLeavesOnStack > 0 {
             text.append(t)
         }
     }
 
     private func onEnd(_ name: ExactKey) {
-        if elementStack.last == name { elementStack.removeLast() }
+        if elementStack.last == name { pop() }
         switch name {
         case Self.BOOK_TITLE: title = flush()
         case Self.FIRST_NAME: firstName = flush()

@@ -24,11 +24,17 @@ import Foundation
 // - Entity declarations: KXmlParser does not read the DTD, so any entity but the five predefined
 //   ones is "unresolved" and the parse fails. libxml2 would expand declared internal ones (an "XML
 //   bomb" among them) and silently drop an external one (nothing is read: no external entity is
-//   ever resolved); a document that declares an entity is refused here before anything is expanded.
-//   (Default attribute values from an `<!ATTLIST` are applied by both.)
+//   ever resolved); a document that declares an entity is refused here before anything is expanded
+//   (`KXmlMarkupScan` finds the declaration, skipping comments, PIs and quoted strings). With a
+//   DOCTYPE naming an external DTD (never read on either side) both turn an undeclared entity into
+//   nothing (`a&nbsp;b` is "ab"). (Default attribute values from an `<!ATTLIST` are applied by both.)
+// - Raw C0 control chars: see KXmlCompat+Markup.swift (kept, a space, or ignored, as KXmlParser does).
+// - An input with no element at all (empty, whitespace, a declaration, comments) ends without an
+//   error, as KXmlParser's END_DOCUMENT; libxml2's own errors carry its message.
 //
-// Known differences that remain (KXmlParser is lenient where libxml2 is not): a control character,
-// NUL, U+FFFE/U+FFFF or a lone surrogate (raw or as a character reference), a duplicated attribute,
+// Known differences that remain (KXmlParser is lenient where libxml2 is not): a character reference
+// to a control char, NUL, U+FFFE/U+FFFF or a lone surrogate; a raw C0 char in a book in another
+// charset than UTF-8; a duplicated attribute,
 // a second root element, or a declared but unused entity make the parse fail here and not on Android;
 // attribute values keep tabs and newlines on Android and get them as spaces here; with several
 // attributes ending in "href" Android takes the first in document order, which `XMLParser` does not
@@ -73,14 +79,17 @@ func readKXmlEvents(_ input: InputStream, maxTextBytes: Int64, onEvent: @escapin
     parser.externalEntityResolvingPolicy = .never
     parser.delegate = delegate
     delegate.parser = parser
+    delegate.unescapes = { source.substitutes }
     let ok = parser.parse()
     source.close()
     if let failure = delegate.failure { throw failure }
     if let failure = source.failure { throw failure }
     if !ok {
-        let error = parser.parserError as NSError?
-        let message = (error?.userInfo["NSXMLParserErrorMessage"] as? String).map { $0.kotlinTrim() } ?? "XML parse error \(error?.code ?? -1)"
-        throw XmlPullParserException(message: "\(message) (line \(parser.lineNumber))")
+        // KXmlParser ends an input holding no element (empty, whitespace, a declaration, comments)
+        // with END_DOCUMENT; libxml2 calls it an error. Fb2Parser then says "No chapters found".
+        if !delegate.sawElement && source.isEmptyDocument { return }
+        throw XmlPullParserException(message: delegate.firstError
+            ?? "XML parse error \((parser.parserError as NSError?)?.code ?? -1) (line \(parser.lineNumber))")
     }
     delegate.flushText()
     if let failure = delegate.failure { throw failure }
@@ -99,6 +108,14 @@ private final class KXmlDelegate: NSObject, XMLParserDelegate {
 
     private var pending: String?
     private var pendingUnits: Int64 = 0
+    /// The last char counted was an ESC: the next one is its partner (`KXmlEscape`).
+    private var afterEscape = false
+
+    /// Whether texts and attribute values carry `KXmlEscape` substitutes (asked once parsing has begun).
+    var unescapes: () -> Bool = { false }
+    private(set) var sawElement = false
+    /// libxml2's message for the first error it reported, with its line.
+    private(set) var firstError: String?
 
     init(maxTextBytes: Int64, onEvent: @escaping (KXmlEvent) throws -> Void) {
         self.maxTextBytes = maxTextBytes
@@ -119,12 +136,30 @@ private final class KXmlDelegate: NSObject, XMLParserDelegate {
         guard let text = pending else { return }
         pending = nil
         pendingUnits = 0
-        emit(.text(text))
+        afterEscape = false
+        emit(.text(unescapes() ? KXmlEscape.unescape(text) : text))
+    }
+
+    /// The UTF-16 length `s` will have once unescaped (`afterEscape` carries a pair split between pieces).
+    private func originalUnits(_ s: String) -> Int64 {
+        guard unescapes(), afterEscape || KXmlEscape.mayHoldEscape(s) else { return Int64(s.utf16Length) }
+        var units: Int64 = 0
+        for scalar in s.unicodeScalars {
+            if afterEscape {
+                afterEscape = false
+                units += scalar == KXmlEscape.ESC ? 2 : 1 // ESC ESC is ESC; ESC + partner is one C0 char
+            } else if scalar == KXmlEscape.ESC {
+                afterEscape = true
+            } else {
+                units += Int64(UTF16.width(scalar))
+            }
+        }
+        return units
     }
 
     private func appendText(_ s: String) {
         guard failure == nil else { return }
-        pendingUnits += Int64(s.utf16Length)
+        pendingUnits += originalUnits(s)
         if pendingUnits * 2 > maxTextBytes {
             fail(BookTooLargeException(message: "Book is too large to open safely."))
             return
@@ -134,9 +169,11 @@ private final class KXmlDelegate: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         flushText()
+        sawElement = true
         openElements.append(elementName)
+        let unescape = unescapes()
         let attributes = attributeDict
-            .map { (name: $0.key, value: $0.value) }
+            .map { (name: $0.key, value: unescape ? KXmlEscape.unescape($0.value) : $0.value) }
             .sorted { Array($0.name.unicodeScalars).lexicographicallyPrecedes(Array($1.name.unicodeScalars)) }
         emit(.startTag(name: elementName, attributes: attributes))
     }
@@ -167,6 +204,14 @@ private final class KXmlDelegate: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, resolveExternalEntityName name: String, systemID: String?) -> Data? { nil }
+
+    func parser(_ parser: XMLParser, parseErrorOccurred parseError: any Error) {
+        guard firstError == nil else { return }
+        let info = (parseError as NSError).userInfo
+        let message = (info["NSXMLParserErrorMessage"] as? String).map { $0.kotlinTrim() } ?? "XML parse error \((parseError as NSError).code)"
+        let line = (info["NSXMLParserErrorLineNumber"] as? Int) ?? parser.lineNumber
+        firstError = "\(message) (line \(line))"
+    }
 }
 
 /// The bytes `XMLParser` reads: the book file as KXmlParser would decode it (see the top of this
@@ -194,8 +239,15 @@ final class KXmlInput: InputStream {
     private var declHold: [UInt8]? = []
     /// The last three chars KXmlParser read (UTF-16 units; raw bytes for another charset).
     private var tail: [UInt16] = []
-    /// Until the root element starts: the last bytes seen, to find an entity declaration.
-    private var prolog: [UInt8]? = []
+    /// Where in the markup the book's chars are (KXmlCompat+Markup.swift).
+    private var scan = KXmlMarkupScan()
+    /// Another charset's bytes not yet a whole code unit (UTF-16 / UTF-32).
+    private var unitBytes: [UInt8] = []
+
+    /// The book's input was only what KXmlParser reads as an empty document (no element at all).
+    var isEmptyDocument: Bool { scan.isEmptyDocument }
+    /// The book is UTF-8 here, so raw C0 chars were substituted (`KXmlEscape`): undo it in what libxml2 hands on.
+    var substitutes: Bool { utf8 }
 
     private static let CHUNK = 64 * 1024
     /// KXmlParser's char buffer: the XML declaration must end within it.
@@ -378,40 +430,38 @@ final class KXmlInput: InputStream {
     private func emitText(_ text: String) {
         guard !text.isEmpty else { return }
         for unit in text.utf16.suffix(3) { remember(unit) }
-        let bytes = Array(text.utf8)
-        scanProlog(bytes)
+        let bytes = scan.transform(Array(text.utf8))
+        if let failure = scan.failure { fail(failure); return } // nothing of it reaches libxml2
         emitUTF8(bytes)
     }
 
+    /// Another charset's bytes go on unchanged; the scan only follows them (for the entity check and
+    /// the empty document), in code units for UTF-16 / UTF-32 and per byte otherwise -- exact for the
+    /// single-byte charsets and for the multi-byte ones whose second bytes are never ASCII markup.
     private func emitRaw(_ bytes: [UInt8]) {
         for b in bytes.suffix(3) { remember(UInt16(b)) }
-        scanProlog(bytes)
-        out.append(contentsOf: bytes)
-    }
-
-    /// An external entity is neither reported to the delegate nor read by `XMLParser` (it silently
-    /// drops the rest of the text node where it is used); KXmlParser fails on its use. So a
-    /// `<!ENTITY` before the root element -- in the DOCTYPE, the only place one can be declared --
-    /// fails the parse here. The root element starts at the first `<` not followed by `?` or `!`.
-    /// (Book bytes only; for a charset that is not ASCII-compatible this finds nothing, and only the
-    /// delegate's internal-entity check remains.)
-    private func scanProlog(_ bytes: [UInt8]) {
-        guard var window = prolog else { return }
-        let marker = Array("<!ENTITY".utf8)
-        for b in bytes {
-            if window.last == UInt8(ascii: "<") && b != UInt8(ascii: "?") && b != UInt8(ascii: "!") {
-                prolog = nil
-                return
-            }
-            window.append(b)
-            if window.count > marker.count { window.removeFirst(window.count - marker.count) }
-            if window == marker {
-                fail(XmlPullParserException(message: "unsupported entity declaration"))
-                prolog = nil
-                return
-            }
+        let width: Int, bigEndian: Bool
+        switch charset {
+        case "UTF-16BE": (width, bigEndian) = (2, true)
+        case "UTF-16LE": (width, bigEndian) = (2, false)
+        case "UTF-32BE": (width, bigEndian) = (4, true)
+        case "UTF-32LE": (width, bigEndian) = (4, false)
+        default: (width, bigEndian) = (1, true)
         }
-        prolog = window
+        if width == 1 {
+            for b in bytes { scan.observe(UInt32(b)) }
+        } else {
+            unitBytes += bytes
+            var i = 0
+            while i + width <= unitBytes.count {
+                let unit = unitBytes[i..<(i + width)].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+                scan.observe(bigEndian ? unit : unitBytes[i..<(i + width)].reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+                i += width
+            }
+            unitBytes.removeFirst(i)
+        }
+        if let failure = scan.failure { fail(failure); return } // nothing of it reaches libxml2
+        out.append(contentsOf: bytes)
     }
 
     private func remember(_ unit: UInt16) {
