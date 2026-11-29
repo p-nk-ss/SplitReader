@@ -26,8 +26,9 @@ enum JsoupCompat {
         // SwiftSoup.parse switches to its XML parser when the input starts with `<?xml` (every EPUB
         // chapter does); Jsoup.parse is always the HTML parser.
         let doc = try SwiftSoup.parseHTML(html)
-        // SwiftSoup keeps <image> outside <svg>; Jsoup's tree builder makes it an empty <img>.
-        for el in try doc.select("image").array() where !hasAncestor(el, named: "svg") {
+        // SwiftSoup keeps every <image>; Jsoup's tree builder makes one inserted as an HTML element
+        // (not into SVG/MathML foreign content) an empty <img>.
+        for el in try doc.select("image").array() where !isForeign(el) {
             let children = el.getChildNodes()
             try el.tagName("img")
             var anchor: Node = el
@@ -270,14 +271,39 @@ enum JsoupCompat {
         return formatAsBlockTags.contains(name) || !knownTags.contains(name)
     }
 
-    private static func hasAncestor(_ el: Element, named tag: String) -> Bool {
-        var p = el.parent()
-        while let e = p {
-            if e.tagName() == tag { return true }
-            p = e.parent()
+    /// Whether Jsoup would have put `el` in the SVG or MathML namespace (SwiftSoup has none): `svg` /
+    /// `math` start foreign content; a child of a foreign element stays foreign unless that parent
+    /// is an integration point (`foreignObject`, `desc`, `title`; `mi`, `mo`, `mn`, `ms`, `mtext`)
+    /// or the child is an HTML breakout tag. Checked against Jsoup on `<svg><g><image/>` (image),
+    /// `<svg><h2><image/>` (img), `<svg><desc><image/>` (img), `<math><mi><image/>` (img).
+    private static func isForeign(_ el: Element) -> Bool { namespace(el) != .html }
+
+    private enum Namespace { case html, svg, mathml }
+
+    private static func namespace(_ el: Element) -> Namespace {
+        let tag = el.tagName()
+        if let parent = el.parent() {
+            let parentNamespace = namespace(parent)
+            let integration = switch parentNamespace {
+            case .html: true
+            case .svg: svgIntegrationPoints.contains(parent.tagName())
+            case .mathml: mathMLIntegrationPoints.contains(parent.tagName())
+            }
+            if !integration { return foreignBreakoutTags.contains(tag) ? .html : parentNamespace }
         }
-        return false
+        return tag == "svg" ? .svg : tag == "math" ? .mathml : .html
     }
+
+    private static let svgIntegrationPoints: Set<String> = ["foreignobject", "desc", "title"]
+    private static let mathMLIntegrationPoints: Set<String> = ["mi", "mo", "mn", "ms", "mtext"]
+
+    /// The HTML standard's breakout start tags in foreign content.
+    private static let foreignBreakoutTags: Set<String> = [
+        "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
+        "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr",
+        "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "tt", "u",
+        "ul", "var",
+    ]
 
     // Jsoup 1.17.2's tag table, read from `Tag.Tags` with reflection (see the task-3 report).
     private static let knownTags: Set<String> = [
