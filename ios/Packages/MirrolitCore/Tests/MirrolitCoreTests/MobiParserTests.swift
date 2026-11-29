@@ -1,0 +1,261 @@
+import Foundation
+import Testing
+@testable import MirrolitCore
+
+/// Swift-only `MobiParser` cases no Kotlin test file covers: the failure messages of the fixtures,
+/// truncated files, hostile headers and a fuzz run. Every expected outcome is what the Kotlin code
+/// does with the same bytes, run in jshell against the app's classes (task-6 report).
+@Suite struct MobiParserTests {
+    private let fm = FileManager.default
+
+    private enum Outcome: Equatable, CustomStringConvertible {
+        case opens(title: String, author: String, cover: String?, chapters: [[String]])
+        case fails(String)
+
+        var description: String {
+            switch self {
+            case let .opens(t, a, c, ch): "opens(\(t.unicodeScalars.map { String($0.value, radix: 16) }), \(a), \(c ?? "nil"), \(ch))"
+            case let .fails(m): "fails(\(m))"
+            }
+        }
+
+        /// Exact: titles and paragraphs compared scalar by scalar.
+        func matches(_ other: Outcome) -> Bool {
+            switch (self, other) {
+            case let (.opens(t1, a1, c1, ch1), .opens(t2, a2, c2, ch2)):
+                return scalarsEqual(t1, t2) && scalarsEqual(a1, a2) && c1 == c2 && ch1.count == ch2.count
+                    && zip(ch1, ch2).allSatisfy { scalarsEqual($0, $1) }
+            case let (.fails(m1), .fails(m2)): return m1 == m2
+            default: return false
+            }
+        }
+    }
+
+    /// Kotlin's `IndexOutOfBounds…` / `IllegalArgumentException` from a read outside the data.
+    private static let outOfBounds = "out of bounds"
+
+    private func files(_ env: ParserEnvironment) -> [String] {
+        ["covers", "images"].flatMap { d in (try? fm.contentsOfDirectory(atPath: env.filesDir.appendingPathComponent(d).path)) ?? [] }
+    }
+
+    /// Parses `bytes` as a `.mobi` file; a failed parse must leave nothing in `filesDir`.
+    private func outcome(_ bytes: Data, _ dir: URL, parser: MobiParser = MobiParser()) async throws -> Outcome {
+        let env = try EpubFixtures.environment(dir.appendingPathComponent(UUID().uuidString))
+        let file = dir.appendingPathComponent("\(UUID().uuidString).mobi")
+        try bytes.write(to: file)
+        do {
+            let book = try await parser.parse(EpubFixtures.source(file), in: env)
+            #expect(!files(env).contains { $0.kotlinContains(".part-") }, "no temp file left: \(files(env))")
+            return .opens(
+                title: book.title, author: book.author, cover: book.coverPath.map { ($0 as NSString).pathExtension },
+                chapters: book.chapters.map { [$0.title] + $0.paragraphs }
+            )
+        } catch let e as IllegalStateException {
+            #expect(files(env) == [], "nothing left in filesDir after \(e.message)")
+            return .fails(e.message)
+        } catch is MobiOutOfBounds {
+            #expect(files(env) == [])
+            return .fails(Self.outOfBounds)
+        }
+    }
+
+    @Test("the fixtures that fail on Android fail with its messages")
+    func fixtureFailures() async throws {
+        try await withTempDir { dir in
+            let expected: [(String, Outcome)] = [
+                ("drm.mobi", .fails("This MOBI is DRM-protected and can't be opened.")),
+                ("huffcdic.mobi", .fails("This MOBI uses HUFF/CDIC compression, which isn't supported yet.")),
+                ("kf8.azw3", .fails("This looks like an AZW3/KF8 file, which isn't supported yet.")),
+                ("corrupt.mobi", .fails(Self.outOfBounds)), // the record table runs past the 78 bytes
+            ]
+            for (name, want) in expected {
+                let got = try await outcome(Data(contentsOf: fixture(name)), dir)
+                #expect(got.matches(want), "\(name): \(got)")
+            }
+        }
+    }
+
+    @Test("kf8.azw3 is routed to MobiParser by its BOOKMOBI magic, as on Android")
+    func canParse() {
+        let p = MobiParser()
+        var header = Data(count: 68)
+        header.replaceSubrange(60..<68, with: Data("BOOKMOBI".utf8))
+        #expect(p.canParse(fileName: "kf8.azw3", mimeType: "", header: header))
+        header.replaceSubrange(60..<68, with: Data("TEXtREAd".utf8))
+        #expect(p.canParse(fileName: "x.bin", mimeType: "", header: header))
+        #expect(p.canParse(fileName: "x.bin", mimeType: "", header: header.dropFirst(0))) // a slice
+        header.replaceSubrange(60..<68, with: Data("BOOKMOBX".utf8))
+        #expect(!p.canParse(fileName: "kf8.azw3", mimeType: "", header: header))
+        #expect(!p.canParse(fileName: "kf8.azw3", mimeType: "", header: Data("BOOKMOBI".utf8)))
+        #expect(p.canParse(fileName: "BOOK.PRC", mimeType: "", header: Data()))
+        #expect(p.canParse(fileName: "book.Azw", mimeType: "", header: Data()))
+        #expect(p.canParse(fileName: "book", mimeType: "application/x-MOBIpocket-ebook", header: Data()))
+        #expect(!p.canParse(fileName: "book.azw3", mimeType: "", header: Data()))
+    }
+
+    @Test("plain.mobi cut short: no records, a broken record table, or the text up to the cut -- never a crash")
+    func truncatedPlain() async throws {
+        try await withTempDir { dir in
+            let full = try Data(contentsOf: fixture("plain.mobi"))
+            #expect(full.count == 388)
+            let opening = "There are no headings and no page breaks anywhere in this short book,"
+            let expected: [(Int, Outcome)] = [
+                (0, .fails("Invalid MOBI: no records")),
+                (60, .fails("Invalid MOBI: no records")),
+                (78, .fails(Self.outOfBounds)),
+                // Android opens the text as far as it goes (jshell): the cut falls inside the one text record.
+                (200, .opens(title: "Plain MOBI Test", author: "Unknown", cover: nil, chapters: [["Chapter 1", opening + " which"]])),
+                (full.count / 2, .opens(title: "Plain MOBI Test", author: "Unknown", cover: nil, chapters: [["Chapter 1", opening]])),
+            ]
+            for (cut, want) in expected {
+                let got = try await outcome(full.prefix(cut), dir)
+                #expect(got.matches(want), "cut at \(cut): \(got)")
+            }
+        }
+    }
+
+    @Test("hostile and edge-case headers end as on Android")
+    func edgeCases() async throws {
+        let hello = ["One", "Hello there, a paragraph with enough words."]
+        func opens(_ title: String = "Builder Test", author: String = "Unknown", cover: String? = nil, chapters: [[String]]? = nil) -> Outcome {
+            .opens(title: title, author: author, cover: cover, chapters: chapters ?? [hello])
+        }
+        let expected: [String: Outcome] = [
+            "plain": opens(),
+            "cover": opens(cover: "jpg"),
+            "cover png": opens(cover: "png"),
+            "cover gif": opens(cover: "gif"),
+            "cover unknown is jpg": opens(cover: "jpg"),
+            "cover record past the end": opens(), // record() throws inside extractCover: caught, the cover is lost
+            "cover offset negative": opens(cover: "jpg"), // firstImageIndex - 1: the text record is the "cover"
+            "cover offset wraps": opens(),
+            "empty cover record": opens(cover: "jpg"),
+            "exth start wraps negative": .fails(Self.outOfBounds), // 16 + 0x7FFFFFF8 wraps; String(rec0, start, 4) throws
+            "exth start negative": .fails(Self.outOfBounds),
+            // Kotlin: `p + len` wraps, passes the check, and `copyOfRange` computes a ~2 GB length and runs
+            // out of memory (OutOfMemoryError, which ParseBookUseCase does not catch). Swift throws.
+            "exth length wraps": .fails(Self.outOfBounds),
+            "exth length short": opens(), // a record it cannot read stops every later one
+            "exth count huge": opens("Title"),
+            "exth count negative": opens(),
+            "exth texts cp1252 and trimmed": opens("Caf\u{E9}\u{FFFD}\u{20AC}", author: "Au\u{0}thor"),
+            "exth 201 long data": opens(cover: "jpg"), // beInt keeps the low 32 bits: 0x01_0000_0000 -> 0
+            "exth flag off": opens(),
+            "full name": opens("Nom \u{E9}t\u{1F600}"),
+            "full name cp1252": opens("\u{201C}A\u{201D}\u{FFFD}"),
+            "full name blank": opens(),
+            "full name wraps": .fails(Self.outOfBounds), // off + len wraps; String(rec0, off, len) throws
+            "full name past the end": opens(),
+            "pdb name with high bytes": opens("A\u{FFFD}\u{FFFD}B"),
+            "pdb name blank": opens("Unknown"),
+            "cp1252 text": opens(chapters: [["Chapter 1", "Caf\u{E9} \u{20AC}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{178} text here."]]),
+            "unknown code page is cp1252": opens(chapters: [["Chapter 1", "\u{C0}\u{E9}"]]),
+            "invalid utf8": opens(chapters: [["Chapter 1", "a\u{FFFD}A\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}b"]]),
+            "palmdoc with trailing entries": opens(chapters: [["Title", "Hello hello hello world, Hello hello again."]]),
+            "palmdoc two records": opens(chapters: [["Chapter 1", "First record text, continued in the second."]]),
+            "version 8": .fails("This looks like an AZW3/KF8 file, which isn't supported yet."),
+            "version negative": opens(),
+            "drm": .fails("This MOBI is DRM-protected and can't be opened."),
+            "huff": .fails("This MOBI uses HUFF/CDIC compression, which isn't supported yet."),
+            "no text": .fails("No readable text found in MOBI file"),
+            "text record past the end": .fails(Self.outOfBounds),
+            "record 0 negative offset": opens(),
+            "record 0 reversed": .fails(Self.outOfBounds),
+        ]
+        try await withTempDir { dir in
+            let cases = MobiEdgeCases.all
+            #expect(cases.count == expected.count)
+            for (name, bytes) in cases {
+                let want = try #require(expected[name], "no expectation for \(name)")
+                let got = try await outcome(bytes, dir)
+                #expect(got.matches(want), "\(name): \(got)")
+            }
+        }
+    }
+
+    @Test("a cover that cannot be read is one lost picture, reported once")
+    func lostCoverIsReported() async throws {
+        try await withTempDir { dir in
+            let crashes = FakeCrashReporter()
+            let bytes = try #require(MobiEdgeCases.all.first { $0.name == "cover record past the end" }).bytes
+            let got = try await outcome(bytes, dir, parser: MobiParser(crashReporter: crashes))
+            #expect(got.matches(.opens(title: "Builder Test", author: "Unknown", cover: nil, chapters: [["One", "Hello there, a paragraph with enough words."]])))
+            #expect(crashes.calls.map(\.message) == ["1 picture of a MOBI book could not be saved"])
+            #expect(crashes.calls.first?.error is MobiOutOfBounds)
+        }
+    }
+
+    @Test("the decompressed text is bounded by the memory budget")
+    func textBudget() async throws {
+        try await withTempDir { dir in
+            var b = MobiBuilder()
+            b.compression = 2
+            // 4007 bytes of text from ~0.8 KB of PalmDOC (back-references of 10 bytes each).
+            let html = Array(("<p>" + String(repeating: "word ", count: 800) + "</p>").utf8)
+            b.text = [palmDocCompress(html)]
+            #expect(b.text[0].count < 1000)
+            let file = dir.appendingPathComponent("big.mobi")
+            try b.build().write(to: file)
+            // effectiveMaxDecompressed = memoryLimit / 4: the ~1.2 KB file is read, the 4 KB of text is not.
+            let env = try EpubFixtures.environment(dir, memoryLimit: 4 * 4000)
+            await #expect(throws: BookTooLargeException(message: "Book is too large to open safely.")) {
+                try await MobiParser().parse(EpubFixtures.source(file), in: env)
+            }
+            let roomy = try EpubFixtures.environment(dir.appendingPathComponent("roomy"), memoryLimit: 4 * 5000)
+            let book = try await MobiParser().parse(EpubFixtures.source(file), in: roomy)
+            #expect(book.chapters.first?.paragraphs.first?.utf16Length == 800 * 5 - 1)
+        }
+    }
+
+    /// SplitMix64, fixed seed: the same cases on every run.
+    private struct Rng {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        mutating func below(_ n: Int) -> Int { n <= 0 ? 0 : Int(next() % UInt64(n)) }
+    }
+
+    @Test("fuzz: every fixture with random bytes changed or cut returns or throws, leaving no temp file")
+    func fuzz() async throws {
+        let names = ["classic-h2.mobi", "corrupt.mobi", "drm.mobi", "h1-h2.mobi", "huffcdic.mobi", "kf8.azw3",
+                     "pagebreaks-and-h2.mobi", "pagebreaks.mobi", "palmdoc-distance0.mobi", "plain.mobi"]
+        var rng = Rng(state: 6)
+        var opened = 0, failed = 0
+        try await withTempDir { dir in
+            let env = try EpubFixtures.environment(dir)
+            let originals = try names.map { try [UInt8](Data(contentsOf: fixture($0))) } + [[UInt8](MobiEdgeCases.all[1].bytes)]
+            for original in originals {
+                for k in 0..<300 {
+                    var m = original
+                    if k % 5 == 0 {
+                        m = Array(m.prefix(rng.below(m.count + 1)))
+                    } else {
+                        for _ in 0...rng.below(8) where !m.isEmpty {
+                            let pos = rng.below(m.count)
+                            m[pos] = rng.below(4) == 0 ? m[pos] ^ UInt8(1 << rng.below(8)) : UInt8(truncatingIfNeeded: rng.next())
+                        }
+                        if rng.below(5) == 0 { m = Array(m.prefix(rng.below(m.count + 1))) }
+                    }
+                    let file = dir.appendingPathComponent("f.mobi")
+                    try Data(m).write(to: file)
+                    do {
+                        _ = try await MobiParser().parse(EpubFixtures.source(file), in: env)
+                        opened += 1
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        failed += 1
+                    }
+                    #expect(!files(env).contains { $0.kotlinContains(".part-") }, "a temp file was left: \(files(env))")
+                }
+            }
+        }
+        #expect(opened + failed == 3300)
+        #expect(opened > 300 && failed > 300, "opened \(opened), failed \(failed)") // both paths are exercised
+    }
+}

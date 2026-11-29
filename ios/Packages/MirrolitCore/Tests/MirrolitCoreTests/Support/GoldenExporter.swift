@@ -39,11 +39,7 @@ enum GoldenExporter {
         let source = BookSource(file: file, fileName: file.lastPathComponent, key: file.absoluteString)
         let failed = GoldenBook(file: file.lastPathComponent, fails: true)
 
-        let header = (try? FileHandle(forReadingFrom: file)).flatMap { handle in
-            defer { try? handle.close() }
-            return try? handle.read(upToCount: 256)
-        } ?? Data()
-        guard let parser = selectParser(parsers, fileName: source.fileName, mimeType: "", header: header) else {
+        guard let parser = selectParser(parsers, fileName: source.fileName, mimeType: "", header: header(file)) else {
             return failed
         }
         let book: Book
@@ -55,6 +51,14 @@ enum GoldenExporter {
             return failed
         }
         return golden(file.lastPathComponent, book)
+    }
+
+    /// The file's first 256 bytes, the header `selectParser` sniffs (empty when it cannot be read).
+    static func header(_ file: URL) -> Data {
+        (try? FileHandle(forReadingFrom: file)).flatMap { handle in
+            defer { try? handle.close() }
+            return try? handle.read(upToCount: 256)
+        } ?? Data()
     }
 
     private static func golden(_ fileName: String, _ book: Book) -> GoldenBook {
