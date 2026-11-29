@@ -253,24 +253,26 @@ import Testing
     /// Fuzz seeds: the repo fixtures (few cases each: six have no MOBI header, four fail at the first
     /// checks) and builder books that take every header path -- EXTH 100/503/201, full name, cover,
     /// PalmDOC, extra-data flags with trailing entries on every text record -- with most of the cases.
-    static var fuzzSeeds: [(name: String, bytes: [UInt8], cases: Int)] {
+    /// `everyHeader`: a builder book with EXTH 100/503/201/103, full name and cover, which
+    /// `fuzzSeedsOpen` pins whole.
+    static var fuzzSeeds: [(name: String, bytes: [UInt8], cases: Int, everyHeader: Bool)] {
         let u32 = MobiBuilder.u32
         let fixtures = ["classic-h2.mobi", "corrupt.mobi", "drm.mobi", "h1-h2.mobi", "huffcdic.mobi", "kf8.azw3",
                         "pagebreaks-and-h2.mobi", "pagebreaks.mobi", "palmdoc-distance0.mobi", "plain.mobi"]
-        var seeds = fixtures.map { ($0, [UInt8]((try? Data(contentsOf: fixture($0))) ?? Data()), 60) }
-        func book(_ name: String, _ change: (inout MobiBuilder) -> Void) {
+        var seeds = fixtures.map { ($0, [UInt8]((try? Data(contentsOf: fixture($0))) ?? Data()), 60, false) }
+        func book(_ name: String, everyHeader: Bool = true, _ change: (inout MobiBuilder) -> Void) {
             var b = MobiBuilder()
             b.exth = [(100, Array("An Author".utf8)), (503, Array("The Title".utf8)), (201, u32(0)),
                       (103, Array("A description of the book, long enough to be its synopsis.".utf8))]
             b.fullName = Array("Full Name".utf8)
             b.images = [MobiEdgeCases.jpeg]
             change(&b)
-            seeds.append((name, [UInt8](b.build()), 900))
+            seeds.append((name, [UInt8](b.build()), 900, everyHeader))
         }
         // The record boundary falls inside a paragraph: trailing bytes left in (or too many cut) show in its text.
         let one = Array("<h1>One</h1><p>The first chapter, with a paragraph".utf8)
         let two = Array(" of enough words.</p><mbp:pagebreak/><h2>Two</h2><p>The second chapter, with another paragraph of words.</p>".utf8)
-        book("cover") { b in
+        book("cover", everyHeader: false) { b in
             b.exth = [(201, u32(0))]
             b.fullName = []
             b.text = [Array("<h1>One</h1><p>Hello there, a paragraph with enough words.</p>".utf8)]
@@ -323,11 +325,17 @@ import Testing
         return text == nil ? .decompression : .chapters
     }
 
-    /// Where `fuzz` writes the case it is about to parse (overwritten each time): after a Swift trap
-    /// kills the test process, this file names the case. To replay that case alone, run
+    /// Where `fuzz` writes the case it is about to run (overwritten before each case, before any
+    /// production code touches its bytes): after a Swift trap kills the test process, this file names
+    /// the case that trapped. It is `$TMPDIR/mirrolit-mobi-fuzz-last-case-<pid>.txt` -- one per test
+    /// process, so concurrent runs (two worktrees) never share it; after a crash take the newest,
+    /// `ls -t "$TMPDIR"/mirrolit-mobi-fuzz-last-case-*.txt | head -1`. A run that returns or throws
+    /// removes its own; only a crashed run leaves one. To replay that case alone, run
     /// `MOBI_FUZZ_CASE='<seed>#<iteration>' swift test --package-path ios/Packages/MirrolitCore --filter MobiParserTests/fuzz`
-    /// (every variant is still generated in order, so the RNG reaches the same bytes; only that one is parsed).
-    static let fuzzLastCaseFile = FileManager.default.temporaryDirectory.appendingPathComponent("mirrolit-mobi-fuzz-last-case.txt")
+    /// (every variant is still generated in order, so the RNG reaches the same bytes; only that one is
+    /// run, and the test fails unless exactly one case matched).
+    static let fuzzLastCaseFile = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mirrolit-mobi-fuzz-last-case-\(ProcessInfo.processInfo.processIdentifier).txt")
 
     @Test("fuzz: fixtures and header-complete books, damaged by flips, cuts and hostile 32-bit values, return or throw a parse error")
     func fuzz() async throws {
@@ -336,6 +344,7 @@ import Testing
         let hostile: [Int] = [0, 1, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF]
         var opened = 0, failed = 0, total = 0
         var reached = [Stage: Int]()
+        defer { try? FileManager.default.removeItem(at: Self.fuzzLastCaseFile) } // returned or thrown, not crashed
         try await withTempDir { dir in
             let env = try EpubFixtures.environment(dir)
             for seed in Self.fuzzSeeds {
@@ -371,9 +380,10 @@ import Testing
                     }
                     let caseName = "\(seed.name)#\(k)"
                     if let only, only != caseName { continue }
+                    // First, before `stage` or `parse` runs production code on the bytes.
+                    try? Data(caseName.utf8).write(to: Self.fuzzLastCaseFile)
                     total += 1
                     reached[stage(m), default: 0] += 1
-                    try? Data(caseName.utf8).write(to: Self.fuzzLastCaseFile)
                     let file = dir.appendingPathComponent("f.mobi")
                     try Data(m).write(to: file)
                     do {
@@ -388,8 +398,10 @@ import Testing
                 }
             }
         }
-        try? FileManager.default.removeItem(at: Self.fuzzLastCaseFile)
-        if only != nil { return }
+        if let only {
+            #expect(total == 1, "MOBI_FUZZ_CASE=\(only) matched \(total) cases (expected exactly one)")
+            return
+        }
         // The seed is fixed, so these are exact. After an intended change to the seeds, the mutations or
         // the parser, rerun, take the new values from the failure message, and say why in the commit.
         let stages: [Int] = (0...3).map { reached[Stage(rawValue: $0)!, default: 0] }
@@ -402,7 +414,9 @@ import Testing
     @Test("the fuzz's builder books open whole: every header path is taken before they are damaged")
     func fuzzSeedsOpen() async throws {
         try await withTempDir { dir in
-            for seed in Self.fuzzSeeds where seed.cases == 900 && seed.name != "cover" {
+            let books = Self.fuzzSeeds.filter(\.everyHeader)
+            try #require(books.map(\.name) == ["palmdoc 0b11", "plain 0b110", "flags 0xFFFF"])
+            for seed in books {
                 let got = try await outcome(Data(seed.bytes), dir)
                 let want = Outcome.opens(title: "The Title", author: "An Author", cover: "jpg", chapters: [
                     ["One", "The first chapter, with a paragraph of enough words."],
