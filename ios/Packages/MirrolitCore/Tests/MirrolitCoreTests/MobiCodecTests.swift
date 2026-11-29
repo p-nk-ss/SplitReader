@@ -52,6 +52,12 @@ import Testing
 
     // MARK: - Swift-only
 
+    @Test("a literal run copies its bytes as they are, high bytes included")
+    func palmDocLiteralRunOfHighBytes() throws {
+        // 0x02 => the next 2 bytes verbatim; read alone, 0xC1 would be " A" (jshell: [-63, -128]).
+        #expect(try MobiCodec.palmDocDecompress(Data([0x02, 0xC1, 0x80]), length: 3) == Data([0xC1, 0x80]))
+    }
+
     @Test("a PalmDOC record that alone passes the budget throws while decompressing, at the same total as Kotlin")
     func palmDocRecordOverBudget() throws {
         // 'a', then 100 back-references copying 10 bytes each from distance 1: 1001 bytes out of 201 in.
@@ -61,6 +67,9 @@ import Testing
         #expect(throws: BookTooLargeException.self) {
             try MobiCodec.decompressText(record: records(list), lastRecord: 1, compression: 2, extraDataFlags: 0, maxBytes: 1000)
         }
+        // It stops as soon as it is over: nothing past the limit is decompressed.
+        #expect(try MobiCodec.palmDocDecompress(rec, length: rec.count, limit: 1000) == nil)
+        #expect(try MobiCodec.palmDocDecompress(rec, length: rec.count, limit: 1001)?.count == 1001)
     }
 
     @Test("reads outside the data throw, from a slice's own start too")

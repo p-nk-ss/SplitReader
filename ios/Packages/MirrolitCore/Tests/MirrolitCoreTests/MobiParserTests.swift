@@ -75,6 +75,36 @@ import Testing
         }
     }
 
+    @Test("MobiFile: a record table past the end throws; record() follows Kotlin's coerceIn / copyOfRange")
+    func mobiFileRecords() throws {
+        func pdb(_ offsets: [Int], total: Int) -> Data {
+            var b = [UInt8](repeating: 0, count: 78)
+            b.replaceSubrange(60..<68, with: Array("BOOKMOBI".utf8))
+            b.replaceSubrange(76..<78, with: MobiBuilder.u16(offsets.count))
+            for (i, o) in offsets.enumerated() { b += MobiBuilder.u32(o) + MobiBuilder.u32(i) }
+            return Data(b + [UInt8](repeating: 0x41, count: max(0, total - b.count)))
+        }
+        var short = [UInt8](repeating: 0, count: 78)
+        short[77] = 1 // one record, no table
+        #expect(throws: MobiOutOfBounds.self) { try MobiFile(Data(short)) }
+        short += [0, 0, 0] // 3 of the 4 offset bytes
+        #expect(throws: MobiOutOfBounds.self) { try MobiFile(Data(short)) }
+        #expect(try MobiFile(Data(short + [0])).recordCount == 1) // the offset is enough (attributes/id not read)
+        #expect(try MobiFile(Data(count: 77)).recordCount == 0)
+
+        let f = try MobiFile(pdb([120, 130, 125, 0x7FFF_FFF0, -5], total: 140))
+        #expect(scalarsEqual(f.typeCreator, "BOOKMOBI"))
+        #expect(try f.record(0) == Data(repeating: 0x41, count: 10))
+        #expect(try f.record(1) == Data()) // end before start: coerced up to start
+        #expect(try f.record(2) == Data(repeating: 0x41, count: 15)) // to 0x7FFFFFF0, coerced down to the end
+        #expect(throws: MobiOutOfBounds.self) { try f.record(3) } // start past the end: coerceIn on an empty range
+        #expect(try f.record(4).count == 140) // negative start: from 0 to the end
+        #expect(throws: MobiOutOfBounds.self) { try f.record(5) }
+        #expect(throws: MobiOutOfBounds.self) { try f.record(-1) }
+        // negative start and a negative end: copyOfRange(0, -3) throws
+        #expect(throws: MobiOutOfBounds.self) { try MobiFile(pdb([-5, -3], total: 100)).record(0) }
+    }
+
     @Test("kf8.azw3 is routed to MobiParser by its BOOKMOBI magic, as on Android")
     func canParse() {
         let p = MobiParser()

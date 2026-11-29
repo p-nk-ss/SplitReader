@@ -107,6 +107,7 @@ import Testing
         ("NBSP before h1", "<h1>A</h1><p>a</p><\u{A0}h1>B</h1>", ["<h1>A</h1><p>a</p><\u{A0}h1>B</h1>"]),
         ("H1 upper case", "<H1>A</H1><p>a</p><H1 class=x>B</H1>", ["<H1>A</H1><p>a</p>", "<H1 class=x>B</H1>"]),
         ("h1/", "<h1/>A<p>a</p><h1>B</h1>", ["<h1/>A<p>a</p>", "<h1>B</h1>"]),
+        ("h1/ after other text", "<p>x</p><h1/>A<p>a</p><h1>B</h1>", ["<p>x</p>", "<h1/>A<p>a</p>", "<h1>B</h1>"]),
         ("h1x is no heading", "<h1x>A</h1x><p>a</p><h1x>B</h1x>", ["<h1x>A</h1x><p>a</p><h1x>B</h1x>"]),
         ("NBSP after h1 is not [\\s/>]", "<h1\u{A0}>A</h1><p>a</p><h1\u{A0}>B</h1>", ["<h1\u{A0}>A</h1><p>a</p><h1\u{A0}>B</h1>"]),
         ("FF after h1 is", "<h1\u{0C}>A</h1><p>a</p><h1\u{0C}>B</h1>", ["<h1\u{0C}>A</h1><p>a</p>", "<h1\u{0C}>B</h1>"]),
