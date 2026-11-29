@@ -2,50 +2,67 @@ import Foundation
 import Testing
 @testable import MirrolitCore
 
-/// The parser golden: every fixture book in `e2e/books/` whose extension a registered Swift parser
-/// claims, parsed and compared with `golden/<file>.json` — what the Android parsers produce. Reading
-/// positions and bookmarks are chapter/paragraph coordinates, so the output must be equal exactly
-/// (scalar by scalar). Differences are fixed in the Swift parser, never in the golden.
+/// The parser golden: every fixture book in `e2e/books/` (`.epub`, `.fb2`, `.mobi`, `.azw3`; not
+/// recursive), parsed through `ParseBookUseCase` with the standard parsers and compared with
+/// `golden/<file>.json` — what the Android parsers produce. Reading positions and bookmarks are
+/// chapter/paragraph coordinates, so the output must be equal exactly (scalar by scalar).
+/// Differences are fixed in the Swift parser, never in the golden.
 @Suite struct ParserGoldenTests {
-
-    /// The parsers of this phase.
-    static let registry: [any BookParser] = [EpubParser(), Fb2Parser(), MobiParser()]
 
     static let fixtureDir = repoRoot.appendingPathComponent("e2e/books", isDirectory: true)
     static let goldenDir = repoRoot.appendingPathComponent("golden", isDirectory: true)
 
-    /// File names of the fixtures a registered parser claims: by extension, or -- as `kf8.azw3`, whose
-    /// extension no parser lists -- by the magic bytes `GoldenExporter.export` routes it with.
-    static let fixtures: [String] = GoldenExporter.booksIn(fixtureDir)
-        .filter { url in
-            registry.contains { $0.supportedExtensions.contains(url.pathExtension.asciiLowercased()) } ||
-                selectParser(registry, fileName: url.lastPathComponent, mimeType: "", header: GoldenExporter.header(url)) != nil
-        }
-        .map(\.lastPathComponent)
+    /// File names of every fixture book: each one is compared with its golden.
+    static let fixtures: [String] = GoldenExporter.booksIn(fixtureDir).map(\.lastPathComponent)
+
+    /// File names of the goldens (`<fixture>.json` -> `<fixture>`).
+    static let goldenNames: [String] = ((try? FileManager.default.contentsOfDirectory(atPath: goldenDir.path)) ?? [])
+        .filter { $0.hasSuffix(".json") }
+        .map { String($0.dropLast(".json".count)) }
+        .sorted { Array($0.unicodeScalars).lexicographicallyPrecedes(Array($1.unicodeScalars)) }
 
     private static func golden(_ name: String) throws -> GoldenBook {
         let data = try Data(contentsOf: goldenDir.appendingPathComponent("\(name).json"))
         return try JSONDecoder().decode(GoldenBook.self, from: data)
     }
 
-    /// How many fixtures each registered format has in `e2e/books` -- the task that registers a
-    /// parser adds its line (Task 5: fb2, Task 6: mobi / azw3), so a fixture that a wrong filter
-    /// drops cannot disappear from the golden check silently.
+    /// How many fixtures each format has in `e2e/books`, so a fixture that a wrong filter drops cannot
+    /// disappear from the golden check silently. 43 in all.
     static let expectedFixtureCounts: [String: Int] = ["epub": 29, "fb2": 4, "mobi": 9, "azw3": 1]
 
-    @Test("the registry claims the expected number of fixtures per format")
+    /// The fixtures Android cannot open either (`"fails": true`); each is compared like any other.
+    static let expectedFailing: [String] = [
+        "corrupt.epub", "corrupt.fb2", "corrupt.mobi", "drm.mobi", "huffcdic.mobi", "kf8.azw3", "no-chapters.fb2", "short-header.epub",
+    ]
+
+    @Test("every fixture is compared: 43 books, the expected number per format")
     func fixturesFound() {
-        #expect(Self.fixtures.contains("en-novel.epub"), "no fixture books found in \(Self.fixtureDir.path)")
+        #expect(Self.fixtures.count >= 43, "only \(Self.fixtures.count) fixtures found in \(Self.fixtureDir.path)")
         var counts: [String: Int] = [:]
         for name in Self.fixtures { counts[(name as NSString).pathExtension.asciiLowercased(), default: 0] += 1 }
         #expect(counts == Self.expectedFixtureCounts, "fixtures compared: \(Self.fixtures)")
+    }
+
+    @Test("every fixture has a golden and every golden has a fixture")
+    func goldenAndFixturesMatch() {
+        let fixtures = Set(Self.fixtures.map(ExactKey.init)), goldens = Set(Self.goldenNames.map(ExactKey.init))
+        let noGolden = Self.fixtures.filter { !goldens.contains(ExactKey($0)) }
+        let noFixture = Self.goldenNames.filter { !fixtures.contains(ExactKey($0)) }
+        #expect(noGolden.isEmpty, "no golden for: \(noGolden)")
+        #expect(noFixture.isEmpty, "golden files without a fixture in e2e/books: \(noFixture)")
+    }
+
+    @Test("the goldens that record a failure are the expected eight")
+    func failingGoldens() throws {
+        let failing = try Self.goldenNames.filter { try Self.golden($0).fails }
+        #expect(failing == Self.expectedFailing)
     }
 
     @Test("golden matches the Swift parsers", arguments: fixtures)
     func goldenMatches(_ name: String) async throws {
         let expected = try Self.golden(name)
         let actual = try await withTempDir { workDir in
-            try await GoldenExporter.export(Self.fixtureDir.appendingPathComponent(name), parsers: Self.registry, workDir: workDir)
+            try await GoldenExporter.export(Self.fixtureDir.appendingPathComponent(name), workDir: workDir)
         }
         let differences = GoldenExporter.differences(expected, actual)
         #expect(differences.isEmpty, "\(differences.joined(separator: "\n"))")

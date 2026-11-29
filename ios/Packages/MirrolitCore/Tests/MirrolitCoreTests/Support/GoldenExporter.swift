@@ -5,11 +5,11 @@ import Foundation
 /// Parses a book with the Swift parsers and turns the result into a `GoldenBook`, as the Kotlin
 /// `GoldenExporter` (app/src/test/.../golden/GoldenExporter.kt) does for `golden/*.json`.
 ///
+/// The book is parsed exactly as the app does: `ParseBookUseCase` over the standard parsers, so the
+/// production `selectParser` picks the parser (by name, or by magic bytes as for `kf8.azw3`).
+///
 /// Every file a parser writes (cover, pictures, scratch folders) goes under `export`'s `workDir`
 /// (`workDir/files`, `workDir/cache`), so one export never sees another's leftovers.
-///
-/// Until Task 7 the parser is chosen with `selectParser` directly (mimeType `""`, header = the
-/// file's first 256 bytes) instead of through `ParseBookUseCase`.
 enum GoldenExporter {
 
     private static let bookExtensions: Set<String> = ["epub", "fb2", "mobi", "azw3"]
@@ -27,38 +27,27 @@ enum GoldenExporter {
             .sorted { Array($0.lastPathComponent.unicodeScalars).lexicographicallyPrecedes(Array($1.lastPathComponent.unicodeScalars)) }
     }
 
-    /// Any error the parse throws becomes `fails = true` (the Kotlin use case maps it to an error
-    /// result). Cancellation is not a parse failure: it is rethrown, so the signature `throws`.
-    static func export(_ file: URL, parsers: [any BookParser], workDir: URL) async throws -> GoldenBook {
+    /// A parse that ends in `.error` becomes `fails = true`, as in the Kotlin exporter. Cancellation is
+    /// not a parse failure: the use case rethrows it, so the signature `throws`. `memoryLimit` sets the
+    /// size budgets (the corpus check passes the JVM heap of the Android export run).
+    static func export(
+        _ file: URL,
+        workDir: URL,
+        memoryLimit: Int64 = ParserEnvironment.defaultMemoryLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory)
+    ) async throws -> GoldenBook {
         let fm = FileManager.default
         let filesDir = workDir.appendingPathComponent("files", isDirectory: true)
         let cacheDir = workDir.appendingPathComponent("cache", isDirectory: true)
         try fm.createDirectory(at: filesDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let env = ParserEnvironment(filesDir: filesDir, cacheDir: cacheDir)
+        let env = ParserEnvironment(filesDir: filesDir, cacheDir: cacheDir, memoryLimit: memoryLimit)
+        let crashReporter = FakeCrashReporter()
+        let useCase = ParseBookUseCase(parsers: ParseBookUseCase.standardParsers(crashReporter: crashReporter), environment: env, crashReporter: crashReporter)
         let source = BookSource(file: file, fileName: file.lastPathComponent, key: file.absoluteString)
-        let failed = GoldenBook(file: file.lastPathComponent, fails: true)
-
-        guard let parser = selectParser(parsers, fileName: source.fileName, mimeType: "", header: header(file)) else {
-            return failed
+        switch try await useCase(source) {
+        case .success(let book): return golden(file.lastPathComponent, book)
+        case .error: return GoldenBook(file: file.lastPathComponent, fails: true)
         }
-        let book: Book
-        do {
-            book = try await parser.parse(source, in: env)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return failed
-        }
-        return golden(file.lastPathComponent, book)
-    }
-
-    /// The file's first 256 bytes, the header `selectParser` sniffs (empty when it cannot be read).
-    static func header(_ file: URL) -> Data {
-        (try? FileHandle(forReadingFrom: file)).flatMap { handle in
-            defer { try? handle.close() }
-            return try? handle.read(upToCount: 256)
-        } ?? Data()
     }
 
     private static func golden(_ fileName: String, _ book: Book) -> GoldenBook {
