@@ -39,8 +39,9 @@ public struct ZipContents {
 
 /// A malformed entry, where `java.util.zip.ZipInputStream` throws `ZipException` (a wrong size or
 /// checksum) or `IllegalArgumentException` (a name that is not UTF-8). Messages follow Java's.
-struct ZipException: Error, Equatable {
+struct ZipException: Error, LocalizedError, Equatable {
     let message: String
+    var errorDescription: String? { message }
 }
 
 /// `a + b > limit`, without the trapping `+`: a hostile zip64 size can be near `Int64.max`, and a

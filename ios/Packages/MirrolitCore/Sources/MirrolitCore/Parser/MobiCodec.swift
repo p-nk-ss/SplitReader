@@ -3,9 +3,11 @@ import Foundation
 /// What the JVM throws when the MOBI code reads outside its data: `ArrayIndexOutOfBoundsException`
 /// (`b[off]`), `StringIndexOutOfBoundsException` (`String(bytes, off, len, cs)`) or the
 /// `IllegalArgumentException` of `copyOfRange` / `coerceIn` on an empty range. None of them is caught
-/// on the way out of a parse (except around the cover), so each is an ordinary parse failure.
-struct MobiOutOfBounds: Error, CustomStringConvertible {
+/// on the way out of a parse (except around the cover), so each is an ordinary parse failure, and
+/// the use case shows its message as Kotlin shows the JVM's.
+struct MobiOutOfBounds: Error, LocalizedError, CustomStringConvertible {
     let description: String
+    var errorDescription: String? { description }
 }
 
 /// Pure byte-level primitives for classic MOBI / PalmDOC, extracted from MobiParser so they can be
