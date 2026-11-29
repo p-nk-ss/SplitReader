@@ -235,6 +235,39 @@ let javaWindows1251: [Unicode.Scalar] = {
     }
 }()
 
+/// Java's `windows-1252` decoder (JDK 17, `new String(bytes, Charset.forName("windows-1252"))`), byte
+/// by byte: 0x00–0x7F and 0xA0–0xFF are the scalar of the same value, 0x80–0x9F are listed. Java
+/// leaves 0x81, 0x8D, 0x8F, 0x90 and 0x9D undefined (U+FFFD), where Foundation's `.windowsCP1252`
+/// maps them to the C1 controls -- so book text never goes through `String(data:encoding:)`. The
+/// whole 256-entry table was dumped with jshell (task-6 report) and is compared with that dump in
+/// `KotlinTextTests`.
+let javaWindows1252: [Unicode.Scalar] = {
+    let high: [UInt32] = [
+        0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD, 0x017D, 0xFFFD,
+        0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178,
+    ]
+    return (0..<256).map { b in
+        (0x80..<0xA0).contains(b) ? Unicode.Scalar(high[b - 0x80])! : Unicode.Scalar(UInt8(b))
+    }
+}()
+
+/// Kotlin `String(bytes, CP1252)` (Java's windows-1252 decoder, `javaWindows1252`): one scalar per byte.
+func javaDecodeWindows1252(_ data: Data) -> String {
+    var scalars = String.UnicodeScalarView()
+    scalars.reserveCapacity(data.count)
+    for byte in data { scalars.append(javaWindows1252[Int(byte)]) }
+    return String(scalars)
+}
+
+/// Kotlin `String(bytes, Charsets.US_ASCII)`: bytes 0x00–0x7F are ASCII, every byte from 0x80 on is
+/// one U+FFFD (JDK 17, checked in jshell -- task-6 report).
+func javaUSASCIIString(_ data: Data) -> String {
+    var scalars = String.UnicodeScalarView()
+    scalars.reserveCapacity(data.count)
+    for byte in data { scalars.append(byte < 0x80 ? Unicode.Scalar(byte) : "\u{FFFD}") }
+    return String(scalars)
+}
+
 /// The names Java's `Charset.forName` takes for windows-1251 (its name and aliases `cp1251`,
 /// `cp5347`, `ansi-1251`; case-insensitive -- jshell; `x-cp1251` and `win-1251` are unknown to Java).
 func isJavaWindows1251(_ name: String) -> Bool {
