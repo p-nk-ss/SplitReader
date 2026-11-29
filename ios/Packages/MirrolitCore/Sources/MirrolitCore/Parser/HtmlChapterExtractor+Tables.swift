@@ -37,7 +37,7 @@ extension HtmlChapterExtractor {
         let cellEls = tr.children().array().filter { $0.tagName() == "td" || $0.tagName() == "th" }
         // A header row ("Year | Event"), or a contents row of links, is not text to read.
         if cellEls.isEmpty || cellEls.allSatisfy({ $0.tagName() == "th" }) || tree.closest(tr, .thead) != nil { return nil }
-        if try cellEls.allSatisfy({ try tree.text($0).kotlinIsBlank || isLinkCell($0, tree) }) { return nil }
+        if try cellEls.allSatisfy({ try tree.textIsBlank($0) || isLinkCell($0, tree) }) { return nil }
         var cells = cellEls.map { tree.text($0).kotlinTrim() }.filter { !$0.isEmpty }
         // A number in the last column is a line or page number; elsewhere (a year) it is content.
         if cells.count > 1 && cells[cells.count - 1].kotlinAllCharsAreDigits { cells.removeLast() }
@@ -47,6 +47,8 @@ extension HtmlChapterExtractor {
 
     /// A cell that is nothing but a link: a table-of-contents or plate-list row.
     static func isLinkCell(_ cell: Element, _ tree: Tree) throws -> Bool {
+        // No link: the sum is 0, never >= a non-empty text's length (its text is not read).
+        if !tree.hasDescendant(cell, .anchor) { return false }
         let text = tree.text(cell).kotlinTrim()
         return !text.isEmpty && links(cell, hrefOnly: false).reduce(0) { $0 + tree.text($1).kotlinTrim().utf16Length } >= text.utf16Length
     }
@@ -64,6 +66,7 @@ extension HtmlChapterExtractor {
     /// `isLinkCell` itself, and the pre-v25 rules in `rowText`/`readsTables` that use it, are
     /// unchanged.
     static func isLinkTargetCell(_ cell: Element, _ tree: Tree) throws -> Bool {
+        if !tree.hasDescendant(cell, .link) { return false } // as in isLinkCell
         let text = tree.text(cell).kotlinTrim()
         return !text.isEmpty && links(cell, hrefOnly: true).reduce(0) { $0 + tree.text($1).kotlinTrim().utf16Length } >= text.utf16Length
     }
@@ -97,7 +100,7 @@ extension HtmlChapterExtractor {
         let ownRows = ownRows(table)
         // textRows is a subset of ownRows: with fewer than 2 rows no row's text needs reading.
         if ownRows.count < 2 { return false }
-        let textRows = ownRows.filter { !tree.text($0).kotlinIsBlank }
+        let textRows = ownRows.filter { !tree.textIsBlank($0) }
         if textRows.count < 2 { return false }
         let linkRows = try textRows.filter { row in
             try row.children().array().contains { try ($0.tagName() == "td" || $0.tagName() == "th") && isLinkTargetCell($0, tree) }

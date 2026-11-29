@@ -66,17 +66,26 @@ extension HtmlChapterExtractor {
             static let paragraph = Below(rawValue: 4)
             static let paragraphOrTable = Below(rawValue: 8)
             static let cell = Below(rawValue: 16)
+            /// `a` (`select("a")`).
+            static let anchor = Below(rawValue: 32)
+            /// `a[href]`.
+            static let link = Below(rawValue: 64)
         }
 
         private static let BLOCK_TAGS = Set(BLOCK_DESCENDANT_SELECTOR.components(separatedBy: ", "))
 
-        private static func bits(of tag: String) -> Below {
+        private static func bits(of el: Element) -> Below {
+            let tag = el.tagName()
             var b: Below = []
             if BLOCK_TAGS.contains(tag) { b.insert(.block) }
             if tag == "img" || tag == "image" { b.insert(.image) }
             if tag == "p" { b.formUnion([.paragraph, .paragraphOrTable]) }
             if tag == "table" { b.insert(.paragraphOrTable) }
             if tag == "td" || tag == "th" { b.insert(.cell) }
+            if tag == "a" {
+                b.insert(.anchor)
+                if el.hasAttr("href") { b.insert(.link) }
+            }
             return b
         }
 
@@ -120,7 +129,7 @@ extension HtmlChapterExtractor {
             for i in stride(from: elements.count - 1, to: 0, by: -1) {
                 let p = Int(parentIndex[i])
                 guard p >= 0, elements[i].parent() === elements[p] else { continue }
-                below[p] |= below[i] | Self.bits(of: elements[i].tagName()).rawValue
+                below[p] |= below[i] | Self.bits(of: elements[i]).rawValue
             }
         }
 
@@ -134,6 +143,9 @@ extension HtmlChapterExtractor {
         func text(_ el: Element) -> String { JsoupCompat.text(el, namespaces) }
 
         func ownText(_ el: Element) -> String { JsoupCompat.ownText(el, namespaces) }
+
+        /// `text(el).kotlinIsBlank`, stopping at the first char that decides it (`JsoupCompat.textIsBlank`).
+        func textIsBlank(_ el: Element) -> Bool { JsoupCompat.textIsBlank(el, namespaces) }
 
         // ── Ancestors ──
 
@@ -208,7 +220,7 @@ extension HtmlChapterExtractor {
         /// `el`, minus `el` itself).
         func hasDescendant(_ el: Element, _ kinds: Below) -> Bool {
             if let i = slot(el) { return Below(rawValue: below[i]).intersection(kinds).isEmpty == false }
-            return JsoupCompat.firstDescendant(el) { Self.bits(of: $0.tagName()).intersection(kinds).isEmpty == false } != nil
+            return JsoupCompat.firstDescendant(el) { Self.bits(of: $0).intersection(kinds).isEmpty == false } != nil
         }
 
         // ── Output budget (R24) ──

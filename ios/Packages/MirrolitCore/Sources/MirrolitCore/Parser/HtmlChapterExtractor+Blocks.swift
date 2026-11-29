@@ -72,7 +72,7 @@ extension HtmlChapterExtractor {
     static func isStandaloneGlyphContainer(_ img: Element, _ tree: Tree) throws -> Bool {
         if tree.closest(img, .p) != nil { return false }
         guard let container = img.parent() else { return false }
-        return container.children().size() == 1 && tree.text(container).kotlinTrim().kotlinIsBlank
+        return container.children().size() == 1 && tree.textIsBlank(container) // kotlinTrim() then isBlank: isBlank
     }
 
     /// Block-level tags that disqualify a div/section from being read as one stand-alone paragraph —

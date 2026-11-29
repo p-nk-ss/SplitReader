@@ -130,10 +130,12 @@ public enum HtmlChapterExtractor {
         // is blank too), and a replacement only adds text to a <p> that already has some.
         var blankParagraph: [ObjectIdentifier: Bool] = [:]
         var replaced = false
-        for glyph in try body.select("p img").array() {
+        // `body.select("p img")`: every img below body with a p ancestor, in document order
+        // (SwiftSoup's descendant combinator walks every img's ancestors: quadratic in depth).
+        for glyph in JsoupCompat.descendants(body, where: { $0.tagName() == "img" && tree.hasAncestor($0, .p) }) {
             try Task.checkCancellation()
             guard let p = tree.closest(glyph, .p) else { continue }
-            let blank = blankParagraph[ObjectIdentifier(p)] ?? tree.text(p).kotlinIsBlank
+            let blank = blankParagraph[ObjectIdentifier(p)] ?? tree.textIsBlank(p)
             blankParagraph[ObjectIdentifier(p)] = blank
             if blank { continue }
             if try looksLikeGlyph(glyph) {

@@ -561,6 +561,31 @@ enum JsoupCompat {
         return String(accum.scalars).javaTrim()
     }
 
+    /// `text(el).kotlinIsBlank`, the same answer without building the text when it is not blank:
+    /// a char that `text()` keeps (any char outside a whitespace-preserving element but Jsoup's
+    /// whitespace and its two invisible chars; any char inside one) and that is above U+0020 and
+    /// not Kotlin whitespace survives the Java trim, so the text is not blank — the walk stops at
+    /// the first one. Only when there is none is the text built and checked. (A row holding a
+    /// nested table was read whole once per level of nesting: quadratic.)
+    static func textIsBlank(_ el: Element, _ namespaces: JsoupNamespaces? = nil) -> Bool {
+        let start = startInfo(el, namespaces)
+        var stack: [(children: [Node], next: Int, info: ElementInfo)] = [(el.getChildNodes(), 0, start.info)]
+        while let top = stack.last {
+            guard top.next < top.children.count else { stack.removeLast(); continue }
+            stack[stack.count - 1].next += 1
+            let child = top.children[top.next]
+            if let text = child as? TextNode {
+                let preserve = top.info.preserveDistance <= 5
+                for c in text.getWholeText().unicodeScalars where c.value > 0x20 && !c.isKotlinWhitespace {
+                    if preserve || (!isActuallyWhitespace(c) && !isInvisibleChar(c)) { return false }
+                }
+            } else if let childEl = child as? Element {
+                stack.append((childEl.getChildNodes(), 0, ElementInfo(childEl.tagName(), parent: top.info)))
+            }
+        }
+        return text(el, namespaces).kotlinIsBlank
+    }
+
     /// `Element.ownText()`: the normalised text of the element's own text children, a `<br>` child
     /// read as a space.
     static func ownText(_ el: Element, _ namespaces: JsoupNamespaces? = nil) -> String {

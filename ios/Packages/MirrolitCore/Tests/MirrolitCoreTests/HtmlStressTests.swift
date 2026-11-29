@@ -99,6 +99,22 @@ import SwiftSoup
         }
     }
 
+    // ── Found by the audit after C1–C3, I1 ──
+
+    @Test("images in nested spans of one paragraph are linear (the glyph rule's p img)")
+    func glyphImagesLinear() {
+        expectLinear("<p> + <span><img alt=A>×n", { "<p>" + r("<span><img src=\"a\" alt=\"A\">", $0) }, small: 1_000) {
+            #expect((try? $0.get().imageRefs.count) == 1_000 || (try? $0.get().imageRefs.count) == 4_000)
+        }
+    }
+
+    @Test("nested tables whose rows hold text are linear (a row's blank check stops at its first letter)")
+    func textRowTablesLinear() {
+        expectLinear("<h1>t</h1> + <table><tr><td>a</td></tr><tr><td>×n", { "<h1>t</h1>" + r("<table><tr><td>a</td></tr><tr><td>", $0) }, small: 250) {
+            #expect((try? $0.get().mainParagraphs.count) == 250 || (try? $0.get().mainParagraphs.count) == 1_000)
+        }
+    }
+
     // ── C3: the hr repair ──
 
     @Test("many hr in paragraphs are repaired in linear time (C3)")
