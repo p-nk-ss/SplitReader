@@ -10,7 +10,7 @@ ios/
 ├── project.yml              # XcodeGen spec; Mirrolit.xcodeproj is generated from it, never committed
 ├── App/                     # the Mirrolit app target (SwiftUI); App/Debug holds the Bergamot probe screen
 ├── Packages/
-│   ├── MirrolitCore/        # Foundation only, no dependencies; golden model (tests read the root golden/)
+│   ├── MirrolitCore/        # models, parsers, golden model (tests read the root golden/ and e2e/books/)
 │   ├── MirrolitData/        # depends on MirrolitCore + BergamotKit; Swift bridge to the engine
 │   └── BergamotKit/         # binary target: BergamotKit.xcframework (built locally, gitignored)
 ├── Spikes/ReaderSpike/      # throwaway reader-list spike; FINDINGS.md is its result
@@ -18,6 +18,20 @@ ios/
     ├── gen.sh               # generates the Xcode project
     └── bergamot/            # builds bergamot-translator for iOS; see its README.md
 ```
+
+## Dependencies
+
+`MirrolitCore` imports only Foundation, CryptoKit and two Swift packages, pinned with `exact:` in
+its `Package.swift` (its `Package.resolved` is committed):
+
+| Package | Version | Used for |
+|---------|---------|----------|
+| [SwiftSoup](https://github.com/scinfu/SwiftSoup) | 2.14.5 | HTML / XHTML parsing (Jsoup on Android) |
+| [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) | 0.9.21 | reading EPUB archives |
+
+Both were the newest tagged releases on 2026-11-29. `MirrolitCore` itself builds in Swift 6 mode;
+ZIPFoundation's own manifest compiles it in Swift 5 mode. Never UIKit / SwiftUI / GRDB in Core: it
+must keep building and testing on macOS with `swift test`.
 
 ## Prerequisites
 
