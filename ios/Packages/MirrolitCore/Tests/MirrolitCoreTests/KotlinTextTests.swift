@@ -97,6 +97,34 @@ import Testing
         #expect("a".kotlinHasSuffixIgnoringCase(""))
     }
 
+    @Test func kotlinHasSuffixIgnoringCaseMatchesDottedCapitalI() {
+        // Java Character.toLowerCase(U+0130) is "i" (its full mapping is two scalars); via jshell.
+        #expect("book.MOB\u{0130}".kotlinHasSuffixIgnoringCase(".mobi"))
+        #expect("x.\u{0130}".kotlinHasSuffixIgnoringCase(".I"))
+        #expect("x.i".kotlinHasSuffixIgnoringCase("\u{0130}"))
+        #expect("x\u{1FB3}".kotlinHasSuffixIgnoringCase("\u{1FBC}"))
+    }
+
+    /// The 28 scalars whose full case mapping is several scalars but whose Java simple mapping is
+    /// another single scalar: found by comparing every scalar against JDK 17's
+    /// Character.toLowerCase / toUpperCase (jshell), values as Java gives them.
+    @Test func javaSimpleCaseMappingsWhereTheFullMappingIsSeveralScalars() {
+        #expect(Unicode.Scalar(0x0130)!.javaSimpleLower.value == 0x0069)
+        #expect(Unicode.Scalar(0x0130)!.javaSimpleUpper.value == 0x0130)
+        var expectedUpper: [UInt32: UInt32] = [0x1FB3: 0x1FBC, 0x1FC3: 0x1FCC, 0x1FF3: 0x1FFC]
+        for base in [0x1F80, 0x1F90, 0x1FA0] as [UInt32] {
+            for v in base...(base + 7) { expectedUpper[v] = v + 8 }
+        }
+        for (v, upper) in expectedUpper {
+            let scalar = Unicode.Scalar(v)!
+            #expect(scalar.javaSimpleUpper.value == upper, "U+\(String(v, radix: 16))")
+            #expect(scalar.javaSimpleLower.value == v, "U+\(String(v, radix: 16))")
+        }
+        // An ordinary letter takes its one-scalar full mapping; ß has no simple uppercase.
+        #expect(Unicode.Scalar("a").javaSimpleUpper == "A")
+        #expect(Unicode.Scalar("\u{00DF}").javaSimpleUpper == "\u{00DF}")
+    }
+
     /// Every Char with Kotlin `Char.isWhitespace()` true (kotlin-stdlib 2.0.21, JVM:
     /// `Character.isWhitespace(ch) || Character.isSpaceChar(ch)`), enumerated over 0...0xFFFF.
     static let kotlinWhitespace: [Unicode.Scalar] = [

@@ -24,6 +24,39 @@ extension Unicode.Scalar {
             return false
         }
     }
+
+    /// Java `Character.toUpperCase(int)`: the simple (one-scalar) uppercase mapping.
+    ///
+    /// Swift exposes only the full mappings. Where the full mapping is one scalar it is the simple
+    /// one; where it is several, Swift has no simple mapping, so the exceptions are listed here. They
+    /// come from comparing every scalar 0...0x10FFFF against JDK 17 with jshell (see the task-1
+    /// report): exactly 28 scalars have a multi-scalar full mapping and a different simple mapping
+    /// — U+0130 (lowercase `i`) and 27 Greek letters with ypogegrammeni (uppercase to the
+    /// prosgegrammeni form). Every other difference found was Unicode-version drift: Swift's tables
+    /// (Unicode 16) have letters and mappings added after JDK 17's Unicode 13, which Java leaves
+    /// unmapped (e.g. U+019B, U+0264, U+2C2F, U+A7C0).
+    var javaSimpleUpper: Unicode.Scalar {
+        switch value {
+        case 0x1F80...0x1F87, 0x1F90...0x1F97, 0x1FA0...0x1FA7: return Unicode.Scalar(value + 8)!
+        case 0x1FB3: return "\u{1FBC}"
+        case 0x1FC3: return "\u{1FCC}"
+        case 0x1FF3: return "\u{1FFC}"
+        default: return Self.single(properties.uppercaseMapping) ?? self
+        }
+    }
+
+    /// Java `Character.toLowerCase(int)`: the simple (one-scalar) lowercase mapping; see
+    /// `javaSimpleUpper` for the exceptions.
+    var javaSimpleLower: Unicode.Scalar {
+        if value == 0x0130 { return "i" }
+        return Self.single(properties.lowercaseMapping) ?? self
+    }
+
+    private static func single(_ mapping: String) -> Unicode.Scalar? {
+        var it = mapping.unicodeScalars.makeIterator()
+        guard let first = it.next(), it.next() == nil else { return nil }
+        return first
+    }
 }
 
 /// Java regex `\s`: `[ \t\n\x0B\f\r]`.
@@ -114,9 +147,8 @@ extension String {
 
     /// Kotlin `endsWith(suffix, ignoreCase = true)` (Java `regionMatches(true, …)`): characters
     /// match when equal, when their uppercase forms are equal, or when the lowercase forms of those
-    /// are. Compared per scalar with the one-scalar case mappings; Java uses the simple mappings,
-    /// which differ from these only where the full mapping is several scalars (then the scalar is
-    /// kept as is here, e.g. ß), so a few Greek letters with iota subscript may compare differently.
+    /// are. Compared per scalar with Java's simple case mappings (`Character.toUpperCase` /
+    /// `toLowerCase`), see `javaSimpleUpper` / `javaSimpleLower`.
     func kotlinHasSuffixIgnoringCase(_ suffix: String) -> Bool {
         let mine = Array(unicodeScalars), theirs = Array(suffix.unicodeScalars)
         guard theirs.count <= mine.count else { return false }
@@ -128,17 +160,8 @@ extension String {
 
     private static func equalIgnoringCase(_ a: Unicode.Scalar, _ b: Unicode.Scalar) -> Bool {
         if a == b { return true }
-        let ua = simpleUpper(a), ub = simpleUpper(b)
-        return ua == ub || simpleLower(ua) == simpleLower(ub)
-    }
-
-    private static func simpleUpper(_ s: Unicode.Scalar) -> Unicode.Scalar { single(s.properties.uppercaseMapping) ?? s }
-    private static func simpleLower(_ s: Unicode.Scalar) -> Unicode.Scalar { single(s.properties.lowercaseMapping) ?? s }
-
-    private static func single(_ mapping: String) -> Unicode.Scalar? {
-        var it = mapping.unicodeScalars.makeIterator()
-        guard let first = it.next(), it.next() == nil else { return nil }
-        return first
+        let ua = a.javaSimpleUpper, ub = b.javaSimpleUpper
+        return ua == ub || ua.javaSimpleLower == ub.javaSimpleLower
     }
 
     /// Lowercases `A`–`Z` only; every other scalar is kept.

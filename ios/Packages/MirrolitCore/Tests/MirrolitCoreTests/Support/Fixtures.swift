@@ -18,21 +18,27 @@ func fixture(_ name: String) -> URL {
     repoRoot.appendingPathComponent("e2e/books", isDirectory: true).appendingPathComponent(name)
 }
 
-/// A fresh temporary directory, removed when the returned value is deinitialised (end of the test):
-/// keep it alive with a `let` for the whole test.
-final class TempDir: Sendable {
-    let url: URL
-
-    init() throws {
-        url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mirrolit-test-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    }
-
-    deinit { try? FileManager.default.removeItem(at: url) }
+private func createTempDir() throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mirrolit-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
 }
 
-func makeTempDir() throws -> TempDir { try TempDir() }
+/// Runs `body` with a fresh temporary directory, removed when `body` returns or throws. (Scoped on
+/// purpose: an object removing it in `deinit` may be released after its last use, mid-test.)
+func withTempDir<T>(_ body: (URL) throws -> T) throws -> T {
+    let url = try createTempDir()
+    defer { try? FileManager.default.removeItem(at: url) }
+    return try body(url)
+}
+
+/// The async variant of `withTempDir`.
+func withTempDir<T>(_ body: (URL) async throws -> T) async throws -> T {
+    let url = try createTempDir()
+    defer { try? FileManager.default.removeItem(at: url) }
+    return try await body(url)
+}
 
 /// A crash reporter that records every call.
 final class FakeCrashReporter: CrashReporter, @unchecked Sendable {
