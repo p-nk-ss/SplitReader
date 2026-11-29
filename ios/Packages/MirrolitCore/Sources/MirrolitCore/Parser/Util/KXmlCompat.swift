@@ -15,8 +15,10 @@ import Foundation
 //   invalid UTF-8 byte becomes U+FFFD where libxml2 stops with an error, and a UTF-8 BOM wins over a
 //   declaration naming another charset. The bytes it reads before it knows the charset (up to the
 //   declaration's `>`, or the first four) are taken one byte per char. `KXmlInput` reproduces this
-//   for every input KXmlParser reads as UTF-8 and hands `XMLParser` clean UTF-8 with the
-//   declaration's encoding rewritten to "UTF-8"; any other charset is left to libxml2.
+//   for every input KXmlParser reads as UTF-8 or windows-1251 (Java's own table, `javaWindows1251`;
+//   Java's names for it only -- another spelling libxml2 knows, such as `x-cp1251`, fails as in Java)
+//   and hands `XMLParser` UTF-8 with the declaration's encoding rewritten to "UTF-8"; any other
+//   charset is left to libxml2 (see KXmlCompat+Markup.swift for what each charset gets).
 // - End of input: KXmlParser ends the document without an error when the input stops inside text or
 //   right after a complete tag, however many elements are still open (a truncated download opens with
 //   what was read), but throws "Dangling <" when a `<` is among the last three chars. `KXmlInput`
@@ -33,14 +35,13 @@ import Foundation
 //   error, as KXmlParser's END_DOCUMENT; libxml2's own errors carry its message.
 //
 // Known differences that remain (KXmlParser is lenient where libxml2 is not): a character reference
-// to a control char, NUL, U+FFFE/U+FFFF or a lone surrogate; a raw C0 char in a book in another
-// charset than UTF-8; a duplicated attribute,
-// a second root element, or a declared but unused entity make the parse fail here and not on Android;
-// attribute values keep tabs and newlines on Android and get them as spaces here; with several
-// attributes ending in "href" Android takes the first in document order, which `XMLParser` does not
-// expose (they are sorted by name here); a non-UTF-8 charset is decoded by libxml2 (iconv), which
-// differs from Java for bytes the charset leaves undefined (windows-1251 0x98: U+0098 here, U+FFFD on
-// Android) and in which charset names it knows.
+// to a control char, NUL, U+FFFE/U+FFFF or a lone surrogate; a raw C0 char inside the document of a
+// book in another charset than UTF-8 / windows-1251; a duplicated attribute, a second root element,
+// or a declared but unused entity make the parse fail here and not on Android; attribute values keep
+// tabs and newlines on Android and get them as spaces here; with several attributes ending in "href"
+// Android takes the first in document order, which `XMLParser` does not expose (they are sorted by
+// name here); a charset other than UTF-8 / windows-1251 is decoded by libxml2 (iconv), which differs
+// from Java for bytes the charset leaves undefined and in which charset names it knows.
 
 /// Kotlin's `XmlPullParserException`: what KXmlParser throws for input it cannot parse.
 struct XmlPullParserException: Error, LocalizedError, Equatable {
@@ -147,7 +148,9 @@ private final class KXmlDelegate: NSObject, XMLParserDelegate {
         for scalar in s.unicodeScalars {
             if afterEscape {
                 afterEscape = false
-                units += scalar == KXmlEscape.ESC ? 2 : 1 // ESC ESC is ESC; ESC + partner is one C0 char
+                // ESC ESC is ESC; ESC + partner is one C0 char; anything else (unreachable by the
+                // invariant in KXmlCompat+Markup.swift) stays both chars, as `unescape` keeps it.
+                units += scalar == KXmlEscape.ESC ? 2 : KXmlEscape.isC0Partner(scalar) ? 1 : 2 + Int64(UTF16.width(scalar))
             } else if scalar == KXmlEscape.ESC {
                 afterEscape = true
             } else {
@@ -230,9 +233,11 @@ final class KXmlInput: InputStream {
     private var out: [UInt8] = []
     private var outPos = 0
 
-    /// true: KXmlParser reads the book as UTF-8 -- decoded here, handed on as clean UTF-8.
+    /// true: KXmlParser reads the book as UTF-8 or windows-1251 -- decoded here, handed on as UTF-8.
     /// false: another charset, named by `charset` -- the bytes are handed on as they are.
     private var utf8 = true
+    /// Set for windows-1251: the book is decoded with Java's table instead of the UTF-8 decoder.
+    private var windows1251 = false
     private var charset: String?
     private var decoder = JavaUTF8StreamDecoder()
     /// UTF-8 output held until the first `>` so the XML declaration's encoding can be rewritten.
@@ -367,14 +372,24 @@ final class KXmlInput: InputStream {
                 }
             }
         }
-        if let name, !Self.isJavaUTF8(name) {
+        if let name, isJavaWindows1251(name) {
+            // windows-1251, the common legacy FB2 charset: decoded here with Java's own table, so it
+            // gets everything a UTF-8 book gets (the declaration's encoding is rewritten to UTF-8).
+            windows1251 = true
+        } else if let name, !Self.isJavaUTF8(name),
+                  CFStringConvertIANACharSetNameToEncoding(name as CFString) == CFStringEncoding(CFStringEncodings.windowsCyrillic.rawValue) {
+            // Another spelling of windows-1251 (x-cp1251, …) that Java does not know: KXmlParser's
+            // InputStreamReader throws, where libxml2 would read the book.
+            fail(XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: \(name)"))
+            return
+        } else if let name, !Self.isJavaUTF8(name) {
             // Another charset: libxml2 reads the same BOM / declaration and decodes the bytes itself.
             utf8 = false
             charset = name
             emitRaw(prefix)
             return
         }
-        // UTF-8: the held bytes are chars of one byte each (Latin-1), the rest is decoded as UTF-8.
+        // UTF-8 / windows-1251: the held bytes are chars of one byte each (Latin-1), the rest is decoded.
         emitText(latin1String(Data(prefix)))
     }
 
@@ -403,13 +418,24 @@ final class KXmlInput: InputStream {
         guard let chunk = readSource(Self.CHUNK) else { return }
         if chunk.isEmpty {
             if utf8 {
-                emitText(decoder.finish())
+                if !windows1251 { emitText(decoder.finish()) }
+                emitUTF8(scan.finish())
                 releaseDecl()
+            } else {
+                out += scan.finish()
             }
             phase = .end
             return
         }
-        if utf8 { emitText(decoder.feed(chunk)) } else { emitRaw(chunk) }
+        if windows1251 {
+            var text = String.UnicodeScalarView()
+            for b in chunk { text.append(javaWindows1251[Int(b)]) }
+            emitText(String(text))
+        } else if utf8 {
+            emitText(decoder.feed(chunk))
+        } else {
+            emitRaw(chunk)
+        }
     }
 
     /// KXmlParser's `peekType`: a `<` with fewer than four chars left in the input is "Dangling <".
@@ -435,11 +461,19 @@ final class KXmlInput: InputStream {
         emitUTF8(bytes)
     }
 
-    /// Another charset's bytes go on unchanged; the scan only follows them (for the entity check and
-    /// the empty document), in code units for UTF-16 / UTF-32 and per byte otherwise -- exact for the
-    /// single-byte charsets and for the multi-byte ones whose second bytes are never ASCII markup.
+    /// Another charset's bytes go on as they are, but for a single-byte ASCII-compatible one a C0 byte
+    /// outside the root is dropped and one inside a tag made a space (`transformSingleByte`). The scan
+    /// follows the rest only (for the entity check and the empty document), in code units for
+    /// UTF-16 / UTF-32 and per byte otherwise -- exact for the multi-byte charsets whose second bytes
+    /// are never ASCII markup.
     private func emitRaw(_ bytes: [UInt8]) {
         for b in bytes.suffix(3) { remember(UInt16(b)) }
+        if let charset, isSingleByteASCIICompatible(charset) {
+            let changed = scan.transformSingleByte(bytes)
+            if let failure = scan.failure { fail(failure); return } // nothing of it reaches libxml2
+            out.append(contentsOf: changed)
+            return
+        }
         let width: Int, bigEndian: Bool
         switch charset {
         case "UTF-16BE": (width, bigEndian) = (2, true)

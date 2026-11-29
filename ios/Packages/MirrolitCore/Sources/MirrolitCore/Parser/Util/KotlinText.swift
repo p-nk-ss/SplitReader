@@ -215,6 +215,32 @@ func javaURLDecode(_ s: String) -> String? {
     return String(decoding: out, as: UTF16.self)
 }
 
+/// Java's `windows-1251` decoder (JDK 17, `new String(bytes, "windows-1251")`), byte by byte: 0x00–0x7F
+/// are ASCII, 0xC0–0xFF are U+0410–U+044F, and 0x80–0xBF are listed (0x98 is undefined: U+FFFD).
+/// The whole 256-entry table was dumped with jshell (task-5 report, "Follow-up round 2") and is
+/// compared with that dump in `KotlinTextTests`.
+let javaWindows1251: [Unicode.Scalar] = {
+    let high: [UInt32] = [
+        0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021, 0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C, 0x040B, 0x040F,
+        0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0xFFFD, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F,
+        0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7, 0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
+        0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7, 0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457,
+    ]
+    return (0..<256).map { b in
+        switch b {
+        case 0..<0x80: return Unicode.Scalar(UInt8(b))
+        case 0x80..<0xC0: return Unicode.Scalar(high[b - 0x80])!
+        default: return Unicode.Scalar(UInt32(0x0410 + b - 0xC0))!
+        }
+    }
+}()
+
+/// The names Java's `Charset.forName` takes for windows-1251 (its name and aliases `cp1251`,
+/// `cp5347`, `ansi-1251`; case-insensitive -- jshell; `x-cp1251` and `win-1251` are unknown to Java).
+func isJavaWindows1251(_ name: String) -> Bool {
+    ["windows-1251", "cp1251", "cp5347", "ansi-1251"].contains { scalarsEqual(name.asciiLowercased(), $0) }
+}
+
 /// `javaDecodeUTF8` for input that arrives in chunks (what `InputStreamReader` sees): `feed` returns
 /// the text of every complete sequence so far, `finish` the rest. Splitting the input anywhere gives
 /// the same text as one `javaDecodeUTF8` of all of it: a chunk is cut only before a byte that is not

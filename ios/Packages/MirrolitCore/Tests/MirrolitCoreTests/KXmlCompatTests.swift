@@ -322,15 +322,113 @@ import Testing
 
     // ── Reading in chunks ──
 
-    @Test("multi-byte text crossing a 64 KB read boundary arrives whole, at every alignment")
+    /// The first read boundary is at byte 4 + 65 536 = 65 540: the sniff reads 4 bytes, then 64 KB
+    /// chunks. The sample (17 bytes: П 2, р 2, 😀 4, 𠀋 4, e 1, U+0301 2, ж 2) starts at byte
+    /// 16 + filler; with filler = 65 530 - shift the boundary falls `shift - 6` bytes into it, so
+    /// shifts 0..<30 put it before, at every one of its 17 byte positions, and after it.
+    @Test("multi-byte text crossing the first read boundary arrives whole, the boundary at every byte of it")
     func multiByteAcrossReads() throws {
         let special = "Пр😀𠀋e\u{301}ж"
-        for shift in 0..<12 {
-            let filler = String(repeating: "x", count: 65_536 - 20 + shift)
+        #expect(special.utf8.count == 17)
+        for shift in 0..<30 {
+            let filler = String(repeating: "x", count: 65_530 - shift)
             let text = filler + special + filler
             let all = try events("<FictionBook><p>" + text + "</p></FictionBook>")
             expectEvents(all, ["S FictionBook", "S p", "T " + text, "E p", "E FictionBook"])
         }
+    }
+
+    // ── Character references and DOCTYPE defaults against the substitute (round 2) ──
+
+    @Test("a character reference to U+10FFFD is the char, never the start of a substitute")
+    func referenceToEscIsTheChar() throws {
+        let esc = "\u{10FFFD}"
+        // KXmlParser (round-2 probe): every reference resolved to its own char.
+        expectEvents(try events("<FictionBook><p>a&#x10FFFD;&#x10FF01;b&#1114109;&#x10fffd;&#x00010FFFD;&#0001114109;c</p>" +
+                                "<image l:href=\"#&#x10FFFD;&#x10FF0C;\" id=\"&#x10FFFD;\"/></FictionBook>"),
+                     ["S FictionBook", "S p", "T a\(esc)\u{10FF01}b\(esc)\(esc)\(esc)\(esc)c", "E p",
+                      "S image id=\(esc) l:href=#\(esc)\u{10FF0C}", "E image", "E FictionBook"])
+        expectEvents(try events("<FictionBook><p>a&#x10FFFD;&#x10FFFD;b</p></FictionBook>"),
+                     ["S FictionBook", "S p", "T a\(esc)\(esc)b", "E p", "E FictionBook"])
+        expectEvents(try events("<FictionBook><p>a&#x10FFFD;\u{10FF0C}b</p></FictionBook>"),
+                     ["S FictionBook", "S p", "T a\(esc)\u{10FF0C}b", "E p", "E FictionBook"])
+        // Other references are handed on as written (leading zeros too) and resolved by libxml2.
+        expectEvents(try events("<FictionBook><p>&#x0041;&#00066;&#x10FFFC;&amp;&#x1F600;</p></FictionBook>"),
+                     ["S FictionBook", "S p", "T AB\u{10FFFC}&😀", "E p", "E FictionBook"])
+        // A reference cut off by the end of the input is handed on, so libxml2 rejects it as KXmlParser does.
+        expectLibxml2Error("<FictionBook><p>a&#x41", "CharRef: invalid hexadecimal value")
+    }
+
+    @Test("a reference to U+10FFFD split by a read boundary is recognised, at every split")
+    func referenceToEscAcrossReads() throws {
+        let ref = "&#x10FFFD;" // 10 bytes, starting at byte 16 + filler
+        for shift in 0..<14 {
+            let filler = String(repeating: "x", count: 65_530 - shift)
+            let all = try events("<FictionBook><p>" + filler + ref + "\u{10FF01}" + filler + "</p></FictionBook>")
+            expectEvents(all, ["S FictionBook", "S p", "T " + filler + "\u{10FFFD}\u{10FF01}" + filler, "E p", "E FictionBook"])
+        }
+    }
+
+    @Test("an ATTLIST default keeps ESC, U+10FF01, a raw C0 char and references exactly")
+    func attlistDefaults() throws {
+        let esc = "\u{10FFFD}"
+        // KXmlParser applies the defaults (round-2 probe) with their chars as written.
+        expectEvents(try events("<?xml version=\"1.0\"?>\n<!DOCTYPE x [<!ATTLIST image l:href CDATA \"x\(esc)\(esc)y\(esc)\u{10FF01}z\">]>\n<x><image/></x>"),
+                     ["S x", "S image l:href=x\(esc)\(esc)y\(esc)\u{10FF01}z", "E image", "E x"])
+        expectEvents(try events(Array("<?xml version=\"1.0\"?>\n<!DOCTYPE x [<!ATTLIST image l:href CDATA \"#a".utf8) + [1] + Array("b\">]>\n<x><image/></x>".utf8)),
+                     ["S x", "S image l:href=#a\u{01}b", "E image", "E x"])
+        expectEvents(try events("<?xml version=\"1.0\"?>\n<!DOCTYPE x [<!ATTLIST image l:href CDATA \"x&#x10FFFD;&#x10FF01;y\">]>\n<x><image/></x>"),
+                     ["S x", "S image l:href=x\(esc)\u{10FF01}y", "E image", "E x"])
+    }
+
+    // ── C0 chars before the XML declaration (round 2) ──
+
+    @Test("an XML declaration after ignored C0 chars is \"Unexpected token\", as KXmlParser says")
+    func declarationAfterIgnoredChars() throws {
+        let decl = Array("<?xml version=\"1.0\" encoding=\"utf-8\"?><FictionBook><p>a</p></FictionBook>".utf8)
+        #expect(throws: XmlPullParserException(message: "Unexpected token")) { try events([0, 0] + decl) }
+        #expect(throws: XmlPullParserException(message: "Unexpected token")) { try events([1] + decl) }
+        // Another PI there is fine (KXmlParser opens it), and so is the root right after the C0 chars.
+        expectEvents(try events([0] + Array("<?xml-stylesheet href=\"a\"?><FictionBook><p>a</p></FictionBook>".utf8)),
+                     ["S FictionBook", "S p", "T a", "E p", "E FictionBook"])
+        expectEvents(try events([0, 0] + Array("<FictionBook><p>a</p></FictionBook>".utf8)), ["S FictionBook", "S p", "T a", "E p", "E FictionBook"])
+    }
+
+    // ── windows-1251 and the other single-byte charsets (round 2) ──
+
+    private func cp1251(_ prefix: String, _ body: [UInt8], _ suffix: String = "</p></FictionBook>", encoding: String = "windows-1251") -> [UInt8] {
+        Array("<?xml version=\"1.0\" encoding=\"\(encoding)\"?><FictionBook><p>\(prefix)".utf8) + body + Array(suffix.utf8)
+    }
+
+    @Test("windows-1251 is decoded with Java's table: 0x98 is U+FFFD, a raw form feed is kept, NUL padding ignored")
+    func windows1251AsJava() throws {
+        // KXmlParser: T "П�\u000C!" and END_DOCUMENT despite the 4 NULs (round-2 probe).
+        expectEvents(try events(cp1251("", [0xCF, 0x98, 0x0C, 0x21]) + [0, 0, 0, 0]),
+                     ["S FictionBook", "S p", "T \u{41F}\u{FFFD}\u{0C}!", "E p", "E FictionBook"])
+        // Java's spellings of the name, any case (round-2 probe and jshell).
+        for name in ["windows-1251", "Windows-1251", "WINDOWS-1251", "cp1251", "CP1251", "Cp1251", "cp5347", "ansi-1251"] {
+            expectEvents(try events(cp1251("", [0xCF], encoding: name)), ["S FictionBook", "S p", "T \u{41F}", "E p", "E FictionBook"])
+        }
+        // "x-cp1251" is not a Java name: KXmlParser fails; libxml2 alone would read it as windows-1251.
+        #expect(throws: XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: x-cp1251")) {
+            try events(cp1251("", [0xCF], encoding: "x-cp1251"))
+        }
+    }
+
+    @Test("a windows-1251 book longer than one read arrives whole, compared by scalars")
+    func windows1251LongBook() throws {
+        let bytes = (0..<300_000).map { i -> UInt8 in [0xC0, 0xFF, 0xA8, 0xB8, 0xB9, 0x20, 0x96, 0x97][i % 8] }
+        let expected = String(String.UnicodeScalarView(bytes.map { javaWindows1251[Int($0)] }))
+        expectEvents(try events(cp1251("", bytes)), ["S FictionBook", "S p", "T " + expected, "E p", "E FictionBook"])
+    }
+
+    @Test("koi8-r and iso-8859-5: NUL padding after the root is ignored; a raw C0 char inside still fails")
+    func otherSingleByteCharsets() throws {
+        // KXmlParser: T "П" and END_DOCUMENT (round-2 probe, koi8-r).
+        expectEvents(try events(cp1251("", [0xF0], encoding: "koi8-r") + [0, 0]), ["S FictionBook", "S p", "T \u{41F}", "E p", "E FictionBook"])
+        expectEvents(try events(cp1251("", [0xBF], encoding: "iso-8859-5") + [0, 0, 0]), ["S FictionBook", "S p", "T \u{41F}", "E p", "E FictionBook"])
+        // Kept by KXmlParser, rejected by libxml2: the accepted difference for these charsets.
+        expectLibxml2Error(String(decoding: cp1251("a", [0x0C], encoding: "koi8-r"), as: UTF8.self), "PCDATA invalid Char value 12")
     }
 
     @Test("an entity expansion bomb fails before anything is expanded")

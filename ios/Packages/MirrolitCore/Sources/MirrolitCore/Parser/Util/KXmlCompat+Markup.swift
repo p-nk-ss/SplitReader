@@ -1,21 +1,41 @@
 import Foundation
 
-// The part of KXmlCompat that has to know where in the markup a char is (task-5 follow-up): which
+// The part of KXmlCompat that has to know where in the markup a char is (task-5 follow-ups): which
 // raw C0 control chars KXmlParser keeps, ignores or treats as a space, and where an entity is declared.
 //
-// KXmlParser (observed with the KXmlParser harness, task-5 report "Follow-up round"):
-// - keeps a raw C0 char (U+0000–U+001F but tab, LF, CR) in text, in attribute values, in CDATA and so
-//   in a `<binary>`'s text; skips it with a comment or PI; outside the root element it is ignorable
-//   whitespace (`c <= ' '`), so NUL padding after `</FictionBook>` or before the root is ignored;
-//   inside a tag it ends a name like a space (`<p\u{1}>` is `<p>`).
-// - libxml2 rejects every one of them. So in UTF-8 input `KXmlMarkupScan` hands libxml2 a
-//   reversible substitute where KXmlParser keeps the char, a space where it acts as one, and nothing
-//   where it is ignored; `KXmlEscape.unescape` turns the text and attribute values back.
+// KXmlParser (observed with the KXmlParser harness, task-5 report "Follow-up round" and "round 2"):
+// - keeps a raw C0 char (U+0000–U+001F but tab, LF, CR) in text, in attribute values (an `<!ATTLIST`
+//   default included), in CDATA and so in a `<binary>`'s text; skips it with a comment or PI; outside
+//   the root element it is ignorable whitespace (`c <= ' '`), so NUL padding after `</FictionBook>` or
+//   before the root is ignored -- but not before an XML declaration (`\0<?xml …` is "Unexpected
+//   token"); inside a tag it ends a name like a space (`<p\u{1}>` is `<p>`).
+// - libxml2 rejects every one of them.
+//
+// Which books get what (the charset KXmlParser reads them in):
+// - UTF-8 and windows-1251 (decoded here, handed on as UTF-8): the substitute below where KXmlParser
+//   keeps the char, a space where it acts as one, nothing where it is ignored.
+// - Other single-byte ASCII-compatible charsets (`isSingleByteASCIICompatible`: ISO-8859-x, KOI8-R/U,
+//   the other windows-125x, CP866, US-ASCII; bytes handed on as they are, libxml2 decodes): only the
+//   space and the drop; a raw C0 char KXmlParser keeps still fails the parse.
+// - UTF-16 / UTF-32 / multi-byte legacy charsets: bytes untouched; only the entity check follows them.
 //
 // The substitute: ESC = U+10FFFD (a private-use char, valid in XML text and attribute values but not
-// in a name). A C0 char c is ESC followed by U+10FF00 + c; an ESC already in the book is ESC ESC.
-// Every ESC therefore starts a pair, so the mapping is reversible for any input, a book that already
-// contains ESC or U+10FF00–U+10FF1F included; any other char is untouched.
+// in a name). A C0 char c becomes ESC followed by U+10FF00 + c; an ESC of the book becomes ESC ESC.
+//
+// Invariant: every ESC that reaches `KXmlEscape.unescape` went through the forward step exactly once,
+// so it starts a pair and the mapping is reversible for any input. The ways a char can reach the
+// delegate's texts and attribute values, and what makes each one hold:
+// - raw bytes in text inside the root, an attribute value, CDATA, an `<!ATTLIST` default or other
+//   quoted DOCTYPE string: ESC doubled, C0 substituted, here;
+// - a character reference (`&#x10FFFD;`, `&#1114109;`, any case of hex digits, any leading zeros;
+//   KXmlParser and libxml2 take only a lowercase `x`) in text, an attribute value or a quoted DOCTYPE
+//   string: one to U+10FFFD is rewritten as ESC ESC here; any other one is left to libxml2 (a
+//   reference to a C0 char fails there, an accepted difference) and never yields ESC;
+// - entity replacement text: impossible, every entity declaration fails the parse (and the five
+//   predefined entities are ASCII); an external DTD is never read;
+// - attribute-value normalisation turns tab/LF/CR into spaces and may collapse spaces: never an ESC;
+// - comments and PIs: their chars never reach the delegate.
+// Unescaping applies only to what the delegate is given: text events and attribute values.
 
 enum KXmlEscape {
     static let ESC: Unicode.Scalar = "\u{10FFFD}"
@@ -35,6 +55,9 @@ enum KXmlEscape {
         return s.withUTF8 { memchr($0.baseAddress, 0xF4, $0.count) != nil }
     }
 
+    /// Whether `partner` is the second char of a C0 substitute.
+    static func isC0Partner(_ partner: Unicode.Scalar) -> Bool { partner.value >= C0_BASE && partner.value < C0_BASE + 0x20 }
+
     /// Undoes the substitution in a text or attribute value from libxml2. A text without byte 0xF4
     /// holds no char from U+100000 up, so no ESC: it is returned as it is.
     static func unescape(_ s: String) -> String {
@@ -45,10 +68,10 @@ enum KXmlEscape {
             guard scalar == ESC, let partner = it.next() else { out.append(scalar); continue }
             if partner == ESC {
                 out.append(ESC)
-            } else if partner.value >= C0_BASE && partner.value < C0_BASE + 0x20 {
+            } else if isC0Partner(partner) {
                 out.append(Unicode.Scalar(UInt8(partner.value - C0_BASE)))
             } else {
-                out.append(scalar) // never produced by KXmlMarkupScan
+                out.append(scalar) // unreachable by the invariant above; kept as it came
                 out.append(partner)
             }
         }
@@ -56,24 +79,44 @@ enum KXmlEscape {
     }
 }
 
-/// Follows the markup of the decoded book, char by char (UTF-8 bytes, or code units of another
-/// charset), knowing only what the substitutions and the entity check need: text, tag, attribute
-/// value, comment, PI, CDATA, DOCTYPE (with its internal subset and quoted strings), the element depth.
+/// A single-byte charset whose bytes 0x00–0x7F are ASCII, by the names Java gives it (lowercase).
+/// For these the raw bytes can be followed and C0 bytes dropped or made spaces in place.
+func isSingleByteASCIICompatible(_ charset: String) -> Bool {
+    let name = charset.asciiLowercased()
+    let prefixes = ["iso-8859-", "iso8859-", "iso8859_", "iso_8859-", "windows-125", "cp125", "koi8-", "koi8_"]
+    let names: Set<String> = ["us-ascii", "ascii", "iso646-us", "latin1", "l1", "cp866", "ibm866", "866"]
+    return names.contains(name) || prefixes.contains { name.hasPrefix($0) && name.count > $0.count }
+}
+
+/// Follows the markup of the decoded book, char by char (UTF-8 bytes, single-byte charset bytes, or
+/// code units of another charset), knowing only what the substitutions and the entity check need:
+/// text, tag, attribute value, comment, PI, CDATA, DOCTYPE (with its internal subset and quoted
+/// strings), the element depth, character references to ESC.
 struct KXmlMarkupScan {
     private enum State: Equatable {
         case text, lt, bang, comment, pi, cdata, tag, attribute(UInt32), decl, declString(UInt32)
     }
     private var state = State.text
     private var bang: [UInt32] = []          // the chars after "<!", until they say what follows
+    private var piTarget: [UInt32] = []      // the first chars after "<?"
     private var h1: UInt32 = 0, h2: UInt32 = 0 // the previous two chars (for "-->", "?>", "]]>")
     private var inSubset = false             // inside a DOCTYPE's [ … ]
     private var isEndTag = false
     private var lastInTag: UInt32 = 0        // the last non-space char of the tag so far
     private var depth = 0
+    private var droppedBeforeRoot = false
     private(set) var sawRoot = false
     /// Text other than whitespace (chars up to U+0020) outside the markup before the root element.
     private(set) var prologText = false
     private(set) var failure: XmlPullParserException?
+
+    // A character reference being read ("&", "&#", "&#x", digits), held back until it is known
+    // whether it names ESC. Its leading zeros are counted, not held (there may be any number).
+    private var ref: [UInt8]?
+    private var refHex = false
+    private var refValue: UInt32 = 0
+    private var refDigits = 0
+    private var refZeros = 0
 
     /// True when the input so far is only what KXmlParser takes as an empty document: no element,
     /// nothing but whitespace (KXmlParser: chars up to U+0020) and complete comments, PIs, DOCTYPE.
@@ -90,32 +133,55 @@ struct KXmlMarkupScan {
     private var c0Handling: C0Handling {
         switch state {
         case .text: return insideRoot ? .substitute : .drop
-        case .attribute, .comment, .pi, .cdata: return .substitute
-        case .lt, .bang, .tag, .decl, .declString: return .space
+        case .attribute, .comment, .pi, .cdata, .declString: return .substitute
+        case .lt, .bang, .tag, .decl: return .space
         }
     }
 
-    /// Whether an ESC already in the book is doubled here: wherever libxml2 hands the chars on
-    /// (text, attribute values) or ignores them -- the places a substitute can be.
+    /// Where libxml2 hands chars on as a text or attribute value (or ignores them): an ESC of the
+    /// book is doubled here, and a reference to ESC is rewritten.
     private var escapesHere: Bool {
         switch state {
         case .text: return insideRoot
-        case .attribute, .comment, .pi, .cdata: return true
+        case .attribute, .comment, .pi, .cdata, .declString: return true
         default: return false
         }
     }
 
-    /// The UTF-8 bytes of the decoded book with the C0 substitutions made (for UTF-8 input). The
-    /// bytes are whole chars (the decoder hands over complete sequences only).
-    mutating func transform(_ bytes: [UInt8]) -> [UInt8] {
+    /// Where a character reference is a reference (not in a comment, PI or CDATA).
+    private var refsHere: Bool {
+        switch state {
+        case .text: return insideRoot
+        case .attribute, .declString: return true
+        default: return false
+        }
+    }
+
+    /// The UTF-8 bytes of the decoded book with the substitutions made. The bytes are whole chars
+    /// (the decoders hand over complete chars only).
+    mutating func transform(_ bytes: [UInt8]) -> [UInt8] { run(bytes, utf8: true) }
+
+    /// The bytes of a single-byte ASCII-compatible charset with only the drop and the space made
+    /// (a C0 char KXmlParser keeps stays as it is: libxml2 still rejects it).
+    mutating func transformSingleByte(_ bytes: [UInt8]) -> [UInt8] { run(bytes, utf8: false) }
+
+    /// What is still held back at the end of the input (a character reference cut off).
+    mutating func finish() -> [UInt8] {
+        var out: [UInt8] = []
+        flushRef(&out)
+        return out
+    }
+
+    private mutating func run(_ bytes: [UInt8], utf8: Bool) -> [UInt8] {
         var out = [UInt8]()
         out.reserveCapacity(bytes.count + 16)
         var i = 0
         let n = bytes.count
         while i < n {
-            // Fast path: inside the root, text up to the next '<', C0 char or 0xF4 (a possible ESC)
-            // changes no state but the history -- copied whole (a base64 binary is megabytes of it).
-            if state == .text && sawRoot {
+            if failure != nil { return out }
+            // Fast path: inside the root, text up to the next '<', '&', C0 char or 0xF4 (a possible
+            // ESC) changes no state but the history -- copied whole (a base64 binary is megabytes).
+            if state == .text && sawRoot && ref == nil {
                 let j = bytes.withUnsafeBufferPointer { p -> Int in
                     var j = i
                     while j < n && !Self.stopsText[Int(p[j])] { j += 1 }
@@ -130,19 +196,32 @@ struct KXmlMarkupScan {
                 }
             }
             let b = bytes[i]
-            if b < 0x80 {
+            if utf8 && ref != nil && b < 0x80 && !KXmlEscape.isForbiddenC0(b) && readRef(b, &out) {
+                step(UInt32(b))
+                i += 1
+                continue
+            }
+            if b < 0x80 || !utf8 {
                 if KXmlEscape.isForbiddenC0(b) {
+                    flushRef(&out)
                     switch c0Handling {
-                    case .substitute: out += KXmlEscape.escUTF8; out += KXmlEscape.c0UTF8(b); step(0x20)
+                    case .substitute:
+                        if utf8 { out += KXmlEscape.escUTF8; out += KXmlEscape.c0UTF8(b) } else { out.append(b) }
+                        step(0x20)
                     case .space: out.append(0x20); step(0x20)
-                    case .drop: break
+                    case .drop: if !sawRoot { droppedBeforeRoot = true }
                     }
+                } else if utf8 && b == 0x26 && refsHere { // '&': maybe a reference to ESC
+                    ref = [b]
+                    refHex = false; refValue = 0; refDigits = 0; refZeros = 0
+                    step(UInt32(b))
                 } else {
                     out.append(b)
-                    step(UInt32(b))
+                    step(b < 0x80 ? UInt32(b) : 0x80)
                 }
                 i += 1
             } else {
+                flushRef(&out)
                 // A multi-byte char: only "is it ESC" matters, the scan sees any char above ASCII.
                 let width = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : 2
                 let end = min(i + width, n)
@@ -157,8 +236,67 @@ struct KXmlMarkupScan {
         return out
     }
 
-    /// The bytes that end the fast path through text: '<', a forbidden C0 char, 0xF4.
-    private static let stopsText: [Bool] = (0..<256).map { b in b == 0x3C || b == 0xF4 || KXmlEscape.isForbiddenC0(UInt8(b)) }
+    /// One more ASCII byte of a held-back reference: true when it was taken (held, or the reference
+    /// ended), false when it ends the reference without belonging to it (the held bytes are flushed
+    /// and the byte must be handled as usual).
+    private mutating func readRef(_ b: UInt8, _ out: inout [UInt8]) -> Bool {
+        guard var held = ref else { return false }
+        let hashSeen = held.count >= 2
+        if !hashSeen {
+            if b == 0x23 { held.append(b); ref = held; return true } // "&#"
+            flushRef(&out)
+            return false
+        }
+        if b == 0x78 && !refHex && refDigits == 0 && held.count == 2 { // "&#x" (lowercase only)
+            refHex = true
+            held.append(b); ref = held
+            return true
+        }
+        let digit: UInt32?
+        switch b {
+        case 0x30...0x39: digit = UInt32(b - 0x30)
+        case 0x41...0x46 where refHex: digit = UInt32(b - 0x41 + 10)
+        case 0x61...0x66 where refHex: digit = UInt32(b - 0x61 + 10)
+        default: digit = nil
+        }
+        if let digit {
+            refDigits += 1
+            if refValue == 0 && digit == 0 {
+                refZeros += 1
+            } else {
+                held.append(b)
+                ref = held
+                refValue = refValue * (refHex ? 16 : 10) + digit
+                // Past U+10FFFF it cannot name ESC: hand it on as it is (at most 3 + 7 bytes held).
+                if refValue > 0x10FFFF { flushRef(&out) }
+            }
+            return true
+        }
+        if b == 0x3B && refDigits > 0 && refValue == 0x10FFFD { // ';' of a reference to ESC
+            ref = nil
+            out += KXmlEscape.escUTF8
+            out += KXmlEscape.escUTF8
+            return true
+        }
+        flushRef(&out)
+        return false
+    }
+
+    private mutating func flushRef(_ out: inout [UInt8]) {
+        guard let held = ref else { return }
+        ref = nil
+        let head = refHex ? 3 : min(held.count, 2)
+        out += held[..<head]
+        out += [UInt8](repeating: 0x30, count: refZeros)
+        out += held[head...]
+    }
+
+    /// The bytes that end the fast path through text: '<', '&', a forbidden C0 char, 0xF4.
+    private static let stopsText: [Bool] = (0..<256).map { (b: Int) -> Bool in
+        let byte = UInt8(b)
+        if byte == 0x3C || byte == 0x26 || byte == 0xF4 { return true }
+        return KXmlEscape.isForbiddenC0(byte)
+    }
 
     /// The char the slow path would have stepped for byte `b` (any byte of a multi-byte char is "above ASCII").
     private static func unit(_ b: UInt8) -> UInt32 { b < 0x80 ? UInt32(b) : 0x80 }
@@ -195,7 +333,7 @@ struct KXmlMarkupScan {
         case .lt:
             switch u {
             case 0x21: state = .bang; bang = []                   // "<!"
-            case 0x3F: state = .pi                                // "<?"
+            case 0x3F: state = .pi; piTarget = []                 // "<?"
             case 0x2F: state = .tag; isEndTag = true; lastInTag = 0
             default:
                 state = .tag; isEndTag = false; lastInTag = u
@@ -215,6 +353,10 @@ struct KXmlMarkupScan {
         case .comment:
             if u == 0x3E && h1 == 0x2D && h2 == 0x2D { state = afterMarkup }
         case .pi:
+            if piTarget.count < 4 {
+                piTarget.append(u)
+                checkXmlDeclaration()
+            }
             if u == 0x3E && h1 == 0x3F { state = afterMarkup }
         case .cdata:
             if u == 0x3E && h1 == 0x5D && h2 == 0x5D { state = .text }
@@ -233,6 +375,18 @@ struct KXmlMarkupScan {
             stepDecl(u)
         case .declString(let quote):
             if u == quote { state = .decl }
+        }
+    }
+
+    /// KXmlParser reads an XML declaration only at the very start: after chars it ignored (the C0
+    /// chars dropped here, which libxml2 never sees) it is "Unexpected token". (Elsewhere libxml2
+    /// rejects a late declaration itself.)
+    private mutating func checkXmlDeclaration() {
+        guard droppedBeforeRoot, !sawRoot, piTarget.count == 4 else { return }
+        let name = piTarget.prefix(3).map { $0 | 0x20 }   // ASCII case-insensitive
+        let next = piTarget[3]
+        if name == [0x78, 0x6D, 0x6C] && (next <= 0x20 || next == 0x3F) {
+            failure = XmlPullParserException(message: "Unexpected token")
         }
     }
 
