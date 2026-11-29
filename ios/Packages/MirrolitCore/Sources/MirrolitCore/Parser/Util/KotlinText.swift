@@ -152,6 +152,69 @@ func javaDecodeUTF8(_ data: Data) -> String {
     return String(out)
 }
 
+/// Java `URLDecoder.decode(s, "UTF-8")` (JDK 17), or nil where it throws `IllegalArgumentException`.
+///
+/// `+` becomes a space; each run of `%xx` escapes is collected as bytes and decoded as UTF-8 with
+/// the JDK's replacement (`javaDecodeUTF8`); everything else is kept. The two units after `%` go
+/// through `Integer.parseInt(…, 16)`, so a sign is accepted (`%+1` is byte 1, `%-0` byte 0, `%-1`
+/// throws) and a digit is anything `Character.digit(ch, 16)` takes: ASCII hex, the fullwidth Latin
+/// letters A–F / a–f, and any decimal digit (`%٣٣` is "3"). A `%` with fewer than two units after
+/// it throws. All checked in jshell (task-4 report).
+func javaURLDecode(_ s: String) -> String? {
+    let units = Array(s.utf16)
+    let n = units.count
+    var out: [UInt16] = []
+    var i = 0
+    func digit(_ u: UInt16) -> Int? {
+        switch u {
+        case 0x30...0x39: return Int(u - 0x30)
+        case 0x41...0x46: return Int(u - 0x41 + 10)
+        case 0x61...0x66: return Int(u - 0x61 + 10)
+        case 0xFF21...0xFF26: return Int(u - 0xFF21 + 10)
+        case 0xFF41...0xFF46: return Int(u - 0xFF41 + 10)
+        default:
+            guard let scalar = Unicode.Scalar(u), scalar.properties.generalCategory == .decimalNumber,
+                  let v = scalar.properties.numericValue else { return nil }
+            return Int(v)
+        }
+    }
+    /// `Integer.parseInt(s, from, from + 2, 16)`.
+    func parseHex(_ from: Int) -> Int? {
+        var j = from, negative = false
+        if units[j] == 0x2D || units[j] == 0x2B { negative = units[j] == 0x2D; j += 1 }
+        guard j < from + 2 else { return nil }
+        var v = 0
+        while j < from + 2 {
+            guard let d = digit(units[j]) else { return nil }
+            v = v * 16 + d
+            j += 1
+        }
+        return negative ? -v : v
+    }
+    while i < n {
+        let c = units[i]
+        if c == 0x2B { // '+'
+            out.append(0x20)
+            i += 1
+        } else if c == 0x25 { // '%'
+            var bytes: [UInt8] = []
+            var cur = c
+            while i + 2 < n && cur == 0x25 {
+                guard let v = parseHex(i + 1), v >= 0 else { return nil }
+                bytes.append(UInt8(truncatingIfNeeded: v))
+                i += 3
+                if i < n { cur = units[i] }
+            }
+            if i < n && cur == 0x25 { return nil } // incomplete trailing escape
+            out.append(contentsOf: javaDecodeUTF8(Data(bytes)).utf16)
+        } else {
+            out.append(c)
+            i += 1
+        }
+    }
+    return String(decoding: out, as: UTF16.self)
+}
+
 extension String {
     /// Kotlin `String.length`: UTF-16 code units.
     var utf16Length: Int { utf16.count }
@@ -282,6 +345,55 @@ extension String {
             return false
         }
         return true
+    }
+
+    /// Kotlin `equals(other, ignoreCase = true)` (Java `equalsIgnoreCase`): every scalar pair matching
+    /// as in `kotlinHasSuffixIgnoringCase` (JDK 17 compares a surrogate pair as one code point;
+    /// checked in jshell: U+10400 equals U+10428, "ß" not "SS"). Java also requires the same UTF-16
+    /// length; no simple case mapping crosses planes, so equal scalar counts imply it.
+    func kotlinEqualsIgnoringCase(_ other: String) -> Bool {
+        let mine = Array(unicodeScalars), theirs = Array(other.unicodeScalars)
+        guard mine.count == theirs.count else { return false }
+        return zip(mine, theirs).allSatisfy { Self.equalIgnoringCase($0, $1) }
+    }
+
+    /// Kotlin `contains(other, ignoreCase = true)`: some window of this text equals `other` ignoring
+    /// case as in `kotlinHasSuffixIgnoringCase`. Windows start at scalars, not at UTF-16 units (Kotlin
+    /// also tries the unit inside a surrogate pair, where no BMP needle can match -- the callers
+    /// search for ASCII words).
+    func kotlinContainsIgnoringCase(_ other: String) -> Bool {
+        let hay = Array(unicodeScalars), needle = Array(other.unicodeScalars)
+        if needle.isEmpty { return true }
+        guard needle.count <= hay.count else { return false }
+        for start in 0...(hay.count - needle.count)
+        where zip(hay[start..<(start + needle.count)], needle).allSatisfy({ Self.equalIgnoringCase($0, $1) }) {
+            return true
+        }
+        return false
+    }
+
+    /// Kotlin `substringBefore(delimiter)`: the text before the first `delimiter`, all of it when
+    /// there is none. (`delimiter` is a scalar, so a scalar search equals Kotlin's Char search.)
+    func kotlinSubstringBefore(_ delimiter: Unicode.Scalar) -> String {
+        guard let i = unicodeScalars.firstIndex(of: delimiter) else { return self }
+        return String(unicodeScalars[..<i])
+    }
+
+    /// Kotlin `substringBeforeLast(delimiter, missingDelimiterValue)`.
+    func kotlinSubstringBeforeLast(_ delimiter: Unicode.Scalar, missing: String? = nil) -> String {
+        guard let i = unicodeScalars.lastIndex(of: delimiter) else { return missing ?? self }
+        return String(unicodeScalars[..<i])
+    }
+
+    /// Kotlin `substringAfterLast(delimiter, missingDelimiterValue)`.
+    func kotlinSubstringAfterLast(_ delimiter: Unicode.Scalar, missing: String? = nil) -> String {
+        guard let i = unicodeScalars.lastIndex(of: delimiter) else { return missing ?? self }
+        return String(unicodeScalars[unicodeScalars.index(after: i)...])
+    }
+
+    /// Kotlin `split(delimiter)` for one scalar: every piece, empty ones included (`""` gives `[""]`).
+    func kotlinSplit(_ delimiter: Unicode.Scalar) -> [String] {
+        unicodeScalars.split(separator: delimiter, omittingEmptySubsequences: false).map { String($0) }
     }
 
     private static func equalIgnoringCase(_ a: Unicode.Scalar, _ b: Unicode.Scalar) -> Bool {

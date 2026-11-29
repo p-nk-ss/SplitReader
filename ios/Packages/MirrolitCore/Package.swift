@@ -19,6 +19,13 @@ let package = Package(
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
             ]
         ),
-        .testTarget(name: "MirrolitCoreTests", dependencies: ["MirrolitCore"]),
+        .testTarget(
+            name: "MirrolitCoreTests",
+            dependencies: [
+                "MirrolitCore",
+                // Tests build EPUBs (zip archives) with it.
+                .product(name: "ZIPFoundation", package: "ZIPFoundation"),
+            ]
+        ),
     ]
 )

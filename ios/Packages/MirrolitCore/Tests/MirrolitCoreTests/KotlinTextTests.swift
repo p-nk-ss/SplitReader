@@ -176,4 +176,57 @@ import Testing
         #expect(!"𠀋".kotlinAnyCharIsLetterOrDigit)
         #expect("a".kotlinAnyCharIsLetterOrDigit)
     }
+
+    // Values from JDK 17 in jshell (task-4 report): java.net.URLDecoder.decode(s, "UTF-8").
+    @Test func javaURLDecodeFollowsURLDecoder() {
+        let decoded: [(String, String?)] = [
+            ("a%20b", "a b"), ("a+b", "a b"), ("%E2%82%AC.png", "\u{20AC}.png"), ("%c3%a9", "\u{E9}"),
+            ("%C3", "\u{FFFD}"), ("%C3x", "\u{FFFD}x"), ("%F0%9F%98", "\u{FFFD}"),
+            ("caf%C3%A9 %ED%A0%80x", "caf\u{E9} \u{FFFD}x"),
+            ("%+1", "\u{1}"), ("%+f", "\u{F}"), ("%\u{663}\u{663}", "3"),
+            ("%\u{FF21}\u{FF21}", "\u{FFFD}"), ("%\u{FF41}1", "\u{FFFD}"),
+            ("%zz", nil), ("%", nil), ("100%", nil), ("%4", nil), ("%e", nil), ("%-1", nil),
+            ("%\u{1F600}", nil), ("%41%", nil), ("a%2", nil), ("%%41", nil),
+        ]
+        for (input, expected) in decoded {
+            let actual = javaURLDecode(input)
+            #expect(actual.map { Array($0.unicodeScalars) } == expected.map { Array($0.unicodeScalars) }, "\(input)")
+        }
+    }
+
+    // Values from JDK 17 in jshell (task-4 report): String.equalsIgnoreCase.
+    @Test func kotlinEqualsIgnoringCaseIsJavasEqualsIgnoreCase() {
+        #expect("META-INF/container.xml".kotlinEqualsIgnoringCase("meta-inf/CONTAINER.XML"))
+        #expect("\u{1C5}".kotlinEqualsIgnoringCase("\u{1C6}"))
+        #expect(!"\u{DF}".kotlinEqualsIgnoringCase("SS"))
+        #expect("\u{130}".kotlinEqualsIgnoringCase("i"))
+        #expect("\u{131}".kotlinEqualsIgnoringCase("I"))
+        #expect("K".kotlinEqualsIgnoringCase("\u{212A}"))
+        #expect("\u{10400}".kotlinEqualsIgnoringCase("\u{10428}"))
+        #expect("\u{3C3}".kotlinEqualsIgnoringCase("\u{3C2}"))
+        #expect(!"ab".kotlinEqualsIgnoringCase("abc"))
+        #expect(!"e\u{301}".kotlinEqualsIgnoringCase("\u{E9}"))
+    }
+
+    @Test func kotlinSubstringsAndSplitByOneChar() {
+        #expect(scalarsEqual("a.b#c#d".kotlinSubstringBefore("#"), "a.b"))
+        #expect(scalarsEqual("abc".kotlinSubstringBefore("#"), "abc"))
+        #expect(scalarsEqual("OEBPS/x/c.xhtml".kotlinSubstringBeforeLast("/", missing: ""), "OEBPS/x"))
+        #expect(scalarsEqual("c.xhtml".kotlinSubstringBeforeLast("/", missing: ""), ""))
+        #expect(scalarsEqual("c.xhtml".kotlinSubstringBeforeLast("/"), "c.xhtml"))
+        #expect(scalarsEqual("a/b.tar.gz".kotlinSubstringAfterLast("."), "gz"))
+        #expect(scalarsEqual("a/b".kotlinSubstringAfterLast("."), "a/b"))
+        #expect(scalarsEqual("a/b".kotlinSubstringAfterLast(".", missing: "jpg"), "jpg"))
+        #expect(scalarsEqual("a.".kotlinSubstringAfterLast("."), ""))
+        #expect("/a//b/".kotlinSplit("/").map { Array($0.unicodeScalars) } == ["", "a", "", "b", ""].map { Array($0.unicodeScalars) })
+        #expect("".kotlinSplit("/").map { Array($0.unicodeScalars) } == [[]])
+    }
+
+    @Test func kotlinContainsIgnoringCaseFindsAnyWindow() {
+        #expect("PK\u{3}\u{4}mimetypeapplication/EPUB+zip".kotlinContainsIgnoringCase("epub"))
+        #expect("x\u{130}y".kotlinContainsIgnoringCase("I"))
+        #expect(!"ep ub".kotlinContainsIgnoringCase("epub"))
+        #expect("abc".kotlinContainsIgnoringCase(""))
+        #expect(!"ep".kotlinContainsIgnoringCase("epub"))
+    }
 }
