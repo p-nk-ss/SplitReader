@@ -1,12 +1,5 @@
 import Foundation
 
-/// Kotlin's `IllegalArgumentException(message)`: what the use case throws (and catches) for a file
-/// no parser claims.
-struct IllegalArgumentException: Error, LocalizedError, Equatable {
-    let message: String
-    var errorDescription: String? { message }
-}
-
 /// Resolves the book format by asking each registered `BookParser` whether it `canParse` the file
 /// (name and a small header peek), then delegates to the highest-priority match (see `selectParser`).
 /// Adding a format requires no change here — just a new parser in the registry.

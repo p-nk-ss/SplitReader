@@ -23,7 +23,7 @@ ios/
 
 `MirrolitCore` imports only Foundation, CryptoKit and two Swift packages, pinned with `exact:` in
 its `Package.swift` (its `Package.resolved` is committed). It holds the models, the EPUB / FB2 / MOBI
-parsers and `ParseBookUseCase`, the one entry point the app calls to open a book:
+parsers and `ParseBookUseCase`, the one entry point the app will call to open a book:
 
 | Package | Version | Used for |
 |---------|---------|----------|

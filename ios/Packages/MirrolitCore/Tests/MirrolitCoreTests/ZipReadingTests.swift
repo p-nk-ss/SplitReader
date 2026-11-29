@@ -142,6 +142,25 @@ private let tooLarge = BookTooLargeException(message: "Book is too large to open
         }
     }
 
+    @Test("a spill file that cannot be created keeps the errno as the underlying error")
+    func spillFileNotCreatedKeepsErrno() throws {
+        try withTempDir { (tmp: URL) throws in
+            let zip = try zipOf(("p.png", Data([1, 2, 3])))
+            let url = try file(zip, in: tmp)
+            let spill = spillDir(tmp)
+            try fm.createDirectory(at: spill, withIntermediateDirectories: true)
+            try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: spill.path) // no write: open(2) fails, EACCES
+            defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: spill.path) }
+            let error = #expect(throws: CocoaError.self) {
+                try readZipEntries(url, memoryBudget: 1000, totalBudget: 1000, spillDir: spill, spill: { $0.hasSuffix(".png") }) { _ in true }
+            }
+            #expect(error?.code == .fileWriteUnknown)
+            let underlying = error?.userInfo[NSUnderlyingErrorKey] as? NSError
+            #expect(underlying?.domain == NSPOSIXErrorDomain)
+            #expect(underlying?.code == Int(EACCES))
+        }
+    }
+
     @Test("spilledEntries_manyMediumImagesOverTheMemoryBudget_areStreamedToFiles")
     func spilledEntriesManyMediumImages() throws {
         try withTempDir { (tmp: URL) throws in

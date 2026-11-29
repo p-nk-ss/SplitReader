@@ -12,6 +12,11 @@ import Foundation
 /// (`workDir/files`, `workDir/cache`), so one export never sees another's leftovers.
 enum GoldenExporter {
 
+    /// The memory limit every export parses under unless told otherwise: `Runtime.maxMemory()` of the
+    /// Gradle test JVM that wrote the goldens (`maxHeapSize = "2g"` in app/build.gradle.kts), so the size
+    /// budgets -- fractions of it -- are Android's and the result does not depend on this machine's memory.
+    static let androidTestHeap: Int64 = 2 * 1024 * 1024 * 1024
+
     private static let bookExtensions: Set<String> = ["epub", "fb2", "mobi", "azw3"]
 
     /// The book files directly in `dir` (not recursive; `full-features.xml` is not one), sorted by name.
@@ -29,11 +34,11 @@ enum GoldenExporter {
 
     /// A parse that ends in `.error` becomes `fails = true`, as in the Kotlin exporter. Cancellation is
     /// not a parse failure: the use case rethrows it, so the signature `throws`. `memoryLimit` sets the
-    /// size budgets (the corpus check passes the JVM heap of the Android export run).
+    /// size budgets (see `androidTestHeap`).
     static func export(
         _ file: URL,
         workDir: URL,
-        memoryLimit: Int64 = ParserEnvironment.defaultMemoryLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory)
+        memoryLimit: Int64 = androidTestHeap
     ) async throws -> GoldenBook {
         try await exportWithMessage(file, workDir: workDir, memoryLimit: memoryLimit).golden
     }
@@ -42,7 +47,7 @@ enum GoldenExporter {
     static func exportWithMessage(
         _ file: URL,
         workDir: URL,
-        memoryLimit: Int64 = ParserEnvironment.defaultMemoryLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory)
+        memoryLimit: Int64 = androidTestHeap
     ) async throws -> (golden: GoldenBook, message: String?) {
         let fm = FileManager.default
         let filesDir = workDir.appendingPathComponent("files", isDirectory: true)

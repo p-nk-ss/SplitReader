@@ -29,9 +29,11 @@ then compare the iOS parsers with that export (a release build, for realistic pa
     GOLDEN_EXTRA_GOLDEN=<out> GOLDEN_EXTRA_BOOKS=<books> swift test --package-path ios/Packages/MirrolitCore -c release --filter ParserCorpusTests
 
 It prints each book's outcome and parse time, then `corpus: N compared, M differ: [...]`, and fails if
-any book differs. The size budgets are fractions of the memory limit, so the iOS run uses the Gradle test
-JVM's heap (`maxHeapSize = "2g"` in `app/build.gradle.kts`, `Runtime.maxMemory()` = 2147483648);
-`GOLDEN_EXTRA_MEMORY_LIMIT=<bytes>` overrides it if that heap changes.
+any book differs or a JSON in the export has no book in the folder. The size budgets are fractions of the
+memory limit, so the iOS golden and corpus runs both parse under the Gradle test JVM's heap
+(`maxHeapSize = "2g"` in `app/build.gradle.kts`, `Runtime.maxMemory()` = 2147483648), whatever the Mac's
+memory; `GOLDEN_EXTRA_MEMORY_LIMIT=<bytes>` overrides it for the corpus run (a value that is not a byte
+count fails the test).
 
 The iOS side compares parsed JSON values, not raw bytes: Gson still escapes U+2028/U+2029.
 

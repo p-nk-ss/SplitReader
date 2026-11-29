@@ -163,7 +163,12 @@ private struct MessageError: LocalizedError {
             let useCase = ParseBookUseCase(parsers: [parser], environment: env, crashReporter: reporter)
             let missing = dir.appendingPathComponent("missing.epub")
             let result = try await useCase(BookSource(file: missing, fileName: "missing.epub", key: missing.absoluteString))
-            #expect(errorMessage(result) == "The operation couldn\u{2019}t be completed. No such file or directory")
+            // The stream's own (localized) description: neither the fallback nor the disk-full text.
+            let message = try #require(errorMessage(result))
+            #expect(message != "Failed to open book")
+            #expect(message != "Not enough free space to open this book.")
+            #expect(!message.isEmpty)
+            #expect((reporter.calls.first?.error as NSError?)?.code == Int(ENOENT))
         }
         #expect(parser.received.parsedBy.isEmpty)
         #expect(reporter.calls.count == 1)
@@ -184,9 +189,12 @@ private struct MessageError: LocalizedError {
 
     @Test("a Foundation error shows its own description; one that is not about space is not misreported as disk full")
     func foundationErrorKeepsItsDescription() async throws {
-        #expect(try await message(for: POSIXError(.ECONNRESET)) == "The operation couldn\u{2019}t be completed. Connection reset by peer")
-        #expect(try await message(for: CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: "/x/a.epub"]))
-            == "The file \u{201C}a.epub\u{201D} couldn\u{2019}t be opened because there is no such file.")
+        // Foundation's text depends on the OS version and language: compare with what it says here.
+        let reset = POSIXError(.ECONNRESET)
+        #expect(try await message(for: reset) == (reset as NSError).localizedDescription)
+        let noSuchFile = CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: "/x/a.epub"])
+        #expect(try await message(for: noSuchFile) == (noSuchFile as NSError).localizedDescription)
+        #expect(try await message(for: noSuchFile) != "Failed to open book")
     }
 
     @Test("an error without a message of its own reads Failed to open book")
@@ -208,6 +216,8 @@ private struct MessageError: LocalizedError {
             NSUnderlyingErrorKey: NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteUnknown.rawValue, userInfo: [NSUnderlyingErrorKey: underlying]),
         ])
         #expect(try await message(for: twoDeep) == expected)
+        // What ZipReading throws when a spill file cannot be created on a full disk.
+        #expect(try await message(for: CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: "/s/e0", NSUnderlyingErrorKey: POSIXError(.ENOSPC)])) == expected)
         // Another POSIX error underneath is not disk full.
         #expect(try await message(for: CocoaError(.fileWriteUnknown, userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))]))
             != expected)

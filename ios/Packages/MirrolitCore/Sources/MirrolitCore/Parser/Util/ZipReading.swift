@@ -37,8 +37,10 @@ public struct ZipContents {
     public let onDiskOrder: [String]
 }
 
-/// A malformed entry, where `java.util.zip.ZipInputStream` throws `ZipException` (a wrong size or
-/// checksum) or `IllegalArgumentException` (a name that is not UTF-8). Messages follow Java's.
+/// A malformed zip, where `java.util.zip.ZipInputStream` throws `ZipException` (a wrong size or
+/// checksum, an entry it cannot read). A name that is not UTF-8 -- Java's
+/// `IllegalArgumentException("malformed input")` from the name decoder -- is thrown as this type too,
+/// with Java's message; only the message reaches the user. Messages follow Java's.
 struct ZipException: Error, LocalizedError, Equatable {
     let message: String
     var errorDescription: String? { message }
@@ -151,7 +153,12 @@ public func readZipEntries(
                 let target = spillDir.appendingPathComponent("e\(spilledCount)")
                 spilledCount += 1
                 guard FileManager.default.createFile(atPath: target.path, contents: nil) else {
-                    throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: target.path])
+                    // `createFile` returns only false: keep the `open(2)` errno (ENOSPC is what the use
+                    // case shows as "Not enough free space") as the underlying error.
+                    let err = errno
+                    var info: [String: Any] = [NSFilePathErrorKey: target.path]
+                    if err != 0 { info[NSUnderlyingErrorKey] = POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO) }
+                    throw CocoaError(.fileWriteUnknown, userInfo: info)
                 }
                 let handle = try FileHandle(forWritingTo: target)
                 defer { try? handle.close() }

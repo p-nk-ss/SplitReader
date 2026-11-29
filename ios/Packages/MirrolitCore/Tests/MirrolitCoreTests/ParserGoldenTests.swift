@@ -38,9 +38,10 @@ import Testing
     @Test("every fixture is compared: 43 books, the expected number per format")
     func fixturesFound() {
         #expect(Self.fixtures.count >= 43, "only \(Self.fixtures.count) fixtures found in \(Self.fixtureDir.path)")
-        var counts: [String: Int] = [:]
-        for name in Self.fixtures { counts[(name as NSString).pathExtension.asciiLowercased(), default: 0] += 1 }
-        #expect(counts == Self.expectedFixtureCounts, "fixtures compared: \(Self.fixtures)")
+        var counts: [ExactKey: Int] = [:]
+        for name in Self.fixtures { counts[ExactKey((name as NSString).pathExtension.asciiLowercased()), default: 0] += 1 }
+        let expected = Dictionary(uniqueKeysWithValues: Self.expectedFixtureCounts.map { (ExactKey($0.key), $0.value) })
+        #expect(counts == expected, "fixtures compared: \(Self.fixtures)")
     }
 
     @Test("every fixture has a golden and every golden has a fixture")
@@ -55,7 +56,40 @@ import Testing
     @Test("the goldens that record a failure are the expected eight")
     func failingGoldens() throws {
         let failing = try Self.goldenNames.filter { try Self.golden($0).fails }
-        #expect(failing == Self.expectedFailing)
+        #expect(scalarsEqual(failing, Self.expectedFailing), "\(failing)")
+    }
+
+    /// Why each of them fails: a fixture that starts failing for another reason (the harness, a new
+    /// parser bug) still matches `fails: true`, so the message the user sees is pinned here.
+    static let expectedFailureMessages: [(name: String, message: String)] = [
+        ("corrupt.epub", "Invalid EPUB: missing META-INF/container.xml"),
+        ("corrupt.fb2", "Dangling <"),
+        ("corrupt.mobi", "Index 78 out of bounds for length 78"),
+        ("drm.mobi", "This MOBI is DRM-protected and can't be opened."),
+        ("huffcdic.mobi", "This MOBI uses HUFF/CDIC compression, which isn't supported yet."),
+        ("kf8.azw3", "This looks like an AZW3/KF8 file, which isn't supported yet."),
+        ("no-chapters.fb2", "No chapters found in fb2 file"),
+        ("short-header.epub", "Invalid EPUB: missing META-INF/container.xml"),
+    ]
+
+    @Test("each failing fixture fails with its own message", arguments: expectedFailureMessages.map(\.name))
+    func failureMessage(_ name: String) async throws {
+        let expected = try #require(Self.expectedFailureMessages.first { scalarsEqual($0.name, name) }?.message)
+        let (golden, message) = try await withTempDir { workDir in
+            try await GoldenExporter.exportWithMessage(Self.fixtureDir.appendingPathComponent(name), workDir: workDir)
+        }
+        #expect(golden.fails)
+        #expect(message.map { scalarsEqual($0, expected) } == true, "\(name): \(message ?? "nil")")
+    }
+
+    @Test("the message table covers exactly the failing goldens")
+    func failureMessagesCoverFailing() {
+        #expect(scalarsEqual(Self.expectedFailureMessages.map(\.name), Self.expectedFailing))
+    }
+
+    @Test("the golden parses under the Android test JVM's heap, whatever this machine's memory")
+    func goldenMemoryLimit() {
+        #expect(GoldenExporter.androidTestHeap == 2_147_483_648) // Runtime.maxMemory() with -Xmx2g
     }
 
     @Test("golden matches the Swift parsers", arguments: fixtures)
