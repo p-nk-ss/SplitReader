@@ -15,12 +15,12 @@ import Foundation
 /// wrap as Kotlin's do (`&+`), so a hostile header takes the same path -- a wrapped sum that passes
 /// a bounds check then fails the read that follows, as on the JVM. Kotlin's test seams `tempNameFor`
 /// / `afterPictures` are immutable here (a parser is `Sendable`) and set by the internal initializer.
-public final class MobiParser: BookParser {
+final class MobiParser: BookParser {
 
     private let crashReporter: any CrashReporter
 
-    public let supportedExtensions = ["mobi", "prc", "azw"]
-    public let priority = 10
+    let supportedExtensions = ["mobi", "prc", "azw"]
+    let priority = 10
 
     /// Test seam: name of the temp file the cover is staged in next to its final file.
     let tempNameFor: @Sendable (URL) -> String
@@ -29,7 +29,7 @@ public final class MobiParser: BookParser {
     let afterPictures: @Sendable () async throws -> Void
 
     /// Built by hand (tests): nothing is reported unless a reporter is given.
-    public convenience init(crashReporter: any CrashReporter = NoCrashReporter()) {
+    convenience init(crashReporter: any CrashReporter = NoCrashReporter()) {
         self.init(crashReporter: crashReporter, tempNameFor: StagedFiles.defaultTempName, afterPictures: {})
     }
 
@@ -43,7 +43,7 @@ public final class MobiParser: BookParser {
         self.afterPictures = afterPictures
     }
 
-    public func canParse(fileName: String, mimeType: String, header: Data) -> Bool {
+    func canParse(fileName: String, mimeType: String, header: Data) -> Bool {
         supportedExtensions.contains { fileName.kotlinHasSuffixIgnoringCase(".\($0)") } ||
             mimeType.kotlinContainsIgnoringCase("mobi") ||
             // PDB type+creator at offset 60: "BOOKMOBI" (MOBI) or "TEXtREAd" (plain PalmDOC).
@@ -53,7 +53,7 @@ public final class MobiParser: BookParser {
             }())
     }
 
-    public func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
+    func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
         StagedFiles.sweepStale(filesDir: env.filesDir)
         // MOBIs are re-parsed on every open and the cover's path is deterministic per book key --
         // an owned book's cover IS that file. It is written to a temp file and moved into place only

@@ -29,11 +29,11 @@ import Foundation
 /// same text as Kotlin's UTF-16 cuts. Linear in the input: a `PAGE_BREAK` match can only run from a
 /// `<` to the first `>` after it, so each stretch up to a `>` is looked at once (the regex itself
 /// would backtrack quadratically on a run of `<` with no `>`; the matches are the same).
-public enum MobiChapterSplitter {
+enum MobiChapterSplitter {
 
     private static let HEADING_LEVELS: [UInt8] = [UInt8(ascii: "1"), UInt8(ascii: "2"), UInt8(ascii: "3")] // h1, h2, h3
 
-    public static func split(_ html: String) -> [String] {
+    static func split(_ html: String) -> [String] {
         let u = Array(html.utf8)
         let byBreaks = fragments(u, cuts: pageBreakMatches(u))
         if byBreaks.count >= 2 { return byBreaks }

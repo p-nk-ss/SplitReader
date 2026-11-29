@@ -385,19 +385,24 @@ import Testing
     }
 
     @Test("a table of several thousand rows parses well within a time budget")
-    func severalThousandRowsWithinBudget() throws {
+    func severalThousandRowsWithinBudget() {
         // Contents tables must be decided ONCE per document (findContentsTables) so this stays
-        // linear: 4,000 rows well under a generous 3 s budget.
-        let rows = (1...4000).map {
-            "<tr><td>Speaker \($0)</td><td>Line of dialogue number \($0) spoken on stage during the performance</td></tr>"
-        }.joined()
-        let html = "<body><h2>Act I</h2><table>\(rows)</table></body>"
-
-        var size = -1
-        let elapsed = try ContinuousClock().measure { size = try parse(html).mainParagraphs.count }
-
-        #expect(size == 4000)
-        #expect(elapsed < .seconds(3), "parsing 4000 table rows took \(elapsed), expected well under 3 s")
+        // linear. Swift: a size ratio instead of Kotlin's absolute 3 s (final review M7) — 4x the
+        // rows take about 4x the time when linear, 16x when quadratic; the fastest of 3 runs.
+        func html(_ n: Int) -> String {
+            let rows = (1...n).map {
+                "<tr><td>Speaker \($0)</td><td>Line of dialogue number \($0) spoken on stage during the performance</td></tr>"
+            }.joined()
+            return "<body><h2>Act I</h2><table>\(rows)</table></body>"
+        }
+        func fastest(_ n: Int) -> Duration {
+            let input = html(n)
+            return (0..<3).map { _ in
+                ContinuousClock().measure { #expect((try? parse(input).mainParagraphs.count) == n) }
+            }.min()!
+        }
+        let small = fastest(500), large = fastest(2_000)
+        #expect(large < small * 8, "500 rows: \(small), 2000 rows: \(large)")
     }
 
     // ── v26: heading-less chapters that set text in divs, not <p> (Gutenberg's illustrated "Alice",

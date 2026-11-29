@@ -20,13 +20,13 @@ public final class StagedFiles {
     private var lost = 0
     private var firstLoss: (any Error)?
 
-    public init(tempNameFor: @escaping (URL) -> String = StagedFiles.defaultTempName) {
+    init(tempNameFor: @escaping (URL) -> String = StagedFiles.defaultTempName) {
         self.tempNameFor = tempNameFor
     }
 
     /// A cover or picture that could not be saved. The book still opens, without it -- which is why
     /// nobody would ever hear of it: `reportLost` says so once per parse.
-    public func noteLost(_ cause: any Error) {
+    func noteLost(_ cause: any Error) {
         lost += 1
         if firstLoss == nil { firstLoss = cause }
     }
@@ -34,7 +34,7 @@ public final class StagedFiles {
     /// Records the pictures lost so far as ONE non-fatal ("3 pictures of an EPUB book could not be
     /// saved", with the first cause), not one per picture: a full disk loses every picture of the book.
     /// `book` is the format with its article ("an EPUB"). Nothing lost, nothing recorded.
-    public func reportLost(_ reporter: any CrashReporter, book: String) {
+    func reportLost(_ reporter: any CrashReporter, book: String) {
         guard let cause = firstLoss else { return }
         let count = lost
         lost = 0
@@ -50,7 +50,7 @@ public final class StagedFiles {
     ///
     /// A failed write is never staged (it can never be moved over the owned file): its temp is
     /// deleted and the loss is noted either way. False only when there is no file to show at all.
-    public func stage(_ target: URL, write: (URL) throws -> Void) -> Bool {
+    func stage(_ target: URL, write: (URL) throws -> Void) -> Bool {
         let temp = target.deletingLastPathComponent().appendingPathComponent(tempNameFor(target))
         do {
             try write(temp)
@@ -69,7 +69,7 @@ public final class StagedFiles {
     /// its temp is deleted, the loss is noted (`reportLost`) and the rest are still moved. Returns the
     /// final paths that hold NO file afterwards -- a book must not reference those. A target that was
     /// already there when its move failed is still the owned, valid picture and is not returned.
-    public func commit() -> Set<String> {
+    func commit() -> Set<String> {
         var failed: [URL] = []
         for s in staged {
             do {
@@ -88,7 +88,7 @@ public final class StagedFiles {
     /// `commit`, for the parsers: `book` was built with the FINAL paths before anything was moved, so
     /// the cover and the pictures whose files did not make it are taken out of it here. Text, chapters
     /// and paragraph indices are never changed.
-    public func commit(_ book: Book) -> Book {
+    func commit(_ book: Book) -> Book {
         let missing = commit()
         if missing.isEmpty { return book }
         var result = book
@@ -103,7 +103,7 @@ public final class StagedFiles {
     }
 
     /// Best-effort delete of this parse's temp files (never a target).
-    public func rollback() {
+    func rollback() {
         for s in staged {
             try? FileManager.default.removeItem(at: s.temp)
         }
@@ -135,10 +135,10 @@ public final class StagedFiles {
 
     /// Marks a staged file's temp name: `<final name>.part-<UUID>`.
     private static let TEMP_MARKER = ".part-"
-    public static let STALE_TEMP_MILLIS: Int64 = 60 * 60 * 1000
+    static let STALE_TEMP_MILLIS: Int64 = 60 * 60 * 1000
 
     /// `<final name>.part-<UUID>`, the UUID in Java's lowercase form.
-    public static let defaultTempName: @Sendable (URL) -> String = { target in
+    static let defaultTempName: @Sendable (URL) -> String = { target in
         "\(target.lastPathComponent)\(TEMP_MARKER)\(UUID().uuidString.asciiLowercased())"
     }
 

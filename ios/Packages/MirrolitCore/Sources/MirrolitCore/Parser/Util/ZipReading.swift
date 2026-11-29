@@ -7,7 +7,7 @@ import ZIPFoundation
 /// many medium-sized entries that would otherwise add up to an OOM, before it exhausts memory.
 ///
 /// Kotlin reads an `InputStream`; ZIPFoundation needs the archive as a file, so this takes its URL.
-public func readZipEntries(
+func readZipEntries(
     _ file: URL,
     maxTotal: Int64,
     accept: (String) -> Bool
@@ -28,13 +28,13 @@ public func readZipEntries(
 ///
 /// Keys are exact, as Kotlin's (`ExactNameMap`): two names that differ only by Unicode
 /// normalization (NFC / NFD "café") are two entries, each with its own value and position.
-public struct ZipContents {
-    public let inMemory: ExactNameMap<Data>
-    public let onDisk: ExactNameMap<URL>
+struct ZipContents {
+    let inMemory: ExactNameMap<Data>
+    let onDisk: ExactNameMap<URL>
     /// The keys of `inMemory`, in `LinkedHashMap` order (first occurrence in the zip).
-    public let inMemoryOrder: [String]
+    let inMemoryOrder: [String]
     /// The keys of `onDisk`, in `LinkedHashMap` order (first occurrence in the zip).
-    public let onDiskOrder: [String]
+    let onDiskOrder: [String]
 }
 
 /// A malformed zip, where `java.util.zip.ZipInputStream` throws `ZipException` (a wrong size or
@@ -79,7 +79,7 @@ private func exceeds(_ a: Int64, plus b: Int64, _ limit: Int64) -> Bool {
 /// (`ZipException`), so the reader sees a failure instead of a book with chapters or pictures
 /// silently missing: the entries read are counted against the number the end-of-central-directory
 /// record declares, and a shortfall throws `ZipException`.
-public func readZipEntries(
+func readZipEntries(
     _ file: URL,
     memoryBudget: Int64,
     totalBudget: Int64,

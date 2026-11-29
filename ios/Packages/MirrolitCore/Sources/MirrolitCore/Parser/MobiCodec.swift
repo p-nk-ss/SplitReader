@@ -17,7 +17,7 @@ struct MobiOutOfBounds: Error, LocalizedError, CustomStringConvertible {
 /// A port of `MobiCodec.kt`. Every read is checked against the data and throws `MobiOutOfBounds`
 /// where Kotlin's array access throws, so the functions that read are `throws` here. Offsets are from
 /// the data's `startIndex` (a `Data` slice keeps its parent's indices).
-public enum MobiCodec {
+enum MobiCodec {
 
     /// `b[off].toInt() and 0xFF`, or `MobiOutOfBounds` outside `b`.
     static func byte(_ b: Data, _ off: Int) throws -> Int {
@@ -27,11 +27,11 @@ public enum MobiCodec {
         return Int(b[b.startIndex + off])
     }
 
-    public static func u16(_ b: Data, _ off: Int) throws -> Int {
+    static func u16(_ b: Data, _ off: Int) throws -> Int {
         (try byte(b, off) << 8) | (try byte(b, off &+ 1))
     }
 
-    public static func u32(_ b: Data, _ off: Int) throws -> Int64 {
+    static func u32(_ b: Data, _ off: Int) throws -> Int64 {
         (Int64(try byte(b, off)) << 24) |
             (Int64(try byte(b, off &+ 1)) << 16) |
             (Int64(try byte(b, off &+ 2)) << 8) |
@@ -44,7 +44,7 @@ public enum MobiCodec {
     /// `flags` is a u16 from the header; like Kotlin's `shr`, a negative value would never shift to 0.
     /// One entry is < 2^28 and, once the running total passes `size`, the next entries are 0 -- so the
     /// total stays below `size + 2^28` and the plain `Int` sums equal Kotlin's 32-bit ones.
-    public static func trailingDataSize(_ data: Data, size: Int, flags: Int) throws -> Int {
+    static func trailingDataSize(_ data: Data, size: Int, flags: Int) throws -> Int {
         func entrySize(_ end: Int) throws -> Int {
             var bitpos = 0
             var result = 0
@@ -79,7 +79,7 @@ public enum MobiCodec {
     /// Kotlin decompresses a whole record before that check; here a record stops decompressing as soon
     /// as it alone passes the rest of the budget (PalmDOC output only grows, so the check after it
     /// would throw the same exception) -- one hostile record never holds more than the budget.
-    public static func decompressText(
+    static func decompressText(
         record: (Int) throws -> Data,
         lastRecord: Int,
         compression: Int,
@@ -116,7 +116,7 @@ public enum MobiCodec {
     }
 
     /// PalmDOC (LZ77 variant) decompression. A back-reference with distance 0 is skipped (guard).
-    public static func palmDocDecompress(_ input: Data, length: Int) throws -> Data {
+    static func palmDocDecompress(_ input: Data, length: Int) throws -> Data {
         try palmDocDecompress(input, length: length, limit: nil)!
     }
 

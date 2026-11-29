@@ -1,7 +1,7 @@
 import Foundation
 
 /// DoS backstop for decompressed / whole-file reads. Generous — legitimate illustrated books pass.
-public let MAX_DECOMPRESSED: Int64 = 300 * 1024 * 1024
+let MAX_DECOMPRESSED: Int64 = 300 * 1024 * 1024
 
 /// `MAX_DECOMPRESSED` alone caps the *declared* budget, not what the device can hold: a growing
 /// buffer doubles its backing storage as it nears the cap, so the step just below the cap briefly
@@ -9,7 +9,7 @@ public let MAX_DECOMPRESSED: Int64 = 300 * 1024 * 1024
 /// Dividing the memory limit down to a fraction keeps that worst-case transient inside it on every
 /// device, while still capping at `MAX_DECOMPRESSED` on large-memory devices. `maxMemory` is
 /// `ParserEnvironment.memoryLimit` (Android: `Runtime.maxMemory()`).
-public func effectiveMaxDecompressed(maxMemory: Int64) -> Int64 {
+func effectiveMaxDecompressed(maxMemory: Int64) -> Int64 {
     min(MAX_DECOMPRESSED, maxMemory / HEAP_BUDGET_DIVISOR)
 }
 
@@ -19,7 +19,7 @@ private let HEAP_BUDGET_DIVISOR: Int64 = 4
 /// `effectiveMaxDecompressed`'s memory/4: decoding one binary transiently holds ~3.75x its own cap
 /// (the accumulated text, its copy, the whitespace-stripped copy and the decoded bytes); memory/16
 /// keeps that under ~24%.
-public func effectiveMaxBinaryBytes(maxMemory: Int64) -> Int64 {
+func effectiveMaxBinaryBytes(maxMemory: Int64) -> Int64 {
     min(MAX_DECOMPRESSED, maxMemory / BINARY_HEAP_BUDGET_DIVISOR)
 }
 
@@ -44,7 +44,7 @@ private func readFailure(_ input: InputStream) -> any Error {
 /// Reads up to `n` bytes, looping until `n` is reached or end of stream. A single read may return
 /// fewer bytes than requested even when more are available, so it is unreliable for magic-byte
 /// detection. Returns exactly what was read (<= n). `input` must already be open.
-public func readUpTo(_ input: InputStream, _ n: Int) throws -> Data {
+func readUpTo(_ input: InputStream, _ n: Int) throws -> Data {
     var buf = [UInt8](repeating: 0, count: n)
     var off = 0
     while off < n {
@@ -58,7 +58,7 @@ public func readUpTo(_ input: InputStream, _ n: Int) throws -> Data {
 
 /// Reads the whole stream, throwing `BookTooLargeException` as soon as `maxBytes` is exceeded.
 /// `input` must already be open.
-public func readAllBounded(_ input: InputStream, maxBytes: Int64) throws -> Data {
+func readAllBounded(_ input: InputStream, maxBytes: Int64) throws -> Data {
     var out = Data()
     var chunk = [UInt8](repeating: 0, count: CHUNK_SIZE)
     var total: Int64 = 0

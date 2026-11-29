@@ -5,6 +5,8 @@ public struct Book: Equatable, Sendable {
     public var author: String
     public var chapters: [Chapter]
     public var filePath: String
+    /// An absolute path under `ParserEnvironment.filesDir`, as on Android. An iOS data-container
+    /// path is not stable across reinstall or restore: Plan 1B persists it relative to `filesDir`.
     public var coverPath: String?
     public var synopsis: String?
 
@@ -47,6 +49,8 @@ public struct Chapter: Equatable, Sendable {
 /// stay stable for translation / selection.
 public struct ChapterImage: Equatable, Sendable {
     public var anchorParagraph: Int
+    /// An absolute path under `ParserEnvironment.filesDir`, as on Android. An iOS data-container
+    /// path is not stable across reinstall or restore: Plan 1B persists it relative to `filesDir`.
     public var path: String
 
     public init(anchorParagraph: Int, path: String) {

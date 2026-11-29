@@ -6,7 +6,7 @@ import Foundation
 /// runs Foundation's `XMLParser` and hands over the events KXmlParser would. Kotlin's test seam
 /// `tempNameFor` is immutable here (a parser is `Sendable`) and set by the internal initializer, as
 /// is `openInput`, which stands in for the ContentResolver stream the Kotlin tests register.
-public final class Fb2Parser: BookParser {
+final class Fb2Parser: BookParser {
 
     private let crashReporter: any CrashReporter
 
@@ -16,11 +16,11 @@ public final class Fb2Parser: BookParser {
     /// Test seam: `contentResolver.openInputStream(uri)`; nil is "Cannot open file stream".
     let openInput: @Sendable (URL) -> InputStream?
 
-    public let supportedExtensions = ["fb2", "fb2.xml"]
-    public let priority = 5
+    let supportedExtensions = ["fb2", "fb2.xml"]
+    let priority = 5
 
     /// Built by hand (tests): nothing is reported unless a reporter is given.
-    public convenience init(crashReporter: any CrashReporter = NoCrashReporter()) {
+    convenience init(crashReporter: any CrashReporter = NoCrashReporter()) {
         self.init(crashReporter: crashReporter, tempNameFor: StagedFiles.defaultTempName)
     }
 
@@ -34,7 +34,7 @@ public final class Fb2Parser: BookParser {
         self.openInput = openInput
     }
 
-    public func canParse(fileName: String, mimeType: String, header: Data) -> Bool {
+    func canParse(fileName: String, mimeType: String, header: Data) -> Bool {
         fileName.kotlinHasSuffixIgnoringCase(".fb2") ||
             fileName.kotlinHasSuffixIgnoringCase(".fb2.xml") ||
             mimeType.kotlinContainsIgnoringCase("fb2") ||
@@ -43,7 +43,7 @@ public final class Fb2Parser: BookParser {
             latin1String(header).kotlinContainsIgnoringCase("<FictionBook")
     }
 
-    public func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
+    func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
         let filePath = source.key
         let bookHash = stableId(filePath)
         let staged = StagedFiles(tempNameFor: tempNameFor)

@@ -5,10 +5,10 @@ import Foundation
 /// are swallowed so a bad image can never break a parse.
 ///
 /// Kotlin's `save` is not ported: no parser calls it (they stage through `StagedFiles`).
-public enum ImageStore {
+enum ImageStore {
 
     /// Sniffs an image extension from magic bytes (jpg/png/gif/webp); defaults to jpg.
-    public static func sniffExtension(_ bytes: Data) -> String {
+    static func sniffExtension(_ bytes: Data) -> String {
         let b = Array(bytes.prefix(12))
         let n = bytes.count
         if n >= 3 && b[0] == 0xFF && b[1] == 0xD8 { return "jpg" }
@@ -40,7 +40,7 @@ public enum ImageStore {
 
     /// The file `filesDir/images/<sanitized baseName>.<sniffed ext>` for `bytes`, without writing it;
     /// creates the directory. For callers that stage the bytes elsewhere first.
-    public static func targetFile(filesDir: URL, bytes: Data, baseName: String) -> URL {
+    static func targetFile(filesDir: URL, bytes: Data, baseName: String) -> URL {
         imagesDir(filesDir).appendingPathComponent("\(safeName(baseName)).\(sniffExtension(bytes))")
     }
 
@@ -51,7 +51,7 @@ public enum ImageStore {
     /// Returns that final path (filled only when `staged` commits; when the copy fails but an earlier
     /// parse's file is still there, that file stays the picture), or nil if `source` is empty or there
     /// is nothing to show; the owned file at the final path is never touched here.
-    public static func stage(filesDir: URL, source: URL, baseName: String, staged: StagedFiles, move: Bool = false) -> String? {
+    static func stage(filesDir: URL, source: URL, baseName: String, staged: StagedFiles, move: Bool = false) -> String? {
         do {
             if length(source) == 0 { return nil }
             let file = imagesDir(filesDir).appendingPathComponent("\(safeName(baseName)).\(sniffExtension(try header(source)))")
@@ -75,7 +75,7 @@ public enum ImageStore {
     }
 
     /// The first bytes of `file` — enough for `sniffExtension` and an SVG/XML check.
-    public static func header(_ file: URL) throws -> Data {
+    static func header(_ file: URL) throws -> Data {
         guard let input = InputStream(url: file) else { throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: file.path]) }
         input.open()
         defer { input.close() }

@@ -7,7 +7,7 @@ import Foundation
 /// never race a concurrent parse. Best-effort: a directory that can't be listed or deleted is
 /// silently left alone. A symbolic link is also left alone, however old and prefix-matching it
 /// looks: a delete through it may reach a directory this sweep never wrote and does not own.
-public func sweepStaleSpillDirs(cacheDir: URL, prefix: String, maxAge: TimeInterval, keep: URL?, now: Date) {
+func sweepStaleSpillDirs(cacheDir: URL, prefix: String, maxAge: TimeInterval, keep: URL?, now: Date) {
     let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey, .contentModificationDateKey]
     guard let children = try? FileManager.default.contentsOfDirectory(
         at: cacheDir, includingPropertiesForKeys: keys, options: []

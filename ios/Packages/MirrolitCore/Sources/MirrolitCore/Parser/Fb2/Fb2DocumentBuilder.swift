@@ -16,14 +16,14 @@ import Foundation
 /// returned key (a saved path, or nil) is kept, in `coverPath` / `Fb2Document.binaries`.
 ///
 /// Every name and id is compared exactly (scalar by scalar), as Kotlin compares strings.
-public final class Fb2DocumentBuilder {
+final class Fb2DocumentBuilder {
 
     private let maxBytes: Int64
     private let maxBinaryBytes: Int64
     private let writeBinary: (_ id: String, _ bytes: Data, _ isCover: Bool) -> String?
 
     /// Kotlin's defaults are fractions of the heap; here of `ParserEnvironment`'s default memory limit.
-    public init(
+    init(
         maxBytes: Int64 = effectiveMaxDecompressed(maxMemory: ParserEnvironment.defaultMemoryLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory)),
         maxBinaryBytes: Int64 = effectiveMaxBinaryBytes(maxMemory: ParserEnvironment.defaultMemoryLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory)),
         writeBinary: @escaping (_ id: String, _ bytes: Data, _ isCover: Bool) -> String? = { _, _, _ in nil }
@@ -73,7 +73,7 @@ public final class Fb2DocumentBuilder {
         if madeBytes > maxBytes { throw BookTooLargeException(message: "Book is too large to open safely.") }
     }
 
-    public func accept(_ event: Fb2Event) throws {
+    func accept(_ event: Fb2Event) throws {
         switch event {
         case let .start(name, href, id): onStart(name: ExactKey(name), href: href, id: id)
         case let .text(t): try onText(t)
@@ -282,7 +282,7 @@ public final class Fb2DocumentBuilder {
         if prefixes.count > top + 1 { prefixes.removeLast(prefixes.count - top - 1) }
     }
 
-    public func finish() -> Fb2Document {
+    func finish() -> Fb2Document {
         let joined = "\(firstName) \(lastName)".kotlinTrim()
         let author = joined.kotlinIsBlank ? "Unknown Author" : joined
         return Fb2Document(

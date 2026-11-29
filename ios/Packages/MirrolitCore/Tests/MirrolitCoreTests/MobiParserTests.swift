@@ -404,6 +404,9 @@ import Testing
         }
         // The seed is fixed, so these are exact. After an intended change to the seeds, the mutations or
         // the parser, rerun, take the new values from the failure message, and say why in the commit.
+        // They also depend on SwiftSoup (the chapters' HTML) and the OS Unicode tables (text that
+        // reaches a chapter): expect a re-pin after a SwiftSoup bump or a macOS update, and check
+        // that only the counts moved (no trap, no new kind of error).
         let stages: [Int] = (0...3).map { reached[Stage(rawValue: $0)!, default: 0] }
         #expect(total == 4200)
         let counts: [Int] = [opened, failed]

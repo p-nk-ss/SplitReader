@@ -9,18 +9,18 @@ import Foundation
 ///
 /// A port of `MobiFile.kt`. Kotlin's constructor throws when the offset table runs past the end of
 /// the file (`ArrayIndexOutOfBoundsException` from `u32`), so `init` throws here.
-public struct MobiFile: Sendable {
+struct MobiFile: Sendable {
     private let bytes: Data
 
     /// PDB type+creator, e.g. "BOOKMOBI" for MOBI, "TEXtREAd" for plain PalmDOC.
-    public let typeCreator: String
+    let typeCreator: String
 
-    public let recordCount: Int
+    let recordCount: Int
 
     /// Kotlin `u32(…).toInt()`: the 32-bit value read as a signed Int (an offset >= 2^31 is negative).
     private let recordOffsets: [Int32]
 
-    public init(_ bytes: Data) throws {
+    init(_ bytes: Data) throws {
         self.bytes = bytes
         typeCreator = bytes.count >= 68 ? javaUSASCIIString(Data(bytes.dropFirst(60).prefix(8))) : ""
         recordCount = bytes.count >= 78 ? try MobiCodec.u16(bytes, 76) : 0
@@ -37,7 +37,7 @@ public struct MobiFile: Sendable {
     /// Kotlin: `require(index in 0 until recordCount)`, then
     /// `copyOfRange(start.coerceIn(0, size), end.coerceIn(start, size))` -- which throws when `start`
     /// is past the end (`coerceIn` on an empty range) or when the coerced range is reversed.
-    public func record(_ index: Int) throws -> Data {
+    func record(_ index: Int) throws -> Data {
         guard index >= 0, index < recordCount else {
             throw MobiOutOfBounds(description: "record index \(index) out of range (count=\(recordCount))")
         }

@@ -6,12 +6,12 @@ import SwiftSoup
 /// Kotlin's mutable test seams (`heapLimit`, `nowMillis`, `tempNameFor`, `afterPictures`) are
 /// immutable here (a parser is `Sendable`): `heapLimit` / `nowMillis` come from
 /// `ParserEnvironment.memoryLimit` / `now`, the other two from the internal initializer.
-public final class EpubParser: BookParser {
+final class EpubParser: BookParser {
 
     private let crashReporter: any CrashReporter
 
-    public let supportedExtensions = ["epub"]
-    public let priority = 10
+    let supportedExtensions = ["epub"]
+    let priority = 10
 
     private static let SPILL_PREFIX = "epub-"
     private static let STALE_SPILL_AGE_MILLIS: Int64 = 60 * 60 * 1000 // 1 hour
@@ -23,7 +23,7 @@ public final class EpubParser: BookParser {
     let afterPictures: @Sendable () async throws -> Void
 
     /// Built by hand (tests): nothing is reported unless a reporter is given.
-    public convenience init(crashReporter: any CrashReporter = NoCrashReporter()) {
+    convenience init(crashReporter: any CrashReporter = NoCrashReporter()) {
         self.init(crashReporter: crashReporter, tempNameFor: StagedFiles.defaultTempName, afterPictures: {})
     }
 
@@ -37,7 +37,7 @@ public final class EpubParser: BookParser {
         self.afterPictures = afterPictures
     }
 
-    public func canParse(fileName: String, mimeType: String, header: Data) -> Bool {
+    func canParse(fileName: String, mimeType: String, header: Data) -> Bool {
         fileName.kotlinHasSuffixIgnoringCase(".epub") ||
             mimeType.kotlinContainsIgnoringCase("epub") ||
             // EPUB's leading "mimetype" entry carries "application/epub+zip" near the start.
@@ -54,7 +54,7 @@ public final class EpubParser: BookParser {
         let description: String?
     }
 
-    public func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
+    func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
         // Pictures are streamed out of the zip into a scratch folder (see readZipEntries) and copied
         // to their final place from there, so only the book's text is ever held in memory.
         let spillDir = env.cacheDir.appendingPathComponent(

@@ -4,12 +4,12 @@ import Foundation
 /// and `id` so the builder stays free of parser/attribute concerns.
 ///
 /// Equality is exact (scalar by scalar), as Kotlin's data-class `equals`.
-public enum Fb2Event: Equatable, Sendable {
+enum Fb2Event: Equatable, Sendable {
     case start(name: String, href: String? = nil, id: String? = nil)
     case text(String)
     case end(name: String)
 
-    public static func == (lhs: Fb2Event, rhs: Fb2Event) -> Bool {
+    static func == (lhs: Fb2Event, rhs: Fb2Event) -> Bool {
         func same(_ a: String?, _ b: String?) -> Bool {
             switch (a, b) {
             case (nil, nil): return true

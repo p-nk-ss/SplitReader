@@ -13,7 +13,7 @@ import SwiftSoup
 /// `classNames()`, `closest()`, `body()`, the `<image>` and `<pre>` tree rules). Every length is in
 /// UTF-16 units and every trim is Kotlin's (`KotlinText`). SwiftSoup's `Element` is not
 /// `Sendable`: documents live only inside the synchronous `parse` call.
-public enum HtmlChapterExtractor {
+enum HtmlChapterExtractor {
 
     /// Substring markers used to heuristically detect epigraph/verse blocks by CSS class name.
     static let EPIGRAPH_KEYWORDS = [
@@ -29,14 +29,14 @@ public enum HtmlChapterExtractor {
 
     /// An inline image reference. `src` is the raw HTML src/href; `anchorParagraph` indexes into the
     /// FINAL chapter paragraph list (epigraph + main), before which the image renders.
-    public struct ImageRef: Equatable, Sendable {
-        public var src: String
-        public var anchorParagraph: Int
+    struct ImageRef: Equatable, Sendable {
+        var src: String
+        var anchorParagraph: Int
         /// Produced before 2026-10 too (an image after the heading). EpubParser keeps an SVG or
         /// markup picture only when this is set; it is not carried into `ChapterImage`.
-        public var inLegacyLayout: Bool
+        var inLegacyLayout: Bool
 
-        public init(src: String, anchorParagraph: Int, inLegacyLayout: Bool = false) {
+        init(src: String, anchorParagraph: Int, inLegacyLayout: Bool = false) {
             self.src = src
             self.anchorParagraph = anchorParagraph
             self.inLegacyLayout = inLegacyLayout
@@ -50,14 +50,14 @@ public enum HtmlChapterExtractor {
         }
     }
 
-    public struct Result: Equatable, Sendable {
-        public var headingTitle: String?
-        public var preHeadingParagraphs: [String]
-        public var epigraphParagraphs: [String]
-        public var mainParagraphs: [String]
-        public var imageRefs: [ImageRef]
+    struct Result: Equatable, Sendable {
+        var headingTitle: String?
+        var preHeadingParagraphs: [String]
+        var epigraphParagraphs: [String]
+        var mainParagraphs: [String]
+        var imageRefs: [ImageRef]
 
-        public init(
+        init(
             headingTitle: String?,
             preHeadingParagraphs: [String],
             epigraphParagraphs: [String],
@@ -71,7 +71,7 @@ public enum HtmlChapterExtractor {
             self.imageRefs = imageRefs
         }
 
-        public var isEmpty: Bool {
+        var isEmpty: Bool {
             headingTitle == nil &&
                 preHeadingParagraphs.isEmpty &&
                 epigraphParagraphs.isEmpty &&
@@ -79,7 +79,7 @@ public enum HtmlChapterExtractor {
         }
 
         /// No heading and no text, only images: a plate, cover or title page.
-        public var isImageOnly: Bool { isEmpty && !imageRefs.isEmpty }
+        var isImageOnly: Bool { isEmpty && !imageRefs.isEmpty }
     }
 
     /// Elements compared by identity, as Kotlin's identity sets (`IdentityHashMap`) do.
@@ -88,13 +88,13 @@ public enum HtmlChapterExtractor {
     /// Parses raw HTML bytes the way `Jsoup.parse(stream, "UTF-8", "")` does: a byte-order mark
     /// picks UTF-8, UTF-16 or UTF-32, otherwise UTF-8 — never a `<meta charset>` — with malformed
     /// bytes replaced as the JDK's decoder does (`JsoupCompat.decode`).
-    public static func parse(_ content: Data) throws -> Result {
+    static func parse(_ content: Data) throws -> Result {
         let html = JsoupCompat.decode(content)
         return try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length)
     }
 
     /// Parses an HTML/XHTML fragment or document supplied as a string.
-    public static func parse(_ html: String) throws -> Result {
+    static func parse(_ html: String) throws -> Result {
         try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length)
     }
 
