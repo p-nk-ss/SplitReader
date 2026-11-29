@@ -10,7 +10,7 @@ ios/
 ├── project.yml              # XcodeGen spec; Mirrolit.xcodeproj is generated from it, never committed
 ├── App/                     # the Mirrolit app target (SwiftUI); App/Debug holds the Bergamot probe screen
 ├── Packages/
-│   ├── MirrolitCore/        # Foundation only, no dependencies; golden model (tests read the root golden/)
+│   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/)
 │   ├── MirrolitData/        # depends on MirrolitCore + BergamotKit; Swift bridge to the engine
 │   └── BergamotKit/         # binary target: BergamotKit.xcframework (built locally, gitignored)
 ├── Spikes/ReaderSpike/      # throwaway reader-list spike; FINDINGS.md is its result
@@ -18,6 +18,21 @@ ios/
     ├── gen.sh               # generates the Xcode project
     └── bergamot/            # builds bergamot-translator for iOS; see its README.md
 ```
+
+## Dependencies
+
+`MirrolitCore` imports only Foundation, CryptoKit and two Swift packages, pinned with `exact:` in
+its `Package.swift` (its `Package.resolved` is committed). It holds the models, the EPUB / FB2 / MOBI
+parsers and `ParseBookUseCase`, the one entry point the app will call to open a book:
+
+| Package | Version | Used for |
+|---------|---------|----------|
+| [SwiftSoup](https://github.com/scinfu/SwiftSoup) | 2.14.5 | HTML / XHTML parsing (Jsoup on Android) |
+| [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) | 0.9.21 | reading EPUB archives |
+
+Both were the newest tagged releases on 2026-11-29. `MirrolitCore` itself builds in Swift 6 mode;
+ZIPFoundation's own manifest compiles it in Swift 5 mode. Never UIKit / SwiftUI / GRDB in Core: it
+must keep building and testing on macOS with `swift test`.
 
 ## Prerequisites
 
@@ -48,6 +63,9 @@ ios/
 |---------|---------|
 | Generate the Xcode project | `ios/tools/gen.sh` |
 | MirrolitCore tests (macOS) | `swift test --package-path ios/Packages/MirrolitCore` |
+| Parser golden only (the Android output for every book in `e2e/books`) | `swift test --package-path ios/Packages/MirrolitCore --filter ParserGoldenTests` |
+| Parser corpus check (after the Android corpus export, see `golden/README.md`) | `GOLDEN_EXTRA_GOLDEN=<Android export> GOLDEN_EXTRA_BOOKS=<books> swift test --package-path ios/Packages/MirrolitCore -c release --filter ParserCorpusTests` |
+| Replay one MOBI fuzz case (named in `$TMPDIR/mirrolit-mobi-fuzz-last-case-*.txt` after a crash) | `MOBI_FUZZ_CASE='<seed>#<iteration>' swift test --package-path ios/Packages/MirrolitCore --filter MobiParserTests/fuzz` |
 | MirrolitData tests (simulator, with packs) | `cd ios/Packages/MirrolitData && TEST_RUNNER_BERGAMOT_PACKS=$PWD/../../tools/bergamot/packs xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | MirrolitData tests (simulator, without packs: the pack tests are skipped) | `cd ios/Packages/MirrolitData && xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | BergamotKit tests | see `ios/tools/bergamot/README.md` |
@@ -62,6 +80,8 @@ with `xcodebuild`, not with `swift test` on macOS. Any installed iOS 26.5 simula
 
 - `golden/README.md` (repository root): the parser golden the Android tests write and the Swift
   tests read; the iOS parsers must reproduce it.
+- `Packages/MirrolitCore/PARITY.md`: the evidence behind the parsers' Kotlin / Jsoup / KXmlParser
+  compat layers, and how to re-run a probe against the Android side.
 - `tools/bergamot/README.md` (in `ios/`): the engine build, its C API contract, open items for
   Phase 2 and licences.
 - `Spikes/ReaderSpike/FINDINGS.md`: what the reader-list spike measured, and its limits.

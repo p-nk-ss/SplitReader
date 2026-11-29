@@ -1,0 +1,256 @@
+import Foundation
+import SwiftSoup
+
+// Swift only (no Kotlin counterpart): what the extractor's rules ask of the tree, answered from
+// facts computed once per document, so no rule costs more than O(1) per element on top of the
+// text it reads, whatever the book's nesting depth (final review C1, C2, I1).
+extension HtmlChapterExtractor {
+
+    /// One parsed document as the extractor reads it. Built once per `parse`, after the
+    /// boilerplate is removed, from one iterative top-down pass (each element's depth and nearest
+    /// ancestor of every tag the rules look up, whether an ancestor below `body` carries an
+    /// epigraph class) and one bottom-up pass (which tags occur below each element). Never shared,
+    /// never static; it lives as long as that one `parse` call.
+    ///
+    /// The answers are exactly those of the walks they replace — Jsoup's `closest`, `parents()`,
+    /// `select(…).isEmpty()` on that element. Every element of the document is held in `elements`,
+    /// so none can be freed and its address reused while the tree lives, and a lookup checks
+    /// identity; an element the tree does not know (a copy made later) is answered by the walk.
+    ///
+    /// It also keeps the extractor's output budget (ruling R24): the UTF-16 units and the count of
+    /// the paragraphs produced for this document (`produce`).
+    final class Tree {
+        let namespaces: JsoupNamespaces
+
+        private var elements: [Element] = []
+        private var index: [ObjectIdentifier: Int32] = [:]
+        private var parentIndex: [Int32] = []
+        private var depth: [Int32] = []
+        /// `nearest[i * Tags.NAMES.count + t]`: index of element i's nearest strict ancestor named
+        /// `Tags.NAMES[t]`, or -1.
+        private var nearest: [Int32] = []
+        /// Per element, filled on demand: 1 when an ancestor below the first body/html has an
+        /// epigraph class, 0 when none has, -1 not known yet.
+        private var epigraphAbove: [Int8] = []
+        /// Bits of `Below`: the tags among element i's strict descendants.
+        private var below: [UInt8] = []
+
+        /// The tags whose nearest ancestor the rules look up.
+        struct Tags: OptionSet {
+            let rawValue: UInt16
+            static let NAMES = ["p", "li", "blockquote", "pre", "ul", "ol", "table", "tr", "thead", "dd", "dt"]
+            static let p = Tags(rawValue: 1 << 0), li = Tags(rawValue: 1 << 1), blockquote = Tags(rawValue: 1 << 2)
+            static let pre = Tags(rawValue: 1 << 3), ul = Tags(rawValue: 1 << 4), ol = Tags(rawValue: 1 << 5)
+            static let table = Tags(rawValue: 1 << 6), tr = Tags(rawValue: 1 << 7), thead = Tags(rawValue: 1 << 8)
+            static let dd = Tags(rawValue: 1 << 9), dt = Tags(rawValue: 1 << 10)
+            /// `ITEM_TAGS`.
+            static let items: Tags = [.li, .dd, .dt]
+            /// `READ_WHOLE_TAGS`.
+            static let readWhole: Tags = [.li, .dd, .dt, .pre, .blockquote]
+            private static let SLOT: [String: Int] = Dictionary(uniqueKeysWithValues: NAMES.enumerated().map { ($1, $0) })
+
+            /// The slot of a tracked tag name, or nil.
+            static func slot(_ name: String) -> Int? { SLOT[name] }
+
+            func contains(name: String) -> Bool { Tags.slot(name).map { contains(Tags(rawValue: 1 << $0)) } ?? false }
+
+            var slots: [Int] { (0..<Tags.NAMES.count).filter { contains(Tags(rawValue: 1 << $0)) } }
+        }
+
+        /// Groups of tags the rules ask "is any of these below this element" about.
+        struct Below: OptionSet {
+            let rawValue: UInt8
+            /// `BLOCK_DESCENDANT_SELECTOR`.
+            static let block = Below(rawValue: 1)
+            static let image = Below(rawValue: 2)
+            static let paragraph = Below(rawValue: 4)
+            static let paragraphOrTable = Below(rawValue: 8)
+            static let cell = Below(rawValue: 16)
+            /// `a` (`select("a")`).
+            static let anchor = Below(rawValue: 32)
+            /// `a[href]`.
+            static let link = Below(rawValue: 64)
+        }
+
+        private static let BLOCK_TAGS = Set(BLOCK_DESCENDANT_SELECTOR.components(separatedBy: ", "))
+
+        private static func bits(of el: Element) -> Below {
+            let tag = el.tagName()
+            var b: Below = []
+            if BLOCK_TAGS.contains(tag) { b.insert(.block) }
+            if tag == "img" || tag == "image" { b.insert(.image) }
+            if tag == "p" { b.formUnion([.paragraph, .paragraphOrTable]) }
+            if tag == "table" { b.insert(.paragraphOrTable) }
+            if tag == "td" || tag == "th" { b.insert(.cell) }
+            if tag == "a" {
+                b.insert(.anchor)
+                if el.hasAttr("href") { b.insert(.link) }
+            }
+            return b
+        }
+
+        private let maxUnits: Int64
+        private let maxParagraphs: Int64
+        private var producedUnits: Int64 = 0
+        private var producedParagraphs: Int64 = 0
+
+        init(_ doc: Document, _ namespaces: JsoupNamespaces, inputUnits: Int) {
+            self.namespaces = namespaces
+            maxUnits = Int64(OUTPUT_UNITS_PER_INPUT_UNIT) * Int64(inputUnits) + Int64(OUTPUT_UNITS_SLACK)
+            maxParagraphs = Int64(inputUnits) + Int64(OUTPUT_PARAGRAPHS_SLACK)
+            let width = Tags.NAMES.count
+            // Pre-order: a parent's index is smaller than its children's.
+            var stack: [(element: Element, parent: Int32)] = [(doc, -1)]
+            while let (el, parent) = stack.popLast() {
+                let i = Int32(elements.count)
+                elements.append(el)
+                index[ObjectIdentifier(el)] = i
+                parentIndex.append(parent)
+                if parent < 0 {
+                    depth.append(0)
+                    nearest.append(contentsOf: repeatElement(-1, count: width))
+                } else {
+                    let p = Int(parent)
+                    depth.append(depth[p] + 1)
+                    // One element at a time: appending a slice of `nearest` to itself copies it all.
+                    for k in 0..<width { nearest.append(nearest[p * width + k]) }
+                    if let slot = Tags.slot(elements[p].tagName()) { nearest[Int(i) * width + slot] = parent }
+                }
+                for case let child as Element in el.getChildNodes().reversed() { stack.append((child, i)) }
+            }
+            epigraphAbove = [Int8](repeating: -1, count: elements.count)
+            refreshBelow()
+        }
+
+        /// Recomputes `below` from the tree as it is now (the glyph rule replaces images with
+        /// text): an element no longer attached to its parent passes nothing up.
+        func refreshBelow() {
+            below = [UInt8](repeating: 0, count: elements.count)
+            for i in stride(from: elements.count - 1, to: 0, by: -1) {
+                let p = Int(parentIndex[i])
+                guard p >= 0, elements[i].parent() === elements[p] else { continue }
+                below[p] |= below[i] | Self.bits(of: elements[i]).rawValue
+            }
+        }
+
+        private func slot(_ el: Element) -> Int? {
+            guard let i = index[ObjectIdentifier(el)], elements[Int(i)] === el else { return nil }
+            return Int(i)
+        }
+
+        // ── Text ──
+
+        func text(_ el: Element) -> String { JsoupCompat.text(el, namespaces) }
+
+        func ownText(_ el: Element) -> String { JsoupCompat.ownText(el, namespaces) }
+
+        /// `text(el).kotlinIsBlank`, stopping at the first char that decides it (`JsoupCompat.textIsBlank`).
+        func textIsBlank(_ el: Element) -> Bool { JsoupCompat.textIsBlank(el, namespaces) }
+
+        // ── Ancestors ──
+
+        /// Jsoup `el.closest(tags)`: `el` itself or its nearest ancestor named one of `tags`.
+        func closest(_ el: Element, _ tags: Tags) -> Element? {
+            if tags.contains(name: el.tagName()) { return el }
+            return nearestAncestor(el, tags)
+        }
+
+        /// The nearest strict ancestor named one of `tags`.
+        func nearestAncestor(_ el: Element, _ tags: Tags) -> Element? {
+            guard let i = slot(el) else { return walkUp(el, tags) }
+            var best: Int32 = -1
+            var bits = tags.rawValue
+            var s = 0
+            while bits != 0 {
+                if bits & 1 != 0 {
+                    let a = nearest[i * Tags.NAMES.count + s]
+                    if a >= 0 && (best < 0 || depth[Int(a)] > depth[Int(best)]) { best = a }
+                }
+                bits >>= 1
+                s += 1
+            }
+            return best < 0 ? nil : elements[Int(best)]
+        }
+
+        func hasAncestor(_ el: Element, _ tags: Tags) -> Bool { nearestAncestor(el, tags) != nil }
+
+        private func walkUp(_ el: Element, _ tags: Tags) -> Element? {
+            var p = el.parent()
+            while let e = p {
+                if tags.contains(name: e.tagName()) { return e }
+                p = e.parent()
+            }
+            return nil
+        }
+
+        /// The ancestor part of `looksLikeEpigraph`: walking `parents()` (closest first, without
+        /// the document root), an ancestor before the first body/html has an epigraph class.
+        /// Answered from the nearest ancestor already known, then remembered for every element on
+        /// the way (each element's class is read at most once per document).
+        func hasEpigraphAncestor(_ el: Element) -> Bool {
+            guard let start = slot(el) else {
+                for parent in JsoupCompat.ancestors(el) {
+                    if ["body", "html"].contains(parent.tagName()) { break }
+                    if hasEpigraphClass(parent) { return true }
+                }
+                return false
+            }
+            // epigraphAbove[i] for i on the path, from el up to the first one known or decided.
+            var path: [Int] = []
+            var i = start
+            var answer: Int8 = 0
+            while true {
+                if epigraphAbove[i] >= 0 { answer = epigraphAbove[i]; break }
+                path.append(i)
+                let p = Int(parentIndex[i])
+                // No parent, or the parent is the document root: parents() ends there.
+                guard p >= 0, parentIndex[p] >= 0 else { answer = 0; break }
+                let tag = elements[p].tagName()
+                if tag == "body" || tag == "html" { answer = 0; break }
+                if hasEpigraphClass(elements[p]) { answer = 1; break }
+                i = p
+            }
+            for j in path { epigraphAbove[j] = answer }
+            return answer == 1
+        }
+
+        // ── Descendants ──
+
+        /// Whether a strict descendant of `el` is named one of the tags of `kinds` (`select` on
+        /// `el`, minus `el` itself).
+        func hasDescendant(_ el: Element, _ kinds: Below) -> Bool {
+            if let i = slot(el) { return Below(rawValue: below[i]).intersection(kinds).isEmpty == false }
+            return JsoupCompat.firstDescendant(el) { Self.bits(of: $0).intersection(kinds).isEmpty == false } != nil
+        }
+
+        // ── Output budget (R24) ──
+
+        /// Counts one produced paragraph against the document's output budget and returns it.
+        /// Over budget: `BookTooLargeException`, before anything more is produced.
+        func produce(_ paragraph: String) throws -> String {
+            producedUnits += Int64(paragraph.utf16Length)
+            producedParagraphs += 1
+            if producedUnits > maxUnits || producedParagraphs > maxParagraphs {
+                throw BookTooLargeException(message: "Book is too large to open safely.")
+            }
+            return paragraph
+        }
+    }
+
+    /// Ruling R24: the paragraphs produced for one document may hold at most
+    /// `32 × (input UTF-16 units) + 1,048,576` UTF-16 units. A real chapter never produces more
+    /// text than its source except by small duplication (v25's rule and v26's are both computed):
+    /// over the golden's and the corpus's 163 HTML documents the most was 1.98 × the input's units
+    /// and 0.087 paragraphs per input unit.
+    static let OUTPUT_UNITS_PER_INPUT_UNIT = 32
+    static let OUTPUT_UNITS_SLACK = 1_048_576
+    /// And at most `(input UTF-16 units) + 65,536` paragraphs: every paragraph comes from a
+    /// source element of at least three units (`<p>`), so a real chapter stays far below; without
+    /// it, nested blockquotes of one-letter paragraphs fit the unit budget with millions of them.
+    static let OUTPUT_PARAGRAPHS_SLACK = 65_536
+
+    /// `hasEpigraphClass` of `looksLikeEpigraph`.
+    static func hasEpigraphClass(_ e: Element) -> Bool {
+        JsoupCompat.classNames(e).contains { c in EPIGRAPH_KEYWORDS.contains { k in c.kotlinLowercased().kotlinContains(k) } }
+    }
+}
