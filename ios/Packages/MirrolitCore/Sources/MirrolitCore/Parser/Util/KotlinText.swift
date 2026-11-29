@@ -255,8 +255,11 @@ struct JavaUTF8StreamDecoder {
 /// leftover character throws; anything after the padding throws; the unused low bits of the last
 /// unit are ignored (`YR==` is "a"). Taken from `Base64.Decoder.decode0`/`decodedOutLength` and
 /// checked in jshell (task-5 report).
-func javaBase64Decode(_ s: String) -> Data? {
-    let src = Array(s.utf8)
+func javaBase64Decode(_ s: String) -> Data? { javaBase64Decode(Array(s.utf8)) }
+
+/// `javaBase64Decode` of the ISO-8859-1 bytes of a text: every byte over 0x7F is outside the
+/// alphabet, so the UTF-8 bytes of the String give the same answer.
+func javaBase64Decode(_ src: [UInt8]) -> Data? {
     let sl = src.count
     if sl == 0 { return Data() }
     if sl < 2 { return nil } // "Input byte[] should at least have 2 bytes for base64 bytes"
@@ -271,7 +274,7 @@ func javaBase64Decode(_ s: String) -> Data? {
         default: return -1
         }
     }
-    var out = Data()
+    var out = [UInt8]()
     out.reserveCapacity(sl / 4 * 3 + 2)
     var bits = 0
     var shiftto = 18
@@ -309,7 +312,7 @@ func javaBase64Decode(_ s: String) -> Data? {
         return nil // "Last unit does not have enough valid bits"
     }
     if sp < sl { return nil } // "Input byte array has incorrect ending byte"
-    return out
+    return Data(out)
 }
 
 extension String {

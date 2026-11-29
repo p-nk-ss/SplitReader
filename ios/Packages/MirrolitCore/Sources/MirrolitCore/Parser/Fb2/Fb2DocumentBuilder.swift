@@ -165,10 +165,12 @@ public final class Fb2DocumentBuilder {
     /// Kotlin `raw.replace(Regex("\\s"), "")` (Java `\s`: ASCII whitespace), then
     /// `java.util.Base64.getDecoder().decode` with any exception as nil.
     private func decodeBase64(_ raw: String) -> Data? {
-        var cleaned = String.UnicodeScalarView()
-        for s in raw.unicodeScalars where !asciiWhitespace.contains(s) { cleaned.append(s) }
+        // On UTF-8 bytes: the six ASCII whitespace bytes never occur inside a multi-byte character.
+        var cleaned = [UInt8]()
+        cleaned.reserveCapacity(raw.utf8.count)
+        for b in raw.utf8 where !(b == 0x20 || (0x09...0x0D).contains(b)) { cleaned.append(b) }
         if cleaned.isEmpty { return nil }
-        return javaBase64Decode(String(cleaned))
+        return javaBase64Decode(cleaned)
     }
 
     private func flush() -> String { text.kotlinTrim() }

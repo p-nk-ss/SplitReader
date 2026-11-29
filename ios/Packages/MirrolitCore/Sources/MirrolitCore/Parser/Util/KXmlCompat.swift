@@ -129,7 +129,7 @@ private final class KXmlDelegate: NSObject, XMLParserDelegate {
             fail(BookTooLargeException(message: "Book is too large to open safely."))
             return
         }
-        pending = (pending ?? "") + s
+        if pending == nil { pending = s } else { pending!.append(s) } // in place: a binary is megabytes
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
