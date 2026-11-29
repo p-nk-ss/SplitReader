@@ -80,6 +80,8 @@ with `xcodebuild`, not with `swift test` on macOS. Any installed iOS 26.5 simula
 
 - `golden/README.md` (repository root): the parser golden the Android tests write and the Swift
   tests read; the iOS parsers must reproduce it.
+- `Packages/MirrolitCore/PARITY.md`: the evidence behind the parsers' Kotlin / Jsoup / KXmlParser
+  compat layers, and how to re-run a probe against the Android side.
 - `tools/bergamot/README.md` (in `ios/`): the engine build, its C API contract, open items for
   Phase 2 and licences.
 - `Spikes/ReaderSpike/FINDINGS.md`: what the reader-list spike measured, and its limits.
