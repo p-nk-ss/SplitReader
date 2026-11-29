@@ -17,15 +17,34 @@ public func readZipEntries(
 }
 
 /// What `readZipEntries` read: entries held in memory, and entries streamed to files.
+///
+/// Kotlin's maps are `LinkedHashMap`s, and the parsers take "the first match in zip order"
+/// (EPUB: the case-insensitive `container.xml` / OPF fallbacks, `resolveImage`). A Swift
+/// `Dictionary` iterates in an order that changes per launch, so the order is carried separately:
+/// `inMemoryOrder` / `onDiskOrder` list each name once, at the position of its FIRST occurrence in
+/// the zip, while the dictionaries hold the value of its LAST -- exactly what a `LinkedHashMap`
+/// does when a key is put again. **A caller that needs "the first match" must walk the ordered
+/// names and never iterate the dictionaries**; the dictionaries are for lookup by name only.
 public struct ZipContents {
     public let inMemory: [String: Data]
     public let onDisk: [String: URL]
+    /// The keys of `inMemory`, in `LinkedHashMap` order (first occurrence in the zip).
+    public let inMemoryOrder: [String]
+    /// The keys of `onDisk`, in `LinkedHashMap` order (first occurrence in the zip).
+    public let onDiskOrder: [String]
 }
 
 /// A malformed entry, where `java.util.zip.ZipInputStream` throws `ZipException` (a wrong size or
 /// checksum) or `IllegalArgumentException` (a name that is not UTF-8). Messages follow Java's.
 struct ZipException: Error, Equatable {
     let message: String
+}
+
+/// `a + b > limit`, without the trapping `+`: a hostile zip64 size can be near `Int64.max`, and a
+/// sum that overflows is over any budget.
+private func exceeds(_ a: Int64, plus b: Int64, _ limit: Int64) -> Bool {
+    let (sum, overflow) = a.addingReportingOverflow(b)
+    return overflow || sum > limit
 }
 
 /// Like the in-memory `readZipEntries`, but entries matching `spill` (an EPUB's pictures) are
@@ -48,6 +67,12 @@ struct ZipException: Error, Equatable {
 /// file with no end-of-central-directory record (not a zip at all) reads as no entries. Not
 /// reproduced: an archive with local headers but no central directory reads as no entries here,
 /// where `ZipInputStream` would read its entries.
+///
+/// ZIPFoundation's entry sequence simply ends at an entry it cannot read (an encrypted one, a
+/// central-directory record or local header out of range). `ZipInputStream` throws there
+/// (`ZipException`), so the reader sees a failure instead of a book with chapters or pictures
+/// silently missing: the entries read are counted against the number the end-of-central-directory
+/// record declares, and a shortfall throws `ZipException`.
 public func readZipEntries(
     _ file: URL,
     memoryBudget: Int64,
@@ -59,6 +84,8 @@ public func readZipEntries(
 ) throws -> ZipContents {
     var inMemory: [String: Data] = [:]
     var onDisk: [String: URL] = [:]
+    var inMemoryOrder: [String] = []
+    var onDiskOrder: [String] = []
     var inMemoryTotal: Int64 = 0
     var total: Int64 = 0
     // A running count of entries spilled so far -- NOT onDisk.count, which is the number of
@@ -74,9 +101,12 @@ public func readZipEntries(
     do {
         archive = try Archive(url: file, accessMode: .read)
     } catch Archive.ArchiveError.missingEndOfCentralDirectoryRecord {
-        return ZipContents(inMemory: [:], onDisk: [:]) // ZipInputStream finds no entry in a non-zip
+        return ZipContents(inMemory: [:], onDisk: [:], inMemoryOrder: [], onDiskOrder: []) // ZipInputStream finds no entry in a non-zip
     }
+    let declaredEntries = try declaredEntryCount(file)
+    var entriesRead: UInt64 = 0
     for entry in archive {
+        entriesRead += 1
         try beforeChunk()
         let name = try entryName(entry)
         if !name.unicodeScalars.reversed().starts(with: ["/"]) && accept(name) {
@@ -86,19 +116,20 @@ public func readZipEntries(
             // under-report (that's how some zip bombs work), so this is an optimization, not
             // the authoritative check — the streamed running totals below are.
             let declaredSize = Int64(clamping: entry.uncompressedSize)
-            if total + declaredSize > totalBudget { throw tooLarge() }
-            if !toDisk && inMemoryTotal + declaredSize > memoryBudget { throw tooLarge() }
+            if exceeds(total, plus: declaredSize, totalBudget) { throw tooLarge() }
+            if !toDisk && exceeds(inMemoryTotal, plus: declaredSize, memoryBudget) { throw tooLarge() }
             var entryBytes: Int64 = 0
             func copy(_ out: (Data) throws -> Void) throws {
                 let checksum = try archive.extract(entry, bufferSize: chunkSize, skipCRC32: false) { data in
                     try beforeChunk()
                     let r = Int64(data.count)
-                    entryBytes += r
+                    // Checked before adding, so no sum can overflow: each total stays within its budget.
+                    if exceeds(total, plus: r, totalBudget) { throw tooLarge() }
                     total += r
-                    if total > totalBudget { throw tooLarge() }
+                    entryBytes += r // <= total
                     if !toDisk {
+                        if exceeds(inMemoryTotal, plus: r, memoryBudget) { throw tooLarge() }
                         inMemoryTotal += r
-                        if inMemoryTotal > memoryBudget { throw tooLarge() }
                     }
                     try out(data)
                 }
@@ -121,15 +152,70 @@ public func readZipEntries(
                 let handle = try FileHandle(forWritingTo: target)
                 defer { try? handle.close() }
                 try copy { try handle.write(contentsOf: $0) }
-                onDisk[name] = target
+                if onDisk.updateValue(target, forKey: name) == nil { onDiskOrder.append(name) }
             } else {
                 var out = Data()
                 try copy { out.append($0) }
-                inMemory[name] = out
+                if inMemory.updateValue(out, forKey: name) == nil { inMemoryOrder.append(name) }
             }
         }
     }
-    return ZipContents(inMemory: inMemory, onDisk: onDisk)
+    if entriesRead != declaredEntries {
+        throw ZipException(message: "invalid zip: \(entriesRead) of \(declaredEntries) entries could be read")
+    }
+    return ZipContents(inMemory: inMemory, onDisk: onDisk, inMemoryOrder: inMemoryOrder, onDiskOrder: onDiskOrder)
+}
+
+/// The number of entries the archive's end-of-central-directory record declares -- the record
+/// ZIPFoundation itself uses (its count is not public): the last EOCD signature starting at or
+/// before `length - 22`, and the zip64 record when a zip64 locator sits right before it and a zip64
+/// record right before that (ZIPFoundation's `scanForEndOfCentralDirectoryRecord` /
+/// `scanForZIP64EndOfCentralDirectory`, 0.9.21).
+private func declaredEntryCount(_ file: URL) throws -> UInt64 {
+    let handle = try FileHandle(forReadingFrom: file)
+    defer { try? handle.close() }
+    let length = try handle.seekToEnd()
+    func read(_ offset: UInt64, _ count: Int) throws -> Data {
+        try handle.seek(toOffset: offset)
+        return try handle.read(upToCount: count) ?? Data()
+    }
+    func u32(_ d: Data, _ at: Int) -> UInt32 {
+        (0..<4).reduce(0) { $0 | UInt32(d[d.startIndex + at + $1]) << (8 * UInt32($1)) }
+    }
+    func u64(_ d: Data, _ at: Int) -> UInt64 {
+        (0..<8).reduce(0) { $0 | UInt64(d[d.startIndex + at + $1]) << (8 * UInt64($1)) }
+    }
+    let notFound = ZipException(message: "invalid zip: no end of central directory record")
+    guard length >= 22 else { throw notFound }
+    // Backwards, in overlapping chunks, for the last signature that starts at or before length - 22.
+    let signature = Data([0x50, 0x4B, 0x05, 0x06])
+    var end = length - 22 + 4 // exclusive end of the bytes a signature at length - 22 occupies
+    var eocd: UInt64?
+    while eocd == nil {
+        let start = end > 64 * 1024 ? end - 64 * 1024 : 0
+        let chunk = try read(start, Int(end - start))
+        guard chunk.count == Int(end - start) else { throw notFound }
+        if let range = chunk.range(of: signature, options: .backwards) {
+            eocd = start + UInt64(range.lowerBound - chunk.startIndex)
+        } else if start == 0 {
+            throw notFound
+        } else {
+            end = start + 3
+        }
+    }
+    let p = eocd!
+    let record = try read(p, 22)
+    guard record.count == 22 else { throw notFound }
+    let count = UInt64(record[record.startIndex + 10]) | UInt64(record[record.startIndex + 11]) << 8
+    // zip64: locator (20 bytes) right before the EOCD, its record (56 bytes) right before that.
+    if p > 20, p - 20 > 56 {
+        let locator = try read(p - 20, 20)
+        let zip64 = try read(p - 20 - 56, 56)
+        if locator.count == 20, zip64.count == 56, u32(locator, 0) == 0x0706_4b50, u32(zip64, 0) == 0x0606_4b50 {
+            return u64(zip64, 32)
+        }
+    }
+    return count
 }
 
 /// `ZipInputStream`'s name: the header's bytes as UTF-8, whatever its UTF-8 flag says. ZIPFoundation

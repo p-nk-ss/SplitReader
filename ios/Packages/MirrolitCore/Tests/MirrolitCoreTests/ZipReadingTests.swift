@@ -11,6 +11,16 @@ private struct RawEntry {
     var deflate = true
     var declaredSize: UInt32?
     var crc: UInt32?
+    /// A zip64 extra field in the central directory declaring this uncompressed size (the 32-bit
+    /// field then holds 0xFFFFFFFF).
+    var zip64Size: UInt64?
+    /// General-purpose flag bit 0 in the central directory.
+    var encrypted = false
+    /// The local header offset the central directory states, instead of the real one.
+    var localHeaderOffset: UInt32?
+    /// `ZipOutputStream`'s layout: flag bit 3, zeros for CRC and sizes in the local header, the real
+    /// values in a data descriptor after the data and in the central directory.
+    var dataDescriptor = false
 
     init(_ name: String, _ data: Data, deflate: Bool = true, declaredSize: UInt32? = nil, crc: UInt32? = nil) {
         self.nameBytes = Array(name.utf8)
@@ -54,23 +64,36 @@ private func rawZipOf(_ entries: [RawEntry]) throws -> Data {
         bodies.append(body)
         offsets.append(UInt32(out.count))
         int(0x0403_4b50)                                       // local file header signature
-        short(20); short(0); short(e.deflate ? 8 : 0); short(0); short(0) // version, flags, method, time, date
-        int(e.crc ?? crc32(e.data))
-        int(UInt32(body.count)); int(e.declaredSize ?? UInt32(e.data.count))
+        short(20); short(e.dataDescriptor ? 8 : 0); short(e.deflate ? 8 : 0); short(0); short(0) // version, flags, method, time, date
+        if e.dataDescriptor {
+            int(0); int(0); int(0)
+        } else {
+            int(e.crc ?? crc32(e.data))
+            int(UInt32(body.count)); int(e.declaredSize ?? UInt32(e.data.count))
+        }
         short(e.nameBytes.count); short(0)
         out.append(contentsOf: e.nameBytes)
         out.append(body)
+        if e.dataDescriptor {
+            int(0x0807_4b50)                                   // data descriptor signature
+            int(e.crc ?? crc32(e.data)); int(UInt32(body.count)); int(e.declaredSize ?? UInt32(e.data.count))
+        }
     }
     let cdStart = out.count
     for (i, e) in entries.enumerated() {
         int(0x0201_4b50)                                       // central directory header signature
-        short(20); short(20); short(0); short(e.deflate ? 8 : 0); short(0); short(0)
+        let flags = (e.encrypted ? 1 : 0) | (e.dataDescriptor ? 8 : 0)
+        short(20); short(20); short(flags); short(e.deflate ? 8 : 0); short(0); short(0)
         int(e.crc ?? crc32(e.data))
-        int(UInt32(bodies[i].count)); int(e.declaredSize ?? UInt32(e.data.count))
-        short(e.nameBytes.count); short(0); short(0); short(0); short(0)
+        int(UInt32(bodies[i].count)); int(e.zip64Size != nil ? 0xFFFF_FFFF : e.declaredSize ?? UInt32(e.data.count))
+        short(e.nameBytes.count); short(e.zip64Size != nil ? 12 : 0); short(0); short(0); short(0)
         int(0)
-        int(offsets[i])
+        int(e.localHeaderOffset ?? offsets[i])
         out.append(contentsOf: e.nameBytes)
+        if let size = e.zip64Size {                            // zip64 extended information extra field
+            short(0x0001); short(8)
+            int(UInt32(size & 0xFFFF_FFFF)); int(UInt32(size >> 32))
+        }
     }
     let cdEnd = out.count
     int(0x0605_4b50)                                           // end of central directory signature
@@ -357,6 +380,92 @@ private let tooLarge = BookTooLargeException(message: "Book is too large to open
                 try readZipEntries(url, memoryBudget: 1_000_000, totalBudget: 1_000_000, spillDir: spillDir(tmp),
                                    spill: { _ in true }, beforeChunk: { throw CancellationError() }) { _ in true }
             }
+        }
+    }
+
+    // ── review fix round 1 ───────────────────────────────────────────────────────────────────────
+
+    @Test("a zip64 size near UInt64.max after another entry is too large, never an overflow trap")
+    func zip64SizeNearMaxIsTooLarge() throws {
+        try withTempDir { (tmp: URL) throws in
+            var huge = RawEntry("b.html", Data("x".utf8), deflate: false)
+            huge.zip64Size = UInt64.max - 5
+            let zip = try rawZipOf([RawEntry("a.html", Data("1".utf8), deflate: false), huge])
+            let url = try file(zip, in: tmp)
+            for spilled in [false, true] {
+                #expect(throws: tooLarge) {
+                    try readZipEntries(url, memoryBudget: 1_000_000, totalBudget: 1_000_000, spillDir: spillDir(tmp),
+                                       spill: { _ in spilled }) { _ in true }
+                }
+            }
+        }
+    }
+
+    @Test("an encrypted entry fails the read instead of silently ending it")
+    func encryptedEntryFailsTheRead() throws {
+        try withTempDir { (tmp: URL) throws in
+            var locked = RawEntry("b.html", Data("b".utf8))
+            locked.encrypted = true
+            let zip = try rawZipOf([RawEntry("a.html", Data("a".utf8)), locked, RawEntry("c.html", Data("c".utf8))])
+            let url = try file(zip, in: tmp)
+            #expect(throws: ZipException(message: "invalid zip: 1 of 3 entries could be read")) {
+                try readZipEntries(url, maxTotal: 1000) { _ in true }
+            }
+        }
+    }
+
+    @Test("a central-directory record whose local header is out of range fails the read")
+    func localHeaderOutOfRangeFailsTheRead() throws {
+        try withTempDir { (tmp: URL) throws in
+            var lost = RawEntry("b.html", Data("b".utf8))
+            lost.localHeaderOffset = 0x7FFF_0000
+            let zip = try rawZipOf([RawEntry("a.html", Data("a".utf8)), lost, RawEntry("c.html", Data("c".utf8))])
+            let url = try file(zip, in: tmp)
+            #expect(throws: ZipException(message: "invalid zip: 1 of 3 entries could be read")) {
+                try readZipEntries(url, maxTotal: 1000) { _ in true }
+            }
+        }
+    }
+
+    @Test("zip order: each name at its first occurrence, with the value of its last, in memory and on disk")
+    func zipOrderIsKept() throws {
+        try withTempDir { (tmp: URL) throws in
+            let zip = try rawZipOf([
+                RawEntry("c.html", Data("c".utf8)), RawEntry("b.png", Data("b1".utf8)), RawEntry("a.html", Data("a1".utf8)),
+                RawEntry("z.png", Data("z".utf8)), RawEntry("c.html", Data("c2".utf8)), RawEntry("b.png", Data("b2".utf8)),
+                RawEntry("m.html", Data("m".utf8)), RawEntry("a.png", Data("a".utf8)),
+            ])
+            let out = try readZipEntries(
+                try file(zip, in: tmp), memoryBudget: 1000, totalBudget: 1000,
+                spillDir: spillDir(tmp), spill: { $0.hasSuffix(".png") }
+            ) { _ in true }
+            #expect(out.inMemoryOrder == ["c.html", "a.html", "m.html"])
+            #expect(out.onDiskOrder == ["b.png", "z.png", "a.png"])
+            #expect(out.inMemory["c.html"] == Data("c2".utf8))
+            #expect(try Data(contentsOf: out.onDisk["b.png"]!) == Data("b2".utf8))
+            #expect(Set(out.inMemory.keys) == Set(out.inMemoryOrder))
+            #expect(Set(out.onDisk.keys) == Set(out.onDiskOrder))
+        }
+    }
+
+    @Test("ZipOutputStream's layout (flag bit 3, sizes only in the data descriptor) reads, in memory and spilled")
+    func dataDescriptorLayoutReads() throws {
+        try withTempDir { (tmp: URL) throws in
+            let text = Data("<html>chapter</html>".utf8)
+            let picture = bytes(30_000) { UInt8(truncatingIfNeeded: $0 * 7) }
+            var a = RawEntry("a.xhtml", text)
+            a.dataDescriptor = true
+            var p = RawEntry("p.png", picture)
+            p.dataDescriptor = true
+            let zip = try rawZipOf([a, p])
+            let out = try readZipEntries(
+                try file(zip, in: tmp), memoryBudget: 1000, totalBudget: 100_000,
+                spillDir: spillDir(tmp), spill: { $0.hasSuffix(".png") }
+            ) { _ in true }
+            #expect(out.inMemory["a.xhtml"] == text)
+            #expect(try Data(contentsOf: #require(out.onDisk["p.png"])) == picture)
+            #expect(out.inMemoryOrder == ["a.xhtml"])
+            #expect(out.onDiskOrder == ["p.png"])
         }
     }
 }
