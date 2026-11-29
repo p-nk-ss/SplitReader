@@ -9,16 +9,18 @@ extension HtmlChapterExtractor {
     /// ASCII diagram into one run-on line. `<br>` becomes a literal newline too. Only the wrapping blank
     /// line(s) immediately after `<pre>` and before `</pre>` are trimmed (common in source markup); any
     /// interior leading spaces (ASCII-art indentation) are kept exactly as written.
+    ///
+    /// Kotlin's recursive `walk`, in the same order with an explicit stack (a book controls the depth).
     static func preText(_ el: Element) -> String {
         var sb = ""
-        func walk(_ n: Node) {
+        var stack: [Node] = el.getChildNodes().reversed()
+        while let n = stack.popLast() {
             if let text = n as? TextNode {
                 sb += text.getWholeText()
             } else if let e = n as? Element {
-                if e.tagName() == "br" { sb += "\n" } else { e.getChildNodes().forEach(walk) }
+                if e.tagName() == "br" { sb += "\n" } else { stack.append(contentsOf: e.getChildNodes().reversed()) }
             }
         }
-        el.getChildNodes().forEach(walk)
         return sb.kotlinTrim(["\n", "\r"])
     }
 
@@ -41,16 +43,17 @@ extension HtmlChapterExtractor {
     /// space before the next block's text (see `mergeDropCaps`): `getWholeText()` returns that node's
     /// content exactly as parsed, spaces and all.
     static func startsWithRawWhitespace(_ el: Element) -> Bool {
-        func firstTextNode(_ node: Node) -> TextNode? {
-            for child in node.getChildNodes() {
-                if let text = child as? TextNode { return text }
-                if let found = firstTextNode(child) { return found }
-            }
-            return nil
+        // Kotlin's recursive firstTextNode: the first text node below `el` in document order,
+        // found with an explicit stack (a book controls the depth).
+        var firstText: TextNode?
+        var stack: [Node] = el.getChildNodes().reversed()
+        while let node = stack.popLast() {
+            if let text = node as? TextNode { firstText = text; break }
+            stack.append(contentsOf: node.getChildNodes().reversed())
         }
         // The first Char's isWhitespace: every Kotlin whitespace Char is in the BMP, so the first
         // scalar answers the same.
-        return firstTextNode(el)?.getWholeText().unicodeScalars.first?.isKotlinWhitespace ?? false
+        return firstText?.getWholeText().unicodeScalars.first?.isKotlinWhitespace ?? false
     }
 
     /// A small image that is a letter, not an illustration: a Gutenberg drop cap ("C"), identified by
@@ -66,10 +69,10 @@ extension HtmlChapterExtractor {
     /// is not inside a `<p>` (that case is the pre-existing in-<p> glyph rule, handled separately
     /// before candidates are even gathered). Alice's `<div class="figleft"><img alt="A"/></div>` is
     /// exactly this: the drop cap is the div's only child, with no sibling text.
-    static func isStandaloneGlyphContainer(_ img: Element) throws -> Bool {
-        if JsoupCompat.closest(img, ["p"]) != nil { return false }
+    static func isStandaloneGlyphContainer(_ img: Element, _ tree: Tree) throws -> Bool {
+        if tree.closest(img, .p) != nil { return false }
         guard let container = img.parent() else { return false }
-        return container.children().size() == 1 && JsoupCompat.text(container).kotlinTrim().kotlinIsBlank
+        return container.children().size() == 1 && tree.text(container).kotlinTrim().kotlinIsBlank
     }
 
     /// Block-level tags that disqualify a div/section from being read as one stand-alone paragraph —
@@ -89,29 +92,24 @@ extension HtmlChapterExtractor {
     ///
     /// Never a div holding an image, caption or not: reading a plate's caption as a paragraph would
     /// turn a plates-only spine file into a new chapter and renumber every chapter after it.
-    static func isLeafTextBlock(_ el: Element) throws -> Bool {
-        try JsoupCompat.closest(el, ["p"]) == nil &&
-            JsoupCompat.closest(el, ["li"]) == nil &&
-            JsoupCompat.closest(el, ["blockquote"]) == nil &&
-            JsoupCompat.closest(el, ["pre"]) == nil &&
-            el.select(BLOCK_DESCENDANT_SELECTOR).size() == 1 &&
-            el.select("img, image").isEmpty() &&
-            !JsoupCompat.text(el).kotlinTrim().kotlinIsBlank
+    ///
+    /// (`el` is a div or section, so it matches `BLOCK_DESCENDANT_SELECTOR` itself and never
+    /// `img, image`: both selects are "no such strict descendant", `Tree.hasDescendant`.)
+    static func isLeafTextBlock(_ el: Element, _ tree: Tree) throws -> Bool {
+        tree.closest(el, .p) == nil &&
+            tree.closest(el, .li) == nil &&
+            tree.closest(el, .blockquote) == nil &&
+            tree.closest(el, .pre) == nil &&
+            !tree.hasDescendant(el, .block) &&
+            !tree.hasDescendant(el, .image) &&
+            !tree.text(el).kotlinTrim().kotlinIsBlank
     }
 
-    static func looksLikeEpigraph(_ el: Element) throws -> Bool {
-        func hasEpigraphClass(_ e: Element) -> Bool {
-            JsoupCompat.classNames(e).contains { c in EPIGRAPH_KEYWORDS.contains { k in c.kotlinLowercased().kotlinContains(k) } }
-        }
-
+    static func looksLikeEpigraph(_ el: Element, _ tree: Tree) throws -> Bool {
         if hasEpigraphClass(el) { return true }
         let style = try el.attr("style").kotlinLowercased()
         if style.kotlinContains("italic") { return true }
-        // Check ancestor containers up to but not including body
-        for parent in el.parents().array() {
-            if ["body", "html"].contains(parent.tagName()) { break }
-            if hasEpigraphClass(parent) { return true }
-        }
-        return false
+        // Check ancestor containers up to but not including body (computed once per document)
+        return tree.hasEpigraphAncestor(el)
     }
 }

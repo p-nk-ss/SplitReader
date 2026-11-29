@@ -26,10 +26,19 @@ enum JsoupCompat {
 
     /// `Jsoup.parse(html)`, with the tree repaired to Jsoup's shape (see the type comment).
     static func parse(_ html: String) throws -> Document {
+        try parseWithNamespaces(html).document
+    }
+
+    /// `parse`, and the namespace table of the repaired document (see `JsoupNamespaces`).
+    static func parseWithNamespaces(_ html: String) throws -> (document: Document, namespaces: JsoupNamespaces) {
         let doc = try parseClosingParagraphsAtHr(html)
+        // Built before the two repairs below; neither changes a namespace: an `image` renamed `img`
+        // is an HTML element either way, and the children it hands to its parent get the same
+        // namespace there (that parent is HTML or an integration point, or the image would be foreign).
+        let namespaces = JsoupNamespaces(doc)
         // SwiftSoup keeps every <image>; Jsoup's tree builder makes one inserted as an HTML element
         // (not into SVG/MathML foreign content) an empty <img>.
-        for el in try doc.select("image").array() where !isForeign(el) {
+        for el in try doc.select("image").array() where namespaces.namespace(of: el) == .html {
             let children = el.getChildNodes()
             try el.tagName("img")
             var anchor: Node = el
@@ -49,7 +58,7 @@ enum JsoupCompat {
                 if rest.isEmpty { try first.remove() } else { first.text(rest) }
             }
         }
-        return doc
+        return (doc, namespaces)
     }
 
     /// `SwiftSoup.parseHTML`, except that an `<hr>` met while a `<p>` is open closes that `<p>` first,
@@ -68,33 +77,84 @@ enum JsoupCompat {
     /// element and attribute other than the closed `p`s and the reopened formatting elements are
     /// exactly those of the plain parse (`fingerprint`). A `<hr` that is not a tag (in an attribute
     /// value, a comment, CDATA, raw text) is therefore never touched.
+    ///
+    /// Bounds (final review C3, ruling R23), each keeping the plain parse — that document's
+    /// `hr`-in-`p` stays unrepaired, the residual R11 already accepts: (3) at most `HR_MAX_ROUNDS`
+    /// re-parses; (4) a re-parsed tree at most `HR_MAX_EXTRA_DEPTH` deeper than the plain one
+    /// (SwiftSoup's `.hr` reopens an open `<b>` and every later `<p>` lands inside it, so
+    /// `<p><b>a<hr>`×N nested N deep where Jsoup stays flat); (5) after the last re-parse no `hr`
+    /// given a `</p>` still has a `p` in button scope (a `</p>` that closed something else: the
+    /// n-th tag was not the n-th element after all, two divergences cancelling in the count).
     private static func parseClosingParagraphsAtHr(_ html: String) throws -> Document {
         let plain = try SwiftSoup.parseHTML(html)
-        guard try plain.select("hr").array().contains(where: { paragraphInButtonScope($0) != nil }) else { return plain }
+        let plainScan = scanHrs(plain)
+        guard plainScan.paragraphs.contains(where: { $0 != nil }) else { return plain }
         let scalars = Array(html.unicodeScalars)
         let tags = hrStartTags(scalars)
-        guard try tags.count == plain.select("hr").size() else { return plain }
+        guard tags.count == plainScan.hrs.count else { return plain }
         let reference = fingerprint(plain)
         var closing = Set<Int>()
         var doc = plain
+        var scan = plainScan
+        var rounds = 0
         // One pass per round of nested decisions: once the first <hr> in a <p> has closed it, a
         // second <hr> in the same source <p> no longer has one open (`<p>a<hr>b<hr>c</p>`).
         while true {
             var added = false
             var paragraphsClosed = Set<ObjectIdentifier>()
-            for (n, hr) in try doc.select("hr").array().enumerated() where !closing.contains(n) {
-                guard let p = paragraphInButtonScope(hr), paragraphsClosed.insert(ObjectIdentifier(p)).inserted else { continue }
+            for (n, p) in scan.paragraphs.enumerated() where !closing.contains(n) {
+                guard let p, paragraphsClosed.insert(ObjectIdentifier(p)).inserted else { continue }
                 closing.insert(n)
                 added = true
             }
             if !added { break }
+            rounds += 1
+            if rounds > HR_MAX_ROUNDS { return plain }
             doc = try SwiftSoup.parseHTML(insertingParagraphEnds(scalars, tags, before: closing))
-            guard try doc.select("hr").size() == tags.count, fingerprint(doc) == reference else { return plain }
+            scan = scanHrs(doc)
+            guard scan.depth <= plainScan.depth + HR_MAX_EXTRA_DEPTH else { return plain }
+            guard scan.hrs.count == tags.count, fingerprint(doc) == reference else { return plain }
         }
-        for (n, hr) in try doc.select("hr").array().enumerated() where closing.contains(n) {
-            try undoFormattingReconstruction(around: hr)
-        }
+        if closing.contains(where: { scan.paragraphs[$0] != nil }) { return plain }
+        try undoFormattingReconstructions(around: scan.hrs.enumerated().filter { closing.contains($0.offset) }.map(\.element))
         return doc
+    }
+
+    /// See (3) above. Every repaired case in the test suites took one round (no golden or corpus
+    /// book has an `hr` in a `p`).
+    static let HR_MAX_ROUNDS = 8
+    /// See (4) above: how much deeper than the plain parse a re-parsed tree may be. Every repaired
+    /// case in the test suites was 0 or 1 level shallower; `<p><b>a<hr>`×N is N deeper.
+    static let HR_MAX_EXTRA_DEPTH = 8
+
+    /// Every `hr` of `doc` in document order (as `select("hr")`), the `p` Jsoup's
+    /// `inButtonScope("p")` finds above each (see `paragraphInButtonScope`), and the depth of the
+    /// deepest element: one iterative top-down pass, linear in the document whatever its depth.
+    private static func scanHrs(_ doc: Document) -> (hrs: [Element], paragraphs: [Element?], depth: Int) {
+        var hrs: [Element] = []
+        var paragraphs: [Element?] = []
+        var maxDepth = 0
+        // Per element: its namespace, the p in button scope for its children, its depth.
+        let root = (namespace: JsoupNamespaces.compute(doc), tag: doc.tagName())
+        var stack: [(element: Element, namespace: JsoupNamespace, scope: Element?, depth: Int)] = [(doc, root.namespace, nil, 0)]
+        while let (el, ns, scopeAbove, depth) = stack.popLast() {
+            maxDepth = max(maxDepth, depth)
+            let tag = el.tagName()
+            if tag == "hr" {
+                hrs.append(el)
+                paragraphs.append(scopeAbove)
+            }
+            // Jsoup's inSpecificScope looks only at HTML-namespace elements.
+            var scope = scopeAbove
+            if ns == .html {
+                if tag == "p" { scope = el } else if buttonScopeBoundaries.contains(tag) { scope = nil }
+            }
+            let parent = (namespace: ns, tag: tag)
+            for case let child as Element in el.getChildNodes().reversed() {
+                stack.append((child, childNamespace(child.tagName(), parent: parent), scope, depth + 1))
+            }
+        }
+        return (hrs, paragraphs, maxDepth)
     }
 
     /// SwiftSoup's `.hr` case also reopens the active formatting elements before inserting the `hr`
@@ -102,25 +162,63 @@ enum JsoupCompat {
     /// formatting element the `hr` is the first child of was made by that reconstruction: move the
     /// `hr` out in front of them, and drop the ones left empty.
     /// `<p>a<b>b<hr/>c</b>d</p>` → Jsoup `p(a,b(b)),hr,b(c),d,p()` | SwiftSoup `p(a,b(b)),b(hr,c),d,p()`.
-    private static func undoFormattingReconstruction(around hr: Element) throws {
-        var outermost: Element?
-        var child: Element = hr
-        while let parent = child.parent(), formattingTags.contains(parent.tagName()),
-              parent.getChildNodes().first === child {
-            outermost = parent
-            child = parent
+    ///
+    /// The `hr`s are handled one by one in document order, as before, except that the change in the
+    /// outermost element's parent (the `hr` put in front of it, the element dropped when left
+    /// empty) is made at the end, once per parent: SwiftSoup renumbers every later sibling on each
+    /// insertion, so 20,000 `hr`s in one body were quadratic (final review C3). Deferring it changes
+    /// nothing a later `hr` looks at: its chain passes only through formatting elements that are
+    /// first children, and that parent is either not a formatting element or the outermost one is
+    /// not its first child (else the chain would have gone on up); an outermost left empty holds
+    /// no later `hr`. The rest of each chain is a path of first children, one per `hr`, so the
+    /// whole undo is linear in the document.
+    private static func undoFormattingReconstructions(around hrs: [Element]) throws {
+        /// Per parent of an outermost element: the `hr`s to put in front of each child, and the
+        /// children to drop.
+        final class Pending {
+            let parent: Element
+            var before: [ObjectIdentifier: [Element]] = [:]
+            var drop = Set<ObjectIdentifier>()
+            init(_ parent: Element) { self.parent = parent }
         }
-        guard let outermost else { return }
-        var chain: [Element] = []
-        var p = hr.parent()
-        while let e = p {
-            chain.append(e)
-            if e === outermost { break }
-            p = e.parent()
+        var pending: [Pending] = []
+        var pendingByParent: [ObjectIdentifier: Pending] = [:]
+        for hr in hrs {
+            var outermost: Element?
+            var child: Element = hr
+            while let parent = child.parent(), formattingTags.contains(parent.tagName()),
+                  parent.getChildNodes().first === child {
+                outermost = parent
+                child = parent
+            }
+            guard let outermost, let home = outermost.parent() else { continue }
+            var chain: [Element] = []
+            var p = hr.parent()
+            while let e = p {
+                chain.append(e)
+                if e === outermost { break }
+                p = e.parent()
+            }
+            try hr.remove()
+            // Inner to outer, so an element emptied by the removal of the one inside it goes too.
+            for e in chain where e !== outermost && e.getChildNodes().isEmpty { try e.remove() }
+            let entry: Pending
+            if let known = pendingByParent[ObjectIdentifier(home)] { entry = known } else {
+                entry = Pending(home)
+                pendingByParent[ObjectIdentifier(home)] = entry
+                pending.append(entry)
+            }
+            entry.before[ObjectIdentifier(outermost), default: []].append(hr)
+            if outermost.getChildNodes().isEmpty { entry.drop.insert(ObjectIdentifier(outermost)) }
         }
-        try hr.remove()
-        try outermost.before(hr)
-        for e in chain where e.getChildNodes().isEmpty { try e.remove() }
+        for entry in pending {
+            let children = entry.parent.getChildNodes()
+            entry.parent.empty()
+            for c in children {
+                for hr in entry.before[ObjectIdentifier(c)] ?? [] { try entry.parent.appendChild(hr) }
+                if !entry.drop.contains(ObjectIdentifier(c)) { try entry.parent.appendChild(c) }
+            }
+        }
     }
 
     /// Jsoup's formatting elements (the ones `reconstructFormattingElements` reopens).
@@ -287,23 +385,10 @@ enum JsoupCompat {
         return f
     }
 
-    /// Jsoup `inButtonScope("p")` at the moment the `hr` was inserted: a `p` among its ancestors
+    /// `paragraphInButtonScope`, as `scanHrs` computes it for every `hr`: Jsoup `inButtonScope("p")`
+    /// at the moment the `hr` was inserted, read from the tree — the nearest `p` among its ancestors
     /// before any boundary (`TagsSearchInScope` + `button`). Jsoup's `inSpecificScope` looks only at
     /// HTML-namespace elements, so SVG/MathML ancestors are passed over.
-    /// Returns that `p`, or nil.
-    private static func paragraphInButtonScope(_ hr: Element) -> Element? {
-        var p = hr.parent()
-        while let e = p {
-            if namespace(e) == .html {
-                let tag = e.tagName()
-                if tag == "p" { return e }
-                if buttonScopeBoundaries.contains(tag) { return nil }
-            }
-            p = e.parent()
-        }
-        return nil
-    }
-
     private static let buttonScopeBoundaries: Set<String> = [
         "applet", "caption", "html", "marquee", "object", "table", "td", "th", "button",
     ]
@@ -393,6 +478,43 @@ enum JsoupCompat {
         return nil
     }
 
+    /// `Element.parents()`: the ancestors, closest first, up to and without the document root —
+    /// iterative (SwiftSoup's `parents()` recurses once per ancestor).
+    static func ancestors(_ el: Element) -> [Element] {
+        var result: [Element] = []
+        var p = el.parent()
+        while let e = p, e.tagName() != "#root" {
+            result.append(e)
+            p = e.parent()
+        }
+        return result
+    }
+
+    /// The first strict descendant element of `el` in document order that satisfies `matches`, or
+    /// nil: `el.select(query).first()` for a query of tag names, without `el` itself, stopping at
+    /// the first match (an explicit stack, no recursion).
+    static func firstDescendant(_ el: Element, where matches: (Element) -> Bool) -> Element? {
+        var stack: [Element] = el.children().array().reversed()
+        while let e = stack.popLast() {
+            if matches(e) { return e }
+            stack.append(contentsOf: e.children().array().reversed())
+        }
+        return nil
+    }
+
+    /// Every strict descendant element of `el` in document order that satisfies `matches`:
+    /// `el.select(query)` for a query of tag names, without `el` itself, and without the tag index
+    /// SwiftSoup keeps on every element used as a `select` root.
+    static func descendants(_ el: Element, where matches: (Element) -> Bool) -> [Element] {
+        var result: [Element] = []
+        var stack: [Element] = el.children().array().reversed()
+        while let e = stack.popLast() {
+            if matches(e) { result.append(e) }
+            stack.append(contentsOf: e.children().array().reversed())
+        }
+        return result
+    }
+
     /// `Element.classNames()`: the class attribute, Java-trimmed, split on `\s+`, without blanks or
     /// duplicates.
     static func classNames(_ el: Element) -> [String] {
@@ -406,20 +528,34 @@ enum JsoupCompat {
     }
 
     /// `Element.text()`: the normalised, combined text of the element and its descendants.
-    static func text(_ el: Element) -> String {
+    ///
+    /// Iterative (an explicit stack), and each element's namespace is derived from its parent's on
+    /// the way down, so the cost is linear in the subtree whatever its depth. Only `el` itself and
+    /// up to five ancestors (for `preserveWhitespace`) are looked up: in `namespaces` when given
+    /// (one table per parsed document, O(1) each), otherwise by a walk up to the root.
+    static func text(_ el: Element, _ namespaces: JsoupNamespaces? = nil) -> String {
         var accum = TextAccumulator()
-        // NodeTraversor.traverse: depth-first, head on the way down, tail on the way up.
-        var stack: [(node: Node, children: [Node], next: Int)] = [(el, el.getChildNodes(), 0)]
-        accum.head(el)
+        let start = startInfo(el, namespaces)
+        // NodeTraversor.traverse: depth-first, head on the way down, tail on the way up. A frame's
+        // info is its element's (a non-element node keeps its parent's: it has no children anyway).
+        var stack: [(node: Node, children: [Node], next: Int, info: ElementInfo)] = [(el, el.getChildNodes(), 0, start.info)]
+        accum.head(start.info)
         while let top = stack.last {
             if top.next < top.children.count {
                 stack[stack.count - 1].next += 1
                 let child = top.children[top.next]
-                accum.head(child)
-                stack.append((child, child.getChildNodes(), 0))
+                if let text = child as? TextNode {
+                    // TextNode.parent() is the frame's element; Jsoup looks at it and 5 ancestors.
+                    appendNormalisedText(&accum.scalars, text, preserve: top.info.preserveDistance <= 5)
+                } else if let childEl = child as? Element {
+                    let info = ElementInfo(childEl.tagName(), parent: top.info)
+                    accum.head(info)
+                    stack.append((childEl, childEl.getChildNodes(), 0, info))
+                }
+                // Other nodes (comments, data) add nothing, at head or tail.
             } else {
                 stack.removeLast()
-                accum.tail(top.node)
+                accum.tail(top.node, top.info, parent: stack.last?.info ?? start.parent)
             }
         }
         return String(accum.scalars).javaTrim()
@@ -427,11 +563,12 @@ enum JsoupCompat {
 
     /// `Element.ownText()`: the normalised text of the element's own text children, a `<br>` child
     /// read as a space.
-    static func ownText(_ el: Element) -> String {
+    static func ownText(_ el: Element, _ namespaces: JsoupNamespaces? = nil) -> String {
+        let preserve = startInfo(el, namespaces).info.preserveDistance <= 5
         var accum = String.UnicodeScalarView()
         for child in el.getChildNodes() {
             if let text = child as? TextNode {
-                appendNormalisedText(&accum, text)
+                appendNormalisedText(&accum, text, preserve: preserve)
             } else if let br = child as? Element, br.tagName() == "br", !lastCharIsWhitespace(accum) {
                 accum.append(" ")
             }
@@ -441,31 +578,76 @@ enum JsoupCompat {
 
     // ── Jsoup internals ──
 
+    /// What `text()` knows of an element: its name, Jsoup namespace and tag properties there, and
+    /// how many levels up the nearest whitespace-preserving element is (itself: 0; none: `Int.max`).
+    /// `Element.preserveWhitespace` looks at the element and its 5 nearest ancestors: distance <= 5.
+    struct ElementInfo {
+        let tag: String
+        let namespace: JsoupNamespace
+        let isBlock: Bool
+        let preserveDistance: Int
+
+        init(_ tag: String, namespace: JsoupNamespace, parentPreserveDistance: Int?) {
+            self.tag = tag
+            self.namespace = namespace
+            let t = JsoupCompat.tag(tag, namespace)
+            isBlock = t.isBlock
+            preserveDistance = t.preserveWhitespace ? 0 : parentPreserveDistance.map { $0 == Int.max ? Int.max : $0 + 1 } ?? Int.max
+        }
+
+        /// A child element of the element `parent` describes.
+        init(_ tag: String, parent: ElementInfo) {
+            self.init(tag, namespace: JsoupCompat.childNamespace(tag, parent: (parent.namespace, parent.tag)),
+                      parentPreserveDistance: parent.preserveDistance)
+        }
+    }
+
+    /// `el`'s info and its parent's (nil without a parent): five ancestors are enough for both.
+    private static func startInfo(_ el: Element, _ namespaces: JsoupNamespaces?) -> (info: ElementInfo, parent: ElementInfo?) {
+        var chain: [Element] = [el]   // el, then up to 5 ancestors
+        while chain.count < 6, let parent = chain[chain.count - 1].parent() { chain.append(parent) }
+        var info: ElementInfo?
+        var parent: ElementInfo?
+        for e in chain.reversed() {   // outermost first
+            let ns = namespaces?.namespace(of: e) ?? JsoupNamespaces.compute(e)
+            parent = info
+            info = ElementInfo(e.tagName(), namespace: ns, parentPreserveDistance: parent?.preserveDistance)
+        }
+        return (info!, parent)
+    }
+
     /// `Element.TextAccumulator`.
     private struct TextAccumulator {
         var scalars = String.UnicodeScalarView()
 
-        mutating func head(_ node: Node) {
-            if let text = node as? TextNode {
-                appendNormalisedText(&scalars, text)
-            } else if let el = node as? Element {
-                if !scalars.isEmpty, isBlock(el) || el.tagName() == "br", !lastCharIsWhitespace(scalars) {
-                    scalars.append(" ")
-                }
+        /// The head of an element (a text node's is `appendNormalisedText`).
+        mutating func head(_ info: ElementInfo) {
+            if !scalars.isEmpty, info.isBlock || info.tag == "br", !lastCharIsWhitespace(scalars) {
+                scalars.append(" ")
             }
         }
 
-        mutating func tail(_ node: Node) {
-            guard let el = node as? Element, isBlock(el) else { return }
-            let next = el.nextSibling()
-            let inlineNext = next is TextNode || (next as? Element).map { !formatAsBlock($0) } == true
+        /// The tail of an element (a text node's does nothing). Its next sibling has the same
+        /// parent, so the sibling's namespace follows from `parent`.
+        mutating func tail(_ node: Node, _ info: ElementInfo, parent: ElementInfo?) {
+            guard node is Element, info.isBlock else { return }
+            let next = node.nextSibling()
+            let inlineNext: Bool
+            if next is TextNode {
+                inlineNext = true
+            } else if let nextEl = next as? Element {
+                let name = nextEl.tagName()
+                inlineNext = !JsoupCompat.tag(name, childNamespace(name, parent: parent.map { ($0.namespace, $0.tag) })).formatAsBlock
+            } else {
+                inlineNext = false
+            }
             if inlineNext, !lastCharIsWhitespace(scalars) { scalars.append(" ") }
         }
     }
 
-    private static func appendNormalisedText(_ accum: inout String.UnicodeScalarView, _ text: TextNode) {
+    private static func appendNormalisedText(_ accum: inout String.UnicodeScalarView, _ text: TextNode, preserve: Bool) {
         let whole = text.getWholeText()
-        if preserveWhitespace(text.parent()) {
+        if preserve {
             accum.append(contentsOf: whole.unicodeScalars)
         } else {
             appendNormalisedWhitespace(&accum, whole, stripLeading: lastCharIsWhitespace(accum))
@@ -507,31 +689,13 @@ enum JsoupCompat {
         accum.last == " "
     }
 
-    /// `Element.preserveWhitespace`: the element or one of its 5 nearest ancestors preserves
-    /// whitespace.
-    private static func preserveWhitespace(_ node: Node?) -> Bool {
-        guard var el = node as? Element else { return false }
-        var i = 0
-        repeat {
-            if tag(el).preserveWhitespace { return true }
-            guard let parent = el.parent() else { return false }
-            el = parent
-            i += 1
-        } while i < 6
-        return false
-    }
-
-    private static func isBlock(_ el: Element) -> Bool { tag(el).isBlock }
-
-    private static func formatAsBlock(_ el: Element) -> Bool { tag(el).formatAsBlock }
-
-    /// Jsoup's `Tag` of `el`. Jsoup registers each tag in one namespace (`svg`, `text` in SVG;
-    /// `math`, `mi`, `mn`, `mo`, `msup`, `mtext` in MathML; every other known tag in HTML) and a
-    /// name met in another namespace is an unknown tag: not block, `formatAsBlock`, no whitespace
-    /// preservation (jshell: `Tag.valueOf("p", svg)`, `Tag.valueOf("text", html)`).
-    private static func tag(_ el: Element) -> (isBlock: Bool, formatAsBlock: Bool, preserveWhitespace: Bool) {
-        let name = el.tagName()
-        let known = switch namespace(el) {
+    /// Jsoup's `Tag` of an element named `name` in namespace `ns`. Jsoup registers each tag in one
+    /// namespace (`svg`, `text` in SVG; `math`, `mi`, `mn`, `mo`, `msup`, `mtext` in MathML; every
+    /// other known tag in HTML) and a name met in another namespace is an unknown tag: not block,
+    /// `formatAsBlock`, no whitespace preservation (jshell: `Tag.valueOf("p", svg)`,
+    /// `Tag.valueOf("text", html)`).
+    private static func tag(_ name: String, _ ns: JsoupNamespace) -> (isBlock: Bool, formatAsBlock: Bool, preserveWhitespace: Bool) {
+        let known = switch ns {
         case .html: knownTags.contains(name) && !svgTags.contains(name) && !mathMLTags.contains(name)
         case .svg: svgTags.contains(name)
         case .mathml: mathMLTags.contains(name)
@@ -543,25 +707,20 @@ enum JsoupCompat {
     private static let svgTags: Set<String> = ["svg", "text"]
     private static let mathMLTags: Set<String> = ["math", "mi", "mn", "mo", "msup", "mtext"]
 
-    /// Whether Jsoup would have put `el` in the SVG or MathML namespace (SwiftSoup has none): `svg` /
-    /// `math` start foreign content; a child of a foreign element stays foreign unless that parent
-    /// is an integration point (`foreignObject`, `desc`, `title`; `mi`, `mo`, `mn`, `ms`, `mtext`)
-    /// or the child is an HTML breakout tag. Checked against Jsoup on `<svg><g><image/>` (image),
-    /// `<svg><h2><image/>` (img), `<svg><desc><image/>` (img), `<math><mi><image/>` (img).
-    private static func isForeign(_ el: Element) -> Bool { namespace(el) != .html }
-
-    private enum Namespace { case html, svg, mathml }
-
-    private static func namespace(_ el: Element) -> Namespace {
-        let tag = el.tagName()
-        if let parent = el.parent() {
-            let parentNamespace = namespace(parent)
-            let integration = switch parentNamespace {
+    /// The namespace Jsoup would have put an element named `tag` in (SwiftSoup has none), given its
+    /// parent's namespace and name (nil: no parent): `svg` / `math` start foreign content; a child
+    /// of a foreign element stays foreign unless that parent is an integration point
+    /// (`foreignObject`, `desc`, `title`; `mi`, `mo`, `mn`, `ms`, `mtext`) or the child is an HTML
+    /// breakout tag. Checked against Jsoup on `<svg><g><image/>` (image), `<svg><h2><image/>` (img),
+    /// `<svg><desc><image/>` (img), `<math><mi><image/>` (img).
+    static func childNamespace(_ tag: String, parent: (namespace: JsoupNamespace, tag: String)?) -> JsoupNamespace {
+        if let parent {
+            let integration = switch parent.namespace {
             case .html: true
-            case .svg: svgIntegrationPoints.contains(parent.tagName())
-            case .mathml: mathMLIntegrationPoints.contains(parent.tagName())
+            case .svg: svgIntegrationPoints.contains(parent.tag)
+            case .mathml: mathMLIntegrationPoints.contains(parent.tag)
             }
-            if !integration { return foreignBreakoutTags.contains(tag) ? .html : parentNamespace }
+            if !integration { return foreignBreakoutTags.contains(tag) ? .html : parent.namespace }
         }
         return tag == "svg" ? .svg : tag == "math" ? .mathml : .html
     }
@@ -611,6 +770,61 @@ enum JsoupCompat {
     ]
 
     private static let preserveWhitespaceTags: Set<String> = ["plaintext", "pre", "textarea", "title"]
+}
+
+/// Jsoup's element namespaces (SwiftSoup has none; see `JsoupCompat.childNamespace`).
+enum JsoupNamespace { case html, svg, mathml }
+
+/// Jsoup's namespace of every element of one parsed document, computed once, top-down, in one
+/// iterative pass (an element's namespace follows from its parent's), so a lookup is O(1) however
+/// deep the element is. One table per document and per parse, never shared or static; build it
+/// after the tree repairs and before reading, and keep it only while that document is read.
+///
+/// The table holds every element it describes, so none can be freed and its address reused while
+/// the table lives; a lookup also checks identity. An element not in it — a copy made later
+/// (`liOwnClone`), or one added after the pass — is computed by walking up to the nearest element
+/// that is (or to the root), and never stored.
+final class JsoupNamespaces {
+    private var table: [ObjectIdentifier: (element: Element, namespace: JsoupNamespace)] = [:]
+
+    init(_ root: Element) {
+        let rootNamespace = Self.compute(root)
+        var stack: [(element: Element, namespace: JsoupNamespace)] = [(root, rootNamespace)]
+        while let (el, ns) = stack.popLast() {
+            table[ObjectIdentifier(el)] = (el, ns)
+            let parent = (namespace: ns, tag: el.tagName())
+            for case let child as Element in el.getChildNodes() {
+                stack.append((child, JsoupCompat.childNamespace(child.tagName(), parent: parent)))
+            }
+        }
+    }
+
+    func namespace(of el: Element) -> JsoupNamespace {
+        if let hit = known(el) { return hit }
+        return Self.compute(el) { self.known($0) }
+    }
+
+    private func known(_ el: Element) -> JsoupNamespace? {
+        guard let entry = table[ObjectIdentifier(el)], entry.element === el else { return nil }
+        return entry.namespace
+    }
+
+    /// `el`'s namespace from its ancestors: one walk up (to the first one `known` answers for, or
+    /// to the root), then down again. No recursion, whatever the depth.
+    static func compute(_ el: Element, known: (Element) -> JsoupNamespace? = { _ in nil }) -> JsoupNamespace {
+        var chain: [Element] = [el]   // el, then its ancestors up to (excluding) a known one
+        var base: (namespace: JsoupNamespace, tag: String)?
+        while let parent = chain[chain.count - 1].parent() {
+            if let ns = known(parent) { base = (ns, parent.tagName()); break }
+            chain.append(parent)
+        }
+        var ns = JsoupNamespace.html
+        for e in chain.reversed() {
+            ns = JsoupCompat.childNamespace(e.tagName(), parent: base)
+            base = (ns, e.tagName())
+        }
+        return ns
+    }
 }
 
 extension String {

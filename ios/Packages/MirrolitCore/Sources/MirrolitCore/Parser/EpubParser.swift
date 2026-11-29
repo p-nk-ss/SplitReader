@@ -249,20 +249,20 @@ public final class EpubParser: BookParser {
     private func parseOpf(_ content: Data) throws -> OpfData {
         let doc = try parseXml(content)
         func selectFirst(_ query: String) throws -> Element? { try doc.select(query).first() }
-        let title = try selectFirst("dc|title, dc\\:title").map(JsoupCompat.text)
-            ?? selectFirst("title").map(JsoupCompat.text)
+        let title = try selectFirst("dc|title, dc\\:title").map { JsoupCompat.text($0) }
+            ?? selectFirst("title").map { JsoupCompat.text($0) }
             ?? "Unknown"
-        let author = try selectFirst("dc|creator, dc\\:creator").map(JsoupCompat.text)
-            ?? selectFirst("creator").map(JsoupCompat.text)
+        let author = try selectFirst("dc|creator, dc\\:creator").map { JsoupCompat.text($0) }
+            ?? selectFirst("creator").map { JsoupCompat.text($0) }
             ?? "Unknown"
-        let description = try selectFirst("dc|description, dc\\:description").map(JsoupCompat.text)
-            ?? selectFirst("description").map(JsoupCompat.text)
+        let description = try selectFirst("dc|description, dc\\:description").map { JsoupCompat.text($0) }
+            ?? selectFirst("description").map { JsoupCompat.text($0) }
         // Kotlin `associate`: a later item with the same id wins.
         var manifestMap: [ExactKey: String] = [:]
         for item in try doc.select("item") { manifestMap[ExactKey(try item.attr("id"))] = try item.attr("href") }
         let navItemIds = Set(try doc.select("item").filter { try $0.attr("properties").kotlinContains("nav") }.map { ExactKey(try $0.attr("id")) })
         let spineIds = try doc.select("itemref")
-            .filter { try $0.attr("linear").kotlinLowercased() != "no" }
+            .filter { try !scalarsEqual($0.attr("linear").kotlinLowercased(), "no") }
             .map { try $0.attr("idref") }
 
         // Cover detection: EPUB 3 properties, then EPUB 2 meta, then id fallback.
@@ -304,15 +304,31 @@ public final class EpubParser: BookParser {
     }
 
     /// The streamed-out pictures by entry name, with the zip order the "first match" lookups walk.
-    private struct ImageMap {
+    /// One per parse; `resolved` remembers each resolved path (a hit or a miss), so many broken
+    /// `src` against many pictures do not scan every picture once per reference (final review M2).
+    private final class ImageMap {
         let files: ExactNameMap<URL>
         let order: [String]
+        var resolved: [ExactKey: URL?] = [:]
+
+        init(files: ExactNameMap<URL>, order: [String]) {
+            self.files = files
+            self.order = order
+        }
     }
 
     /// Resolves an image src to its streamed-out file in `imageMap`, trying exact, case-insensitive,
-    /// then basename match -- the first match in zip order.
+    /// then basename match -- the first match in zip order. The answer depends on the resolved path
+    /// only, so it is kept per path.
     private func resolveImage(_ src: String, _ contentDir: String, _ imageMap: ImageMap) -> URL? {
         let key = normalizePath(contentDir + decodeSrc(src))
+        if let known = imageMap.resolved[ExactKey(key)] { return known }
+        let file = lookUpImage(key, imageMap)
+        imageMap.resolved[ExactKey(key)] = .some(file)
+        return file
+    }
+
+    private func lookUpImage(_ key: String, _ imageMap: ImageMap) -> URL? {
         if let file = imageMap.files[key] { return file }
         if let name = imageMap.order.first(where: { $0.kotlinEqualsIgnoringCase(key) }) { return imageMap.files[name] }
         let basename = key.kotlinSubstringAfterLast("/")

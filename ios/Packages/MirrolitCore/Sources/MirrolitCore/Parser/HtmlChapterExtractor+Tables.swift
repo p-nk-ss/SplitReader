@@ -9,16 +9,17 @@ extension HtmlChapterExtractor {
     /// then — paragraph indices are saved (positions, bookmarks), so a table in an ordinary book
     /// must add nothing; a book whose text is in tables showed (next to) nothing before, so its saved
     /// positions have nothing to lose.
-    static func readsTables(_ body: Element, _ contentsTables: ElementSet) throws -> Bool {
+    static func readsTables(_ body: Element, _ contentsTables: ElementSet, _ tree: Tree) throws -> Bool {
         // Leaf cells only (select includes the element itself, hence count == 1): a cell holding
-        // paragraphs or a nested table is counted through those.
+        // paragraphs or a nested table is counted through those. (A cell is neither a p nor below
+        // itself: both selects are "no such strict descendant", `Tree.hasDescendant`.)
         let inTables = try body.select("td, th").array()
-            .filter { try $0.select("p").isEmpty() && $0.select("td, th").size() == 1 }
-            .filter { try JsoupCompat.closest($0, ["blockquote"]) == nil && !isLinkCell($0) }
-            .filter { cell in JsoupCompat.closest(cell, ["table"]).map { !contentsTables.contains(ObjectIdentifier($0)) } ?? true }
-            .reduce(0) { $0 + JsoupCompat.text($1).utf16Length }
+            .filter { !tree.hasDescendant($0, .paragraph) && !tree.hasDescendant($0, .cell) }
+            .filter { try tree.closest($0, .blockquote) == nil && !isLinkCell($0, tree) }
+            .filter { cell in tree.closest(cell, .table).map { !contentsTables.contains(ObjectIdentifier($0)) } ?? true }
+            .reduce(0) { $0 + tree.text($1).utf16Length }
         if inTables == 0 { return false }
-        let inParagraphs = try body.select("p").array().reduce(0) { $0 + JsoupCompat.text($1).utf16Length }
+        let inParagraphs = try body.select("p").array().reduce(0) { $0 + tree.text($1).utf16Length }
         // Clearly more: a table that merely outweighs the prose (an appendix, a chronology) would
         // put its rows between paragraphs that already read, and shift every saved position after.
         return inTables > TABLE_DOMINANCE * inParagraphs
@@ -27,16 +28,17 @@ extension HtmlChapterExtractor {
     /// A table row as one paragraph: its cells joined by " — " (speaker — line), with empty cells and
     /// line numbers dropped. Nil for a row of nothing but punctuation (a stanza break), a row holding
     /// paragraphs of its own (they are read as paragraphs), or one holding a nested table.
-    static func rowText(_ tr: Element, _ contentsTables: ElementSet) throws -> String? {
-        if try tr.select("p, table").first() != nil { return nil }
+    static func rowText(_ tr: Element, _ contentsTables: ElementSet, _ tree: Tree) throws -> String? {
+        // `tr.select("p, table").first()`: a row is neither, so a p or table below it.
+        if tree.hasDescendant(tr, .paragraphOrTable) { return nil }
         // A table of contents or list of plates is never text to read, including its link-less
         // header row ("PAGE", "To face page") — see isContentsTable/findContentsTables.
-        if let table = JsoupCompat.closest(tr, ["table"]), contentsTables.contains(ObjectIdentifier(table)) { return nil }
+        if let table = tree.closest(tr, .table), contentsTables.contains(ObjectIdentifier(table)) { return nil }
         let cellEls = tr.children().array().filter { $0.tagName() == "td" || $0.tagName() == "th" }
         // A header row ("Year | Event"), or a contents row of links, is not text to read.
-        if cellEls.isEmpty || cellEls.allSatisfy({ $0.tagName() == "th" }) || JsoupCompat.closest(tr, ["thead"]) != nil { return nil }
-        if try cellEls.allSatisfy({ try JsoupCompat.text($0).kotlinIsBlank || isLinkCell($0) }) { return nil }
-        var cells = cellEls.map { JsoupCompat.text($0).kotlinTrim() }.filter { !$0.isEmpty }
+        if cellEls.isEmpty || cellEls.allSatisfy({ $0.tagName() == "th" }) || tree.closest(tr, .thead) != nil { return nil }
+        if try cellEls.allSatisfy({ try tree.text($0).kotlinIsBlank || isLinkCell($0, tree) }) { return nil }
+        var cells = cellEls.map { tree.text($0).kotlinTrim() }.filter { !$0.isEmpty }
         // A number in the last column is a line or page number; elsewhere (a year) it is content.
         if cells.count > 1 && cells[cells.count - 1].kotlinAllCharsAreDigits { cells.removeLast() }
         let text = cells.joined(separator: " — ")
@@ -44,9 +46,15 @@ extension HtmlChapterExtractor {
     }
 
     /// A cell that is nothing but a link: a table-of-contents or plate-list row.
-    static func isLinkCell(_ cell: Element) throws -> Bool {
-        let text = JsoupCompat.text(cell).kotlinTrim()
-        return try !text.isEmpty && cell.select("a").array().reduce(0) { $0 + JsoupCompat.text($1).kotlinTrim().utf16Length } >= text.utf16Length
+    static func isLinkCell(_ cell: Element, _ tree: Tree) throws -> Bool {
+        let text = tree.text(cell).kotlinTrim()
+        return !text.isEmpty && links(cell, hrefOnly: false).reduce(0) { $0 + tree.text($1).kotlinTrim().utf16Length } >= text.utf16Length
+    }
+
+    /// `cell.select("a")` / `cell.select("a[href]")`: a cell is not an `a`, so the `a` elements
+    /// below it in document order (without the tag index SwiftSoup keeps on a `select` root).
+    private static func links(_ cell: Element, hrefOnly: Bool) -> [Element] {
+        JsoupCompat.descendants(cell) { $0.tagName() == "a" && (!hrefOnly || $0.hasAttr("href")) }
     }
 
     /// A cell that is (almost) nothing but a hyperlink to elsewhere — like `isLinkCell`, but counting
@@ -55,9 +63,9 @@ extension HtmlChapterExtractor {
     /// like a contents list just because every row "has an `<a>`". Used only by `isContentsTable`;
     /// `isLinkCell` itself, and the pre-v25 rules in `rowText`/`readsTables` that use it, are
     /// unchanged.
-    static func isLinkTargetCell(_ cell: Element) throws -> Bool {
-        let text = JsoupCompat.text(cell).kotlinTrim()
-        return try !text.isEmpty && cell.select("a[href]").array().reduce(0) { $0 + JsoupCompat.text($1).kotlinTrim().utf16Length } >= text.utf16Length
+    static func isLinkTargetCell(_ cell: Element, _ tree: Tree) throws -> Bool {
+        let text = tree.text(cell).kotlinTrim()
+        return !text.isEmpty && links(cell, hrefOnly: true).reduce(0) { $0 + tree.text($1).kotlinTrim().utf16Length } >= text.utf16Length
     }
 
     /// Every table in the document that is a table of contents or a list of plates (see
@@ -65,10 +73,11 @@ extension HtmlChapterExtractor {
     /// `isContentsTable` (an O(rows) scan) from `rowText` or `readsTables` made parsing quadratic in
     /// the row count (the Greek Iliad's 13,989 rows took ~11 minutes on Android). Membership is by
     /// identity, as Kotlin's identity set.
-    static func findContentsTables(_ body: Element) throws -> ElementSet {
+    static func findContentsTables(_ body: Element, _ tree: Tree) throws -> ElementSet {
         var result = ElementSet()
         for table in try body.select("table").array() {
-            if try isContentsTable(table) { result.insert(ObjectIdentifier(table)) }
+            try Task.checkCancellation()
+            if try isContentsTable(table, tree) { result.insert(ObjectIdentifier(table)) }
         }
         return result
     }
@@ -84,14 +93,31 @@ extension HtmlChapterExtractor {
     /// (`isLinkTargetCell` — `a[href]` only, so a line/page *anchor* without `href` never counts).
     /// 80% tolerates exactly one link-less header row as long as 4 or more linked rows follow it.
     /// Called once per table by `findContentsTables`, never from inside a per-row/per-cell loop.
-    static func isContentsTable(_ table: Element) throws -> Bool {
-        let ownRows = try table.select("tr").array().filter { JsoupCompat.closest($0, ["table"]) === table }
-        let textRows = ownRows.filter { !JsoupCompat.text($0).kotlinIsBlank }
+    static func isContentsTable(_ table: Element, _ tree: Tree) throws -> Bool {
+        let ownRows = ownRows(table)
+        // textRows is a subset of ownRows: with fewer than 2 rows no row's text needs reading.
+        if ownRows.count < 2 { return false }
+        let textRows = ownRows.filter { !tree.text($0).kotlinIsBlank }
         if textRows.count < 2 { return false }
         let linkRows = try textRows.filter { row in
-            try row.children().array().contains { try ($0.tagName() == "td" || $0.tagName() == "th") && isLinkTargetCell($0) }
+            try row.children().array().contains { try ($0.tagName() == "td" || $0.tagName() == "th") && isLinkTargetCell($0, tree) }
         }.count
         return Double(linkRows) / Double(textRows.count) >= 0.8
+    }
+
+    /// `table.select("tr").filter { it.closest("table") === table }`: the rows below `table` in
+    /// document order that no nested table holds — found without descending into nested tables, so
+    /// every element is visited by one table only (and no tag index is kept on each table).
+    private static func ownRows(_ table: Element) -> [Element] {
+        var rows: [Element] = []
+        var stack: [Element] = table.children().array().reversed()
+        while let e = stack.popLast() {
+            let tag = e.tagName()
+            if tag == "table" { continue }
+            if tag == "tr" { rows.append(e) }
+            stack.append(contentsOf: e.children().array().reversed())
+        }
+        return rows
     }
 
     /// How many times the prose a table's text must be before its rows are read (see readsTables).

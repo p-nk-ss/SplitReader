@@ -151,6 +151,8 @@ public final class MobiParser: BookParser {
 
         var chapters: [Chapter] = []
         for fragment in fragments {
+            // Swift only (final review M4): Kotlin has no ensureActive() here; output is unchanged.
+            try Task.checkCancellation()
             let result = try HtmlChapterExtractor.parse(fragment)
             if result.isEmpty { continue }
 
