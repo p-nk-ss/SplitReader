@@ -35,6 +35,15 @@ enum GoldenExporter {
         workDir: URL,
         memoryLimit: Int64 = ParserEnvironment.defaultMemoryLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory)
     ) async throws -> GoldenBook {
+        try await exportWithMessage(file, workDir: workDir, memoryLimit: memoryLimit).golden
+    }
+
+    /// `export`, plus the user-facing message of a failed parse (nil when it succeeded).
+    static func exportWithMessage(
+        _ file: URL,
+        workDir: URL,
+        memoryLimit: Int64 = ParserEnvironment.defaultMemoryLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory)
+    ) async throws -> (golden: GoldenBook, message: String?) {
         let fm = FileManager.default
         let filesDir = workDir.appendingPathComponent("files", isDirectory: true)
         let cacheDir = workDir.appendingPathComponent("cache", isDirectory: true)
@@ -45,8 +54,8 @@ enum GoldenExporter {
         let useCase = ParseBookUseCase(parsers: ParseBookUseCase.standardParsers(crashReporter: crashReporter), environment: env, crashReporter: crashReporter)
         let source = BookSource(file: file, fileName: file.lastPathComponent, key: file.absoluteString)
         switch try await useCase(source) {
-        case .success(let book): return golden(file.lastPathComponent, book)
-        case .error: return GoldenBook(file: file.lastPathComponent, fails: true)
+        case .success(let book): return (golden(file.lastPathComponent, book), nil)
+        case .error(let message): return (GoldenBook(file: file.lastPathComponent, fails: true), message)
         }
     }
 
