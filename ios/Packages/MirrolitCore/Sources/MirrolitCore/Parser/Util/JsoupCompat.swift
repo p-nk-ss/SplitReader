@@ -3,7 +3,7 @@ import SwiftSoup
 
 /// Jsoup 1.17.2 (the app's version) behaviour the parsers rely on, rebuilt on SwiftSoup 2.14.5's
 /// node tree where SwiftSoup differs. Every rule below was read from Jsoup's bytecode (`javap -c`)
-/// and checked against a run of Jsoup on the same input (see the task-3 report):
+/// and checked against a run of Jsoup on the same input (PARITY.md §3, §4):
 ///
 /// - `text()` / `ownText()`: SwiftSoup keeps U+200B and U+00AD (Jsoup drops them) and leaves out the
 ///   space Jsoup adds after a block element followed by inline content (`<div>a</div>b` is
@@ -19,9 +19,26 @@ import SwiftSoup
 /// - `body()`: SwiftSoup returns the first `body` anywhere; Jsoup the `html` element's `body` or
 ///   `frameset` child.
 ///
-/// Not reproduced: a CDATA section (SwiftSoup merges it into the surrounding text, Jsoup keeps a
-/// `CDataNode` whose whitespace `text()` does not collapse), and a `&#10;` right after `<pre>`
-/// (Jsoup keeps it, the repair here drops it like a literal line feed).
+/// Not reproduced (inputs and both outputs in PARITY.md §4; none occurs in the golden or corpus):
+/// - a CDATA section (SwiftSoup merges it into the surrounding text, Jsoup keeps a `CDataNode`
+///   whose whitespace `text()` does not collapse), and a `&#10;` right after `<pre>` (Jsoup keeps
+///   it, the repair here drops it like a literal line feed);
+/// - `<title>` inside `<svg>`/`<math>` (foreign content in Jsoup, RCDATA in SwiftSoup);
+/// - a heading opened right after a `</p>` inside another heading (SwiftSoup leaves the outer
+///   heading open: `<h3><p>x<h4>Y</h4>Z</h3>`);
+/// - block tags inside `<svg>`, which close an open `<p>` in SwiftSoup (no foreign content there);
+/// - the adoption agency and formatting-element reconstruction for mis-nested formatting tags;
+/// - a `<` inside an unterminated tag: Jsoup ends the tag there, SwiftSoup reads on, so
+///   `<h2>T</h2x<p>…` drops or merges a paragraph (46 of 3,410 fuzzed MOBI files);
+/// - an `hr` in a `p` that the repair leaves as SwiftSoup built it: when the `hr` tags found in
+///   the source are not exactly the `hr` elements, when the re-parse changes anything but the
+///   closed `p`s and reopened formatting elements, after 8 re-parse rounds, when a re-parse nests
+///   more than 8 levels deeper than the plain parse (`<p><b>a<hr>`×N), or when a closed `hr`
+///   still has a `p` in button scope (see `parseClosingParagraphsAtHr`);
+/// - limit: SwiftSoup's own parse is quadratic on formatting elements nested across paragraphs
+///   (`<p><b>a</p><hr>`×N: 0.47 s at 4,000, 13.3 s at 20,000) — inside the dependency, not here.
+///   The repair's re-parse of `<p><b>a<hr>`×N is that shape, so such a book pays it once before
+///   the depth guard keeps the plain parse.
 enum JsoupCompat {
 
     /// `Jsoup.parse(html)`, with the tree repaired to Jsoup's shape (see the type comment).
@@ -761,7 +778,7 @@ enum JsoupCompat {
         "ul", "var",
     ]
 
-    // Jsoup 1.17.2's tag table, read from `Tag.Tags` with reflection (see the task-3 report).
+    // Jsoup 1.17.2's tag table, read from `Tag.Tags` with reflection (PARITY.md §3).
     private static let knownTags: Set<String> = [
         "a", "abbr", "acronym", "address", "applet", "area", "article", "aside", "audio", "b", "base", "basefont",
         "bdi", "bdo", "bgsound", "big", "blockquote", "body", "br", "button", "canvas", "caption", "center", "cite",

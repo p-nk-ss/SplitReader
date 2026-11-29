@@ -5,8 +5,8 @@ import Testing
 /// `readKXmlEvents` against KXmlParser. Every expected event list is what
 /// `com.android.org.kxml2.io.KXmlParser` (Robolectric android-all 14 -- the parser Android's
 /// `XmlPullParserFactory` returns, on a device and in the golden run) produced for the same bytes on
-/// JDK 17, namespace processing off, read with `next()` as `Fb2Parser.kt` does (task-5 report,
-/// "XMLParser vs KXmlParser"). Events print as `S name [attr=value …]`, `T text`, `E name`.
+/// JDK 17, namespace processing off, read with `next()` as `Fb2Parser.kt` does (PARITY.md §5).
+/// Events print as `S name [attr=value …]`, `T text`, `E name`.
 @Suite struct KXmlCompatTests {
 
     private func events(_ bytes: [UInt8], maxTextBytes: Int64 = 1 << 40) throws -> [String] {
@@ -196,7 +196,7 @@ import Testing
 
     @Test("an input with no element at all ends without an error, as KXmlParser's END_DOCUMENT")
     func emptyDocuments() throws {
-        // KXmlParser: END_DOCUMENT for each of these (task-5 follow-up probe).
+        // KXmlParser: END_DOCUMENT for each of these (PARITY.md §5).
         for input: [UInt8] in [
             [], Array("  \n\t\r\n ".utf8), Array("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n".utf8), Array("<!-- c -->\n".utf8),
             Array("<!DOCTYPE FictionBook>\n".utf8), Array("<?pi x?>".utf8), [0, 0, 0], [0xEF, 0xBB, 0xBF] + Array("\n  \n".utf8),

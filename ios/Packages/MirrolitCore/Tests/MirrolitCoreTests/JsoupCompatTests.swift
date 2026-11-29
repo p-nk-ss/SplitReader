@@ -5,7 +5,7 @@ import Testing
 
 /// `JsoupCompat` and `javaDecodeUTF8` against Jsoup 1.17.2 / JDK 17. Every expected value is what
 /// jshell printed (`Jsoup.parse(stream, "UTF-8", "").body().wholeText()` for whole documents, the
-/// JDK's CharsetDecoder with REPLACE for byte sequences; see the task-3 report).
+/// JDK's CharsetDecoder with REPLACE for byte sequences; PARITY.md §2, §4).
 @Suite struct JsoupCompatTests {
 
     private func bytes(_ hex: String) -> Data {

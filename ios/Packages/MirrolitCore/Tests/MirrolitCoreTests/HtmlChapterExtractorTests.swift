@@ -5,7 +5,7 @@ import Testing
 /// Port of `HtmlChapterExtractorTest.kt` (every case, same inputs, same expected lists), then
 /// Swift-only cases: Review Focus 2 and 5, and one case per SwiftSoup/Jsoup difference the
 /// extractor adapts to. Expected values of the Swift-only cases come from a run of the Android
-/// `HtmlChapterExtractor` (its compiled classes on JDK 17 with Jsoup 1.17.2; see the task-3 report).
+/// `HtmlChapterExtractor` (its compiled classes on JDK 17 with Jsoup 1.17.2; PARITY.md §8).
 @Suite struct HtmlChapterExtractorTests {
 
     private func allParagraphs(_ r: HtmlChapterExtractor.Result) -> [String] {

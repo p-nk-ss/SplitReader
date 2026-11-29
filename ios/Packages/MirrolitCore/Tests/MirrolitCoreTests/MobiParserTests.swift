@@ -4,7 +4,7 @@ import Testing
 
 /// Swift-only `MobiParser` cases no Kotlin test file covers: the failure messages of the fixtures,
 /// truncated files, hostile headers and a fuzz run. Every expected outcome is what the Kotlin code
-/// does with the same bytes, run in jshell against the app's classes (task-6 report).
+/// does with the same bytes, run in jshell against the app's classes (PARITY.md §7).
 @Suite struct MobiParserTests {
     private let fm = FileManager.default
 

@@ -4,7 +4,7 @@ import Testing
 
 /// A port of `MobiChapterSplitterTest.kt`, plus the Java-regex edge cases the hand-written scan must
 /// reproduce: every expected value below was produced by the app's `MobiChapterSplitter` class in
-/// jshell (JDK 17, kotlin-stdlib 2.0.21; task-6 report, "Splitter probe").
+/// jshell (JDK 17, kotlin-stdlib 2.0.21; PARITY.md §7).
 @Suite struct MobiChapterSplitterTests {
 
     @Test("pageBreaks_splitIntoFragments")

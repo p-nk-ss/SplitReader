@@ -1,9 +1,9 @@
 import Foundation
 
-// The part of KXmlCompat that has to know where in the markup a char is (task-5 follow-ups): which
+// The part of KXmlCompat that has to know where in the markup a char is: which
 // raw C0 control chars KXmlParser keeps, ignores or treats as a space, and where an entity is declared.
 //
-// KXmlParser (observed with the KXmlParser harness, task-5 report "Follow-up round" and "round 2"):
+// KXmlParser (observed with the KXmlParser harness, PARITY.md §5):
 // - keeps a raw C0 char (U+0000–U+001F but tab, LF, CR) in text, in attribute values (an `<!ATTLIST`
 //   default included), in CDATA and so in a `<binary>`'s text; skips it with a comment or PI; outside
 //   the root element it is ignorable whitespace (`c <= ' '`), so NUL padding after `</FictionBook>` or

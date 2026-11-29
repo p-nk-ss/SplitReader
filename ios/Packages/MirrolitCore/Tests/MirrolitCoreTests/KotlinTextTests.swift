@@ -3,7 +3,7 @@ import Testing
 @testable import MirrolitCore
 
 /// Expected values are Kotlin's, taken from a run of kotlin-stdlib 2.0.21 on JDK 17 (jshell), not
-/// from Swift. See the task-1 report for the probe.
+/// from Swift. See PARITY.md §1 for the probe.
 @Suite struct KotlinTextTests {
     @Test func utf16LengthCountsANonBMPCharacterAsTwo() {
         #expect("𠀋a".utf16Length == 3)
@@ -138,7 +138,7 @@ import Testing
         #expect(fromHelper == Self.kotlinWhitespace)
     }
 
-    // Task 3 helpers; expected values from jshell on kotlin-stdlib 2.0.21 (task-3 report).
+    // Task 3 helpers; expected values from jshell on kotlin-stdlib 2.0.21 (PARITY.md §1).
 
     @Test func kotlinTrimStartStripsLeadingWhitespaceOnly() {
         #expect(scalarsEqual(" \u{00A0}x ".kotlinTrimStart(), "x "))
@@ -177,7 +177,7 @@ import Testing
         #expect("a".kotlinAnyCharIsLetterOrDigit)
     }
 
-    // Values from JDK 17 in jshell (task-4 report): java.net.URLDecoder.decode(s, "UTF-8").
+    // Values from JDK 17 in jshell (PARITY.md §1): java.net.URLDecoder.decode(s, "UTF-8").
     @Test func javaURLDecodeFollowsURLDecoder() {
         let decoded: [(String, String?)] = [
             ("a%20b", "a b"), ("a+b", "a b"), ("%E2%82%AC.png", "\u{20AC}.png"), ("%c3%a9", "\u{E9}"),
@@ -194,7 +194,7 @@ import Testing
         }
     }
 
-    // Values from JDK 17 in jshell (task-4 report): String.equalsIgnoreCase.
+    // Values from JDK 17 in jshell (PARITY.md §1): String.equalsIgnoreCase.
     @Test func kotlinEqualsIgnoringCaseIsJavasEqualsIgnoreCase() {
         #expect("META-INF/container.xml".kotlinEqualsIgnoringCase("meta-inf/CONTAINER.XML"))
         #expect("\u{1C5}".kotlinEqualsIgnoringCase("\u{1C6}"))
@@ -222,8 +222,8 @@ import Testing
         #expect("".kotlinSplit("/").map { Array($0.unicodeScalars) } == [[]])
     }
 
-    /// Every expected value is `java.util.Base64.getDecoder().decode(s)` on JDK 17 (jshell, task-5
-    /// report); nil where it throws.
+    /// Every expected value is `java.util.Base64.getDecoder().decode(s)` on JDK 17 (jshell, PARITY.md §1);
+    /// nil where it throws.
     @Test func javaBase64DecodeFollowsTheJDKBasicDecoder() {
         let vectors: [(String, String?)] = [
             ("aGVsbG8=", "68656c6c6f"), ("aGVsbG8", "68656c6c6f"), ("aGVsbA", "68656c6c"), ("aGVsbA=", nil),
@@ -260,14 +260,14 @@ import Testing
     }
 
     @Test func javaWindows1251IsJavasWholeTable() {
-        // `new String(bytes 0x00…0xFF, "windows-1251")` on JDK 17 (jshell, task-5 round 2), as hex UTF-16 units.
+        // `new String(bytes 0x00…0xFF, "windows-1251")` on JDK 17 (jshell, PARITY.md §2), as hex UTF-16 units.
         let java = "0000000100020003000400050006000700080009000A000B000C000D000E000F0010001100120013001400150016001700180019001A001B001C001D001E001F0020002100220023002400250026002700280029002A002B002C002D002E002F0030003100320033003400350036003700380039003A003B003C003D003E003F0040004100420043004400450046004700480049004A004B004C004D004E004F0050005100520053005400550056005700580059005A005B005C005D005E005F0060006100620063006400650066006700680069006A006B006C006D006E006F0070007100720073007400750076007700780079007A007B007C007D007E007F04020403201A0453201E20262020202120AC203004092039040A040C040B040F045220182019201C201D202220132014FFFD21220459203A045A045C045B045F00A0040E045E040800A4049000A600A7040100A9040400AB00AC00AD00AE040700B000B104060456049100B500B600B704512116045400BB04580405045504570410041104120413041404150416041704180419041A041B041C041D041E041F0420042104220423042404250426042704280429042A042B042C042D042E042F0430043104320433043404350436043704380439043A043B043C043D043E043F0440044104420443044404450446044704480449044A044B044C044D044E044F"
         #expect(javaWindows1251.map { String(format: "%04X", $0.value) }.joined() == java)
         #expect(javaWindows1251[0x98] == "\u{FFFD}")
     }
 
     @Test func javaWindows1252IsJavasWholeTable() {
-        // `new String(bytes 0x00…0xFF, Charset.forName("windows-1252"))` on JDK 17 (jshell, task 6), as hex UTF-16 units.
+        // `new String(bytes 0x00…0xFF, Charset.forName("windows-1252"))` on JDK 17 (jshell, PARITY.md §2), as hex UTF-16 units.
         let java = "0000000100020003000400050006000700080009000A000B000C000D000E000F0010001100120013001400150016001700180019001A001B001C001D001E001F0020002100220023002400250026002700280029002A002B002C002D002E002F0030003100320033003400350036003700380039003A003B003C003D003E003F0040004100420043004400450046004700480049004A004B004C004D004E004F0050005100520053005400550056005700580059005A005B005C005D005E005F0060006100620063006400650066006700680069006A006B006C006D006E006F0070007100720073007400750076007700780079007A007B007C007D007E007F20ACFFFD201A0192201E20262020202102C62030016020390152FFFD017DFFFDFFFD20182019201C201D20222013201402DC21220161203A0153FFFD017E017800A000A100A200A300A400A500A600A700A800A900AA00AB00AC00AD00AE00AF00B000B100B200B300B400B500B600B700B800B900BA00BB00BC00BD00BE00BF00C000C100C200C300C400C500C600C700C800C900CA00CB00CC00CD00CE00CF00D000D100D200D300D400D500D600D700D800D900DA00DB00DC00DD00DE00DF00E000E100E200E300E400E500E600E700E800E900EA00EB00EC00ED00EE00EF00F000F100F200F300F400F500F600F700F800F900FA00FB00FC00FD00FE00FF"
         #expect(javaWindows1252.map { String(format: "%04X", $0.value) }.joined() == java)
         let all = Data((0...255).map { UInt8($0) })
@@ -277,7 +277,7 @@ import Testing
     }
 
     @Test func javaUSASCIIStringReplacesEveryHighByte() {
-        // `new String(bytes, US_ASCII)` (jshell, task 6): 0x7E 0x7F stay, 0x80 on is U+FFFD each.
+        // `new String(bytes, US_ASCII)` (jshell, PARITY.md §2): 0x7E 0x7F stay, 0x80 on is U+FFFD each.
         #expect(Array(javaUSASCIIString(Data([0x7E, 0x7F, 0x80, 0x81, 0xFF, 0x41])).unicodeScalars)
             == ["\u{7E}", "\u{7F}", "\u{FFFD}", "\u{FFFD}", "\u{FFFD}", "A"])
     }

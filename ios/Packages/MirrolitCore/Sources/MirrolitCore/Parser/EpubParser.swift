@@ -270,7 +270,7 @@ final class EpubParser: BookParser {
         // Jsoup throws SelectorParseException -- Android fails the whole book -- for an id with an odd
         // number of ' or ", a lone \ or an unbalanced [ (e.g. `c'x`, `\`, `a[b`), where SwiftSoup
         // matches or finds nothing, so iOS opens the book. Both throw for an unbalanced ] (`a]b`).
-        // Checked in jshell against SwiftSoup (task-4 report).
+        // Checked in jshell against SwiftSoup (PARITY.md §4, item 14).
         let coverHref = try selectFirst("item[properties~=cover-image]")?.attr("href")
             ?? {
                 if let metaCoverId = try selectFirst("meta[name=cover]")?.attr("content") {

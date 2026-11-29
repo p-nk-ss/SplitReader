@@ -29,8 +29,8 @@ extension Unicode.Scalar {
     ///
     /// Swift exposes only the full mappings. Where the full mapping is one scalar it is the simple
     /// one; where it is several, Swift has no simple mapping, so the exceptions are listed here. They
-    /// come from comparing every scalar 0...0x10FFFF against JDK 17 with jshell (see the task-1
-    /// report): exactly 28 scalars have a multi-scalar full mapping and a different simple mapping
+    /// come from comparing every scalar 0...0x10FFFF against JDK 17 with jshell (PARITY.md
+    /// §1): exactly 28 scalars have a multi-scalar full mapping and a different simple mapping
     /// — U+0130 (lowercase `i`) and 27 Greek letters with ypogegrammeni (uppercase to the
     /// prosgegrammeni form). Every other difference found was Unicode-version drift: Swift's tables
     /// (Unicode 16) have letters and mappings added after JDK 17's Unicode 13, which Java leaves
@@ -159,7 +159,7 @@ func javaDecodeUTF8(_ data: Data) -> String {
 /// through `Integer.parseInt(…, 16)`, so a sign is accepted (`%+1` is byte 1, `%-0` byte 0, `%-1`
 /// throws) and a digit is anything `Character.digit(ch, 16)` takes: ASCII hex, the fullwidth Latin
 /// letters A–F / a–f, and any decimal digit (`%٣٣` is "3"). A `%` with fewer than two units after
-/// it throws. All checked in jshell (task-4 report).
+/// it throws. All checked in jshell (PARITY.md §1).
 func javaURLDecode(_ s: String) -> String? {
     let units = Array(s.utf16)
     let n = units.count
@@ -217,7 +217,7 @@ func javaURLDecode(_ s: String) -> String? {
 
 /// Java's `windows-1251` decoder (JDK 17, `new String(bytes, "windows-1251")`), byte by byte: 0x00–0x7F
 /// are ASCII, 0xC0–0xFF are U+0410–U+044F, and 0x80–0xBF are listed (0x98 is undefined: U+FFFD).
-/// The whole 256-entry table was dumped with jshell (task-5 report, "Follow-up round 2") and is
+/// The whole 256-entry table was dumped with jshell (PARITY.md §2) and is
 /// compared with that dump in `KotlinTextTests`.
 let javaWindows1251: [Unicode.Scalar] = {
     let high: [UInt32] = [
@@ -239,7 +239,7 @@ let javaWindows1251: [Unicode.Scalar] = {
 /// by byte: 0x00–0x7F and 0xA0–0xFF are the scalar of the same value, 0x80–0x9F are listed. Java
 /// leaves 0x81, 0x8D, 0x8F, 0x90 and 0x9D undefined (U+FFFD), where Foundation's `.windowsCP1252`
 /// maps them to the C1 controls -- so book text never goes through `String(data:encoding:)`. The
-/// whole 256-entry table was dumped with jshell (task-6 report) and is compared with that dump in
+/// whole 256-entry table was dumped with jshell (PARITY.md §2) and is compared with that dump in
 /// `KotlinTextTests`.
 let javaWindows1252: [Unicode.Scalar] = {
     let high: [UInt32] = [
@@ -260,7 +260,7 @@ func javaDecodeWindows1252(_ data: Data) -> String {
 }
 
 /// Kotlin `String(bytes, Charsets.US_ASCII)`: bytes 0x00–0x7F are ASCII, every byte from 0x80 on is
-/// one U+FFFD (JDK 17, checked in jshell -- task-6 report).
+/// one U+FFFD (JDK 17, checked in jshell -- PARITY.md §2).
 func javaUSASCIIString(_ data: Data) -> String {
     var scalars = String.UnicodeScalarView()
     scalars.reserveCapacity(data.count)
@@ -313,7 +313,7 @@ struct JavaUTF8StreamDecoder {
 /// optional, but a final unit with padding must be complete (`xx=` throws, `xx==` does not); one
 /// leftover character throws; anything after the padding throws; the unused low bits of the last
 /// unit are ignored (`YR==` is "a"). Taken from `Base64.Decoder.decode0`/`decodedOutLength` and
-/// checked in jshell (task-5 report).
+/// checked in jshell (PARITY.md §1).
 func javaBase64Decode(_ s: String) -> Data? { javaBase64Decode(Array(s.utf8)) }
 
 /// `javaBase64Decode` of the ISO-8859-1 bytes of a text: every byte over 0x7F is outside the

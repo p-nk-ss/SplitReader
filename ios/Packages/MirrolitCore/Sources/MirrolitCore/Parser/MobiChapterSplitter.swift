@@ -8,7 +8,7 @@ import Foundation
 ///
 /// A port of `MobiChapterSplitter.kt`. Its two Kotlin regexes are hand-written scans here, because
 /// `NSRegularExpression` (ICU) differs from them on non-ASCII input. What the Kotlin/JVM regexes do
-/// (JDK 17, kotlin-stdlib 2.0.21; every point run in jshell against the app's classes, task-6 report):
+/// (JDK 17, kotlin-stdlib 2.0.21; every point run in jshell against the app's classes, PARITY.md §7):
 /// - `PAGE_BREAK` = `<\s*mbp:pagebreak\b[^>]*>|<[^>]*page-break-before\s*:\s*(?:always|left|right)\b[^>]*>`
 ///   and the heading pattern `(?=<\s*hN[\s/>])`, both `RegexOption.IGNORE_CASE`.
 /// - Kotlin's `Regex` adds `UNICODE_CASE` to `IGNORE_CASE`, so a letter matches its ASCII upper/lower

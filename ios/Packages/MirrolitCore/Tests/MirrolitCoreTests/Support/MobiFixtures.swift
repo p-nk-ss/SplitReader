@@ -113,8 +113,8 @@ func palmDocCompress(_ text: [UInt8]) -> [UInt8] {
     return out
 }
 
-/// Hostile and edge-case headers, each checked against the Kotlin code in jshell (task-6 report,
-/// "Edge cases"); `MobiParserTests` pins what Android does with each.
+/// Hostile and edge-case headers, each checked against the Kotlin code in jshell (PARITY.md §7);
+/// `MobiParserTests` pins what Android does with each.
 enum MobiEdgeCases {
     static let jpeg: [UInt8] = [0xFF, 0xD8, 0xFF] + Array("cover".utf8)
 

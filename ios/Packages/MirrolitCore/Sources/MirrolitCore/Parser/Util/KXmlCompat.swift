@@ -4,7 +4,7 @@ import Foundation
 // on a device and in the Robolectric run that produces the golden) on top of Foundation's
 // `XMLParser`, as far as `Fb2Parser` can tell the two apart. Every behaviour below was observed by
 // running the KXmlParser class of Robolectric's android-all 14 on JDK 17 against the same inputs as
-// `XMLParser` (task-5 report, "XMLParser vs KXmlParser"):
+// `XMLParser` (PARITY.md §5):
 //
 // - Text: KXmlParser's `next()` hands over ONE text event per run of character data between two
 //   tags -- entity and character references, CDATA sections, and the text on both sides of a
@@ -41,7 +41,13 @@ import Foundation
 // tabs and newlines on Android and get them as spaces here; with several attributes ending in "href"
 // Android takes the first in document order, which `XMLParser` does not expose (they are sorted by
 // name here); a charset other than UTF-8 / windows-1251 is decoded by libxml2 (iconv), which differs
-// from Java for bytes the charset leaves undefined and in which charset names it knows.
+// from Java for bytes the charset leaves undefined and in which charset names it knows. A UTF-16
+// byte-order mark with a declaration naming windows-1251: KXmlParser lets the BOM win, here the
+// bytes go to libxml2, which fails on larger books. A lone quote inside a comment or PI within a
+// DOCTYPE's internal subset: libxml2's push parser depends on where the chunks are cut. And two
+// limits KXmlParser does not have (final review I3, PARITY.md §9): more than KXML_MAX_DEPTH (4,096)
+// open elements is an `IllegalStateException`, more than KXML_MAX_ATTRIBUTES (1,024) attributes in
+// one tag an `XmlPullParserException` (libxml2's time is quadratic in them); no real FB2 comes near.
 
 /// The deepest element nesting read (ruling R25): one more open element fails the parse with an
 /// `IllegalStateException`. No real FB2 nests anywhere near it.
@@ -333,7 +339,7 @@ final class KXmlInput: InputStream {
 
     /// KXmlParser's `setInput(InputStream, null)`: the charset from the first four bytes or the XML
     /// declaration; the bytes read meanwhile are chars of one byte each (bytecode of
-    /// `KXmlParser.setInput`, task-5 report).
+    /// `KXmlParser.setInput`, PARITY.md §5).
     private func sniff() {
         phase = .body
         var head: [UInt8] = []
@@ -456,7 +462,7 @@ final class KXmlInput: InputStream {
 
     /// Asked for only in a read after the one that handed over the book's last bytes: `XMLParser`
     /// feeds libxml2 each chunk before it reads the next, and libxml2 reports every complete token of
-    /// a chunk then (observed, task-5 report), so `openElements` is up to date. Were it not, an end
+    /// a chunk then (observed, PARITY.md §5), so `openElements` is up to date. Were it not, an end
     /// tag here would not match and the parse would fail -- never pass silently.
     private func closers() {
         phase = .done
