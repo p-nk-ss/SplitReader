@@ -1,0 +1,463 @@
+import Foundation
+
+// KXmlParser (what Android's `XmlPullParserFactory` returns: `com.android.org.kxml2.io.KXmlParser`,
+// on a device and in the Robolectric run that produces the golden) on top of Foundation's
+// `XMLParser`, as far as `Fb2Parser` can tell the two apart. Every behaviour below was observed by
+// running the KXmlParser class of Robolectric's android-all 14 on JDK 17 against the same inputs as
+// `XMLParser` (task-5 report, "XMLParser vs KXmlParser"):
+//
+// - Text: KXmlParser's `next()` hands over ONE text event per run of character data between two
+//   tags -- entity and character references, CDATA sections, and the text on both sides of a
+//   comment or processing instruction all merged. `XMLParser` delivers many pieces; they are joined
+//   here and handed over when the next tag (or the end) comes.
+// - Encoding: KXmlParser picks the charset from the first four bytes (BOM / UTF-16 / UTF-32 shapes)
+//   or the XML declaration's `encoding`, else UTF-8, and decodes with Java's replacing decoder: an
+//   invalid UTF-8 byte becomes U+FFFD where libxml2 stops with an error, and a UTF-8 BOM wins over a
+//   declaration naming another charset. The bytes it reads before it knows the charset (up to the
+//   declaration's `>`, or the first four) are taken one byte per char. `KXmlInput` reproduces this
+//   for every input KXmlParser reads as UTF-8 and hands `XMLParser` clean UTF-8 with the
+//   declaration's encoding rewritten to "UTF-8"; any other charset is left to libxml2.
+// - End of input: KXmlParser ends the document without an error when the input stops inside text or
+//   right after a complete tag, however many elements are still open (a truncated download opens with
+//   what was read), but throws "Dangling <" when a `<` is among the last three chars. `KXmlInput`
+//   ends the input with the end tags of the still open elements, whose end events are not passed on.
+// - Entity declarations: KXmlParser does not read the DTD, so any entity but the five predefined
+//   ones is "unresolved" and the parse fails. libxml2 would expand declared internal ones (an "XML
+//   bomb" among them) and silently drop an external one (nothing is read: no external entity is
+//   ever resolved); a document that declares an entity is refused here before anything is expanded.
+//   (Default attribute values from an `<!ATTLIST` are applied by both.)
+//
+// Known differences that remain (KXmlParser is lenient where libxml2 is not): a control character,
+// NUL, U+FFFE/U+FFFF or a lone surrogate (raw or as a character reference), a duplicated attribute,
+// a second root element, or a declared but unused entity make the parse fail here and not on Android;
+// attribute values keep tabs and newlines on Android and get them as spaces here; with several
+// attributes ending in "href" Android takes the first in document order, which `XMLParser` does not
+// expose (they are sorted by name here); a non-UTF-8 charset is decoded by libxml2 (iconv), which
+// differs from Java for bytes the charset leaves undefined (windows-1251 0x98: U+0098 here, U+FFFD on
+// Android) and in which charset names it knows.
+
+/// Kotlin's `XmlPullParserException`: what KXmlParser throws for input it cannot parse.
+struct XmlPullParserException: Error, LocalizedError, Equatable {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// A KXmlParser event as `Fb2Parser`'s loop sees it (namespace processing off: names as written).
+enum KXmlEvent {
+    /// `attributes` in no document order (see above): sorted by name, scalar by scalar.
+    case startTag(name: String, attributes: [(name: String, value: String)])
+    case text(String)
+    case endTag(name: String)
+}
+
+/// Reads `input` (opened and closed here) and hands every event to `onEvent`, as `Fb2Parser`'s
+/// `while (eventType != END_DOCUMENT)` loop over KXmlParser sees them. Whatever `onEvent` throws
+/// stops the parse and is rethrown (a `CancellationError` included); input it cannot parse throws
+/// `XmlPullParserException`, a failed read the stream's error.
+///
+/// `maxTextBytes` bounds one text event while it is joined: KXmlParser holds a whole text node too,
+/// but here a node over the bound (counted as the builder counts, two bytes per UTF-16 unit) throws
+/// `BookTooLargeException` before it is complete. Give the larger of the builder's two budgets: any
+/// event over it would make the builder throw the same.
+func readKXmlEvents(_ input: InputStream, maxTextBytes: Int64, onEvent: @escaping (KXmlEvent) throws -> Void) throws {
+    let source = KXmlInput(input)
+    let delegate = KXmlDelegate(maxTextBytes: maxTextBytes, onEvent: onEvent)
+    source.openElements = { [unowned delegate] in
+        delegate.closing = true
+        return delegate.openElements
+    }
+    let parser = XMLParser(stream: source)
+    parser.shouldProcessNamespaces = false
+    parser.shouldReportNamespacePrefixes = false
+    parser.shouldResolveExternalEntities = false
+    parser.externalEntityResolvingPolicy = .never
+    parser.delegate = delegate
+    delegate.parser = parser
+    let ok = parser.parse()
+    source.close()
+    if let failure = delegate.failure { throw failure }
+    if let failure = source.failure { throw failure }
+    if !ok {
+        let error = parser.parserError as NSError?
+        let message = (error?.userInfo["NSXMLParserErrorMessage"] as? String).map { $0.kotlinTrim() } ?? "XML parse error \(error?.code ?? -1)"
+        throw XmlPullParserException(message: "\(message) (line \(parser.lineNumber))")
+    }
+    delegate.flushText()
+    if let failure = delegate.failure { throw failure }
+}
+
+private final class KXmlDelegate: NSObject, XMLParserDelegate {
+    weak var parser: XMLParser?
+    private let maxTextBytes: Int64
+    private let onEvent: (KXmlEvent) throws -> Void
+
+    /// The elements started and not yet ended, outermost first (names as written).
+    var openElements: [String] = []
+    /// Set once `KXmlInput` has appended the end tags of `openElements`: those end events are not real.
+    var closing = false
+    private(set) var failure: (any Error)?
+
+    private var pending: String?
+    private var pendingUnits: Int64 = 0
+
+    init(maxTextBytes: Int64, onEvent: @escaping (KXmlEvent) throws -> Void) {
+        self.maxTextBytes = maxTextBytes
+        self.onEvent = onEvent
+    }
+
+    private func fail(_ error: any Error) {
+        if failure == nil { failure = error }
+        parser?.abortParsing()
+    }
+
+    private func emit(_ event: KXmlEvent) {
+        guard failure == nil else { return }
+        do { try onEvent(event) } catch { fail(error) }
+    }
+
+    func flushText() {
+        guard let text = pending else { return }
+        pending = nil
+        pendingUnits = 0
+        emit(.text(text))
+    }
+
+    private func appendText(_ s: String) {
+        guard failure == nil else { return }
+        pendingUnits += Int64(s.utf16Length)
+        if pendingUnits * 2 > maxTextBytes {
+            fail(BookTooLargeException(message: "Book is too large to open safely."))
+            return
+        }
+        pending = (pending ?? "") + s
+    }
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        flushText()
+        openElements.append(elementName)
+        let attributes = attributeDict
+            .map { (name: $0.key, value: $0.value) }
+            .sorted { Array($0.name.unicodeScalars).lexicographicallyPrecedes(Array($1.name.unicodeScalars)) }
+        emit(.startTag(name: elementName, attributes: attributes))
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        flushText()
+        if !openElements.isEmpty { openElements.removeLast() }
+        if !closing { emit(.endTag(name: elementName)) }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) { appendText(string) }
+
+    func parser(_ parser: XMLParser, foundIgnorableWhitespace whitespaceString: String) { appendText(whitespaceString) }
+
+    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) { appendText(String(decoding: CDATABlock, as: UTF8.self)) }
+
+    // KXmlParser resolves only the predefined entities: refuse any declared one before libxml2 expands it.
+    func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) {
+        fail(XmlPullParserException(message: "unsupported entity declaration: \(name)"))
+    }
+
+    func parser(_ parser: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) {
+        fail(XmlPullParserException(message: "unsupported entity declaration: \(name)"))
+    }
+
+    func parser(_ parser: XMLParser, foundUnparsedEntityDeclarationWithName name: String, publicID: String?, systemID: String?, notationName: String?) {
+        fail(XmlPullParserException(message: "unsupported entity declaration: \(name)"))
+    }
+
+    func parser(_ parser: XMLParser, resolveExternalEntityName name: String, systemID: String?) -> Data? { nil }
+}
+
+/// The bytes `XMLParser` reads: the book file as KXmlParser would decode it (see the top of this
+/// file), then the end tags of the elements still open. One instance per parse;
+/// `XMLParser` reads it synchronously on the parsing thread.
+final class KXmlInput: InputStream {
+    private let source: InputStream
+    /// Called once, at the end of the book's bytes: the elements still open, outermost first.
+    var openElements: () -> [String] = { [] }
+    private(set) var failure: (any Error)?
+
+    private enum Phase { case sniff, body, end, closers, done }
+    private var phase = Phase.sniff
+    private var status = Stream.Status.notOpen
+
+    private var out: [UInt8] = []
+    private var outPos = 0
+
+    /// true: KXmlParser reads the book as UTF-8 -- decoded here, handed on as clean UTF-8.
+    /// false: another charset, named by `charset` -- the bytes are handed on as they are.
+    private var utf8 = true
+    private var charset: String?
+    private var decoder = JavaUTF8StreamDecoder()
+    /// UTF-8 output held until the first `>` so the XML declaration's encoding can be rewritten.
+    private var declHold: [UInt8]? = []
+    /// The last three chars KXmlParser read (UTF-16 units; raw bytes for another charset).
+    private var tail: [UInt16] = []
+    /// Until the root element starts: the last bytes seen, to find an entity declaration.
+    private var prolog: [UInt8]? = []
+
+    private static let CHUNK = 64 * 1024
+    /// KXmlParser's char buffer: the XML declaration must end within it.
+    private static let BUFFER_CHARS = 8192
+
+    init(_ source: InputStream) {
+        self.source = source
+        super.init(data: Data())
+    }
+
+    override func open() {
+        source.open()
+        status = .open
+    }
+
+    override func close() {
+        source.close()
+        status = .closed
+    }
+
+    override var streamStatus: Stream.Status { status }
+    override var streamError: (any Error)? { failure }
+    override var hasBytesAvailable: Bool { phase != .done || outPos < out.count }
+    override func getBuffer(_ buffer: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, length len: UnsafeMutablePointer<Int>) -> Bool { false }
+    override func property(forKey key: Stream.PropertyKey) -> Any? { nil }
+    override func setProperty(_ property: Any?, forKey key: Stream.PropertyKey) -> Bool { false }
+    override func schedule(in aRunLoop: RunLoop, forMode mode: RunLoop.Mode) {}
+    override func remove(from aRunLoop: RunLoop, forMode mode: RunLoop.Mode) {}
+
+    override func read(_ buffer: UnsafeMutablePointer<UInt8>, maxLength len: Int) -> Int {
+        while outPos >= out.count {
+            if failure != nil { status = .error; return -1 }
+            if phase == .done { status = .atEnd; return 0 }
+            out.removeAll(keepingCapacity: true)
+            outPos = 0
+            step()
+        }
+        let n = min(len, out.count - outPos)
+        out.withUnsafeBufferPointer { buffer.update(from: $0.baseAddress! + outPos, count: n) }
+        outPos += n
+        return n
+    }
+
+    private func fail(_ error: any Error) {
+        if failure == nil { failure = error }
+    }
+
+    private func readSource(_ max: Int) -> [UInt8]? {
+        var chunk = [UInt8](repeating: 0, count: max)
+        let n = chunk.withUnsafeMutableBufferPointer { source.read($0.baseAddress!, maxLength: max) }
+        if n < 0 {
+            fail(source.streamError ?? CocoaError(.fileReadUnknown))
+            return nil
+        }
+        chunk.removeSubrange(n...)
+        return chunk
+    }
+
+    private func step() {
+        switch phase {
+        case .sniff: sniff()
+        case .body: body()
+        case .end: end()
+        case .closers: closers()
+        case .done: break
+        }
+    }
+
+    /// KXmlParser's `setInput(InputStream, null)`: the charset from the first four bytes or the XML
+    /// declaration; the bytes read meanwhile are chars of one byte each (bytecode of
+    /// `KXmlParser.setInput`, task-5 report).
+    private func sniff() {
+        phase = .body
+        var head: [UInt8] = []
+        while head.count < 4 {
+            guard let b = readSource(1) else { return }
+            if b.isEmpty { break }
+            head.append(b[0])
+        }
+        var prefix = head   // the chars KXmlParser holds, one per byte
+        var name: String?
+        if head.count == 4 {
+            let first4 = head.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            switch first4 {
+            case 0x0000_FEFF: name = "UTF-32BE"
+            case 0xFFFE_0000: name = "UTF-32LE"
+            case 0x0000_003C: name = "UTF-32BE"
+            case 0x3C00_0000: name = "UTF-32LE"
+            case 0x003C_003F: name = "UTF-16BE"
+            case 0x3C00_3F00: name = "UTF-16LE"
+            case 0x3C3F_786D: // "<?xm": read up to the declaration's '>'
+                while true {
+                    guard let b = readSource(1) else { return }
+                    if b.isEmpty { break }
+                    if prefix.count == Self.BUFFER_CHARS {
+                        fail(XmlPullParserException(message: "Invalid stream or encoding: java.lang.ArrayIndexOutOfBoundsException"))
+                        return
+                    }
+                    prefix.append(b[0])
+                    if b[0] == UInt8(ascii: ">") {
+                        switch Self.declaredEncoding(prefix) {
+                        case .none: break
+                        case .some(.success(let found)): name = found
+                        case .some(.failure(let error)): fail(error); return
+                        }
+                        break
+                    }
+                }
+            default:
+                if first4 & 0xFFFF_0000 == 0xFEFF_0000 {
+                    name = "UTF-16BE"
+                } else if first4 & 0xFFFF_0000 == 0xFFFE_0000 {
+                    name = "UTF-16LE"
+                } else if first4 & 0xFFFF_FF00 == 0xEFBB_BF00 {
+                    name = "UTF-8"
+                    prefix = [head[3]]
+                }
+            }
+        }
+        if let name, !Self.isJavaUTF8(name) {
+            // Another charset: libxml2 reads the same BOM / declaration and decodes the bytes itself.
+            utf8 = false
+            charset = name
+            emitRaw(prefix)
+            return
+        }
+        // UTF-8: the held bytes are chars of one byte each (Latin-1), the rest is decoded as UTF-8.
+        emitText(latin1String(Data(prefix)))
+    }
+
+    /// The `encoding` value of a declaration KXmlParser reads: `indexOf("encoding")`, then the next
+    /// `"` or `'`, up to the same quote again. nil when there is none; a failure where KXmlParser
+    /// throws (no quote, or no closing quote: an index out of range).
+    private static func declaredEncoding(_ decl: [UInt8]) -> Result<String, XmlPullParserException>? {
+        let key = Array("encoding".utf8)
+        guard let at = decl.indices.first(where: { i in i + key.count <= decl.count && Array(decl[i..<(i + key.count)]) == key }) else { return nil }
+        var i0 = at
+        while i0 < decl.count && decl[i0] != UInt8(ascii: "\"") && decl[i0] != UInt8(ascii: "'") { i0 += 1 }
+        let invalid = XmlPullParserException(message: "Invalid stream or encoding: java.lang.StringIndexOutOfBoundsException")
+        guard i0 < decl.count else { return .failure(invalid) }
+        let deli = decl[i0]
+        i0 += 1
+        guard let i1 = decl[i0...].firstIndex(of: deli) else { return .failure(invalid) }
+        return .success(latin1String(Data(decl[i0..<i1])))
+    }
+
+    /// Java's names for UTF-8 (`Charset.forName`, case-insensitive): "UTF-8", "UTF8", "unicode-1-1-utf-8".
+    private static func isJavaUTF8(_ name: String) -> Bool {
+        ["utf-8", "utf8", "unicode-1-1-utf-8"].contains { scalarsEqual(name.asciiLowercased(), $0) }
+    }
+
+    private func body() {
+        guard let chunk = readSource(Self.CHUNK) else { return }
+        if chunk.isEmpty {
+            if utf8 {
+                emitText(decoder.finish())
+                releaseDecl()
+            }
+            phase = .end
+            return
+        }
+        if utf8 { emitText(decoder.feed(chunk)) } else { emitRaw(chunk) }
+    }
+
+    /// KXmlParser's `peekType`: a `<` with fewer than four chars left in the input is "Dangling <".
+    private func end() {
+        phase = .closers
+        if tail.contains(0x3C) { fail(XmlPullParserException(message: "Dangling <")) }
+    }
+
+    /// Asked for only in a read after the one that handed over the book's last bytes: `XMLParser`
+    /// feeds libxml2 each chunk before it reads the next, and libxml2 reports every complete token of
+    /// a chunk then (observed, task-5 report), so `openElements` is up to date. Were it not, an end
+    /// tag here would not match and the parse would fail -- never pass silently.
+    private func closers() {
+        phase = .done
+        emitInjected(openElements().reversed().map { "</\($0)>" }.joined())
+    }
+
+    private func emitText(_ text: String) {
+        guard !text.isEmpty else { return }
+        for unit in text.utf16.suffix(3) { remember(unit) }
+        let bytes = Array(text.utf8)
+        scanProlog(bytes)
+        emitUTF8(bytes)
+    }
+
+    private func emitRaw(_ bytes: [UInt8]) {
+        for b in bytes.suffix(3) { remember(UInt16(b)) }
+        scanProlog(bytes)
+        out.append(contentsOf: bytes)
+    }
+
+    /// An external entity is neither reported to the delegate nor read by `XMLParser` (it silently
+    /// drops the rest of the text node where it is used); KXmlParser fails on its use. So a
+    /// `<!ENTITY` before the root element -- in the DOCTYPE, the only place one can be declared --
+    /// fails the parse here. The root element starts at the first `<` not followed by `?` or `!`.
+    /// (Book bytes only; for a charset that is not ASCII-compatible this finds nothing, and only the
+    /// delegate's internal-entity check remains.)
+    private func scanProlog(_ bytes: [UInt8]) {
+        guard var window = prolog else { return }
+        let marker = Array("<!ENTITY".utf8)
+        for b in bytes {
+            if window.last == UInt8(ascii: "<") && b != UInt8(ascii: "?") && b != UInt8(ascii: "!") {
+                prolog = nil
+                return
+            }
+            window.append(b)
+            if window.count > marker.count { window.removeFirst(window.count - marker.count) }
+            if window == marker {
+                fail(XmlPullParserException(message: "unsupported entity declaration"))
+                prolog = nil
+                return
+            }
+        }
+        prolog = window
+    }
+
+    private func remember(_ unit: UInt16) {
+        tail.append(unit)
+        if tail.count > 3 { tail.removeFirst(tail.count - 3) }
+    }
+
+    /// Text that is not the book's: in the book's charset, without touching `tail`.
+    private func emitInjected(_ text: String) {
+        guard !text.isEmpty else { return }
+        if utf8 { emitUTF8(Array(text.utf8)); releaseDecl(); return }
+        let cf = CFStringConvertIANACharSetNameToEncoding((charset ?? "") as CFString)
+        guard cf != kCFStringEncodingInvalidId,
+              let data = text.data(using: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))) else { return }
+        out.append(contentsOf: data)
+    }
+
+    private func emitUTF8(_ bytes: [UInt8]) {
+        guard var hold = declHold else { out.append(contentsOf: bytes); return }
+        hold.append(contentsOf: bytes)
+        declHold = hold
+        if hold.contains(UInt8(ascii: ">")) || hold.count >= Self.BUFFER_CHARS { releaseDecl() }
+    }
+
+    /// Hands on the held start of the UTF-8 output; an XML declaration at its very start gets
+    /// "UTF-8" as its encoding (the bytes are UTF-8 now, whatever it named -- KXmlParser ignored it).
+    private func releaseDecl() {
+        guard var hold = declHold else { return }
+        declHold = nil
+        if hold.starts(with: Array("<?xml".utf8)), let gt = hold.firstIndex(of: UInt8(ascii: ">")) {
+            let decl = Array(hold[...gt])
+            if case .some(.success(let value)) = Self.declaredEncoding(decl),
+               let at = Self.valueRange(decl, value) {
+                hold.replaceSubrange(at, with: Array("UTF-8".utf8))
+            }
+        }
+        out.append(contentsOf: hold)
+    }
+
+    /// Where `declaredEncoding` found its value in `decl`.
+    private static func valueRange(_ decl: [UInt8], _ value: String) -> Range<Int>? {
+        let key = Array("encoding".utf8)
+        guard let at = decl.indices.first(where: { i in i + key.count <= decl.count && Array(decl[i..<(i + key.count)]) == key }) else { return nil }
+        guard let quote = decl[at...].firstIndex(where: { $0 == UInt8(ascii: "\"") || $0 == UInt8(ascii: "'") }) else { return nil }
+        let start = quote + 1
+        let end = start + Array(value.unicodeScalars).count
+        return end <= decl.count ? start..<end : nil
+    }
+}

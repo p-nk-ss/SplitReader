@@ -8,8 +8,8 @@ import Testing
 /// (scalar by scalar). Differences are fixed in the Swift parser, never in the golden.
 @Suite struct ParserGoldenTests {
 
-    /// The parsers of this phase so far (Task 5 adds Fb2Parser, Task 6 MobiParser).
-    static let registry: [any BookParser] = [EpubParser()]
+    /// The parsers of this phase so far (Task 6 adds MobiParser).
+    static let registry: [any BookParser] = [EpubParser(), Fb2Parser()]
 
     static let fixtureDir = repoRoot.appendingPathComponent("e2e/books", isDirectory: true)
     static let goldenDir = repoRoot.appendingPathComponent("golden", isDirectory: true)
@@ -27,7 +27,7 @@ import Testing
     /// How many fixtures each registered format has in `e2e/books` -- the task that registers a
     /// parser adds its line (Task 5: fb2, Task 6: mobi / azw3), so a fixture that a wrong filter
     /// drops cannot disappear from the golden check silently.
-    static let expectedFixtureCounts: [String: Int] = ["epub": 29]
+    static let expectedFixtureCounts: [String: Int] = ["epub": 29, "fb2": 4]
 
     @Test("the registry claims the expected number of fixtures per format")
     func fixturesFound() {
