@@ -13,6 +13,9 @@ import SwiftSoup
 /// - The tree builder: SwiftSoup keeps an `<image>` outside `<svg>` as `image` (Jsoup turns it into
 ///   `img`) and keeps the line feed right after `<pre>` / `<listing>` (Jsoup drops it); `parse`
 ///   repairs both.
+/// - The tree builder: SwiftSoup's `<hr>` does not close an open `<p>` (and reopens formatting
+///   elements around itself); `parse` re-parses with the `</p>` Jsoup processes there.
+/// - Jsoup's tag table is per namespace (SVG/MathML have their own); `tag(_:)` applies it so.
 /// - `body()`: SwiftSoup returns the first `body` anywhere; Jsoup the `html` element's `body` or
 ///   `frameset` child.
 ///
@@ -23,9 +26,7 @@ enum JsoupCompat {
 
     /// `Jsoup.parse(html)`, with the tree repaired to Jsoup's shape (see the type comment).
     static func parse(_ html: String) throws -> Document {
-        // SwiftSoup.parse switches to its XML parser when the input starts with `<?xml` (every EPUB
-        // chapter does); Jsoup.parse is always the HTML parser.
-        let doc = try SwiftSoup.parseHTML(html)
+        let doc = try parseClosingParagraphsAtHr(html)
         // SwiftSoup keeps every <image>; Jsoup's tree builder makes one inserted as an HTML element
         // (not into SVG/MathML foreign content) an empty <img>.
         for el in try doc.select("image").array() where !isForeign(el) {
@@ -38,16 +39,191 @@ enum JsoupCompat {
                 anchor = child
             }
         }
-        // SwiftSoup keeps the line feed right after <pre>/<listing>; Jsoup's tree builder drops it.
+        // SwiftSoup keeps the line feed right after <pre>/<listing>; Jsoup's tree builder drops it
+        // (and then has no text node at all when nothing else was in it).
         for el in try doc.select("pre, listing").array() {
             guard let first = el.getChildNodes().first as? TextNode else { continue }
             let whole = first.getWholeText()
             if whole.unicodeScalars.first == "\n" {
-                first.text(String(whole.unicodeScalars.dropFirst()))
+                let rest = String(whole.unicodeScalars.dropFirst())
+                if rest.isEmpty { try first.remove() } else { first.text(rest) }
             }
         }
         return doc
     }
+
+    /// `SwiftSoup.parseHTML`, except that an `<hr>` met while a `<p>` is open closes that `<p>` first,
+    /// as Jsoup's tree builder does (`if (tb.inButtonScope("p")) tb.processEndTag("p")`); SwiftSoup's
+    /// `.hr` case omits it. (`SwiftSoup.parse` would also switch to its XML parser for input starting
+    /// with `<?xml`, as every EPUB chapter does; Jsoup.parse is always the HTML parser.)
+    ///
+    /// The tree cannot be repaired afterwards: what Jsoup does next depends on the tokens that follow
+    /// (formatting elements reopened, a later `</p>` making an empty `<p>`). So each `<hr` start tag
+    /// in the source gets a numbered marker attribute, the marked source is parsed, and if any `hr`
+    /// had a `<p>` in button scope, a literal `</p>` — exactly the end tag Jsoup processes — is put
+    /// before those `<hr` tags and the source parsed again. A `<hr` that is not a tag (inside a
+    /// comment, a script, a textarea, an attribute value) never becomes an `hr` element, so it never
+    /// gets a `</p>`; its marker text is removed again from every text, data, comment and attribute.
+    private static func parseClosingParagraphsAtHr(_ html: String) throws -> Document {
+        let scalars = Array(html.unicodeScalars)
+        let tags = hrTagNameEnds(scalars)
+        if tags.isEmpty { return try SwiftSoup.parseHTML(html) }
+        var closing = Set<Int>()
+        var doc = try SwiftSoup.parseHTML(rewrite(scalars, tags, closingParagraphBefore: closing))
+        // One pass per round of nested decisions: once the first <hr> in a <p> has closed it, a
+        // second <hr> in the same source <p> no longer has one open (`<p>a<hr>b<hr>c</p>`).
+        while true {
+            var added = false
+            var paragraphsClosed = Set<ObjectIdentifier>()
+            for hr in try doc.select("hr").array() {
+                guard let n = Int(try hr.attr(hrMarker)), !closing.contains(n),
+                      let p = paragraphInButtonScope(hr), paragraphsClosed.insert(ObjectIdentifier(p)).inserted else { continue }
+                closing.insert(n)
+                added = true
+            }
+            if !added { break }
+            doc = try SwiftSoup.parseHTML(rewrite(scalars, tags, closingParagraphBefore: closing))
+        }
+        for hr in try doc.select("hr").array() {
+            if let n = Int(try hr.attr(hrMarker)), closing.contains(n) { try undoFormattingReconstruction(around: hr) }
+        }
+        try removeMarkers(doc)
+        return doc
+    }
+
+    /// SwiftSoup's `.hr` case also reopens the active formatting elements before inserting the `hr`
+    /// (Jsoup's does not; it reopens them at the next text). Right after the inserted `</p>`, every
+    /// formatting element the `hr` is the first child of was made by that reconstruction: move the
+    /// `hr` out in front of them, and drop the ones left empty.
+    /// `<p>a<b>b<hr/>c</b>d</p>` → Jsoup `p(a,b(b)),hr,b(c),d,p()` | SwiftSoup `p(a,b(b)),b(hr,c),d,p()`.
+    private static func undoFormattingReconstruction(around hr: Element) throws {
+        var outermost: Element?
+        var child: Element = hr
+        while let parent = child.parent(), formattingTags.contains(parent.tagName()),
+              parent.getChildNodes().first === child {
+            outermost = parent
+            child = parent
+        }
+        guard let outermost else { return }
+        var chain: [Element] = []
+        var p = hr.parent()
+        while let e = p {
+            chain.append(e)
+            if e === outermost { break }
+            p = e.parent()
+        }
+        try hr.remove()
+        try outermost.before(hr)
+        for e in chain where e.getChildNodes().isEmpty { try e.remove() }
+    }
+
+    /// Jsoup's formatting elements (the ones `reconstructFormattingElements` reopens).
+    private static let formattingTags: Set<String> = [
+        "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+    ]
+
+    private static let hrMarker = "data-mirrolit-hr"
+
+    /// Offsets (in `scalars`) just after `<hr` of every `hr` start tag: `<`, `h`/`H`, `r`/`R`, then
+    /// whitespace, `/` or `>` (where the tokeniser ends a tag name).
+    private static func hrTagNameEnds(_ scalars: [Unicode.Scalar]) -> [Int] {
+        var ends: [Int] = []
+        var i = 0
+        while i + 3 < scalars.count {
+            if scalars[i] == "<", scalars[i + 1] == "h" || scalars[i + 1] == "H", scalars[i + 2] == "r" || scalars[i + 2] == "R",
+               ["\t", "\n", "\u{0C}", "\r", " ", "/", ">"].contains(scalars[i + 3]) {
+                ends.append(i + 3)
+                i += 3
+            } else {
+                i += 1
+            }
+        }
+        return ends
+    }
+
+    private static func rewrite(_ scalars: [Unicode.Scalar], _ tagNameEnds: [Int], closingParagraphBefore closing: Set<Int>) -> String {
+        var out = String.UnicodeScalarView()
+        var last = 0
+        for (n, end) in tagNameEnds.enumerated() {
+            let start = end - 3
+            out.append(contentsOf: scalars[last..<start])
+            if closing.contains(n) { out.append(contentsOf: "</p>".unicodeScalars) }
+            out.append(contentsOf: scalars[start..<end])
+            out.append(contentsOf: " \(hrMarker)=\"\(n)\"".unicodeScalars)
+            last = end
+        }
+        out.append(contentsOf: scalars[last...])
+        return String(out)
+    }
+
+    /// Removes every marker: the attribute itself, and its text wherever a `<hr` was not a tag.
+    private static func removeMarkers(_ root: Node) throws {
+        var stack: [Node] = [root]
+        while let node = stack.popLast() {
+            if let text = node as? TextNode {
+                let whole = text.getWholeText()
+                if whole.kotlinContains(hrMarker) { text.text(withoutMarkers(whole)) }
+            } else if let data = node as? DataNode {
+                let whole = data.getWholeData()
+                if whole.kotlinContains(hrMarker) { _ = data.setWholeData(withoutMarkers(whole)) }
+            } else if let comment = node as? Comment {
+                let whole = comment.getData()
+                if whole.kotlinContains(hrMarker) { try comment.attr("comment", withoutMarkers(whole)) }
+            }
+            if let el = node as? Element, let attributes = el.getAttributes() {
+                for attribute in attributes.asList() {
+                    if attribute.getKey() == hrMarker {
+                        try el.removeAttr(hrMarker)
+                    } else if attribute.getValue().kotlinContains(hrMarker) {
+                        try el.attr(attribute.getKey(), withoutMarkers(attribute.getValue()))
+                    }
+                }
+            }
+            stack.append(contentsOf: node.getChildNodes())
+        }
+    }
+
+    /// `s` without any ` data-mirrolit-hr="N"` inserted by `rewrite`.
+    private static func withoutMarkers(_ s: String) -> String {
+        let marker = Array(" \(hrMarker)=\"".unicodeScalars)
+        let chars = Array(s.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        var i = 0
+        while i < chars.count {
+            if chars[i] == " ", i + marker.count <= chars.count, chars[i..<(i + marker.count)].elementsEqual(marker) {
+                var j = i + marker.count
+                while j < chars.count, ("0"..."9").contains(chars[j]) { j += 1 }
+                if j < chars.count, chars[j] == "\"", j > i + marker.count {
+                    i = j + 1
+                    continue
+                }
+            }
+            out.append(chars[i])
+            i += 1
+        }
+        return String(out)
+    }
+
+    /// Jsoup `inButtonScope("p")` at the moment the `hr` was inserted: a `p` among its ancestors
+    /// before any boundary (`TagsSearchInScope` + `button`). Jsoup's `inSpecificScope` looks only at
+    /// HTML-namespace elements, so SVG/MathML ancestors are passed over.
+    /// Returns that `p`, or nil.
+    private static func paragraphInButtonScope(_ hr: Element) -> Element? {
+        var p = hr.parent()
+        while let e = p {
+            if namespace(e) == .html {
+                let tag = e.tagName()
+                if tag == "p" { return e }
+                if buttonScopeBoundaries.contains(tag) { return nil }
+            }
+            p = e.parent()
+        }
+        return nil
+    }
+
+    private static let buttonScopeBoundaries: Set<String> = [
+        "applet", "caption", "html", "marquee", "object", "table", "td", "th", "button",
+    ]
 
     /// The text `Jsoup.parse(stream, "UTF-8", "")` reads from `data` (`DataUtil.parseInputStream`):
     /// `detectCharsetFromBom` looks at the first 4 bytes (only when there are at least 4) and a
@@ -64,8 +240,9 @@ enum JsoupCompat {
     }
 
     /// The JDK's "UTF-16" decoder with `REPLACE`, given input that starts with a byte-order mark
-    /// (consumed). U+FFFE, an unpaired low surrogate and a high surrogate whose next unit is not a
-    /// low one (both units consumed) are each one U+FFFD; so are bytes left over at the end.
+    /// (consumed). An unpaired low surrogate, and a high surrogate whose next unit is not a low one
+    /// (both units consumed), are each one U+FFFD; so are bytes left over at the end. A later
+    /// U+FFFE is kept (jshell: `FF FE FE FF 61 00` → "\u{FFFE}a").
     private static func javaDecodeUTF16(_ data: Data) -> String {
         let b = [UInt8](data)
         let bigEndian = b[0] == 0xFE
@@ -76,9 +253,7 @@ enum JsoupCompat {
         var i = 2
         while b.count - i >= 2 {
             let c = unit(i)
-            if c == 0xFFFE {
-                out.append("\u{FFFD}"); i += 2
-            } else if UTF16.isLeadSurrogate(c) {
+            if UTF16.isLeadSurrogate(c) {
                 if b.count - i < 4 { break }
                 let c2 = unit(i + 2)
                 if UTF16.isTrailSurrogate(c2) {
@@ -255,7 +430,7 @@ enum JsoupCompat {
         guard var el = node as? Element else { return false }
         var i = 0
         repeat {
-            if preserveWhitespaceTags.contains(el.tagName()) { return true }
+            if tag(el).preserveWhitespace { return true }
             guard let parent = el.parent() else { return false }
             el = parent
             i += 1
@@ -263,13 +438,27 @@ enum JsoupCompat {
         return false
     }
 
-    private static func isBlock(_ el: Element) -> Bool { blockTags.contains(el.tagName()) }
+    private static func isBlock(_ el: Element) -> Bool { tag(el).isBlock }
 
-    /// `Tag.formatAsBlock`; a tag Jsoup does not know is created with `formatAsBlock = true`.
-    private static func formatAsBlock(_ el: Element) -> Bool {
+    private static func formatAsBlock(_ el: Element) -> Bool { tag(el).formatAsBlock }
+
+    /// Jsoup's `Tag` of `el`. Jsoup registers each tag in one namespace (`svg`, `text` in SVG;
+    /// `math`, `mi`, `mn`, `mo`, `msup`, `mtext` in MathML; every other known tag in HTML) and a
+    /// name met in another namespace is an unknown tag: not block, `formatAsBlock`, no whitespace
+    /// preservation (jshell: `Tag.valueOf("p", svg)`, `Tag.valueOf("text", html)`).
+    private static func tag(_ el: Element) -> (isBlock: Bool, formatAsBlock: Bool, preserveWhitespace: Bool) {
         let name = el.tagName()
-        return formatAsBlockTags.contains(name) || !knownTags.contains(name)
+        let known = switch namespace(el) {
+        case .html: knownTags.contains(name) && !svgTags.contains(name) && !mathMLTags.contains(name)
+        case .svg: svgTags.contains(name)
+        case .mathml: mathMLTags.contains(name)
+        }
+        guard known else { return (false, true, false) }
+        return (blockTags.contains(name), formatAsBlockTags.contains(name), preserveWhitespaceTags.contains(name))
     }
+
+    private static let svgTags: Set<String> = ["svg", "text"]
+    private static let mathMLTags: Set<String> = ["math", "mi", "mn", "mo", "msup", "mtext"]
 
     /// Whether Jsoup would have put `el` in the SVG or MathML namespace (SwiftSoup has none): `svg` /
     /// `math` start foreign content; a child of a foreign element stays foreign unless that parent

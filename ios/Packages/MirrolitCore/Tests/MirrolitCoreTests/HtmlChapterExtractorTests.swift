@@ -840,13 +840,13 @@ import Testing
     @Test func aDropCapInsideAListItemStaysAPicture() throws {
         let r = try parse("<body><h1>T</h1><ul><li><span><img alt='A' src='a.png'/></span></li></ul><p>LICE was here</p></body>")
         #expect(scalarsEqual(r.mainParagraphs, ["LICE was here"]), "\(r.mainParagraphs)")
-        #expect(r.imageRefs == [HtmlChapterExtractor.ImageRef(src: "a.png", anchorParagraph: 0)])
+        #expect(r.imageRefs == [HtmlChapterExtractor.ImageRef(src: "a.png", anchorParagraph: 0, inLegacyLayout: true)])
     }
 
     @Test func aDropCapAloneInAParagraphStaysAPicture() throws {
         let r = try parse("<body><h1>T</h1><p><img alt='A' src='a.png'/></p><p>LICE was here</p></body>")
         #expect(scalarsEqual(r.mainParagraphs, ["LICE was here"]), "\(r.mainParagraphs)")
-        #expect(r.imageRefs == [HtmlChapterExtractor.ImageRef(src: "a.png", anchorParagraph: 0)])
+        #expect(r.imageRefs == [HtmlChapterExtractor.ImageRef(src: "a.png", anchorParagraph: 0, inLegacyLayout: true)])
     }
 
     @Test func aContentsTableBesideAPlayReadAsRowsAddsNothing() throws {
@@ -869,7 +869,40 @@ import Testing
         #expect(scalarsEqual(try parse("<body><h1>T</h1><p>Text <img alt='𠀋' src='g.png'/>more</p></body>").mainParagraphs, ["Text 𠀋more"]))
         let wide = try parse("<body><h1>T</h1><p>Text <img alt='𠀋𠀋' src='g.png'/>more</p></body>")
         #expect(scalarsEqual(wide.mainParagraphs, ["Text more"]), "\(wide.mainParagraphs)")
-        #expect(wide.imageRefs == [HtmlChapterExtractor.ImageRef(src: "g.png", anchorParagraph: 1)])
+        #expect(wide.imageRefs == [HtmlChapterExtractor.ImageRef(src: "g.png", anchorParagraph: 1, inLegacyLayout: true)])
+    }
+
+    @Test func imagesAfterTheHeadingAreInLegacyLayoutOthersNot() throws {
+        // EpubParser keeps an SVG/markup picture only when inLegacyLayout is set.
+        let r = try parse("<body><img src='lead.png'/><h1>T</h1><p>x</p><img src='after.png'/></body>")
+        #expect(r.imageRefs == [
+            HtmlChapterExtractor.ImageRef(src: "lead.png", anchorParagraph: 0, inLegacyLayout: false),
+            HtmlChapterExtractor.ImageRef(src: "after.png", anchorParagraph: 1, inLegacyLayout: true),
+        ])
+        let headingless = try parse("<body><p>Twenty one chars and more</p><img src='hl.png'/></body>")
+        #expect(headingless.imageRefs == [HtmlChapterExtractor.ImageRef(src: "hl.png", anchorParagraph: 1, inLegacyLayout: false)])
+    }
+
+    @Test func aDropCapBeforeTheHeadingFollowedByADivKeepsItsPicture() throws {
+        // The lead-in has no <p>, so its div is not read and the initial stays an image.
+        let r = try parse("<body><div><img src='orn.png' alt='I'/></div><div>LICE text</div><h2>Chapter I</h2><p>Text.</p></body>")
+        #expect(r.preHeadingParagraphs.isEmpty, "\(r.preHeadingParagraphs)")
+        #expect(scalarsEqual(r.mainParagraphs, ["Text."]), "\(r.mainParagraphs)")
+        #expect(r.imageRefs == [HtmlChapterExtractor.ImageRef(src: "orn.png", anchorParagraph: 0)])
+    }
+
+    @Test func anHrInsideAParagraphMakesNoHeadinglessChapter() throws {
+        // Jsoup closes the <p> at the <hr>, so "Two words" is body text and only "x" is read.
+        #expect(scalarsEqual(try parse("<body><p><hr/>Two words</p><p>x</p></body>").mainParagraphs, ["x"]))
+        #expect(scalarsEqual(try parse("<body><h1>T</h1><p>a<b>b<hr/>c</b>d</p></body>").mainParagraphs, ["ab"]))
+        #expect(scalarsEqual(try parse("<body><h1>T</h1><ul><li><p>a<hr>b</p>c</li></ul></body>").mainParagraphs, ["a b c"]))
+    }
+
+    @Test func aPreStartingWithALineFeedThenAnElementHasNoEmptyTextNode() throws {
+        // Jsoup's pre has only the span, so the span's leading space is raw whitespace and the drop
+        // cap gets its separator.
+        let r = try parse("<body><h1>T</h1><div><img alt='A' src='a.png'/></div><pre>\n<span> LICE was here</span></pre></body>")
+        #expect(scalarsEqual(r.mainParagraphs, ["A  LICE was here"]), "\(r.mainParagraphs)")
     }
 
     @Test func ownTextReadsABrAsASpace() throws {
@@ -943,7 +976,7 @@ import Testing
         // Inside <svg> it stays an SVG <image> (and is still an image).
         let svg = try parse("<body><h1>T</h1><p>One</p><svg><image xlink:href='s.png'/></svg><p>Two</p></body>")
         #expect(scalarsEqual(svg.mainParagraphs, ["One", "Two"]), "\(svg.mainParagraphs)")
-        #expect(svg.imageRefs == [HtmlChapterExtractor.ImageRef(src: "s.png", anchorParagraph: 1)])
+        #expect(svg.imageRefs == [HtmlChapterExtractor.ImageRef(src: "s.png", anchorParagraph: 1, inLegacyLayout: true)])
     }
 
     @Test func anImageInSvgContentStaysAnImageUnlessJsoupLeftForeignContent() throws {
@@ -951,7 +984,7 @@ import Testing
         // under an integration point (desc, mi) or a breakout tag (h2) it is an HTML <img>.
         let g = try parse("<body><h1>T</h1><p>Text <svg><g><image alt='C' href='c.png'/></g></svg>more words</p></body>")
         #expect(scalarsEqual(g.mainParagraphs, ["Text more words"]), "\(g.mainParagraphs)")
-        #expect(g.imageRefs == [HtmlChapterExtractor.ImageRef(src: "c.png", anchorParagraph: 1)])
+        #expect(g.imageRefs == [HtmlChapterExtractor.ImageRef(src: "c.png", anchorParagraph: 1, inLegacyLayout: true)])
         for html in [
             "<body><h1>T</h1><p>Text <svg><desc><image alt='C' href='c.png'/></desc></svg>more words</p></body>",
             "<body><h1>T</h1><p>Text <math><mi><image alt='C' href='c.png'/></mi></math>more words</p></body>",

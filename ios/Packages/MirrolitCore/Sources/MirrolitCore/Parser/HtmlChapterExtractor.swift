@@ -29,15 +29,24 @@ public enum HtmlChapterExtractor {
 
     /// An inline image reference. `src` is the raw HTML src/href; `anchorParagraph` indexes into the
     /// FINAL chapter paragraph list (epigraph + main), before which the image renders.
-    /// (Kotlin's `inLegacyLayout` is not ported: it only feeds `ChapterImage.inLegacyLayout`, a
-    /// spec non-goal.)
     public struct ImageRef: Equatable, Sendable {
         public var src: String
         public var anchorParagraph: Int
+        /// Produced before 2026-10 too (an image after the heading). EpubParser keeps an SVG or
+        /// markup picture only when this is set; it is not carried into `ChapterImage`.
+        public var inLegacyLayout: Bool
 
-        public init(src: String, anchorParagraph: Int) {
+        public init(src: String, anchorParagraph: Int, inLegacyLayout: Bool = false) {
             self.src = src
             self.anchorParagraph = anchorParagraph
+            self.inLegacyLayout = inLegacyLayout
+        }
+
+        /// Kotlin `copy(anchorParagraph = …)`.
+        func withAnchor(_ anchor: Int) -> ImageRef {
+            var copy = self
+            copy.anchorParagraph = anchor
+            return copy
         }
     }
 
@@ -166,7 +175,7 @@ public enum HtmlChapterExtractor {
         if paras.isEmpty { return legacy }
         let count = paras.count
         return Result(headingTitle: nil, preHeadingParagraphs: [], epigraphParagraphs: [], mainParagraphs: paras,
-                      imageRefs: refs.map { ImageRef(src: $0.src, anchorParagraph: min($0.anchorParagraph, count)) })
+                      imageRefs: refs.map { $0.withAnchor(min($0.anchorParagraph, count)) })
     }
 
     /// v25's heading-less rule, verbatim: `<p>` text (else div/section/blockquote own text > 20 chars).
@@ -187,7 +196,7 @@ public enum HtmlChapterExtractor {
         }
         let count = paras.count
         return Result(headingTitle: nil, preHeadingParagraphs: [], epigraphParagraphs: [], mainParagraphs: paras,
-                      imageRefs: refs.map { ImageRef(src: $0.src, anchorParagraph: min($0.anchorParagraph, count)) })
+                      imageRefs: refs.map { $0.withAnchor(min($0.anchorParagraph, count)) })
     }
 
     /// A file with a chapter heading: an optional lead-in chapter, then the chapter (see above).
@@ -260,7 +269,7 @@ public enum HtmlChapterExtractor {
             } else if isImageTag(el) {
                 if let src = try imageSrc(el) {
                     if after {
-                        imageRefs.append(ImageRef(src: src, anchorParagraph: main.count))
+                        imageRefs.append(ImageRef(src: src, anchorParagraph: main.count, inLegacyLayout: true))
                     } else {
                         leadingImageRefs.append(ImageRef(src: src, anchorParagraph: 0))
                     }
@@ -294,7 +303,7 @@ public enum HtmlChapterExtractor {
         }
 
         let epigraphCount = epigraph.count
-        let finalImageRefs = leadingImageRefs + imageRefs.map { ImageRef(src: $0.src, anchorParagraph: epigraphCount + $0.anchorParagraph) }
+        let finalImageRefs = leadingImageRefs + imageRefs.map { $0.withAnchor(epigraphCount + $0.anchorParagraph) }
         return Result(headingTitle: headingTitle, preHeadingParagraphs: pre, epigraphParagraphs: epigraph, mainParagraphs: main, imageRefs: finalImageRefs)
     }
 
@@ -313,7 +322,7 @@ public enum HtmlChapterExtractor {
             } else if tag == "tr" {
                 if foundHeading && JsoupCompat.closest(el, ["blockquote"]) == nil, let row = try rowText(el, contentsTables) { main.append(row) }
             } else if (tag == "img" || tag == "image") && foundHeading {
-                if let src = try imageSrc(el) { imageRefs.append(ImageRef(src: src, anchorParagraph: main.count)) }
+                if let src = try imageSrc(el) { imageRefs.append(ImageRef(src: src, anchorParagraph: main.count, inLegacyLayout: true)) }
             } else if tag == "img" || tag == "image" {
                 if let src = try imageSrc(el) { leadingImageRefs.append(ImageRef(src: src, anchorParagraph: 0)) }
             } else if !foundHeading && tag == "p" && JsoupCompat.closest(el, ["blockquote"]) == nil {
@@ -329,7 +338,7 @@ public enum HtmlChapterExtractor {
             }
         }
         let epigraphCount = epigraph.count
-        let finalImageRefs = leadingImageRefs + imageRefs.map { ImageRef(src: $0.src, anchorParagraph: epigraphCount + $0.anchorParagraph) }
+        let finalImageRefs = leadingImageRefs + imageRefs.map { $0.withAnchor(epigraphCount + $0.anchorParagraph) }
         return Result(headingTitle: headingTitle, preHeadingParagraphs: preHeading, epigraphParagraphs: epigraph, mainParagraphs: main, imageRefs: finalImageRefs)
     }
 
