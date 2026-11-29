@@ -16,7 +16,9 @@ public func sweepStaleSpillDirs(cacheDir: URL, prefix: String, maxAge: TimeInter
     for dir in children {
         if let keepPath, dir.standardizedFileURL.path == keepPath { continue }
         guard let values = try? dir.resourceValues(forKeys: Set(keys)) else { continue }
-        // Checked before isDirectory, as in Kotlin (where isDirectory follows the link).
+        // Kotlin checks isDirectory and the name first, then isSymbolicLink; its isDirectory follows
+        // the link, here `isDirectory` does not, so the link check comes first. Every order skips
+        // the same entries: a link (or one whose kind is unknown), a non-directory, a wrong name.
         if values.isSymbolicLink != false { continue }
         // By scalars, as Kotlin startsWith (hasPrefix compares Characters, canonically).
         let named = dir.lastPathComponent.unicodeScalars.starts(with: prefix.unicodeScalars)

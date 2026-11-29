@@ -152,6 +152,7 @@ public func readZipEntries(
                 // "../") nor by onDisk.count (see spilledCount above).
                 let target = spillDir.appendingPathComponent("e\(spilledCount)")
                 spilledCount += 1
+                errno = 0 // so a stale errno from an earlier call is never reported as this failure's
                 guard FileManager.default.createFile(atPath: target.path, contents: nil) else {
                     // `createFile` returns only false: keep the `open(2)` errno (ENOSPC is what the use
                     // case shows as "Not enough free space") as the underlying error.
