@@ -137,4 +137,43 @@ import Testing
         let fromHelper = (0...0xFFFF).compactMap { Unicode.Scalar(UInt32($0)) }.filter(\.isKotlinWhitespace)
         #expect(fromHelper == Self.kotlinWhitespace)
     }
+
+    // Task 3 helpers; expected values from jshell on kotlin-stdlib 2.0.21 (task-3 report).
+
+    @Test func kotlinTrimStartStripsLeadingWhitespaceOnly() {
+        #expect(scalarsEqual(" \u{00A0}x ".kotlinTrimStart(), "x "))
+        #expect(scalarsEqual(" \u{3000} ".kotlinTrimStart(), ""))
+    }
+
+    @Test func kotlinTrimWithCharsStripsOnlyThoseChars() {
+        #expect(scalarsEqual("\n\r\nab\n\r".kotlinTrim(["\n", "\r"]), "ab"))
+        #expect(scalarsEqual("\n\n".kotlinTrim(["\n", "\r"]), ""))
+        #expect(scalarsEqual(" \nab\n ".kotlinTrim(["\n", "\r"]), " \nab\n "))
+    }
+
+    @Test func kotlinTrimEndWithCharsStripsOnlyTrailingOnes() {
+        #expect(scalarsEqual("abc,.;:".kotlinTrimEnd([",", ".", ";", ":"]), "abc"))
+        #expect(scalarsEqual("a,b ".kotlinTrimEnd([",", ".", ";", ":"]), "a,b "))
+    }
+
+    @Test func kotlinContainsMatchesCodeUnitsNotCharacters() {
+        // Swift's Character-based contains says false here (the "m" carries a combining accent).
+        #expect("poem\u{0301}".kotlinContains("poem"))
+        #expect(!"e\u{0301}".kotlinContains("\u{00E9}"))
+        #expect("abc".kotlinContains(""))
+        #expect(!"ab".kotlinContains("abc"))
+    }
+
+    @Test func charClassesAreJavasPerUTF16Unit() {
+        #expect(!"𠀋x".kotlinFirstCharIsLetter)
+        #expect("\u{00E9}".kotlinFirstCharIsLetter)
+        #expect(!"1".kotlinFirstCharIsLetter)
+        #expect(!"".kotlinFirstCharIsLetter)
+        #expect("123".kotlinAllCharsAreDigits)
+        #expect("\u{0661}\u{0662}".kotlinAllCharsAreDigits)
+        #expect(!"\u{1D7CE}".kotlinAllCharsAreDigits)
+        #expect(!"\u{2014}.".kotlinAnyCharIsLetterOrDigit)
+        #expect(!"𠀋".kotlinAnyCharIsLetterOrDigit)
+        #expect("a".kotlinAnyCharIsLetterOrDigit)
+    }
 }

@@ -58,3 +58,8 @@ final class FakeCrashReporter: CrashReporter, @unchecked Sendable {
 func scalarsEqual(_ a: String, _ b: String) -> Bool {
     Array(a.unicodeScalars) == Array(b.unicodeScalars)
 }
+
+/// Exact comparison of two lists of texts, element by element (see `scalarsEqual(_:_:)`).
+func scalarsEqual(_ a: [String], _ b: [String]) -> Bool {
+    a.count == b.count && zip(a, b).allSatisfy { scalarsEqual($0, $1) }
+}

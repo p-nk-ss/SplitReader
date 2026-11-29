@@ -59,6 +59,23 @@ extension Unicode.Scalar {
     }
 }
 
+/// Java `Character.isLetter(char)`: general category Lu, Ll, Lt, Lm or Lo. A surrogate unit (half of
+/// a non-BMP character) is category Cs, never a letter — so Kotlin's per-Char tests reject an
+/// emoji or a CJK Extension B character. (Swift's Unicode tables can be newer than JDK 17's.)
+func utf16UnitIsLetter(_ unit: UTF16.CodeUnit) -> Bool {
+    guard let scalar = Unicode.Scalar(unit) else { return false }
+    switch scalar.properties.generalCategory {
+    case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter: return true
+    default: return false
+    }
+}
+
+/// Java `Character.isDigit(char)`: general category Nd; false for a surrogate unit.
+func utf16UnitIsDigit(_ unit: UTF16.CodeUnit) -> Bool {
+    guard let scalar = Unicode.Scalar(unit) else { return false }
+    return scalar.properties.generalCategory == .decimalNumber
+}
+
 /// Java regex `\s`: `[ \t\n\x0B\f\r]`.
 let asciiWhitespace: Set<Unicode.Scalar> = ["\u{20}", "\u{09}", "\u{0A}", "\u{0B}", "\u{0C}", "\u{0D}"]
 
@@ -68,6 +85,71 @@ func latin1String(_ data: Data) -> String {
     scalars.reserveCapacity(data.count)
     for byte in data { scalars.append(Unicode.Scalar(byte)) }
     return String(scalars)
+}
+
+/// The JDK 17 UTF-8 `CharsetDecoder` with `REPLACE` (what `InputStreamReader`, and so Jsoup,
+/// uses): each malformed sequence becomes one U+FFFD, with the JDK's sequence lengths
+/// (`sun.nio.cs.UTF_8.Decoder`). Unlike Swift's `String(decoding:as:)` — Unicode's "maximal
+/// subpart" — an encoded surrogate (`ED A0 80`) is one U+FFFD, and `ED A0 41` is one U+FFFD and
+/// "A". Bytes cut off at the end of the input are one U+FFFD.
+func javaDecodeUTF8(_ data: Data) -> String {
+    let b = [UInt8](data)
+    var out = String.UnicodeScalarView()
+    out.reserveCapacity(b.count)
+    let replacement: Unicode.Scalar = "\u{FFFD}"
+    func cont(_ x: UInt8) -> Bool { x & 0xC0 == 0x80 }
+    var i = 0
+    while i < b.count {
+        let b1 = b[i]
+        let remaining = b.count - i
+        if b1 < 0x80 {
+            out.append(Unicode.Scalar(b1))
+            i += 1
+        } else if b1 >> 5 == 0b110 && b1 & 0x1E != 0 { // C2...DF
+            if remaining < 2 { out.append(replacement); break }
+            if !cont(b[i + 1]) { out.append(replacement); i += 1; continue }
+            out.append(Unicode.Scalar((UInt32(b1 & 0x1F) << 6) | UInt32(b[i + 1] & 0x3F))!)
+            i += 2
+        } else if b1 >> 4 == 0b1110 { // E0...EF
+            let malformed2 = { (b2: UInt8) in (b1 == 0xE0 && b2 & 0xE0 == 0x80) || !cont(b2) }
+            if remaining < 3 {
+                if remaining > 1 && malformed2(b[i + 1]) { out.append(replacement); i += 1; continue }
+                out.append(replacement); break
+            }
+            let b2 = b[i + 1], b3 = b[i + 2]
+            if malformed2(b2) || !cont(b3) {
+                out.append(replacement)
+                i += malformed2(b2) ? 1 : 2
+                continue
+            }
+            let c = (UInt32(b1 & 0x0F) << 12) | (UInt32(b2 & 0x3F) << 6) | UInt32(b3 & 0x3F)
+            guard let scalar = Unicode.Scalar(c) else { out.append(replacement); i += 3; continue } // a surrogate
+            out.append(scalar)
+            i += 3
+        } else if b1 >> 3 == 0b11110 { // F0...F7
+            let malformed4_2 = { (b2: UInt8) in
+                (b1 == 0xF0 && (b2 < 0x90 || b2 > 0xBF)) || (b1 == 0xF4 && b2 & 0xF0 != 0x80) || !cont(b2)
+            }
+            if remaining < 4 {
+                if b1 > 0xF4 || (remaining > 1 && malformed4_2(b[i + 1])) { out.append(replacement); i += 1; continue }
+                if remaining > 2 && !cont(b[i + 2]) { out.append(replacement); i += 2; continue }
+                out.append(replacement); break
+            }
+            let b2 = b[i + 1], b3 = b[i + 2], b4 = b[i + 3]
+            let cp = (UInt32(b1 & 0x07) << 18) | (UInt32(b2 & 0x3F) << 12) | (UInt32(b3 & 0x3F) << 6) | UInt32(b4 & 0x3F)
+            if !cont(b2) || !cont(b3) || !cont(b4) || !(0x10000...0x10FFFF).contains(cp) {
+                out.append(replacement)
+                if b1 > 0xF4 || malformed4_2(b2) { i += 1 } else if !cont(b3) { i += 2 } else { i += 3 }
+                continue
+            }
+            out.append(Unicode.Scalar(cp)!)
+            i += 4
+        } else {
+            out.append(replacement)
+            i += 1
+        }
+    }
+    return String(out)
 }
 
 extension String {
@@ -105,6 +187,50 @@ extension String {
         guard let last = scalars.lastIndex(where: { !$0.isKotlinWhitespace }) else { return "" }
         return String(scalars[...last])
     }
+
+    /// Kotlin `trimStart()`: strips leading `Char.isWhitespace` characters.
+    func kotlinTrimStart() -> String {
+        let scalars = unicodeScalars
+        guard let first = scalars.firstIndex(where: { !$0.isKotlinWhitespace }) else { return "" }
+        return String(scalars[first...])
+    }
+
+    /// Kotlin `trim(vararg chars)`: strips leading and trailing characters in `chars`. The callers
+    /// pass BMP characters only, so a scalar test equals Kotlin's Char test.
+    func kotlinTrim(_ chars: Set<Unicode.Scalar>) -> String {
+        let scalars = unicodeScalars
+        guard let first = scalars.firstIndex(where: { !chars.contains($0) }) else { return "" }
+        let last = scalars.lastIndex(where: { !chars.contains($0) })!
+        return String(scalars[first...last])
+    }
+
+    /// Kotlin `trimEnd(vararg chars)`: strips trailing characters in `chars` (BMP, see `kotlinTrim`).
+    func kotlinTrimEnd(_ chars: Set<Unicode.Scalar>) -> String {
+        let scalars = unicodeScalars
+        guard let last = scalars.lastIndex(where: { !chars.contains($0) }) else { return "" }
+        return String(scalars[...last])
+    }
+
+    /// Kotlin `contains(other)` / `other in this`: an exact code-unit match, not Swift's
+    /// `contains`, which compares Characters (canonical equivalence, grapheme boundaries).
+    func kotlinContains(_ other: String) -> Bool {
+        let hay = Array(unicodeScalars), needle = Array(other.unicodeScalars)
+        if needle.isEmpty { return true }
+        guard needle.count <= hay.count else { return false }
+        for start in 0...(hay.count - needle.count) where hay[start] == needle[0] {
+            if hay[start..<(start + needle.count)].elementsEqual(needle) { return true }
+        }
+        return false
+    }
+
+    /// Kotlin `Char.isLetter()` of the first UTF-16 unit (`this[0]`); false for an empty string.
+    var kotlinFirstCharIsLetter: Bool { utf16.first.map(utf16UnitIsLetter) ?? false }
+
+    /// Kotlin `all { it.isDigit() }` over UTF-16 units (true for an empty string).
+    var kotlinAllCharsAreDigits: Bool { utf16.allSatisfy(utf16UnitIsDigit) }
+
+    /// Kotlin `any { it.isLetterOrDigit() }` over UTF-16 units.
+    var kotlinAnyCharIsLetterOrDigit: Bool { utf16.contains { utf16UnitIsLetter($0) || utf16UnitIsDigit($0) } }
 
     /// Kotlin `isBlank()`: empty, or only `Char.isWhitespace` characters.
     var kotlinIsBlank: Bool { unicodeScalars.allSatisfy(\.isKotlinWhitespace) }
