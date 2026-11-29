@@ -43,6 +43,10 @@ import Foundation
 // name here); a charset other than UTF-8 / windows-1251 is decoded by libxml2 (iconv), which differs
 // from Java for bytes the charset leaves undefined and in which charset names it knows.
 
+/// The deepest element nesting read (ruling R25): one more open element fails the parse with an
+/// `IllegalStateException`. No real FB2 nests anywhere near it.
+let KXML_MAX_DEPTH = 4_096
+
 /// Kotlin's `XmlPullParserException`: what KXmlParser throws for input it cannot parse.
 struct XmlPullParserException: Error, LocalizedError, Equatable {
     let message: String
@@ -173,6 +177,12 @@ private final class KXmlDelegate: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         flushText()
         sawElement = true
+        // Swift only (ruling R25): KXmlParser has no limit; here every open element is held (and
+        // by the builder too), so 2,000,000 unclosed <section> took 548 MB.
+        if openElements.count >= KXML_MAX_DEPTH {
+            fail(IllegalStateException(message: "FB2 elements are nested more than \(KXML_MAX_DEPTH) deep."))
+            return
+        }
         openElements.append(elementName)
         let unescape = unescapes()
         let attributes = attributeDict

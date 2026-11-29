@@ -64,17 +64,56 @@ import Testing
         }
     }
 
-    @Test("10 000 nested <p> through the whole parser end in a result, not a crash")
+    @Test("4 000 nested <p> through the whole parser end in a result, not a crash")
     func deepNesting() async throws {
         try await withTempDir { dir in
             let env = try EpubFixtures.environment(dir)
-            let depth = 10_000
+            // Within the depth cap (KXML_MAX_DEPTH: FictionBook, body, section and 4 000 p).
+            let depth = 4_000
             let xml = "<FictionBook><body><section>" + String(repeating: "<p>", count: depth) + "deep" +
                 String(repeating: "</p>", count: depth) + "</section></body></FictionBook>"
             let book = try await Fb2Parser().parse(EpubFixtures.source(try bookFile(dir, Array(xml.utf8))), in: env)
-            // Kotlin's builder: the innermost </p> flushes "deep", the 9 999 outer ones flush the same text again.
+            // Kotlin's builder: the innermost </p> flushes "deep", the 3 999 outer ones flush the same text again.
             #expect(book.chapters.count == 1)
             #expect(book.chapters.first?.paragraphs.count == depth)
+        }
+    }
+
+    // ── Final review C4, I3: memory and depth stay bounded ──
+
+    @Test("nested text leaves that each copy one long text hit the text budget (C4)")
+    func nestedLeavesCopyingTextThrow() async throws {
+        try await withTempDir { dir in
+            // The reviewer's 1 MB book: 2 000 open <p>, one 1 MB text, 2 000 </p>. Each </p> copied the
+            // whole text: 1.3 GB. A text budget of 4 000 000 bytes (memory / 4) holds the text
+            // (2 000 002 bytes) but not a second copy of it.
+            let env = try EpubFixtures.environment(dir, memoryLimit: 16_000_000)
+            let xml = "<FictionBook><body><section>" + String(repeating: "<p>", count: 2_000) + " " +
+                String(repeating: "a", count: 1_000_000) + String(repeating: "</p>", count: 2_000) + "</section></body></FictionBook>"
+            await #expect(throws: BookTooLargeException(message: "Book is too large to open safely.")) {
+                try await Fb2Parser().parse(EpubFixtures.source(try bookFile(dir, Array(xml.utf8))), in: env)
+            }
+        }
+    }
+
+    @Test("elements nested deeper than 4 096 are an error, not unbounded memory (I3)")
+    func depthCap() async throws {
+        try await withTempDir { dir in
+            let env = try EpubFixtures.environment(dir)
+            // FictionBook, body and 4 094 sections: 4 096 open elements, the cap.
+            func book(_ sections: Int) -> [UInt8] {
+                Array(("<FictionBook><body>" + String(repeating: "<section>", count: sections) + "<p>x</p>" + String(repeating: "</section>", count: sections) + "</body></FictionBook>").utf8)
+            }
+            // At the cap the p is one element too many; one section fewer opens.
+            let opened = try await Fb2Parser().parse(EpubFixtures.source(try bookFile(dir, book(4_093))), in: env)
+            #expect(opened.chapters.count == 1)
+            await #expect(throws: IllegalStateException(message: "FB2 elements are nested more than 4096 deep.")) {
+                try await Fb2Parser().parse(EpubFixtures.source(try bookFile(dir, book(4_094))), in: env)
+            }
+            // The reviewer's 2 000 000 unclosed sections (548 MB before) stop at the cap.
+            await #expect(throws: IllegalStateException(message: "FB2 elements are nested more than 4096 deep.")) {
+                try await Fb2Parser().parse(EpubFixtures.source(try bookFile(dir, Array(("<FictionBook><body>" + String(repeating: "<section>", count: 2_000_000)).utf8))), in: env)
+            }
         }
     }
 }

@@ -495,4 +495,61 @@ import Testing
         try over.accept(start("p"))
         #expect(throws: BookTooLargeException.self) { try over.accept(text(repeated("𠀋", 250) + "a")) }
     }
+
+    // ── Swift only (final review C4 and the audit after it) ──
+
+    @Test("nested text leaves that each copy the whole buffer count against the budget (C4)")
+    func nestedLeavesCountAgainstTheBudget() throws {
+        // Nested <p> around 100 chars: each </p> makes a 200-byte copy. 500 bytes hold the text
+        // (200 as read) and two copies (400); a third copy is over.
+        func events(_ depth: Int) -> [Fb2Event] {
+            [start("body"), start("section")] + Array(repeating: start("p"), count: depth) + [text(repeated("x", 100))] +
+                Array(repeating: end("p"), count: depth) + [end("section"), end("body")]
+        }
+        let two = builder(maxBytes: 500)
+        for e in events(2) { try two.accept(e) }
+        #expect(try ch0(two.finish()).paragraphs.count == 2)
+        let three = builder(maxBytes: 500)
+        #expect(throws: BookTooLargeException(message: "Book is too large to open safely.")) {
+            for e in events(3) { try three.accept(e) }
+        }
+    }
+
+    @Test("chapters inside many open sections are linear in their number (title prefix kept per depth)")
+    func chapterPrefixLinear() throws {
+        // n untitled sections open, then n leaf chapters inside them: the prefix was rebuilt from
+        // all n open sections for every chapter.
+        func run(_ n: Int) throws -> Duration {
+            let leaf: [Fb2Event] = [start("section"), start("p"), text("a"), end("p"), end("section")]
+            let events = [start("body")] + Array(repeating: start("section"), count: n) +
+                Array(repeating: leaf, count: n).flatMap { $0 } + Array(repeating: end("section"), count: n) + [end("body")]
+            let clock = ContinuousClock()
+            return try (0..<3).map { _ in
+                try clock.measure {
+                    let b = builder()
+                    for e in events { try b.accept(e) }
+                    #expect(b.finish().chapters.count == n)
+                }
+            }.min()!
+        }
+        let small = try run(1_000), large = try run(4_000)
+        // 4x the input: about 4x the time when linear, 16x when quadratic.
+        #expect(large < small * 8, "1000: \(small), 4000: \(large)")
+    }
+
+    @Test("a titled ancestor prefixes every chapter below it, also after a sibling closes")
+    func chapterPrefixAfterPops() throws {
+        let doc = try build([
+            start("body"),
+            start("section"), start("title"), start("p"), text("Part I"), end("p"), end("title"),
+            start("section"), start("title"), start("p"), text("One"), end("p"), end("title"), start("p"), text("a"), end("p"), end("section"),
+            start("section"), start("title"), start("p"), text("Two"), end("p"), end("title"), start("p"), text("b"), end("p"), end("section"),
+            end("section"),
+            start("section"), start("title"), start("p"), text("Part II"), end("p"), end("title"),
+            start("section"), start("p"), text("c"), end("p"), end("section"),
+            end("section"),
+            end("body"),
+        ])
+        #expect(scalarsEqual(doc.chapters.map(\.title), ["Part I · One", "Part I · Two", "Part II · Chapter 3"]))
+    }
 }

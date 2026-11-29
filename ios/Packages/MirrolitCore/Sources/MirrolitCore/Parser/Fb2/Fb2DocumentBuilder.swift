@@ -59,11 +59,25 @@ public final class Fb2DocumentBuilder {
 
     private var totalBytes: Int64 = 0
 
+    /// Swift only (final review C4): the bytes (2 per UTF-16 unit) of every string made from the
+    /// text buffer (`flush`: paragraphs, titles, names) and of every chapter-title prefix (the
+    /// ancestor sections' titles, repeated in each chapter), bounded by `maxBytes` apart from the
+    /// text count. The buffer is not reset where a text leaf ends (as in Kotlin), so nested leaves —
+    /// `<p>`×2,000, one long text, `</p>`×2,000 — each copy all of it: without this the 1 MB book
+    /// took 1.3 GB. Where leaves do not nest, every text char is flushed once, so a book whose text
+    /// is within `maxBytes` gets the same paragraphs (unless its prefixes alone add up past it).
+    private var madeBytes: Int64 = 0
+
+    private func countMade(_ s: String) throws {
+        madeBytes += Int64(s.utf16Length) * 2 // UTF-16 in memory
+        if madeBytes > maxBytes { throw BookTooLargeException(message: "Book is too large to open safely.") }
+    }
+
     public func accept(_ event: Fb2Event) throws {
         switch event {
         case let .start(name, href, id): onStart(name: ExactKey(name), href: href, id: id)
         case let .text(t): try onText(t)
-        case let .end(name): onEnd(ExactKey(name))
+        case let .end(name): try onEnd(ExactKey(name))
         }
     }
 
@@ -138,31 +152,34 @@ public final class Fb2DocumentBuilder {
         }
     }
 
-    private func onEnd(_ name: ExactKey) {
+    private func onEnd(_ name: ExactKey) throws {
         if elementStack.last == name { pop() }
         switch name {
-        case Self.BOOK_TITLE: title = flush()
-        case Self.FIRST_NAME: firstName = flush()
-        case Self.LAST_NAME: lastName = flush()
+        case Self.BOOK_TITLE: title = try flush()
+        case Self.FIRST_NAME: firstName = try flush()
+        case Self.LAST_NAME: lastName = try flush()
         case Self.TEXT_AUTHOR:
-            let v = flush()
+            let v = try flush()
             // Routed like the epigraph's text, so a body-level epigraph keeps its author too.
             if !v.kotlinIsBlank && inside(Self.EPIGRAPH) { addParagraph(v) }
         case Self.TITLE:
-            let v = flush()
+            let v = try flush()
             if elementStack.last == Self.SECTION {
-                if let frame = top() { frame.title = v.kotlinIsBlank ? frame.title : v }
+                if let frame = top() {
+                    frame.title = v.kotlinIsBlank ? frame.title : v
+                    topTitleChanged()
+                }
             } else if !v.kotlinIsBlank && top() != nil {
                 addParagraph(v)   // poem/other title -> paragraph (don't lose it)
             }
         case Self.P, Self.V, Self.SUBTITLE:
             // Inside a <title> these are transparent: their text already fed the title buffer.
             if !inside(Self.TITLE) {
-                let v = flush()
+                let v = try flush()
                 if !v.kotlinIsBlank { addParagraph(v) }
             }
         case Self.BINARY: finishBinary()
-        case Self.SECTION: emitSection()
+        case Self.SECTION: try emitSection()
         default: break
         }
     }
@@ -191,7 +208,11 @@ public final class Fb2DocumentBuilder {
         return javaBase64Decode(cleaned)
     }
 
-    private func flush() -> String { text.kotlinTrim() }
+    private func flush() throws -> String {
+        let value = text.kotlinTrim()
+        try countMade(value)
+        return value
+    }
 
     /// Routes a paragraph to preamble / section epigraph / section body by current context.
     private func addParagraph(_ value: String) {
@@ -205,8 +226,10 @@ public final class Fb2DocumentBuilder {
         }
     }
 
-    private func emitSection() {
+    private func emitSection() throws {
         guard let frame = sectionStack.popLast() else { return }
+        // The prefixes that included the popped frame are stale (a new frame may take its place).
+        if prefixes.count > sectionStack.count + 1 { prefixes.removeLast(prefixes.count - sectionStack.count - 1) }
         if frame.directParagraphs.isEmpty { return }   // wrapper section: children already emitted
         // The body-level (preamble) epigraph opens the first chapter, before the section's own
         // epigraph, and is counted in epigraphCount too: chapter = preamble + epigraph + body.
@@ -220,19 +243,43 @@ public final class Fb2DocumentBuilder {
         }
         let epigraph = preamble + frame.epigraphParagraphs
         let allParagraphs = epigraph + frame.directParagraphs
-        let prefix = sectionStack
-            .filter { !scalarsEqual($0.title, "Chapter \($0.index + 1)") }
-            .map { "\($0.title) · " }
-            .joined()
+        // Only the prefix is new text: the frame's own title is a flushed string, counted then.
+        let prefix = titlePrefix()
+        try countMade(prefix)
+        let chapterTitle = prefix + frame.title
         chapters.append(Fb2ChapterData(
             index: chapterIndex,
-            title: prefix + frame.title,
+            title: chapterTitle,
             paragraphs: allParagraphs,
             epigraphCount: epigraph.count,
             // Image anchors count body paragraphs; everything before the body shifts them.
             imageRefs: frame.imageRefs.map { Fb2ImageRef(anchor: epigraph.count + $0.anchor, id: $0.id) }
         ))
         chapterIndex += 1
+    }
+
+    /// Kotlin's `sectionStack.filter { it.title != "Chapter ${it.index + 1}" }.joinToString("") {
+    /// "${it.title} · " }`, kept per stack depth instead of rebuilt for every chapter (a chapter
+    /// inside thousands of open sections walked them all, once per chapter): `prefixes[k]` is the
+    /// prefix of `sectionStack[0..<k]`, for k up to the stack's count. Only the top frame's title
+    /// ever changes, which drops the prefixes that include it; a pop drops those of the popped frame.
+    private var prefixes: [String] = [""]
+
+    private func titlePrefix() -> String {
+        let n = sectionStack.count
+        while prefixes.count <= n {
+            let k = prefixes.count - 1
+            let frame = sectionStack[k]
+            let part = scalarsEqual(frame.title, "Chapter \(frame.index + 1)") ? "" : "\(frame.title) · "
+            prefixes.append(prefixes[k] + part)
+        }
+        return prefixes[n]
+    }
+
+    /// A title was set on the top frame: the prefixes that include it are stale.
+    private func topTitleChanged() {
+        let top = sectionStack.count - 1
+        if prefixes.count > top + 1 { prefixes.removeLast(prefixes.count - top - 1) }
     }
 
     public func finish() -> Fb2Document {

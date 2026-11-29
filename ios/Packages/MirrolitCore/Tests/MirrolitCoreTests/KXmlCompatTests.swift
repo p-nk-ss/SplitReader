@@ -457,12 +457,29 @@ import Testing
         #expect(atBound.count == 5)
     }
 
-    @Test("deep nesting is parsed")
+    @Test("deep nesting is parsed up to the depth cap, one more is an error")
     func deepNesting() throws {
-        let depth = 20_000
-        let xml = "<FictionBook>" + String(repeating: "<section>", count: depth) + "x" + String(repeating: "</section>", count: depth) + "</FictionBook>"
-        let all = try events(xml)
+        // FictionBook + 4 095 sections: 4 096 open elements, KXML_MAX_DEPTH.
+        let depth = KXML_MAX_DEPTH - 1
+        func xml(_ depth: Int) -> String {
+            "<FictionBook>" + String(repeating: "<section>", count: depth) + "x" + String(repeating: "</section>", count: depth) + "</FictionBook>"
+        }
+        let all = try events(xml(depth))
         #expect(all.count == 2 * depth + 3)
+        #expect(throws: IllegalStateException(message: "FB2 elements are nested more than 4096 deep.")) { try events(xml(depth + 1)) }
+    }
+
+    @Test("a tag with more than 1 024 attributes is an error before libxml2 reads it (its time is quadratic in them)")
+    func attributeCap() throws {
+        func xml(_ n: Int) -> String {
+            "<FictionBook><p " + (0..<n).map { "a\($0)=\"v\"" }.joined(separator: " ") + ">x</p></FictionBook>"
+        }
+        let all = try events(xml(KXML_MAX_ATTRIBUTES))
+        // "S p a0=v a1=v …": the name and every attribute.
+        #expect(all[1].split(separator: " ").count == 2 + KXML_MAX_ATTRIBUTES)
+        #expect(throws: XmlPullParserException(message: "more than 1024 attributes in one tag")) { try events(xml(KXML_MAX_ATTRIBUTES + 1)) }
+        // The reviewer's 200 000 (13.4 s before) fail at once.
+        #expect(throws: XmlPullParserException(message: "more than 1024 attributes in one tag")) { try events(xml(200_000)) }
     }
 
     @Test("what onEvent throws stops the parse and is rethrown")

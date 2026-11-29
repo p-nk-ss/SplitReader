@@ -79,13 +79,22 @@ enum KXmlEscape {
     }
 }
 
+/// Swift only (final review I3): the most attributes one tag may have. libxml2 (through
+/// `XMLParser`) takes time quadratic in a tag's attribute count — 0.13 s for 20,000, 12.6 s for
+/// 200,000 with no delegate at all — so a tag with more fails here, before libxml2 reads it,
+/// with an `XmlPullParserException`. KXmlParser has no limit; no real FB2 tag has more than a few.
+let KXML_MAX_ATTRIBUTES = 1_024
+
 /// A single-byte charset whose bytes 0x00–0x7F are ASCII, by the names Java gives it (lowercase).
 /// For these the raw bytes can be followed and C0 bytes dropped or made spaces in place.
 func isSingleByteASCIICompatible(_ charset: String) -> Bool {
+    // The name is the book's: compared scalar by scalar, lengths in UTF-16 units (ExactText, KotlinText).
     let name = charset.asciiLowercased()
+    let scalars = Array(name.unicodeScalars)
     let prefixes = ["iso-8859-", "iso8859-", "iso8859_", "iso_8859-", "windows-125", "cp125", "koi8-", "koi8_"]
-    let names: Set<String> = ["us-ascii", "ascii", "iso646-us", "latin1", "l1", "cp866", "ibm866", "866"]
-    return names.contains(name) || prefixes.contains { name.hasPrefix($0) && name.count > $0.count }
+    let names = ["us-ascii", "ascii", "iso646-us", "latin1", "l1", "cp866", "ibm866", "866"]
+    return names.contains { scalarsEqual(name, $0) }
+        || prefixes.contains { scalars.starts(with: $0.unicodeScalars) && name.utf16Length > $0.utf16Length }
 }
 
 /// Follows the markup of the decoded book, char by char (UTF-8 bytes, single-byte charset bytes, or
@@ -103,6 +112,7 @@ struct KXmlMarkupScan {
     private var inSubset = false             // inside a DOCTYPE's [ … ]
     private var isEndTag = false
     private var lastInTag: UInt32 = 0        // the last non-space char of the tag so far
+    private var attributesInTag = 0          // quoted values in the tag so far (KXML_MAX_ATTRIBUTES)
     private var depth = 0
     private var droppedBeforeRoot = false
     private(set) var sawRoot = false
@@ -334,9 +344,9 @@ struct KXmlMarkupScan {
             switch u {
             case 0x21: state = .bang; bang = []                   // "<!"
             case 0x3F: state = .pi; piTarget = []                 // "<?"
-            case 0x2F: state = .tag; isEndTag = true; lastInTag = 0
+            case 0x2F: state = .tag; isEndTag = true; lastInTag = 0; attributesInTag = 0
             default:
-                state = .tag; isEndTag = false; lastInTag = u
+                state = .tag; isEndTag = false; lastInTag = u; attributesInTag = 0
                 sawRoot = true
             }
         case .bang:
@@ -363,6 +373,11 @@ struct KXmlMarkupScan {
         case .tag:
             if u == 0x22 || u == 0x27 {
                 state = .attribute(u)
+                attributesInTag += 1
+                if attributesInTag > KXML_MAX_ATTRIBUTES {
+                    failure = XmlPullParserException(message: "more than \(KXML_MAX_ATTRIBUTES) attributes in one tag")
+                    return
+                }
             } else if u == 0x3E {
                 if isEndTag { depth -= 1 } else if lastInTag != 0x2F { depth += 1 }
                 state = .text
