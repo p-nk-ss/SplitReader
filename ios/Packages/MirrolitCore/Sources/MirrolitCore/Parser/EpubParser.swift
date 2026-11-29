@@ -1,13 +1,6 @@
 import Foundation
 import SwiftSoup
 
-/// Kotlin's `IllegalStateException(message)` (`error(…)` / `throw IllegalStateException`): an ordinary
-/// parse failure whose message the use case shows.
-struct IllegalStateException: Error, LocalizedError, Equatable {
-    let message: String
-    var errorDescription: String? { message }
-}
-
 /// A port of `EpubParser.kt`, function by function in the Kotlin order.
 ///
 /// Kotlin's mutable test seams (`heapLimit`, `nowMillis`, `tempNameFor`, `afterPictures`) are
@@ -119,7 +112,7 @@ public final class EpubParser: BookParser {
 
         // The case-insensitive fallbacks take the FIRST match in zip order (Kotlin's LinkedHashMap).
         func entry(_ name: String) -> Data? {
-            entryMap.exactly(name) ?? contents.inMemoryOrder.first { $0.kotlinEqualsIgnoringCase(name) }.flatMap { entryMap[$0] }
+            entryMap[name] ?? contents.inMemoryOrder.first { $0.kotlinEqualsIgnoringCase(name) }.flatMap { entryMap[$0] }
         }
         guard let containerXml = entry("META-INF/container.xml") else {
             throw IllegalStateException(message: "Invalid EPUB: missing META-INF/container.xml")
@@ -149,7 +142,7 @@ public final class EpubParser: BookParser {
         // The library already shows the cover; an image-only cover page must not repeat it in chapter 1.
         let coverKey = opf.coverHref.map { normalizePath(opfDir + decodeSrc($0)) }
         let fullCoverPath = opf.coverHref.map { href in opfDir.isEmpty ? href : "\(opfDir)\(href)" }
-        let coverSource = opf.coverHref.flatMap { href in resolveImage(href, opfDir, imageMap) ?? fullCoverPath.flatMap { imageMap.files.exactly($0) } }
+        let coverSource = opf.coverHref.flatMap { href in resolveImage(href, opfDir, imageMap) ?? fullCoverPath.flatMap { imageMap.files[$0] } }
         // One picture is staged once per parse however often it is used (an ornament under every
         // chapter heading was a temp copy per chapter), and its scratch file is moved into the temp
         // rather than copied -- so nothing may read that file again: what the SVG check needs is
@@ -161,7 +154,7 @@ public final class EpubParser: BookParser {
             try Task.checkCancellation()
             guard let href = opf.manifestMap[ExactKey(id)] else { continue }
             let fullPath = "\(opfDir)\(href)"
-            guard let htmlContent = entryMap.exactly(fullPath) ?? entryMap.exactly(href) else { continue }
+            guard let htmlContent = entryMap[fullPath] ?? entryMap[href] else { continue }
             let result = try HtmlChapterExtractor.parse(htmlContent)
             // The XHTML file's directory is the base for relative image src URLs.
             let contentDir: String = {
@@ -272,7 +265,12 @@ public final class EpubParser: BookParser {
             .filter { try $0.attr("linear").kotlinLowercased() != "no" }
             .map { try $0.attr("idref") }
 
-        // Cover detection: EPUB 3 properties, then EPUB 2 meta, then id fallback
+        // Cover detection: EPUB 3 properties, then EPUB 2 meta, then id fallback.
+        // Known divergence (accepted): the meta content is put into the selector as Kotlin does, but
+        // Jsoup throws SelectorParseException -- Android fails the whole book -- for an id with an odd
+        // number of ' or ", a lone \ or an unbalanced [ (e.g. `c'x`, `\`, `a[b`), where SwiftSoup
+        // matches or finds nothing, so iOS opens the book. Both throw for an unbalanced ] (`a]b`).
+        // Checked in jshell against SwiftSoup (task-4 report).
         let coverHref = try selectFirst("item[properties~=cover-image]")?.attr("href")
             ?? {
                 if let metaCoverId = try selectFirst("meta[name=cover]")?.attr("content") {
@@ -307,7 +305,7 @@ public final class EpubParser: BookParser {
 
     /// The streamed-out pictures by entry name, with the zip order the "first match" lookups walk.
     private struct ImageMap {
-        let files: [String: URL]
+        let files: ExactNameMap<URL>
         let order: [String]
     }
 
@@ -315,7 +313,7 @@ public final class EpubParser: BookParser {
     /// then basename match -- the first match in zip order.
     private func resolveImage(_ src: String, _ contentDir: String, _ imageMap: ImageMap) -> URL? {
         let key = normalizePath(contentDir + decodeSrc(src))
-        if let file = imageMap.files.exactly(key) { return file }
+        if let file = imageMap.files[key] { return file }
         if let name = imageMap.order.first(where: { $0.kotlinEqualsIgnoringCase(key) }) { return imageMap.files[name] }
         let basename = key.kotlinSubstringAfterLast("/")
         return imageMap.order.first { $0.kotlinHasSuffixIgnoringCase("/\(basename)") }.flatMap { imageMap.files[$0] }
@@ -333,21 +331,3 @@ public final class EpubParser: BookParser {
         return staged.stage(coverFile, write: { try FileManager.default.copyItem(at: source, to: $0) }) ? coverFile.path : nil
     }
 }
-
-/// A String key compared scalar by scalar, as Kotlin's `String.equals` (a Swift `String` key is
-/// compared by canonical equivalence: NFC and NFD of one name would be one key).
-private struct ExactKey: Hashable {
-    let scalars: [Unicode.Scalar]
-    init(_ s: String) { scalars = Array(s.unicodeScalars) }
-}
-
-private extension Dictionary where Key == String {
-    /// `self[key]`, but only when the stored key has exactly `key`'s scalars (Kotlin's map lookup).
-    func exactly(_ key: String) -> Value? {
-        guard let i = index(forKey: key), self[i].key.unicodeScalars.elementsEqual(key.unicodeScalars) else { return nil }
-        return self[i].value
-    }
-}
-
-/// Exact text comparison: Unicode scalars, not `String ==` (canonical equivalence).
-private func scalarsEqual(_ a: String, _ b: String) -> Bool { a.unicodeScalars.elementsEqual(b.unicodeScalars) }

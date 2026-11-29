@@ -99,7 +99,11 @@ enum GoldenExporter {
             if e == nil && a == nil { return }
             add("\(where_): expected \(show(e)), got \(show(a))\(firstDifference(e, a))")
         }
-        func value<T: Equatable>(_ where_: String, _ e: T?, _ a: T?) {
+        // Numbers and flags only (`BinaryInteger` / `Bool`): every text goes through `text`, scalar-exact.
+        func value<T: BinaryInteger>(_ where_: String, _ e: T?, _ a: T?) {
+            if e != a { add("\(where_): expected \(e.map { "\($0)" } ?? "nil"), got \(a.map { "\($0)" } ?? "nil")") }
+        }
+        func value(_ where_: String, _ e: Bool?, _ a: Bool?) {
             if e != a { add("\(where_): expected \(e.map { "\($0)" } ?? "nil"), got \(a.map { "\($0)" } ?? "nil")") }
         }
 
@@ -109,7 +113,7 @@ enum GoldenExporter {
         text("author", expected.author, actual.author)
         text("synopsis", expected.synopsis, actual.synopsis)
         value("hasCover", expected.hasCover, actual.hasCover)
-        value("coverSha256", expected.coverSha256, actual.coverSha256)
+        text("coverSha256", expected.coverSha256, actual.coverSha256)
 
         let ec = expected.chapters, ac = actual.chapters
         if (ec == nil) != (ac == nil) {
@@ -128,7 +132,7 @@ enum GoldenExporter {
                 value("chapter \(i) image count", e.images.count, a.images.count)
                 for (m, (ei, ai)) in zip(e.images, a.images).enumerated() {
                     value("chapter \(i) image \(m) anchorParagraph", ei.anchorParagraph, ai.anchorParagraph)
-                    value("chapter \(i) image \(m) sha256", ei.sha256, ai.sha256)
+                    text("chapter \(i) image \(m) sha256", ei.sha256, ai.sha256)
                 }
             }
         }

@@ -448,6 +448,32 @@ private let tooLarge = BookTooLargeException(message: "Book is too large to open
         }
     }
 
+    /// Kotlin's LinkedHashMap keys are exact; a Swift String key would merge the NFC and NFD spellings.
+    @Test("two names that differ only by normalization are two entries, each with its value and position")
+    func normalizationVariantsAreTwoEntries() throws {
+        try withTempDir { (tmp: URL) throws in
+            let nfc = "caf\u{E9}", nfd = "cafe\u{301}"
+            let zip = try rawZipOf([
+                RawEntry("\(nfc).html", Data("composed".utf8)), RawEntry("\(nfd).png", Data("p-decomposed".utf8)),
+                RawEntry("\(nfd).html", Data("decomposed".utf8)), RawEntry("\(nfc).png", Data("p-composed".utf8)),
+            ])
+            let out = try readZipEntries(
+                try file(zip, in: tmp), memoryBudget: 1000, totalBudget: 1000,
+                spillDir: spillDir(tmp), spill: { $0.hasSuffix(".png") }
+            ) { _ in true }
+            #expect(scalarsEqual(out.inMemoryOrder, ["\(nfc).html", "\(nfd).html"]))
+            #expect(scalarsEqual(out.onDiskOrder, ["\(nfd).png", "\(nfc).png"]))
+            #expect(out.inMemory["\(nfc).html"] == Data("composed".utf8))
+            #expect(out.inMemory["\(nfd).html"] == Data("decomposed".utf8))
+            #expect(try Data(contentsOf: #require(out.onDisk["\(nfd).png"])) == Data("p-decomposed".utf8))
+            #expect(try Data(contentsOf: #require(out.onDisk["\(nfc).png"])) == Data("p-composed".utf8))
+
+            let plain = try readZipEntries(try file(zip, in: tmp), maxTotal: 1000) { _ in true }
+            #expect(plain.count == 4)
+            #expect(plain["\(nfd).html"] == Data("decomposed".utf8))
+        }
+    }
+
     @Test("ZipOutputStream's layout (flag bit 3, sizes only in the data descriptor) reads, in memory and spilled")
     func dataDescriptorLayoutReads() throws {
         try withTempDir { (tmp: URL) throws in

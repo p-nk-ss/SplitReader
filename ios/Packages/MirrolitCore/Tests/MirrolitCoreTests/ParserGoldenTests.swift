@@ -24,9 +24,17 @@ import Testing
         return try JSONDecoder().decode(GoldenBook.self, from: data)
     }
 
-    @Test("the registry claims fixtures")
+    /// How many fixtures each registered format has in `e2e/books` -- the task that registers a
+    /// parser adds its line (Task 5: fb2, Task 6: mobi / azw3), so a fixture that a wrong filter
+    /// drops cannot disappear from the golden check silently.
+    static let expectedFixtureCounts: [String: Int] = ["epub": 29]
+
+    @Test("the registry claims the expected number of fixtures per format")
     func fixturesFound() {
         #expect(Self.fixtures.contains("en-novel.epub"), "no fixture books found in \(Self.fixtureDir.path)")
+        var counts: [String: Int] = [:]
+        for name in Self.fixtures { counts[(name as NSString).pathExtension.asciiLowercased(), default: 0] += 1 }
+        #expect(counts == Self.expectedFixtureCounts, "fixtures compared: \(Self.fixtures)")
     }
 
     @Test("golden matches the Swift parsers", arguments: fixtures)
@@ -65,5 +73,17 @@ import Testing
         b.title = "cafe\u{301}"
         #expect(a.title == b.title) // String == hides it
         #expect(GoldenExporter.differences(a, b).count == 1)
+    }
+
+    @Test("differences report a changed cover hash and a changed image hash")
+    func differencesReportHashes() throws {
+        let expected = try Self.golden("image-chapter.epub")
+        var changed = expected
+        changed.coverSha256 = "00"
+        changed.chapters![0].images[0].sha256 = "11"
+        let differences = GoldenExporter.differences(expected, changed)
+        #expect(differences.count == 2, "\(differences)")
+        #expect(differences.contains { $0.hasPrefix("image-chapter.epub: coverSha256: ") })
+        #expect(differences.contains { $0.hasPrefix("image-chapter.epub: chapter 0 image 0 sha256: ") })
     }
 }

@@ -29,12 +29,13 @@ import Testing
     }
 
     /// Writes an EPUB whose spine is `files` in order; images a.png..d.png are always present.
-    private func epub(_ dir: URL, _ files: String..., cover: String? = nil, svg: Bool = false) throws -> URL {
+    private func epub(_ dir: URL, _ files: String..., cover: String? = nil, svg: Bool = false, extra: [ZipEntrySpec] = []) throws -> URL {
         let f = EpubFixtures.bookFile(in: dir)
         var entries = [EpubFixtures.mimetype, EpubFixtures.container]
         for (i, body) in files.enumerated() { entries.append(ZipEntrySpec("OEBPS/c\(i).xhtml", html(body))) }
         for n in ["a", "b", "c", "d"] { entries.append(ZipEntrySpec("OEBPS/\(n).png", png + Data(n.utf8))) }
         if svg { entries.append(ZipEntrySpec("OEBPS/t.svg", #"<svg xmlns="http://www.w3.org/2000/svg"/>"#)) }
+        entries.append(contentsOf: extra)
         let manifest = files.indices.map { #"<item id="c\#($0)" href="c\#($0).xhtml" media-type="application/xhtml+xml"/>"# }.joined() +
             ["a", "b", "c", "d"].map { n in
                 let prop = cover == "\(n).png" ? #" properties="cover-image""# : ""
@@ -150,6 +151,66 @@ import Testing
             let book = try await parse(try epub(dir, img("a.png"), img("b.png")), dir)
             #expect(book.chapters.count == 1)
             #expect(scalarsEqual(book.chapters.first?.title ?? "", "Chapter 1"))
+        }
+    }
+
+    // Swift only (Kotlin has no test of EpubParser.kt:165): an SVG or markup picture is kept only in
+    // the legacy layout -- an image after the heading of a text chapter (HtmlChapterExtractor.kt:215).
+    @Test("an SVG after a heading is kept; on a page of its own it is dropped; a .png of markup is dropped")
+    func svgAndMarkupRule() async throws {
+        try await withTempDir { dir in
+            let afterHeading = try await parse(try epub(dir, "<h1>One</h1>" + p(1, "A") + img("t.svg") + p(1, "B"), svg: true), dir)
+            #expect(afterHeading.chapters.first?.images.map(\.anchorParagraph) == [1], "legacy layout keeps the SVG")
+
+            let ownPage = try await parse(try epub(dir, img("t.svg"), "<h1>One</h1>" + p(1, "A"), svg: true), dir)
+            #expect(ownPage.chapters.first?.images.isEmpty == true, "an SVG page of its own is dropped")
+
+            // By its name alone: these bytes do not start with "<", so only the .svg suffix drops it.
+            let named = ZipEntrySpec("OEBPS/n.svg", "\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+            let namedPage = try await parse(try epub(dir, img("n.svg"), "<h1>One</h1>" + p(1, "A"), extra: [named]), dir)
+            #expect(namedPage.chapters.first?.images.isEmpty == true, "a .svg page of its own is dropped by its name")
+
+            let markup = ZipEntrySpec("OEBPS/m.png", #"<svg xmlns="http://www.w3.org/2000/svg"/>"#)
+            let markupPage = try await parse(try epub(dir, img("m.png"), "<h1>One</h1>" + p(1, "A"), extra: [markup]), dir)
+            #expect(markupPage.chapters.first?.images.isEmpty == true, "a .png whose bytes start with < is dropped")
+
+            let picture = ZipEntrySpec("OEBPS/m.png", png)
+            let picturePage = try await parse(try epub(dir, img("m.png"), "<h1>One</h1>" + p(1, "A"), extra: [picture]), dir)
+            #expect(picturePage.chapters.first?.images.count == 1, "the same page with picture bytes is kept")
+        }
+    }
+
+    // Swift only: manifest ids and nav ids are exact too (Kotlin's associate / toSet keys).
+    @Test("ids are looked up scalar by scalar: an NFD idref finds neither an NFC id nor an NFC nav id")
+    func idsAreExact() async throws {
+        try await withTempDir { dir in
+            let nfc = "caf\u{E9}", nfd = "cafe\u{301}"
+            func book(manifest: String, spine: String, chapters: [(String, String)]) throws -> URL {
+                let f = EpubFixtures.bookFile(in: dir)
+                try writeZip(f, [EpubFixtures.mimetype, EpubFixtures.container]
+                    + chapters.map { ZipEntrySpec("OEBPS/\($0.0)", html($0.1)) }
+                    + [EpubFixtures.opf(manifest: manifest, spine: spine)])
+                return f
+            }
+            func item(_ id: String, _ href: String, _ props: String = "") -> String {
+                #"<item id="\#(id)" href="\#(href)" media-type="application/xhtml+xml"\#(props)/>"#
+            }
+            // Only an NFC id: the NFD idref names nothing.
+            let missing = try book(
+                manifest: item("c0", "c0.xhtml") + item(nfc, "c1.xhtml"),
+                spine: #"<itemref idref="c0"/><itemref idref="\#(nfd)"/>"#,
+                chapters: [("c0.xhtml", "<h1>One</h1>" + p(1, "A")), ("c1.xhtml", "<h1>Two</h1>" + p(1, "B"))]
+            )
+            #expect(scalarsEqual(try await parse(missing, dir).chapters.map(\.title), ["One"]))
+
+            // The NFC id is the nav document, the NFD id a chapter: the NFD idref is read, the nav is not.
+            let nav = try book(
+                manifest: item("c0", "c0.xhtml") + item(nfc, "nav.xhtml", #" properties="nav""#) + item(nfd, "c1.xhtml"),
+                spine: #"<itemref idref="c0"/><itemref idref="\#(nfc)"/><itemref idref="\#(nfd)"/>"#,
+                chapters: [("c0.xhtml", "<h1>One</h1>" + p(1, "A")), ("nav.xhtml", "<h1>Contents</h1>" + p(1, "N")),
+                           ("c1.xhtml", "<h1>Two</h1>" + p(1, "B"))]
+            )
+            #expect(scalarsEqual(try await parse(nav, dir).chapters.map(\.title), ["One", "Two"]))
         }
     }
 

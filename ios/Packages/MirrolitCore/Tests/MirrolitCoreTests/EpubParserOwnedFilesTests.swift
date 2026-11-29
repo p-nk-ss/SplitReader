@@ -76,6 +76,11 @@ import Testing
         #expect(tempFilesOf(env, key) == [], "no temp files left")
     }
 
+    private func expectNoScratchFolder(_ env: ParserEnvironment) {
+        let scratch = ((try? fm.contentsOfDirectory(atPath: env.cacheDir.path)) ?? []).filter { $0.hasPrefix("epub-") }
+        #expect(scratch == [], "no scratch folder left")
+    }
+
     private struct BrokenLater: Error {}
 
     private func failingParser() -> EpubParser { EpubParser(afterPictures: { throw BrokenLater() }) }
@@ -109,6 +114,7 @@ import Testing
             await #expect(throws: BrokenLater.self) { try await failingParser().parse(EpubFixtures.source(file), in: env) }
 
             expectOwnedFilesIntact(env, key(file))
+            expectNoScratchFolder(env)
         }
     }
 
@@ -244,8 +250,7 @@ import Testing
 
             #expect(caught is CancellationError, "CancellationError must propagate, was \(String(describing: caught))")
             expectOwnedFilesIntact(env, k)
-            let scratch = ((try? fm.contentsOfDirectory(atPath: env.cacheDir.path)) ?? []).filter { $0.hasPrefix("epub-") }
-            #expect(scratch == [], "no scratch folder left")
+            expectNoScratchFolder(env)
         }
     }
 
@@ -264,6 +269,7 @@ import Testing
             #expect(try Data(contentsOf: coverFile(env, k)) == newCover)
             #expect(try Data(contentsOf: imageFile(env, k)) == newImage)
             #expect(tempFilesOf(env, k) == [], "no temp files left")
+            expectNoScratchFolder(env)
         }
     }
 

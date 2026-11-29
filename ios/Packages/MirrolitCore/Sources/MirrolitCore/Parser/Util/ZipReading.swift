@@ -11,7 +11,7 @@ public func readZipEntries(
     _ file: URL,
     maxTotal: Int64,
     accept: (String) -> Bool
-) throws -> [String: Data] {
+) throws -> ExactNameMap<Data> {
     try readZipEntries(file, memoryBudget: maxTotal, totalBudget: maxTotal, spillDir: nil, spill: { _ in false },
                        accept: accept).inMemory
 }
@@ -22,12 +22,15 @@ public func readZipEntries(
 /// (EPUB: the case-insensitive `container.xml` / OPF fallbacks, `resolveImage`). A Swift
 /// `Dictionary` iterates in an order that changes per launch, so the order is carried separately:
 /// `inMemoryOrder` / `onDiskOrder` list each name once, at the position of its FIRST occurrence in
-/// the zip, while the dictionaries hold the value of its LAST -- exactly what a `LinkedHashMap`
+/// the zip, while the maps hold the value of its LAST -- exactly what a `LinkedHashMap`
 /// does when a key is put again. **A caller that needs "the first match" must walk the ordered
-/// names and never iterate the dictionaries**; the dictionaries are for lookup by name only.
+/// names and never iterate the maps**; the maps are for lookup by name only.
+///
+/// Keys are exact, as Kotlin's (`ExactNameMap`): two names that differ only by Unicode
+/// normalization (NFC / NFD "café") are two entries, each with its own value and position.
 public struct ZipContents {
-    public let inMemory: [String: Data]
-    public let onDisk: [String: URL]
+    public let inMemory: ExactNameMap<Data>
+    public let onDisk: ExactNameMap<URL>
     /// The keys of `inMemory`, in `LinkedHashMap` order (first occurrence in the zip).
     public let inMemoryOrder: [String]
     /// The keys of `onDisk`, in `LinkedHashMap` order (first occurrence in the zip).
@@ -82,8 +85,8 @@ public func readZipEntries(
     beforeChunk: () throws -> Void = {},
     accept: (String) -> Bool
 ) throws -> ZipContents {
-    var inMemory: [String: Data] = [:]
-    var onDisk: [String: URL] = [:]
+    var inMemory = ExactNameMap<Data>()
+    var onDisk = ExactNameMap<URL>()
     var inMemoryOrder: [String] = []
     var onDiskOrder: [String] = []
     var inMemoryTotal: Int64 = 0
