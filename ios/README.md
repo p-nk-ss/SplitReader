@@ -10,7 +10,7 @@ ios/
 ├── project.yml              # XcodeGen spec; Mirrolit.xcodeproj is generated from it, never committed
 ├── App/                     # the Mirrolit app target (SwiftUI); App/Debug holds the Bergamot probe screen
 ├── Packages/
-│   ├── MirrolitCore/        # models, parsers, golden model (tests read the root golden/ and e2e/books/)
+│   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/)
 │   ├── MirrolitData/        # depends on MirrolitCore + BergamotKit; Swift bridge to the engine
 │   └── BergamotKit/         # binary target: BergamotKit.xcframework (built locally, gitignored)
 ├── Spikes/ReaderSpike/      # throwaway reader-list spike; FINDINGS.md is its result
@@ -22,7 +22,8 @@ ios/
 ## Dependencies
 
 `MirrolitCore` imports only Foundation, CryptoKit and two Swift packages, pinned with `exact:` in
-its `Package.swift` (its `Package.resolved` is committed):
+its `Package.swift` (its `Package.resolved` is committed). It holds the models, the EPUB / FB2 / MOBI
+parsers and `ParseBookUseCase`, the one entry point the app calls to open a book:
 
 | Package | Version | Used for |
 |---------|---------|----------|
@@ -62,6 +63,9 @@ must keep building and testing on macOS with `swift test`.
 |---------|---------|
 | Generate the Xcode project | `ios/tools/gen.sh` |
 | MirrolitCore tests (macOS) | `swift test --package-path ios/Packages/MirrolitCore` |
+| Parser golden only (the Android output for every book in `e2e/books`) | `swift test --package-path ios/Packages/MirrolitCore --filter ParserGoldenTests` |
+| Parser corpus check (after the Android corpus export, see `golden/README.md`) | `GOLDEN_EXTRA_GOLDEN=<Android export> GOLDEN_EXTRA_BOOKS=<books> swift test --package-path ios/Packages/MirrolitCore -c release --filter ParserCorpusTests` |
+| Replay one MOBI fuzz case (named in `$TMPDIR/mirrolit-mobi-fuzz-last-case-*.txt` after a crash) | `MOBI_FUZZ_CASE='<seed>#<iteration>' swift test --package-path ios/Packages/MirrolitCore --filter MobiParserTests/fuzz` |
 | MirrolitData tests (simulator, with packs) | `cd ios/Packages/MirrolitData && TEST_RUNNER_BERGAMOT_PACKS=$PWD/../../tools/bergamot/packs xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | MirrolitData tests (simulator, without packs: the pack tests are skipped) | `cd ios/Packages/MirrolitData && xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | BergamotKit tests | see `ios/tools/bergamot/README.md` |
