@@ -898,6 +898,16 @@ import Testing
         #expect(scalarsEqual(try parse("<body><h1>T</h1><ul><li><p>a<hr>b</p>c</li></ul></body>").mainParagraphs, ["a b c"]))
     }
 
+    @Test func aTextualHrInAnAttributeValueLeavesTheParagraphsAlone() throws {
+        // Fix round 2 (the Android run): a `<hr` inside a double-quoted value is attribute text.
+        let img = try parse("<body><h1>T</h1><p>One <img alt=\"<hr>\" src=\"a.png\"> two</p><p>Three</p></body>")
+        #expect(scalarsEqual(img.mainParagraphs, ["One two", "Three"]), "\(img.mainParagraphs)")
+        #expect(img.imageRefs == [HtmlChapterExtractor.ImageRef(src: "a.png", anchorParagraph: 1, inLegacyLayout: true)])
+        #expect(scalarsEqual(try parse("<body><p title=\"<hr/>\">x</p></body>").mainParagraphs, ["x"]))
+        #expect(scalarsEqual(try parse("<body><h1>T</h1><p>a<a href=\"x?<hr>\">l</a>m</p></body>").mainParagraphs, ["alm"]))
+        #expect(scalarsEqual(try parse("<body><h1>T</h1><p>a<hr b=\"<hr>\">c</p></body>").mainParagraphs, ["a"]))
+    }
+
     @Test func aPreStartingWithALineFeedThenAnElementHasNoEmptyTextNode() throws {
         // Jsoup's pre has only the span, so the span's leading space is raw whitespace and the drop
         // cap gets its separator.

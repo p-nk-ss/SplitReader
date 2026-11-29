@@ -141,6 +141,80 @@ import Testing
         try expectShape("<p>c<button>d<hr>e</button>f</p>", "body(p(\"c\",button(\"d\",hr(),\"e\"),\"f\"))")
     }
 
+    private func attribute(_ html: String, _ query: String, _ key: String) throws -> String {
+        try #require(try JsoupCompat.parse(html).select(query).first()).attr(key)
+    }
+
+    @Test func aTextualHrInADoubleQuotedAttributeChangesNothing() throws {
+        // Fix round 2: the old marker's quotes ended such a value. Jsoup trees from jshell.
+        let one = "<p>One <img alt=\"<hr>\" src=\"a.png\"> two</p><p>Three</p>"
+        try expectShape(one, "body(p(\"One \",img(),\" two\"),p(\"Three\"))")
+        #expect(scalarsEqual(try attribute(one, "img", "alt"), "<hr>"))
+        #expect(scalarsEqual(try attribute(one, "img", "src"), "a.png"))
+        let title = "<p title=\"<hr/>\">x</p>"
+        try expectShape(title, "body(p(\"x\"))")
+        #expect(scalarsEqual(try attribute(title, "p", "title"), "<hr/>"))
+        let href = "<p>a<a href=\"x?<hr>\">l</a>m</p>"
+        try expectShape(href, "body(p(\"a\",a(\"l\"),\"m\"))")
+        #expect(scalarsEqual(try attribute(href, "a", "href"), "x?<hr>"))
+    }
+
+    @Test func aTextualHrInARealHrsAttributeStillLetsItCloseTheParagraph() throws {
+        let html = "<p>a<hr b=\"<hr>\">c</p>"
+        try expectShape(html, "body(p(\"a\"),hr(),\"c\",p())")
+        #expect(scalarsEqual(try attribute(html, "hr", "b"), "<hr>"))
+    }
+
+    /// Every context a textual `<hr` can sit in, next to a real `<hr>` in an open `<p>`: the real one
+    /// closes the paragraph (as in Jsoup), the textual one is left exactly as the plain parse has it.
+    @Test func everyTokeniserContextOfATextualHrIsLeftAlone() throws {
+        let cases: [(html: String, query: String, key: String?, value: String)] = [
+            ("<p>a<img alt=\"<hr>\" src=\"x.png\">b<hr>c</p>", "img", "alt", "<hr>"),          // double-quoted
+            ("<p>a<img alt=\"1 > <hr> 2\" src=\"x.png\">b<hr>c</p>", "img", "alt", "1 > <hr> 2"), // `>` inside quotes
+            ("<p>a<img alt='<hr/>' src='x.png'>b<hr>c</p>", "img", "alt", "<hr/>"),            // single-quoted
+            ("<p>a<img alt=<hr/ src=x.png>b<hr>c</p>", "img", "alt", "<hr/"),                  // unquoted, then `/`
+            ("<p>a<img alt=x<hr>b<hr>c</p>", "img", "alt", "x<hr"),                            // unquoted, then `>`
+            ("<p>a</b x=\"<hr>\">b<hr>c</p>", "p", nil, "ab"),                                 // end-tag attribute
+            ("<p>a<!-- <hr> -->b<hr>c</p>", "p", nil, "ab"),                                   // comment
+            ("<p>a<!-- > <hr> -->b<hr>c</p>", "p", nil, "ab"),                                 // `>` in a comment
+            ("<p>a<![CDATA[ > <hr> ]]>b<hr>c</p>", "p", nil, "a > <hr> b"),                    // `>` in CDATA
+            ("<p>a<?x <hr> ?>b<hr>c</p>", "p", nil, "a ?>b"),                                  // bogus comment
+            ("<p>a<![CDATA[<hr>]]>b<hr>c</p>", "p", nil, "a<hr>b"),                            // CDATA
+            ("<p>a<script>\"<hr>\"</script>b<textarea><hr></textarea><hr>c</p>", "p", nil, "a b<hr>"), // raw text
+            ("<p>a<style>x{}</style><title>t<hr></title>b<hr>c</p>", "p", nil, "a t<hr> b"),  // rawtext, RCDATA
+            ("<p><script>\"</scriptx><hr>\"</script>b<hr>c</p>", "p", nil, "b"),             // not the end tag
+        ]
+        for c in cases {
+            let doc = try JsoupCompat.parse(c.html)
+            let p = try #require(try doc.select("p").first())
+            if let key = c.key {
+                #expect(scalarsEqual(try #require(try doc.select(c.query).first()).attr(key), c.value), "\(c.html)")
+                #expect(scalarsEqual(JsoupCompat.text(p), "ab"), "\(c.html): \(JsoupCompat.text(p))")
+            } else {
+                #expect(scalarsEqual(JsoupCompat.text(p), c.value), "\(c.html): \(JsoupCompat.text(p))")
+            }
+            // The real <hr> left the paragraph, so "c" is not in it.
+            #expect(!JsoupCompat.text(p).kotlinContains("c"), "\(c.html)")
+        }
+    }
+
+    @Test func plainTextAfterAnUnclosedTagIsLeftAlone() throws {
+        // The trailing `<img alt="<hr>` never ends, so it is no tag; the real <hr> still closes p.
+        try expectShape("<p>a<hr>b<img alt=\"<hr>", "body(p(\"a\"),hr(),\"b\")")
+        try expectShape("<p>a<hr>b<plaintext><hr>c", "body(p(\"a\"),hr(),\"b\",plaintext(\"<hr>c\"))")
+    }
+
+    @Test func whenTagsAndHrElementsCannotBePairedThePlainParseIsKept() throws {
+        // A <hr> inside <select> is no element (in Jsoup and SwiftSoup), so the n-th tag is not the
+        // n-th element: nothing is rewritten. (Jsoup would close the p here: the one shape left.)
+        // And a script in the double-escaped state (`<!--<script>`), whose `</script>` the scan
+        // takes for the end, so it counts the `<hr>` inside as a tag: the plain parse is kept.
+        for html in ["<p>a<hr>b<select><hr></select>c</p>", "<p>a<script><!--<script></script><hr>--></script>b<hr>c</p>"] {
+            let plain = try SwiftSoup.parseHTML(html)
+            #expect(scalarsEqual(try JsoupCompat.parse(html).body()?.outerHtml() ?? "", try plain.body()?.outerHtml() ?? "-"), "\(html)")
+        }
+    }
+
     @Test func anHrThatIsNotATagLeavesNoMarker() throws {
         // A "<hr" inside a comment, a script, a textarea or an attribute is text, untouched.
         let doc = try JsoupCompat.parse("<p>a<!-- <hr> -->b<script>var s='<hr>';</script><textarea>q <hr> z</textarea><img alt='<hr x'><hr id='h'>c</p>")

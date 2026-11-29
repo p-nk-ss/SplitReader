@@ -58,36 +58,42 @@ enum JsoupCompat {
     /// with `<?xml`, as every EPUB chapter does; Jsoup.parse is always the HTML parser.)
     ///
     /// The tree cannot be repaired afterwards: what Jsoup does next depends on the tokens that follow
-    /// (formatting elements reopened, a later `</p>` making an empty `<p>`). So each `<hr` start tag
-    /// in the source gets a numbered marker attribute, the marked source is parsed, and if any `hr`
-    /// had a `<p>` in button scope, a literal `</p>` — exactly the end tag Jsoup processes — is put
-    /// before those `<hr` tags and the source parsed again. A `<hr` that is not a tag (inside a
-    /// comment, a script, a textarea, an attribute value) never becomes an `hr` element, so it never
-    /// gets a `</p>`; its marker text is removed again from every text, data, comment and attribute.
+    /// (formatting elements reopened, a later `</p>` making an empty `<p>`). So, only when the plain
+    /// parse has an `hr` with a `<p>` in button scope, a literal `</p>` — exactly the end tag Jsoup
+    /// processes — is put before that `<hr>` start tag in the source and the source parsed again.
+    /// Nothing is ever added to the source but these `</p>`, and only in front of positions that
+    /// `hrStartTags` (a scan following the tokeniser) found to be `hr` start tags; and the plain
+    /// parse is kept unless (1) those positions are exactly as many as the `hr` elements, so the n-th
+    /// tag is the n-th element, and (2) after re-parsing, the text, comments, script data and every
+    /// element and attribute other than the closed `p`s and the reopened formatting elements are
+    /// exactly those of the plain parse (`fingerprint`). A `<hr` that is not a tag (in an attribute
+    /// value, a comment, CDATA, raw text) is therefore never touched.
     private static func parseClosingParagraphsAtHr(_ html: String) throws -> Document {
+        let plain = try SwiftSoup.parseHTML(html)
+        guard try plain.select("hr").array().contains(where: { paragraphInButtonScope($0) != nil }) else { return plain }
         let scalars = Array(html.unicodeScalars)
-        let tags = hrTagNameEnds(scalars)
-        if tags.isEmpty { return try SwiftSoup.parseHTML(html) }
+        let tags = hrStartTags(scalars)
+        guard try tags.count == plain.select("hr").size() else { return plain }
+        let reference = fingerprint(plain)
         var closing = Set<Int>()
-        var doc = try SwiftSoup.parseHTML(rewrite(scalars, tags, closingParagraphBefore: closing))
+        var doc = plain
         // One pass per round of nested decisions: once the first <hr> in a <p> has closed it, a
         // second <hr> in the same source <p> no longer has one open (`<p>a<hr>b<hr>c</p>`).
         while true {
             var added = false
             var paragraphsClosed = Set<ObjectIdentifier>()
-            for hr in try doc.select("hr").array() {
-                guard let n = Int(try hr.attr(hrMarker)), !closing.contains(n),
-                      let p = paragraphInButtonScope(hr), paragraphsClosed.insert(ObjectIdentifier(p)).inserted else { continue }
+            for (n, hr) in try doc.select("hr").array().enumerated() where !closing.contains(n) {
+                guard let p = paragraphInButtonScope(hr), paragraphsClosed.insert(ObjectIdentifier(p)).inserted else { continue }
                 closing.insert(n)
                 added = true
             }
             if !added { break }
-            doc = try SwiftSoup.parseHTML(rewrite(scalars, tags, closingParagraphBefore: closing))
+            doc = try SwiftSoup.parseHTML(insertingParagraphEnds(scalars, tags, before: closing))
+            guard try doc.select("hr").size() == tags.count, fingerprint(doc) == reference else { return plain }
         }
-        for hr in try doc.select("hr").array() {
-            if let n = Int(try hr.attr(hrMarker)), closing.contains(n) { try undoFormattingReconstruction(around: hr) }
+        for (n, hr) in try doc.select("hr").array().enumerated() where closing.contains(n) {
+            try undoFormattingReconstruction(around: hr)
         }
-        try removeMarkers(doc)
         return doc
     }
 
@@ -122,86 +128,163 @@ enum JsoupCompat {
         "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
     ]
 
-    private static let hrMarker = "data-mirrolit-hr"
-
-    /// Offsets (in `scalars`) just after `<hr` of every `hr` start tag: `<`, `h`/`H`, `r`/`R`, then
-    /// whitespace, `/` or `>` (where the tokeniser ends a tag name).
-    private static func hrTagNameEnds(_ scalars: [Unicode.Scalar]) -> [Int] {
-        var ends: [Int] = []
+    /// Offsets of the `<` of every `<hr>` start tag, found by following the HTML tokeniser's states
+    /// as far as they decide what is a tag: data; tag open and tag name; attribute names and
+    /// double-quoted, single-quoted and unquoted values; `<!--` comments (ending at `-->` or `--!>`,
+    /// or at once for `<!-->` / `<!--->`); CDATA (to `]]>`, as SwiftSoup reads it); other `<!`, `<?`
+    /// and `</` + non-letter (bogus comments, to `>`); and the raw-text elements (`script`, `style`,
+    /// `xmp`, `iframe`, `noembed`, `noframes`, `textarea`, `title`: to their own end tag;
+    /// `plaintext`: to the end). A tag cut off by the end of input is not a tag.
+    private static func hrStartTags(_ s: [Unicode.Scalar]) -> [Int] {
+        func isSpace(_ c: Unicode.Scalar) -> Bool { c == " " || c == "\t" || c == "\n" || c == "\u{0C}" || c == "\r" }
+        func isLetter(_ c: Unicode.Scalar) -> Bool { ("a"..."z").contains(c) || ("A"..."Z").contains(c) }
+        func starts(_ word: String, at i: Int, ignoringCase: Bool = false) -> Bool {
+            let w = Array(word.unicodeScalars)
+            guard i + w.count <= s.count else { return false }
+            for k in 0..<w.count {
+                let c = s[i + k]
+                if c == w[k] { continue }
+                if ignoringCase, c.value < 0x80, String(c).asciiLowercased() == String(w[k]) { continue }
+                return false
+            }
+            return true
+        }
+        func find(_ word: String, from i: Int, ignoringCase: Bool = false) -> Int? {
+            var j = i
+            while j < s.count { if starts(word, at: j, ignoringCase: ignoringCase) { return j }; j += 1 }
+            return nil
+        }
+        /// The end (after `>`) of a start or end tag whose name starts at `i`, and the lowercased
+        /// name; nil when the input ends inside it.
+        func tag(from start: Int) -> (end: Int, name: String)? {
+            var i = start
+            var name = String.UnicodeScalarView()
+            while i < s.count, !isSpace(s[i]), s[i] != "/", s[i] != ">" { name.append(s[i]); i += 1 }
+            while i < s.count {
+                let c = s[i]
+                if c == ">" { return (i + 1, String(name).asciiLowercased()) }
+                if isSpace(c) || c == "/" { i += 1; continue }
+                // Attribute name (a leading "=" belongs to it), then an optional value.
+                i += 1
+                while i < s.count, !isSpace(s[i]), s[i] != "/", s[i] != ">", s[i] != "=" { i += 1 }
+                while i < s.count, isSpace(s[i]) { i += 1 }
+                guard i < s.count, s[i] == "=" else { continue }
+                i += 1
+                while i < s.count, isSpace(s[i]) { i += 1 }
+                guard i < s.count else { return nil }
+                if s[i] == "\"" || s[i] == "'" {
+                    let quote = s[i]
+                    i += 1
+                    while i < s.count, s[i] != quote { i += 1 }
+                    guard i < s.count else { return nil }
+                    i += 1
+                } else {
+                    while i < s.count, !isSpace(s[i]), s[i] != ">" { i += 1 }
+                }
+            }
+            return nil
+        }
+        let rawText: Set<String> = ["script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title"]
+        var found: [Int] = []
         var i = 0
-        while i + 3 < scalars.count {
-            if scalars[i] == "<", scalars[i + 1] == "h" || scalars[i + 1] == "H", scalars[i + 2] == "r" || scalars[i + 2] == "R",
-               ["\t", "\n", "\u{0C}", "\r", " ", "/", ">"].contains(scalars[i + 3]) {
-                ends.append(i + 3)
-                i += 3
+        while i < s.count {
+            guard s[i] == "<", i + 1 < s.count else { i += 1; continue }
+            let next = s[i + 1]
+            if starts("<!--", at: i) {
+                if starts("<!-->", at: i) { i += 5; continue }
+                if starts("<!--->", at: i) { i += 6; continue }
+                var j = i + 4
+                while j < s.count, !starts("-->", at: j), !starts("--!>", at: j) { j += 1 }
+                if j >= s.count { break }
+                i = j + (starts("-->", at: j) ? 3 : 4)
+            } else if starts("<![CDATA[", at: i) {
+                guard let end = find("]]>", from: i + 9) else { break }
+                i = end + 3
+            } else if next == "!" || next == "?" || (next == "/" && !(i + 2 < s.count && isLetter(s[i + 2]))) {
+                if next == "/", i + 2 < s.count, s[i + 2] == ">" { i += 3; continue }
+                guard let end = find(">", from: i + 2) else { break }
+                i = end + 1
+            } else if next == "/" {
+                guard let t = tag(from: i + 2) else { break }
+                i = t.end
+            } else if isLetter(next) {
+                guard let t = tag(from: i + 1) else { break }
+                if t.name == "hr" { found.append(i) }
+                i = t.end
+                if t.name == "plaintext" { break }
+                if rawText.contains(t.name) {
+                    // Raw text runs to the first `</name` followed by whitespace, `/` or `>`.
+                    var from = i
+                    var endTag: Int?
+                    while let k = find("</" + t.name, from: from, ignoringCase: true) {
+                        let after = k + 2 + t.name.unicodeScalars.count
+                        if after < s.count, isSpace(s[after]) || s[after] == "/" || s[after] == ">" { endTag = k; break }
+                        from = k + 1
+                    }
+                    guard let endTag else { break }
+                    i = endTag
+                }
             } else {
                 i += 1
             }
         }
-        return ends
+        return found
     }
 
-    private static func rewrite(_ scalars: [Unicode.Scalar], _ tagNameEnds: [Int], closingParagraphBefore closing: Set<Int>) -> String {
+    private static func insertingParagraphEnds(_ s: [Unicode.Scalar], _ tags: [Int], before closing: Set<Int>) -> String {
         var out = String.UnicodeScalarView()
         var last = 0
-        for (n, end) in tagNameEnds.enumerated() {
-            let start = end - 3
-            out.append(contentsOf: scalars[last..<start])
-            if closing.contains(n) { out.append(contentsOf: "</p>".unicodeScalars) }
-            out.append(contentsOf: scalars[start..<end])
-            out.append(contentsOf: " \(hrMarker)=\"\(n)\"".unicodeScalars)
-            last = end
+        for (n, start) in tags.enumerated() where closing.contains(n) {
+            out.append(contentsOf: s[last..<start])
+            out.append(contentsOf: "</p>".unicodeScalars)
+            last = start
         }
-        out.append(contentsOf: scalars[last...])
+        out.append(contentsOf: s[last...])
         return String(out)
     }
 
-    /// Removes every marker: the attribute itself, and its text wherever a `<hr` was not a tag.
-    private static func removeMarkers(_ root: Node) throws {
-        var stack: [Node] = [root]
+    /// What the `</p>` insertion may not change — compared as multisets, because closing a `p`
+    /// legitimately moves content (the adoption agency in mis-nested markup can reorder it): the
+    /// characters of all text, the comment and data contents, and every element with its attributes
+    /// — except `p` and formatting elements, which the insertion legitimately adds (an empty `p` for
+    /// the source's own `</p>`, reopened copies of formatting elements), so for those only the
+    /// distinct (tag, attributes) values that have attributes are compared. A `</p>` that landed in
+    /// text, a comment, raw text or an attribute value adds its characters there, so it shows.
+    private struct Fingerprint: Equatable {
+        var text: [UInt32] = []
+        var nodes: [[String]] = []
+        var paragraphsAndFormatting = Set<[String]>()
+
+        static func == (a: Fingerprint, b: Fingerprint) -> Bool {
+            a.text.sorted() == b.text.sorted()
+                && a.nodes.sorted { $0.lexicographicallyPrecedes($1) } == b.nodes.sorted { $0.lexicographicallyPrecedes($1) }
+                && a.paragraphsAndFormatting == b.paragraphsAndFormatting
+        }
+    }
+
+    private static func fingerprint(_ doc: Document) -> Fingerprint {
+        var f = Fingerprint()
+        var stack: [Node] = [doc]
         while let node = stack.popLast() {
             if let text = node as? TextNode {
-                let whole = text.getWholeText()
-                if whole.kotlinContains(hrMarker) { text.text(withoutMarkers(whole)) }
+                f.text.append(contentsOf: text.getWholeText().unicodeScalars.map(\.value))
             } else if let data = node as? DataNode {
-                let whole = data.getWholeData()
-                if whole.kotlinContains(hrMarker) { _ = data.setWholeData(withoutMarkers(whole)) }
+                f.nodes.append(["#data", data.getWholeData()])
             } else if let comment = node as? Comment {
-                let whole = comment.getData()
-                if whole.kotlinContains(hrMarker) { try comment.attr("comment", withoutMarkers(whole)) }
-            }
-            if let el = node as? Element, let attributes = el.getAttributes() {
-                for attribute in attributes.asList() {
-                    if attribute.getKey() == hrMarker {
-                        try el.removeAttr(hrMarker)
-                    } else if attribute.getValue().kotlinContains(hrMarker) {
-                        try el.attr(attribute.getKey(), withoutMarkers(attribute.getValue()))
-                    }
+                f.nodes.append(["#comment", comment.getData()])
+            } else if let el = node as? Element {
+                let entry = [el.tagName()] + (el.getAttributes()?.asList() ?? []).flatMap { [$0.getKey(), $0.getValue()] }
+                if el.tagName() == "p" || formattingTags.contains(el.tagName()) {
+                    // Without attributes: an added empty p, or a formatting element SwiftSoup's
+                    // reconstruction / adoption agency reopened without copying its attributes.
+                    if entry.count > 1 { f.paragraphsAndFormatting.insert(entry) }
+                } else {
+                    f.nodes.append(entry)
                 }
             }
-            stack.append(contentsOf: node.getChildNodes())
+            stack.append(contentsOf: node.getChildNodes().reversed())
         }
-    }
-
-    /// `s` without any ` data-mirrolit-hr="N"` inserted by `rewrite`.
-    private static func withoutMarkers(_ s: String) -> String {
-        let marker = Array(" \(hrMarker)=\"".unicodeScalars)
-        let chars = Array(s.unicodeScalars)
-        var out = String.UnicodeScalarView()
-        var i = 0
-        while i < chars.count {
-            if chars[i] == " ", i + marker.count <= chars.count, chars[i..<(i + marker.count)].elementsEqual(marker) {
-                var j = i + marker.count
-                while j < chars.count, ("0"..."9").contains(chars[j]) { j += 1 }
-                if j < chars.count, chars[j] == "\"", j > i + marker.count {
-                    i = j + 1
-                    continue
-                }
-            }
-            out.append(chars[i])
-            i += 1
-        }
-        return String(out)
+        return f
     }
 
     /// Jsoup `inButtonScope("p")` at the moment the `hr` was inserted: a `p` among its ancestors
