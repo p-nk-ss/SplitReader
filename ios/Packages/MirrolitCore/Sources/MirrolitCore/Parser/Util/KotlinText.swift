@@ -215,7 +215,111 @@ func javaURLDecode(_ s: String) -> String? {
     return String(decoding: out, as: UTF16.self)
 }
 
+/// `javaDecodeUTF8` for input that arrives in chunks (what `InputStreamReader` sees): `feed` returns
+/// the text of every complete sequence so far, `finish` the rest. Splitting the input anywhere gives
+/// the same text as one `javaDecodeUTF8` of all of it: a chunk is cut only before a byte that is not
+/// a continuation byte -- the JDK decoder never takes such a byte into the sequence before it -- and
+/// the up to 3 bytes from the last lead byte on are kept for the next chunk (a sequence is at most 4).
+struct JavaUTF8StreamDecoder {
+    private var carry: [UInt8] = []
+
+    mutating func feed(_ chunk: [UInt8]) -> String {
+        var bytes = carry
+        bytes.append(contentsOf: chunk)
+        var cut = bytes.count
+        // The last non-continuation byte among the final 3: a lead byte there may still be incomplete.
+        var j = bytes.count - 1
+        while j >= 0 && j >= bytes.count - 3 {
+            if bytes[j] & 0xC0 != 0x80 {
+                if bytes[j] >= 0xC0 { cut = j }
+                break
+            }
+            j -= 1
+        }
+        carry = Array(bytes[cut...])
+        if cut == 0 { return "" }
+        if bytes[..<cut].allSatisfy({ $0 < 0x80 }) { return String(decoding: bytes[..<cut], as: UTF8.self) }
+        return javaDecodeUTF8(Data(bytes[..<cut]))
+    }
+
+    mutating func finish() -> String {
+        defer { carry = [] }
+        return carry.isEmpty ? "" : javaDecodeUTF8(Data(carry))
+    }
+}
+
+/// `java.util.Base64.getDecoder().decode(s)` (JDK 17, the basic RFC 4648 decoder), or nil where it
+/// throws `IllegalArgumentException`. `decode(String)` takes the ISO-8859-1 bytes of `s`, so any
+/// character outside the base64 alphabet -- every non-ASCII one included -- throws. Padding is
+/// optional, but a final unit with padding must be complete (`xx=` throws, `xx==` does not); one
+/// leftover character throws; anything after the padding throws; the unused low bits of the last
+/// unit are ignored (`YR==` is "a"). Taken from `Base64.Decoder.decode0`/`decodedOutLength` and
+/// checked in jshell (task-5 report).
+func javaBase64Decode(_ s: String) -> Data? {
+    let src = Array(s.utf8)
+    let sl = src.count
+    if sl == 0 { return Data() }
+    if sl < 2 { return nil } // "Input byte[] should at least have 2 bytes for base64 bytes"
+    func value(_ b: UInt8) -> Int {
+        switch b {
+        case UInt8(ascii: "A")...UInt8(ascii: "Z"): return Int(b - UInt8(ascii: "A"))
+        case UInt8(ascii: "a")...UInt8(ascii: "z"): return Int(b - UInt8(ascii: "a")) + 26
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return Int(b - UInt8(ascii: "0")) + 52
+        case UInt8(ascii: "+"): return 62
+        case UInt8(ascii: "/"): return 63
+        case UInt8(ascii: "="): return -2
+        default: return -1
+        }
+    }
+    var out = Data()
+    out.reserveCapacity(sl / 4 * 3 + 2)
+    var bits = 0
+    var shiftto = 18
+    var sp = 0
+    while sp < sl {
+        let b = value(src[sp])
+        sp += 1
+        if b < 0 {
+            if b == -2 {
+                // =   shiftto==18 unnecessary padding; x= shiftto==12 a dangling single x;
+                // xx= shiftto==6 && sp==sl missing last =; xx=y shiftto==6 last is not =
+                if (shiftto == 6 && (sp == sl || { let c = src[sp]; sp += 1; return c != UInt8(ascii: "=") }())) || shiftto == 18 {
+                    return nil
+                }
+                break
+            }
+            return nil // "Illegal base64 character"
+        }
+        bits |= b << shiftto
+        shiftto -= 6
+        if shiftto < 0 {
+            out.append(UInt8(truncatingIfNeeded: bits >> 16))
+            out.append(UInt8(truncatingIfNeeded: bits >> 8))
+            out.append(UInt8(truncatingIfNeeded: bits))
+            shiftto = 18
+            bits = 0
+        }
+    }
+    if shiftto == 6 {
+        out.append(UInt8(truncatingIfNeeded: bits >> 16))
+    } else if shiftto == 0 {
+        out.append(UInt8(truncatingIfNeeded: bits >> 16))
+        out.append(UInt8(truncatingIfNeeded: bits >> 8))
+    } else if shiftto == 12 {
+        return nil // "Last unit does not have enough valid bits"
+    }
+    if sp < sl { return nil } // "Input byte array has incorrect ending byte"
+    return out
+}
+
 extension String {
+    /// Kotlin `endsWith(suffix)` (case-sensitive): compares characters exactly, not by canonical
+    /// equivalence as Swift's `hasSuffix` does.
+    func kotlinHasSuffix(_ suffix: String) -> Bool {
+        let mine = Array(unicodeScalars), theirs = Array(suffix.unicodeScalars)
+        return mine.count >= theirs.count && Array(mine.suffix(theirs.count)) == theirs
+    }
+
     /// Kotlin `String.length`: UTF-16 code units.
     var utf16Length: Int { utf16.count }
 

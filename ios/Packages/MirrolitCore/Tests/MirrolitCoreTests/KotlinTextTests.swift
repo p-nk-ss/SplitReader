@@ -222,6 +222,53 @@ import Testing
         #expect("".kotlinSplit("/").map { Array($0.unicodeScalars) } == [[]])
     }
 
+    /// Every expected value is `java.util.Base64.getDecoder().decode(s)` on JDK 17 (jshell, task-5
+    /// report); nil where it throws.
+    @Test func javaBase64DecodeFollowsTheJDKBasicDecoder() {
+        let vectors: [(String, String?)] = [
+            ("aGVsbG8=", "68656c6c6f"), ("aGVsbG8", "68656c6c6f"), ("aGVsbA", "68656c6c"), ("aGVsbA=", nil),
+            ("aGVsbA==", "68656c6c"), ("aGVsbG8=x", nil), ("a", nil), ("ab", "69"), ("abc", "69b7"), ("=", nil),
+            ("", ""), ("AAAA====", nil), ("AAAA=", nil), ("aGV-", nil), ("aGVsbG9=", "68656c6c6f"), ("YQ==YQ==", nil),
+            ("YQ", "61"), ("YR==", "61"), ("YQ=", nil), ("Y===", nil), ("QUJD", "414243"), ("QUJDRA", "41424344"),
+            ("QUJDRA=", nil), ("+/+/", "fbffbf"), ("_-_-", nil), ("YQ==\u{E9}", nil), ("Y\u{E9}Q=", nil), ("AA==", "00"),
+            ("AB==", "00"), ("AAB=", "0000"), ("AAE=", "0001"),
+            // "Last unit does not have enough valid bits"
+            ("QUJDR", nil), ("Y=", nil), ("QUJDR===", nil),
+        ]
+        for (input, expected) in vectors {
+            let actual = javaBase64Decode(input).map { $0.map { String(format: "%02x", $0) }.joined() }
+            #expect(actual == expected, "\(input)")
+        }
+    }
+
+    @Test func javaUTF8StreamDecoderEqualsOneDecodeWhereverTheInputIsCut() {
+        // Valid text of every length class, the JDK's malformed cases, and truncated sequences.
+        let bytes: [UInt8] = Array("aП€😀".utf8) + [0xED, 0xA0, 0x80, 0x7C, 0xF4, 0x90, 0x80, 0x80, 0x7C, 0xC0, 0xAF,
+            0x7C, 0xE2, 0x82, 0x7C, 0xF0, 0x9F, 0x98, 0x41, 0x80, 0xFF, 0xE2, 0x82]
+        let whole = javaDecodeUTF8(Data(bytes))
+        for size in 1...bytes.count {
+            var decoder = JavaUTF8StreamDecoder()
+            var out = ""
+            var i = 0
+            while i < bytes.count {
+                out += decoder.feed(Array(bytes[i..<min(i + size, bytes.count)]))
+                i += size
+            }
+            out += decoder.finish()
+            #expect(scalarsEqual(out, whole), "chunk size \(size)")
+        }
+    }
+
+    @Test func kotlinHasSuffixComparesCharactersExactly() {
+        #expect("l:href".kotlinHasSuffix("href"))
+        #expect("href".kotlinHasSuffix("href"))
+        #expect(!"l:HREF".kotlinHasSuffix("href"))
+        #expect(!"ref".kotlinHasSuffix("href"))
+        // Kotlin: "é".endsWith("e") is true; Swift's hasSuffix (graphemes) says false.
+        #expect("e\u{301}".kotlinHasSuffix("\u{301}"))
+        #expect(!"\u{E9}".kotlinHasSuffix("e\u{301}"))
+    }
+
     @Test func kotlinContainsIgnoringCaseFindsAnyWindow() {
         #expect("PK\u{3}\u{4}mimetypeapplication/EPUB+zip".kotlinContainsIgnoringCase("epub"))
         #expect("x\u{130}y".kotlinContainsIgnoringCase("I"))
