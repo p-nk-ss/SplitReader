@@ -250,42 +250,166 @@ import Testing
         mutating func below(_ n: Int) -> Int { n <= 0 ? 0 : Int(next() % UInt64(n)) }
     }
 
-    @Test("fuzz: every fixture with random bytes changed or cut returns or throws, leaving no temp file")
+    /// Fuzz seeds: the repo fixtures (few cases each: six have no MOBI header, four fail at the first
+    /// checks) and builder books that take every header path -- EXTH 100/503/201, full name, cover,
+    /// PalmDOC, extra-data flags with trailing entries on every text record -- with most of the cases.
+    static var fuzzSeeds: [(name: String, bytes: [UInt8], cases: Int)] {
+        let u32 = MobiBuilder.u32
+        let fixtures = ["classic-h2.mobi", "corrupt.mobi", "drm.mobi", "h1-h2.mobi", "huffcdic.mobi", "kf8.azw3",
+                        "pagebreaks-and-h2.mobi", "pagebreaks.mobi", "palmdoc-distance0.mobi", "plain.mobi"]
+        var seeds = fixtures.map { ($0, [UInt8]((try? Data(contentsOf: fixture($0))) ?? Data()), 60) }
+        func book(_ name: String, _ change: (inout MobiBuilder) -> Void) {
+            var b = MobiBuilder()
+            b.exth = [(100, Array("An Author".utf8)), (503, Array("The Title".utf8)), (201, u32(0)),
+                      (103, Array("A description of the book, long enough to be its synopsis.".utf8))]
+            b.fullName = Array("Full Name".utf8)
+            b.images = [MobiEdgeCases.jpeg]
+            change(&b)
+            seeds.append((name, [UInt8](b.build()), 900))
+        }
+        // The record boundary falls inside a paragraph: trailing bytes left in (or too many cut) show in its text.
+        let one = Array("<h1>One</h1><p>The first chapter, with a paragraph".utf8)
+        let two = Array(" of enough words.</p><mbp:pagebreak/><h2>Two</h2><p>The second chapter, with another paragraph of words.</p>".utf8)
+        book("cover") { b in
+            b.exth = [(201, u32(0))]
+            b.fullName = []
+            b.text = [Array("<h1>One</h1><p>Hello there, a paragraph with enough words.</p>".utf8)]
+        }
+        // PalmDOC, flags 0b11: each record ends with its multibyte byte (low 2 bits + 1 bytes) and one entry of 3.
+        book("palmdoc 0b11") { b in
+            b.compression = 2
+            b.extraDataFlags = 0b11
+            b.text = [palmDocCompress(one) + [0x00, 0x41, 0x42, 0x83], palmDocCompress(two) + [0x7F, 0x01, 0x41, 0x42, 0x83]]
+        }
+        // Uncompressed, flags 0b110: two trailing entries of 2 bytes on each record.
+        book("plain 0b110") { b in
+            b.extraDataFlags = 0b110
+            b.text = [one + [0x41, 0x82, 0x42, 0x82], two + [0x43, 0x82, 0x44, 0x82]]
+        }
+        // Flags 0xFFFF: 15 one-byte entries (0x81) and the multibyte byte before them.
+        book("flags 0xFFFF") { b in
+            b.extraDataFlags = 0xFFFF
+            let tail: [UInt8] = [0x00] + [UInt8](repeating: 0x81, count: 15)
+            b.text = [one + tail, two + tail]
+        }
+        return seeds
+    }
+
+    /// The stage a damaged file reaches, recomputed with MobiFile / MobiCodec the way `parse` gets there
+    /// (statistics only: what the fuzz exercises).
+    private enum Stage: Int { case container, header, decompression, chapters }
+    private func stage(_ bytes: [UInt8]) -> Stage {
+        guard let pdb = try? MobiFile(Data(bytes)), pdb.recordCount >= 1, let rec0 = try? pdb.record(0) else { return .container }
+        guard let compression = try? MobiCodec.u16(rec0, 0), let count = try? MobiCodec.u16(rec0, 8),
+              (try? MobiCodec.u16(rec0, 12)) == 0, compression != 17480 else { return .header }
+        let has = rec0.count >= 20 && rec0.subdata(in: 16..<20) == Data("MOBI".utf8)
+        var flags = 0
+        if has {
+            guard let length = try? MobiCodec.u32(rec0, 20) else { return .header }
+            let l = Int32(truncatingIfNeeded: length)
+            if rec0.count >= 40 {
+                guard let version = try? MobiCodec.u32(rec0, 36), Int32(truncatingIfNeeded: version) < 8 else { return .header }
+            }
+            guard (try? MobiCodec.u32(rec0, 28)) != nil else { return .header }
+            if l >= 0x70 { guard (try? MobiCodec.u32(rec0, 108)) != nil else { return .header } }
+            if l >= 0xE4 {
+                guard let f = try? MobiCodec.u16(rec0, 0xF2) else { return .header }
+                flags = f
+            }
+            guard (try? MobiCodec.u32(rec0, 0x80)) != nil else { return .header }
+        }
+        let text = try? MobiCodec.decompressText(record: pdb.record, lastRecord: min(count, pdb.recordCount - 1),
+                                                 compression: compression, extraDataFlags: flags, maxBytes: MAX_DECOMPRESSED)
+        return text == nil ? .decompression : .chapters
+    }
+
+    /// Where `fuzz` writes the case it is about to parse (overwritten each time): after a Swift trap
+    /// kills the test process, this file names the case. To replay that case alone, run
+    /// `MOBI_FUZZ_CASE='<seed>#<iteration>' swift test --package-path ios/Packages/MirrolitCore --filter MobiParserTests/fuzz`
+    /// (every variant is still generated in order, so the RNG reaches the same bytes; only that one is parsed).
+    static let fuzzLastCaseFile = FileManager.default.temporaryDirectory.appendingPathComponent("mirrolit-mobi-fuzz-last-case.txt")
+
+    @Test("fuzz: fixtures and header-complete books, damaged by flips, cuts and hostile 32-bit values, return or throw a parse error")
     func fuzz() async throws {
-        let names = ["classic-h2.mobi", "corrupt.mobi", "drm.mobi", "h1-h2.mobi", "huffcdic.mobi", "kf8.azw3",
-                     "pagebreaks-and-h2.mobi", "pagebreaks.mobi", "palmdoc-distance0.mobi", "plain.mobi"]
         var rng = Rng(state: 6)
-        var opened = 0, failed = 0
+        let only = ProcessInfo.processInfo.environment["MOBI_FUZZ_CASE"]
+        let hostile: [Int] = [0, 1, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF]
+        var opened = 0, failed = 0, total = 0
+        var reached = [Stage: Int]()
         try await withTempDir { dir in
             let env = try EpubFixtures.environment(dir)
-            let originals = try names.map { try [UInt8](Data(contentsOf: fixture($0))) } + [[UInt8](MobiEdgeCases.all[1].bytes)]
-            for original in originals {
-                for k in 0..<300 {
+            for seed in Self.fuzzSeeds {
+                let original = seed.bytes
+                try #require(!original.isEmpty, "seed \(seed.name)")
+                // Header region: PDB header, record table and record 0 (up to record 1's start).
+                let rec1 = original.count >= 90 ? Int(try MobiCodec.u32(Data(original), 86)) : original.count
+                let headerEnd = min(original.count, max(78, rec1))
+                for k in 0..<seed.cases {
                     var m = original
-                    if k % 5 == 0 {
+                    switch k % 10 {
+                    case 0: // a cut
                         m = Array(m.prefix(rng.below(m.count + 1)))
-                    } else {
+                    case 1, 2, 3, 4: // hostile 32-bit (or 16-bit) values in the header region
+                        for _ in 0...rng.below(2) {
+                            let pos = rng.below(headerEnd)
+                            let values = hostile + [m.count - 1, m.count, m.count + 1]
+                            let v = MobiBuilder.u32(values[rng.below(values.count)])
+                            let bytes = rng.below(3) == 0 ? Array(v.suffix(2)) : v
+                            for (i, b) in bytes.enumerated() where pos + i < m.count { m[pos + i] = b }
+                        }
+                    case 5, 6: // flips in the text and image records only
+                        for _ in 0...rng.below(8) where headerEnd < m.count {
+                            let pos = headerEnd + rng.below(m.count - headerEnd)
+                            m[pos] = UInt8(truncatingIfNeeded: rng.next())
+                        }
+                    default: // flips anywhere, some also cut
                         for _ in 0...rng.below(8) where !m.isEmpty {
                             let pos = rng.below(m.count)
                             m[pos] = rng.below(4) == 0 ? m[pos] ^ UInt8(1 << rng.below(8)) : UInt8(truncatingIfNeeded: rng.next())
                         }
                         if rng.below(5) == 0 { m = Array(m.prefix(rng.below(m.count + 1))) }
                     }
+                    let caseName = "\(seed.name)#\(k)"
+                    if let only, only != caseName { continue }
+                    total += 1
+                    reached[stage(m), default: 0] += 1
+                    try? Data(caseName.utf8).write(to: Self.fuzzLastCaseFile)
                     let file = dir.appendingPathComponent("f.mobi")
                     try Data(m).write(to: file)
                     do {
                         _ = try await MobiParser().parse(EpubFixtures.source(file), in: env)
                         opened += 1
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
+                    } catch is IllegalStateException, is MobiOutOfBounds, is BookTooLargeException {
                         failed += 1
+                    } catch {
+                        Issue.record("\(caseName): unexpected \(type(of: error)): \(error)")
                     }
-                    #expect(!files(env).contains { $0.kotlinContains(".part-") }, "a temp file was left: \(files(env))")
+                    #expect(!files(env).contains { $0.kotlinContains(".part-") }, "\(caseName): a temp file was left: \(files(env))")
                 }
             }
         }
-        #expect(opened + failed == 3300)
-        #expect(opened > 300 && failed > 300, "opened \(opened), failed \(failed)") // both paths are exercised
+        try? FileManager.default.removeItem(at: Self.fuzzLastCaseFile)
+        if only != nil { return }
+        // The seed is fixed, so these are exact. After an intended change to the seeds, the mutations or
+        // the parser, rerun, take the new values from the failure message, and say why in the commit.
+        let stages: [Int] = (0...3).map { reached[Stage(rawValue: $0)!, default: 0] }
+        #expect(total == 4200)
+        let counts: [Int] = [opened, failed]
+        #expect(counts == [3179, 1021], "opened, failed")
+        #expect(stages == [299, 455, 169, 3277], "stopped in container / header / decompression; reached chapter building")
+    }
+
+    @Test("the fuzz's builder books open whole: every header path is taken before they are damaged")
+    func fuzzSeedsOpen() async throws {
+        try await withTempDir { dir in
+            for seed in Self.fuzzSeeds where seed.cases == 900 && seed.name != "cover" {
+                let got = try await outcome(Data(seed.bytes), dir)
+                let want = Outcome.opens(title: "The Title", author: "An Author", cover: "jpg", chapters: [
+                    ["One", "The first chapter, with a paragraph of enough words."],
+                    ["Two", "The second chapter, with another paragraph of words."],
+                ])
+                #expect(got.matches(want), "\(seed.name): \(got)")
+            }
+        }
     }
 }

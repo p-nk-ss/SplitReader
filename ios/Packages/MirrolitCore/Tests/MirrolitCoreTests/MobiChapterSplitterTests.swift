@@ -127,11 +127,19 @@ import Testing
         #expect(scalarsEqual(actual, expected), "\(label): \(actual.map { $0.unicodeScalars.map { String($0.value, radix: 16) } })")
     }
 
-    @Test("a run of < with no > is linear, not the regex's quadratic backtracking")
+    @Test("a long tag full of < and near-matches is linear, not the regex's quadratic backtracking")
     func noQuadraticScan() {
-        let html = String(repeating: "<page-break-before:", count: 200_000)
+        // One stretch up to the final `>`: every `<` starts a candidate and every "page-break-before:"
+        // is tried and fails at the next `<` -- the regex retries `[^>]*` from each `<` (quadratic).
+        func html(_ n: Int) -> String { String(repeating: "<page-break-before:", count: n) + ">" }
         let clock = ContinuousClock()
-        let elapsed = clock.measure { #expect(MobiChapterSplitter.split(html).count == 1) }
-        #expect(elapsed < .seconds(5), "\(elapsed)")
+        /// The fastest of 3 runs, so a busy machine slows a run down but cannot fake a ratio.
+        func fastest(_ n: Int) -> Duration {
+            let input = html(n)
+            return (0..<3).map { _ in clock.measure { #expect(MobiChapterSplitter.split(input).count == 1) } }.min()!
+        }
+        let small = fastest(10_000), large = fastest(40_000)
+        // 4x the input: about 4x the time when linear, 16x when quadratic.
+        #expect(large < small * 8, "10k: \(small), 40k: \(large)")
     }
 }
