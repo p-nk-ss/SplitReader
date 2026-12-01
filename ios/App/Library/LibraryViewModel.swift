@@ -13,8 +13,12 @@ import Observation
 final class LibraryViewModel {
     /// The library, most recently opened first.
     private(set) var books: [BookItem] = []
-    /// An error to show ("Can't open this book"); `dismissError` clears it.
+    /// The first list has arrived: until then the screen shows neither the empty state nor the grid.
+    private(set) var hasLoaded = false
+    /// An error to show under `errorTitle`; `dismissError` clears it.
     private(set) var errorMessage: String?
+    /// What failed: "Can't open this book" (an import, the file picker) or "Can't delete this book".
+    private(set) var errorTitle = LibraryViewModel.openFailedTitle
     /// The free tier is full: the "Library is full" alert. The screen resets it on dismiss.
     var showLimitReached = false
     /// The book the reader opens (navigation); the screen clears it on the way back.
@@ -30,17 +34,24 @@ final class LibraryViewModel {
     @ObservationIgnored private let preferences: any ReadingPreferences
     @ObservationIgnored private let importer: ImportBookUseCase
     @ObservationIgnored private let deleter: DeleteBookUseCase
-    @ObservationIgnored private let startupSweep: Task<Void, Never>
+    /// The app start's orphan sweep, which every import awaits (read by the container's test).
+    @ObservationIgnored let startupSweep: Task<Void, Never>
+    @ObservationIgnored private let crashReporter: any CrashReporter
     @ObservationIgnored private let libraryWait: Duration
 
-    /// `startupSweep`: the app start's orphan sweep; every import waits for it. `libraryWait`: how
-    /// long an imported book may take to show in the list before loading ends anyway.
+    static let openFailedTitle = "Can't open this book"
+    static let deleteFailedTitle = "Can't delete this book"
+
+    /// `startupSweep`: the app start's orphan sweep; every import waits for it. `crashReporter`
+    /// gets the failures of a delete or a touch. `libraryWait`: how long an imported book may take
+    /// to show in the list before loading ends anyway.
     init(
         library: any BookLibraryRepository,
         preferences: any ReadingPreferences,
         importBook: ImportBookUseCase,
         deleteBook: DeleteBookUseCase,
         startupSweep: Task<Void, Never>,
+        crashReporter: any CrashReporter,
         libraryWait: Duration = .seconds(3)
     ) {
         self.library = library
@@ -48,6 +59,7 @@ final class LibraryViewModel {
         importer = importBook
         deleter = deleteBook
         self.startupSweep = startupSweep
+        self.crashReporter = crashReporter
         self.libraryWait = libraryWait
         Task { [weak self, library] in
             for await list in library.getAllBooks() {
@@ -70,6 +82,21 @@ final class LibraryViewModel {
         }
     }
 
+    /// What the grid shows: the visible books, "No books match" for a search that finds nothing, or
+    /// "Nothing on this shelf yet" for an empty shelf with no search.
+    enum ShelfContent: Equatable {
+        case books([BookItem])
+        case noMatch(query: String)
+        case emptyShelf
+    }
+
+    var shelfContent: ShelfContent {
+        let visible = visibleBooks
+        if !visible.isEmpty { return .books(visible) }
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty ? .emptyShelf : .noMatch(query: query)
+    }
+
     /// How many books `shelf` holds (the shelf filter's labels).
     func count(_ shelf: ShelfFilter) -> Int {
         books.count(where: shelf.includes)
@@ -81,6 +108,7 @@ final class LibraryViewModel {
     }
 
     private func show(_ list: [LibraryBook]) {
+        hasLoaded = true
         books = list.map {
             bookItemOf(
                 book: $0,
@@ -119,7 +147,7 @@ final class LibraryViewModel {
             case .limitReached:
                 showLimitReached = true
             case .failed(let message):
-                errorMessage = message
+                showError(Self.openFailedTitle, message)
             }
         }
     }
@@ -137,8 +165,12 @@ final class LibraryViewModel {
     @discardableResult
     func openBookFromLibrary(_ uri: String) -> Task<Void, Never> {
         Task {
-            // A failed touch only leaves the order as it was: the book still opens.
-            try? await library.touchBook(uri)
+            do {
+                try await library.touchBook(uri)
+            } catch {
+                // It only leaves the order as it was: the book still opens.
+                report(error, "Book touch failed")
+            }
             openedBook = uri
         }
     }
@@ -148,12 +180,34 @@ final class LibraryViewModel {
     @discardableResult
     func deleteBook(_ uri: String, alsoReadingData: Bool) -> Task<Void, Never> {
         Task {
-            // A failed row step leaves the book whole and in the list: nothing to undo or show.
-            try? await deleter.delete(uri, alsoReadingData: alsoReadingData)
+            do {
+                try await deleter.delete(uri, alsoReadingData: alsoReadingData)
+            } catch is CancellationError {
+                // Nothing to show.
+            } catch {
+                // The row step failed: the book is whole and still listed.
+                report(error, "Book delete failed")
+                showError(Self.deleteFailedTitle, error.localizedDescription)
+            }
         }
+    }
+
+    /// The file picker could not hand over a file.
+    func pickerFailed(_ error: any Error) {
+        showError(Self.openFailedTitle, error.localizedDescription)
     }
 
     func dismissError() {
         errorMessage = nil
+    }
+
+    private func showError(_ title: String, _ message: String) {
+        errorTitle = title
+        errorMessage = message
+    }
+
+    /// Records `error` as a non-fatal, unless it is a cancellation.
+    private func report(_ error: any Error, _ message: String) {
+        if !(error is CancellationError) { crashReporter.recordNonFatal(error, message: message) }
     }
 }

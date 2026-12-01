@@ -36,6 +36,12 @@ struct DeleteBookSheetState: Equatable {
         return pending.map { Deletion(uri: $0.uri, alsoReadingData: $0.alsoReadingData) }
     }
 
+    /// The sheet's edits (the toggle). Ignored once the sheet has closed: a toggle landing during
+    /// the dismissal must not reopen it.
+    mutating func update(_ edited: Pending) {
+        if pending != nil { pending = edited }
+    }
+
     mutating func cancel() {
         pending = nil
     }

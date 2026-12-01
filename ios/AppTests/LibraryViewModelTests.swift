@@ -77,6 +77,7 @@ struct LibraryViewModelTests {
         await h.viewModel.importBook(try h.incoming(), displayName: "import.epub").value
 
         #expect(h.viewModel.errorMessage == "This book is broken.")
+        #expect(h.viewModel.errorTitle == "Can't open this book")
         #expect(!h.viewModel.isLoading)
         #expect(h.viewModel.openedBook == nil)
         h.viewModel.dismissError()
@@ -144,7 +145,99 @@ struct LibraryViewModelTests {
         #expect(h.files.deleted == [key(1)])
     }
 
+    // ── Failures (ruling R13) ───────────────────────────────────────────────
+
+    @Test("a failed delete is shown as Can't delete this book and reported; the book stays")
+    func failedDelete() async throws {
+        let library = FakeBookLibraryRepository(failDelete: FakeFailure("The disk is busy."))
+        library.put(key(1))
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        await eventually { h.viewModel.books.count == 1 }
+
+        await h.viewModel.deleteBook(key(1), alsoReadingData: false).value
+
+        #expect(h.viewModel.errorTitle == "Can't delete this book")
+        #expect(h.viewModel.errorMessage == "The disk is busy.")
+        #expect(h.viewModel.books.map(\.uri) == [key(1)])
+        #expect(h.crashReporter.calls.map { ($0.error as? FakeFailure)?.message } == ["The disk is busy."])
+        #expect(h.files.deleted == [])
+    }
+
+    @Test("a cancelled delete or touch is neither shown nor reported")
+    func cancellationIsQuiet() async throws {
+        let library = FakeBookLibraryRepository(failDelete: CancellationError(), failTouch: CancellationError())
+        library.put(key(1))
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+
+        await h.viewModel.deleteBook(key(1), alsoReadingData: true).value
+        await h.viewModel.openBookFromLibrary(key(1)).value
+
+        #expect(h.viewModel.errorMessage == nil)
+        #expect(h.crashReporter.calls.isEmpty)
+    }
+
+    @Test("a failed touch is reported and the book still opens")
+    func failedTouch() async throws {
+        let library = FakeBookLibraryRepository(failTouch: FakeFailure("locked"))
+        library.put(key(1))
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+
+        await h.viewModel.openBookFromLibrary(key(1)).value
+
+        #expect(h.viewModel.openedBook == key(1))
+        #expect(h.viewModel.errorMessage == nil)
+        #expect(h.crashReporter.calls.map { ($0.error as? FakeFailure)?.message } == ["locked"])
+    }
+
+    @Test("a file picker failure shows Can't open this book with its text")
+    func pickerFailure() async throws {
+        let h = try LibraryHarness()
+        defer { h.close() }
+
+        h.viewModel.pickerFailed(FakeFailure("The file is not available."))
+
+        #expect(h.viewModel.errorTitle == "Can't open this book")
+        #expect(h.viewModel.errorMessage == "The file is not available.")
+        h.viewModel.dismissError()
+        #expect(h.viewModel.errorMessage == nil)
+    }
+
     // ── Shelves and search ──────────────────────────────────────────────────
+
+    @Test("nothing is shown until the library's first list arrives")
+    func noEmptyFlashAtLaunch() async throws {
+        let library = FakeBookLibraryRepository(quietUntilPut: true)
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        await settle()
+        #expect(!h.viewModel.hasLoaded, "no list yet: neither the empty state nor the grid")
+
+        library.put(key(1))
+        await eventually { h.viewModel.hasLoaded }
+        #expect(h.viewModel.books.count == 1)
+    }
+
+    @Test("an empty shelf says so; a search with no match says no books match")
+    func shelfContent() async throws {
+        let library = FakeBookLibraryRepository()
+        library.put(key(1), title: "Emma")
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        let vm = h.viewModel
+        await eventually { vm.books.count == 1 }
+
+        #expect(vm.shelfContent == .books(vm.books))
+        vm.shelf = .finished
+        #expect(vm.shelfContent == .emptyShelf)
+        vm.shelf = .all
+        vm.query = "  zzz "
+        #expect(vm.shelfContent == .noMatch(query: "zzz"))
+        vm.shelf = .finished
+        #expect(vm.shelfContent == .noMatch(query: "zzz"))
+    }
 
     @Test("the shelf filters split started, finished and unread")
     func shelves() async throws {

@@ -9,6 +9,8 @@ import MirrolitData
 @MainActor
 final class AppContainer {
     let paths: AppPaths
+    /// Where handled failures go: nothing yet (Crashlytics arrives in Phase 5).
+    let crashReporter: any CrashReporter = .none
     let library: any BookLibraryRepository
     let files: any BookFiles
     let preferences: any ReadingPreferences
@@ -33,7 +35,7 @@ final class AppContainer {
     /// `EntitlementRepositoryImpl.suiteName`); tests give suites of their own.
     init(paths: AppPaths, defaults: (_ suiteName: String) -> UserDefaults) throws {
         self.paths = paths
-        let crashReporter: any CrashReporter = .none // Crashlytics arrives in Phase 5
+        let crashReporter = crashReporter
         let database = try AppDatabase(path: paths.databaseFile)
         let library = BookLibraryRepositoryImpl(database: database, filesDir: paths.filesDir, crashReporter: crashReporter)
         let files = AppPrivateBookFiles(filesDir: paths.filesDir)
@@ -61,5 +63,5 @@ final class AppContainer {
     /// The Library screen's view model: one for the app's life.
     private(set) lazy var libraryViewModel = LibraryViewModel(
         library: library, preferences: preferences, importBook: importBook, deleteBook: deleteBook,
-        startupSweep: startupSweep)
+        startupSweep: startupSweep, crashReporter: crashReporter)
 }

@@ -1,0 +1,64 @@
+import Foundation
+import MirrolitCore
+import MirrolitData
+import Testing
+@testable import Mirrolit
+
+/// The composition root with its real pieces over a temp folder and suites of the test's own:
+/// the wiring the app runs, not a re-typed copy of it.
+@MainActor
+struct AppContainerTests {
+    @Test("the container sweeps old orphans at start and hands that sweep to the library's imports")
+    func startupSweepHandOff() async throws {
+        try await withContainer(plant: { paths in
+            // An import killed two hours ago: a book file with no library row.
+            let orphan = paths.filesDir.appendingPathComponent("books/\(String(repeating: "e", count: 64)).epub")
+            try FileManager.default.createDirectory(at: orphan.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: orphan)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 3600)], ofItemAtPath: orphan.path)
+            return orphan
+        }) { container, orphan in
+            // R11: the imports wait for this very sweep, not for some other task.
+            #expect(container.libraryViewModel.startupSweep == container.startupSweep)
+            await container.startupSweep.value
+            #expect(!FileManager.default.fileExists(atPath: orphan.path))
+        }
+    }
+
+    @Test("a real book imported through the container shows as one card with its cover")
+    func importsARealBook() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let vm = container.libraryViewModel
+            let key = contentKey(try Data(contentsOf: fixture("cover-b.epub")))
+
+            await vm.importBook(fixture("cover-b.epub"), displayName: "cover-b.epub").value
+
+            #expect(vm.openedBook == key)
+            #expect(vm.errorMessage == nil)
+            #expect(vm.books.map(\.title) == ["The Blue Cover Book"])
+            let cover = try #require(vm.books.first?.coverPath)
+            #expect(FileManager.default.fileExists(atPath: cover), "\(cover)")
+            #expect(await container.files.bookFile(for: key) != nil)
+        }
+    }
+
+    /// A container over a fresh temp folder; `plant` runs on its paths before the container is
+    /// built (the startup sweep runs at once).
+    private func withContainer<P: Sendable>(
+        plant: (AppPaths) throws -> P, _ body: (AppContainer, P) async throws -> Void
+    ) async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mirrolit-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(
+            filesDir: root.appendingPathComponent("files", isDirectory: true),
+            cacheDir: root.appendingPathComponent("cache", isDirectory: true))
+        try FileManager.default.createDirectory(at: paths.filesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: paths.cacheDir, withIntermediateDirectories: true)
+        let planted = try plant(paths)
+        try await withTestSuites { suite in
+            let container = try AppContainer(paths: paths, defaults: suite)
+            try await body(container, planted)
+        }
+    }
+}

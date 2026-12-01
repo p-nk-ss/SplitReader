@@ -44,4 +44,20 @@ struct DeleteBookSheetStateTests {
         sheet.open(emma)
         #expect(sheet.pending?.alsoReadingData == false)
     }
+
+    @Test("a toggle that lands after the sheet closed does not reopen it")
+    func lateToggleKeepsItClosed() throws {
+        var sheet = DeleteBookSheetState()
+        sheet.open(emma)
+        var late = try #require(sheet.pending)
+        _ = sheet.confirm()
+
+        late.alsoReadingData = true
+        sheet.update(late)
+        #expect(sheet.pending == nil)
+
+        sheet.open(emma)
+        sheet.update(late)
+        #expect(sheet.pending?.alsoReadingData == true)
+    }
 }

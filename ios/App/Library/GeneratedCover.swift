@@ -46,15 +46,26 @@ struct GeneratedCover: View {
 
 /// A generated cover's colours and motif.
 struct CoverSpec: Equatable {
-    let background: Color
-    let ink: Color
+    /// `0xRRGGBB`.
+    let backgroundHex: Int
+    let inkHex: Int
     let motif: CoverMotif
+
+    var background: Color { Color(hex: backgroundHex) }
+    var ink: Color { Color(hex: inkHex) }
+
+    init(background: Int, ink: Int, motif: CoverMotif) {
+        backgroundHex = background
+        inkHex = ink
+        self.motif = motif
+    }
 
     init(key: String) {
         let hash = Int(Self.fnv1a(key) % UInt64(Int32.max))
-        background = Self.backgrounds[hash % Self.backgrounds.count]
-        ink = Self.inks[hash % Self.inks.count]
-        motif = CoverMotif.allCases[hash % CoverMotif.allCases.count]
+        self.init(
+            background: Self.backgrounds[hash % Self.backgrounds.count],
+            ink: Self.inks[hash % Self.inks.count],
+            motif: CoverMotif.allCases[hash % CoverMotif.allCases.count])
     }
 
     /// 64-bit FNV-1a of the key's UTF-8 bytes: the same on every launch and device.
@@ -63,8 +74,8 @@ struct CoverSpec: Equatable {
     }
 
     // `HomeCovers.kt`'s fallback palettes; a pair by the same index reads well together.
-    private static let backgrounds: [Color] = [0x5C3320, 0x3C4663, 0x7B2F1A, 0xC5A763, 0x604163, 0x3C7E76, 0x1E1A12, 0x4A3828].map(Color.init(hex:))
-    private static let inks: [Color] = [0xF0DBB4, 0xE5DAB8, 0xF4E8BC, 0x3A2C1E, 0xEFDAB6, 0xF1DEB9, 0xC49645, 0xE8D5B5].map(Color.init(hex:))
+    private static let backgrounds = [0x5C3320, 0x3C4663, 0x7B2F1A, 0xC5A763, 0x604163, 0x3C7E76, 0x1E1A12, 0x4A3828]
+    private static let inks = [0xF0DBB4, 0xE5DAB8, 0xF4E8BC, 0x3A2C1E, 0xEFDAB6, 0xF1DEB9, 0xC49645, 0xE8D5B5]
 }
 
 enum CoverMotif: CaseIterable {

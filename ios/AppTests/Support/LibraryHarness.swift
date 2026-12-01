@@ -11,6 +11,7 @@ final class LibraryHarness {
     let files: FakeBookFiles
     let preferences = FakeReadingPreferences()
     let entitlement = FakeEntitlement()
+    let crashReporter = FakeCrashReporter()
     let viewModel: LibraryViewModel
 
     init(
@@ -37,6 +38,7 @@ final class LibraryHarness {
                 maxUnwrappedBytes: environment.textBudget),
             deleteBook: DeleteBookUseCase(library: library, preferences: preferences, files: files),
             startupSweep: startupSweep,
+            crashReporter: crashReporter,
             libraryWait: libraryWait)
     }
 

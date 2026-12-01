@@ -12,5 +12,6 @@ struct RootTabs: View {
             Tab("Settings", systemImage: "gearshape") {
                 SettingsScreen(entitlement: container.entitlement)
             }
-        }    }
+        }
+    }
 }

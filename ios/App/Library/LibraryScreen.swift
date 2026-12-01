@@ -28,8 +28,9 @@ struct LibraryScreen: View {
         }
         // Any file: the format is decided by its name and content, as Android's "*/*".
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item]) { result in
-            if case .success(let url) = result {
-                viewModel.importBook(url, displayName: url.lastPathComponent)
+            switch result {
+            case .success(let url): viewModel.importBook(url, displayName: url.lastPathComponent)
+            case .failure(let error): viewModel.pickerFailed(error)
             }
         }
         .overlay {
@@ -38,10 +39,12 @@ struct LibraryScreen: View {
                     Rectangle().fill(.regularMaterial).ignoresSafeArea()
                     ProgressView().controlSize(.large)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Opening book")
                 .accessibilityIdentifier("library_loading")
             }
         }
-        .alert("Can't open this book", isPresented: errorShown) {
+        .alert(viewModel.errorTitle, isPresented: errorShown) {
             Button("OK") { viewModel.dismissError() }
         } message: {
             Text(viewModel.errorMessage ?? "")
@@ -49,7 +52,7 @@ struct LibraryScreen: View {
         .libraryLimitAlert(isPresented: $viewModel.showLimitReached)
         .sheet(item: $deleteSheet.pending) { pending in
             DeleteBookSheet(
-                pending: Binding(get: { deleteSheet.pending ?? pending }, set: { deleteSheet.pending = $0 }),
+                pending: Binding(get: { deleteSheet.pending ?? pending }, set: { deleteSheet.update($0) }),
                 onDelete: {
                     if let deletion = deleteSheet.confirm() {
                         viewModel.deleteBook(deletion.uri, alsoReadingData: deletion.alsoReadingData)
@@ -65,7 +68,10 @@ struct LibraryScreen: View {
 
     @ViewBuilder
     private var content: some View {
-        if viewModel.books.isEmpty {
+        if !viewModel.hasLoaded {
+            // Until the first list arrives: neither "Your library is empty" nor the grid.
+            Color.clear
+        } else if viewModel.books.isEmpty {
             // Hidden under the loading overlay while an import runs.
             ContentUnavailableView {
                 Label("Your library is empty", systemImage: "books.vertical")
@@ -98,13 +104,13 @@ struct LibraryScreen: View {
 
     @ViewBuilder
     private var grid: some View {
-        let books = viewModel.visibleBooks
-        if books.isEmpty {
-            let query = viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch viewModel.shelfContent {
+        case .emptyShelf:
+            ContentUnavailableView("Nothing on this shelf yet", systemImage: "books.vertical")
+        case .noMatch(let query):
             ContentUnavailableView(
-                "No books match", systemImage: "magnifyingglass",
-                description: query.isEmpty ? nil : Text("Nothing found for “\(query)”."))
-        } else {
+                "No books match", systemImage: "magnifyingglass", description: Text("Nothing found for “\(query)”."))
+        case .books(let books):
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 16, alignment: .top)], spacing: 20) {
                 ForEach(books) { book in
                     Button { viewModel.openBookFromLibrary(book.uri) } label: {

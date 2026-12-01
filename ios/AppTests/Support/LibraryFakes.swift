@@ -63,7 +63,9 @@ struct FakeFailure: Error, LocalizedError, Equatable {
 
 /// An in-memory library; a removed book is hidden from every read until it is saved again. With
 /// `saveGate` a save waits for the gate; with `listsSaves` off a save does not reach `getAllBooks`
-/// (Kotlin's `GatedLibrary`: the test publishes the list itself).
+/// (Kotlin's `GatedLibrary`: the test publishes the list itself). With `quietUntilPut` a new
+/// subscriber gets no list until the next `put` (a database still opening). `failDelete` is thrown
+/// by `removeBook` and `deleteBook`, `failTouch` by `touchBook`, before they change anything.
 final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendable {
     private let lock = NSLock()
     private var shown: [LibraryBook] = []
@@ -73,10 +75,19 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
 
     let saveGate: Gate?
     let listsSaves: Bool
+    let quietUntilPut: Bool
+    let failDelete: (any Error)?
+    let failTouch: (any Error)?
 
-    init(saveGate: Gate? = nil, listsSaves: Bool = true) {
+    init(
+        saveGate: Gate? = nil, listsSaves: Bool = true, quietUntilPut: Bool = false,
+        failDelete: (any Error)? = nil, failTouch: (any Error)? = nil
+    ) {
         self.saveGate = saveGate
         self.listsSaves = listsSaves
+        self.quietUntilPut = quietUntilPut
+        self.failDelete = failDelete
+        self.failTouch = failTouch
     }
 
     /// Books `touchBook` was called for, in order.
@@ -105,7 +116,7 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
         continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
         lock.withLock {
             subscribers[id] = continuation
-            continuation.yield(shown)
+            if !quietUntilPut { continuation.yield(shown) }
         }
         return stream
     }
@@ -115,9 +126,13 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
         if listsSaves { put(book.filePath, title: book.title, author: book.author, chapterCount: book.chapters.count) }
     }
 
-    func touchBook(_ uri: String) async throws { lock.withLock { _touched.append(uri) } }
+    func touchBook(_ uri: String) async throws {
+        if let failTouch { throw failTouch }
+        lock.withLock { _touched.append(uri) }
+    }
 
     func removeBook(_ uri: String) async throws {
+        if let failDelete { throw failDelete }
         let snapshot = lock.withLock { () -> [LibraryBook] in
             if shown.contains(where: { $0.uri == uri }) { hidden.insert(uri) }
             shown.removeAll { $0.uri == uri }
@@ -127,6 +142,7 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
     }
 
     func deleteBook(_ uri: String) async throws {
+        if let failDelete { throw failDelete }
         let snapshot = lock.withLock { () -> [LibraryBook] in
             hidden.remove(uri)
             shown.removeAll { $0.uri == uri }
@@ -240,10 +256,11 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
     }
 }
 
-/// The entitlement as a plain value.
+/// The entitlement as a value with its subscribers: `setPremium` reaches every `premiumUpdates`.
 final class FakeEntitlement: EntitlementRepository, @unchecked Sendable {
     private let lock = NSLock()
     private var premium: Bool
+    private var subscribers: [UUID: AsyncStream<Bool>.Continuation] = [:]
 
     init(premium: Bool = false) { self.premium = premium }
 
@@ -251,11 +268,39 @@ final class FakeEntitlement: EntitlementRepository, @unchecked Sendable {
 
     func premiumUpdates() -> AsyncStream<Bool> {
         let (stream, continuation) = AsyncStream.makeStream(of: Bool.self)
-        continuation.yield(lock.withLock { premium })
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
+        lock.withLock {
+            subscribers[id] = continuation
+            continuation.yield(premium)
+        }
         return stream
     }
 
-    func setPremium(_ premium: Bool) { lock.withLock { self.premium = premium } }
+    func setPremium(_ premium: Bool) {
+        let continuations = lock.withLock { () -> [AsyncStream<Bool>.Continuation] in
+            self.premium = premium
+            return Array(subscribers.values)
+        }
+        continuations.forEach { $0.yield(premium) }
+    }
+}
+
+/// Records every non-fatal, in order.
+final class FakeCrashReporter: CrashReporter, @unchecked Sendable {
+    struct Call {
+        let error: any Error
+        let message: String?
+    }
+
+    private let lock = NSLock()
+    private var recorded: [Call] = []
+
+    var calls: [Call] { lock.withLock { recorded } }
+
+    func recordNonFatal(_ error: any Error, message: String?) {
+        lock.withLock { recorded.append(Call(error: error, message: message)) }
+    }
 }
 
 /// Parses every `.epub` into a two-chapter book titled "T" (keyed by the source's key), or throws
