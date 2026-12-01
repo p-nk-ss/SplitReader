@@ -25,12 +25,18 @@ public final class AppPrivateBookFiles: BookFiles {
 
     // ── Import ──────────────────────────────────────────────────────────────
 
+    /// Copies a regular file (a link is followed) to a fresh incoming temp, dated now: a copy keeps
+    /// the source's modification date, and a book downloaded yesterday would look like an import
+    /// that died an hour ago to the orphan sweep.
     @concurrent
     public func copyIncoming(_ source: URL) async throws -> URL {
+        let resolved = source.resolvingSymlinksInPath()
+        guard isFile(resolved) else { throw NotABookFile(name: source.lastPathComponent) }
         try FileManager.default.createDirectory(at: booksDir, withIntermediateDirectories: true)
         let temp = newTemp()
         do {
-            try FileManager.default.copyItem(at: source, to: temp)
+            try FileManager.default.copyItem(at: resolved, to: temp)
+            try markFresh(temp)
         } catch {
             try? FileManager.default.removeItem(at: temp) // a copy cut short
             throw error
@@ -43,24 +49,47 @@ public final class AppPrivateBookFiles: BookFiles {
         return booksDir.appendingPathComponent("\(Self.INCOMING_PREFIX)\(UUID().uuidString)\(Self.INCOMING_SUFFIX)")
     }
 
+    /// The owned copy comes out dated now whichever branch is taken: the kept copy may be an
+    /// orphan the sweep would otherwise take while this import parses it.
     @concurrent
     public func adopt(_ temp: URL, key: String, ext: String) async throws -> URL {
         guard Self.isContentKey(key), !ext.isEmpty, !ext.contains("/"), !ext.contains("\0") else {
             throw MalformedBookName(key: key, ext: ext)
         }
-        if let existing = ownedFile(key) {
-            try? FileManager.default.removeItem(at: temp)
-            return existing
-        }
+        if let existing = keepExisting(key, discarding: temp) { return existing }
         try FileManager.default.createDirectory(at: booksDir, withIntermediateDirectories: true)
         let target = booksDir.appendingPathComponent("\(key).\(ext)")
-        // A rename within `books/` (the temps live there): atomic, and it never replaces a file.
-        try FileManager.default.moveItem(at: temp, to: target)
+        do {
+            // A rename within `books/` (the temps live there): atomic, and it never replaces a file.
+            try FileManager.default.moveItem(at: temp, to: target)
+        } catch {
+            // A copy for this key appeared since the look above: it wins.
+            if let existing = keepExisting(key, discarding: temp) { return existing }
+            throw error
+        }
+        try? markFresh(target)
         return target
     }
 
+    /// The owned copy of `key`, dated now, with `temp` deleted; nil when there is none.
+    private func keepExisting(_ key: String, discarding temp: URL) -> URL? {
+        guard let existing = ownedFile(key) else { return nil }
+        try? FileManager.default.removeItem(at: temp)
+        try? markFresh(existing)
+        return existing
+    }
+
+    private func markFresh(_ file: URL) throws {
+        try FileManager.default.setAttributes([.modificationDate: now()], ofItemAtPath: file.path)
+    }
+
+    /// Deletes an incoming temp; any other path (not in `books/`, or not named like a temp) is
+    /// ignored.
     @concurrent
     public func discard(_ temp: URL) async {
+        let parent = temp.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path
+        let books = booksDir.standardizedFileURL.resolvingSymlinksInPath().path
+        guard parent.unicodeScalars.elementsEqual(books.unicodeScalars), Self.isIncomingTemp(temp.lastPathComponent) else { return }
         try? FileManager.default.removeItem(at: temp)
     }
 
@@ -201,6 +230,12 @@ struct MalformedBookName: Error, CustomStringConvertible {
     let key: String
     let ext: String
     var description: String { "Not a book file name: \(key).\(ext)" }
+}
+
+/// `copyIncoming` was given something that is not a file (a folder, such as a package).
+struct NotABookFile: Error, CustomStringConvertible {
+    let name: String
+    var description: String { "Not a file: \(name)" }
 }
 
 /// Android's `File.isFile`: there (a link is followed), and not a folder.

@@ -360,23 +360,26 @@ struct AppPrivateBookFilesTests {
             try f.old("covers", "-1234567.jpg") // a pre-stableId cover name
             try f.old("covers", "notes.txt")
             try f.old("images", "0123456789abcdef.png") // no "_": not a picture name
-            try FileManager.default.createDirectory(
-                at: f.filesDir.appendingPathComponent("images/\(gone)_dir"), withIntermediateDirectories: true)
+            // Folders named like a book's files, old and not empty: removeItem would take them whole.
+            try f.old("images/\(gone)_dir", "inner.png")
+            try Self.makeOld(f.filesDir.appendingPathComponent("images/\(gone)_dir"))
             try f.old("catalog", "\(gone).epub")
             try f.old("books", "notes.txt")
             try f.old("books", "\(other.prefix(63)).epub") // 63 hex: not a key
             try f.old("books", "\(other.uppercased()).epub") // not lower-case: not a key
             try f.old("books", "incoming-not-a-uuid.part")
             try f.old("books", "incoming-\(UUID().uuidString).partial")
-            try FileManager.default.createDirectory(
-                at: f.filesDir.appendingPathComponent("books/\(other).d"), withIntermediateDirectories: true)
+            try f.old("books/\(other).d", "inner.epub")
+            try Self.makeOld(f.filesDir.appendingPathComponent("books/\(other).d"))
 
             await f.files.sweepOrphans([])
 
             #expect(f.names("covers") == ["-1234567.jpg", "notes.txt"])
             #expect(f.names("images") == ["\(gone)_dir", "0123456789abcdef.png"].sorted())
+            #expect(f.names("images/\(gone)_dir") == ["inner.png"])
             #expect(f.names("catalog").count == 1)
             #expect(f.names("books").count == 6)
+            #expect(f.names("books/\(other).d") == ["inner.epub"])
         }
     }
 
@@ -439,6 +442,123 @@ struct AppPrivateBookFilesTests {
             await f.files.sweepOrphans([])
 
             #expect(f.names("books") == [fresh.lastPathComponent])
+        }
+    }
+
+    // ── An import is fresh whatever the source's date ───────────────────────
+
+    /// A copy keeps its source's modification date: a book downloaded yesterday would make an
+    /// import in flight look an hour dead.
+    @Test("an import of an old file stays fresh to the sweep, temp and owned copy")
+    func importOfOldFileIsFresh() async throws {
+        try await withFixture { f in
+            let source = try f.old(".", "yesterday.epub")
+
+            let temp = try await f.files.copyIncoming(source)
+            await f.files.sweepOrphans([])
+            #expect(f.names("books") == [temp.lastPathComponent])
+
+            _ = try await f.files.adopt(temp, key: key, ext: "epub")
+            await f.files.sweepOrphans([])
+            #expect(f.names("books") == ["\(key).epub"])
+        }
+    }
+
+    /// The `.fb2.zip` unwrap writes the temp itself; whatever date it ends up with, the owned copy
+    /// is dated by the adopt.
+    @Test("a newTemp written with an old date is adopted fresh")
+    func oldNewTempIsAdoptedFresh() async throws {
+        try await withFixture { f in
+            let temp = f.files.newTemp()
+            try Data("unwrapped".utf8).write(to: temp)
+            try Self.makeOld(temp)
+
+            _ = try await f.files.adopt(temp, key: key, ext: "fb2")
+            await f.files.sweepOrphans([])
+
+            #expect(f.names("books") == ["\(key).fb2"])
+        }
+    }
+
+    /// An orphan from an import the app was killed in, taken over by a new import of the same
+    /// file: the sweep must not take it while that import parses it.
+    @Test("adopt over an old orphan copy leaves it fresh")
+    func adoptRefreshesKeptOrphan() async throws {
+        try await withFixture { f in
+            try f.old("books", "\(key).epub")
+            let temp = try await f.files.copyIncoming(f.file(".", "again.epub"))
+
+            let owned = try await f.files.adopt(temp, key: key, ext: "epub")
+            await f.files.sweepOrphans([])
+
+            #expect(owned.lastPathComponent == "\(key).epub")
+            #expect(f.names("books") == ["\(key).epub"])
+        }
+    }
+
+    @Test("concurrent adopts of one key end with one owned copy and no temps")
+    func concurrentAdoptsKeepOne() async throws {
+        try await withFixture { f in
+            for round in 0..<20 {
+                let roundKey = String(format: "%064x", round + 1)
+                var temps: [URL] = []
+                for i in 0..<16 { temps.append(try await f.files.copyIncoming(f.file(".", "s\(i).epub"))) }
+                let owned = try await withThrowingTaskGroup(of: String.self) { group in
+                    for temp in temps {
+                        group.addTask { try await f.files.adopt(temp, key: roundKey, ext: "epub").lastPathComponent }
+                    }
+                    return try await group.reduce(into: Set<String>()) { $0.insert($1) }
+                }
+                #expect(owned == ["\(roundKey).epub"])
+                #expect(f.names("books").filter { $0.hasPrefix("incoming-") } == [])
+            }
+        }
+    }
+
+    @Test("copying a folder throws and leaves no temp")
+    func copyingFolderThrows() async throws {
+        try await withFixture { f in
+            let package = f.root.appendingPathComponent("Book.epub", isDirectory: true)
+            try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: package.appendingPathComponent("mimetype"))
+
+            await #expect(throws: (any Error).self) { try await f.files.copyIncoming(package) }
+            #expect(f.names("books") == [])
+        }
+    }
+
+    @Test("discard deletes nothing but an incoming temp in the books folder")
+    func discardIgnoresOtherPaths() async throws {
+        try await withFixture { f in
+            let owned = try f.file("books", "\(key).epub")
+            let notATemp = try f.file("books", "incoming-not-a-uuid.part")
+            let outside = try f.file(".", "incoming-\(UUID().uuidString).part")
+            let cover = try f.file("covers", "\(stableId(key)).jpg")
+            let picked = f.root.appendingPathComponent("picked.epub")
+            try Data("x".utf8).write(to: picked)
+
+            for url in [owned, notATemp, outside, cover, picked] { await f.files.discard(url) }
+
+            #expect(f.names("books") == ["\(key).epub", "incoming-not-a-uuid.part"])
+            #expect(f.names(".").contains(outside.lastPathComponent))
+            #expect(f.names("covers") == [cover.lastPathComponent])
+            #expect(FileManager.default.fileExists(atPath: picked.path))
+        }
+    }
+
+    @Test("deleteFor leaves a folder named like the book's files alone")
+    func deleteForLeavesFolders() async throws {
+        try await withFixture { f in
+            let id = stableId(key)
+            try f.file("covers/\(id).d", "inner.jpg")
+            try f.file("images/\(id)_dir", "inner.png")
+            try f.file("books/\(key).dir", "inner.epub")
+
+            await f.files.deleteFor(key)
+
+            #expect(f.names("covers/\(id).d") == ["inner.jpg"])
+            #expect(f.names("images/\(id)_dir") == ["inner.png"])
+            #expect(f.names("books/\(key).dir") == ["inner.epub"])
         }
     }
 
