@@ -1,3 +1,4 @@
+#if canImport(BergamotKit)
 import BergamotKit
 import Foundation
 
@@ -76,3 +77,5 @@ public struct BergamotBridge: NativeBridge {
         bergamot_last_error().map { String(cString: $0) } ?? ""
     }
 }
+
+#endif

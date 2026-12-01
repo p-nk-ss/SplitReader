@@ -11,7 +11,7 @@ ios/
 ├── App/                     # the Mirrolit app target (SwiftUI); App/Debug holds the Bergamot probe screen
 ├── Packages/
 │   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/)
-│   ├── MirrolitData/        # depends on MirrolitCore + BergamotKit; Swift bridge to the engine
+│   ├── MirrolitData/        # depends on MirrolitCore, GRDB, BergamotKit (iOS only); database, engine bridge
 │   └── BergamotKit/         # binary target: BergamotKit.xcframework (built locally, gitignored)
 ├── Spikes/ReaderSpike/      # throwaway reader-list spike; FINDINGS.md is its result
 └── tools/
@@ -33,6 +33,18 @@ parsers and `ParseBookUseCase`, the one entry point the app will call to open a 
 Both were the newest tagged releases on 2026-11-29. `MirrolitCore` itself builds in Swift 6 mode;
 ZIPFoundation's own manifest compiles it in Swift 5 mode. Never UIKit / SwiftUI / GRDB in Core: it
 must keep building and testing on macOS with `swift test`.
+
+`MirrolitData` depends on `MirrolitCore`, GRDB (pinned `exact:`, its `Package.resolved` is
+committed) and BergamotKit. It holds the app's SQLite database (`AppDatabase`, with exactly the
+Android app's Room v6 tables: `Database/Schema.swift`) and the Swift bridge to the engine:
+
+| Package | Version | Used for |
+|---------|---------|----------|
+| [GRDB.swift](https://github.com/groue/GRDB.swift) | 7.12.1 | SQLite (Room on Android) |
+
+GRDB 7.12.1 was the newest tagged release on 2026-12-01 and builds in Swift 6 mode. BergamotKit has
+iOS slices only, so it is linked for iOS only and the Bergamot sources and tests are compiled out on
+macOS (`#if canImport(BergamotKit)`).
 
 ## Prerequisites
 
@@ -66,14 +78,15 @@ must keep building and testing on macOS with `swift test`.
 | Parser golden only (the Android output for every book in `e2e/books`) | `swift test --package-path ios/Packages/MirrolitCore --filter ParserGoldenTests` |
 | Parser corpus check (after the Android corpus export, see `golden/README.md`) | `GOLDEN_EXTRA_GOLDEN=<Android export> GOLDEN_EXTRA_BOOKS=<books> swift test --package-path ios/Packages/MirrolitCore -c release --filter ParserCorpusTests` |
 | Replay one MOBI fuzz case (named in `$TMPDIR/mirrolit-mobi-fuzz-last-case-*.txt` after a crash) | `MOBI_FUZZ_CASE='<seed>#<iteration>' swift test --package-path ios/Packages/MirrolitCore --filter MobiParserTests/fuzz` |
+| MirrolitData tests (macOS, without the Bergamot tests) | `swift test --package-path ios/Packages/MirrolitData` |
 | MirrolitData tests (simulator, with packs) | `cd ios/Packages/MirrolitData && TEST_RUNNER_BERGAMOT_PACKS=$PWD/../../tools/bergamot/packs xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | MirrolitData tests (simulator, without packs: the pack tests are skipped) | `cd ios/Packages/MirrolitData && xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | BergamotKit tests | see `ios/tools/bergamot/README.md` |
 | App build | `xcodebuild -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build build` |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
-MirrolitData depends on BergamotKit, which has iOS slices only, so its tests run on the simulator
-with `xcodebuild`, not with `swift test` on macOS. Any installed iOS 26.5 simulator works
+`swift test` runs MirrolitData's tests on macOS without the Bergamot ones (BergamotKit has iOS
+slices only); the simulator run with `xcodebuild` includes them. Any installed iOS 26.5 simulator works
 (`xcrun simctl list devices available`). Build output goes to `ios/build` (gitignored).
 
 ## Related documents
