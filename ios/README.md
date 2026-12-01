@@ -136,7 +136,7 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 
 | Argument | Effect |
 |----------|--------|
-| `-debugFreshData` | Deletes `Application Support/Mirrolit`, `Caches/Mirrolit` and the two suites before the library opens: a run that depends on nothing left by an earlier one. A relaunch without it keeps the data. |
+| `-debugFreshData` | Deletes `Application Support/Mirrolit`, `Caches/Mirrolit` and the two suites before the library opens: a run that depends on nothing left by an earlier one. A relaunch without it keeps the data. **It erases the app's whole library on whatever simulator (or device) the build runs on**; the smoke test passes it on every launch that starts a test. |
 | `-debugImport <path>[,<path>…]` | Imports those files at start through the Library's own import, in order, without opening any of them (the Library stays on screen). The simulator reads the host's paths, e.g. the fixtures in `e2e/books`. |
 
 Pass them in Xcode (scheme → Run → Arguments) or with
