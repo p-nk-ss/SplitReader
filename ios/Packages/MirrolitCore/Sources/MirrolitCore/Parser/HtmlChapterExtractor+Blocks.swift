@@ -11,16 +11,20 @@ extension HtmlChapterExtractor {
     /// interior leading spaces (ASCII-art indentation) are kept exactly as written.
     ///
     /// Kotlin's recursive `walk`, in the same order with an explicit stack (a book controls the depth).
-    static func preText(_ el: Element) -> String {
+    /// The nodes it visits are charged to the work budget.
+    static func preText(_ el: Element, _ tree: Tree) throws -> String {
         var sb = ""
+        var visited = 0
         var stack: [Node] = el.getChildNodes().reversed()
         while let n = stack.popLast() {
+            visited += 1
             if let text = n as? TextNode {
                 sb += text.getWholeText()
             } else if let e = n as? Element {
                 if e.tagName() == "br" { sb += "\n" } else { stack.append(contentsOf: e.getChildNodes().reversed()) }
             }
         }
+        try tree.charge(visited)
         return sb.kotlinTrim(["\n", "\r"])
     }
 
@@ -72,7 +76,7 @@ extension HtmlChapterExtractor {
     static func isStandaloneGlyphContainer(_ img: Element, _ tree: Tree) throws -> Bool {
         if tree.closest(img, .p) != nil { return false }
         guard let container = img.parent() else { return false }
-        return container.children().size() == 1 && tree.textIsBlank(container) // kotlinTrim() then isBlank: isBlank
+        return try container.children().size() == 1 && tree.textIsBlank(container) // kotlinTrim() then isBlank: isBlank
     }
 
     /// Block-level tags that disqualify a div/section from being read as one stand-alone paragraph —
@@ -96,7 +100,7 @@ extension HtmlChapterExtractor {
     /// (`el` is a div or section, so it matches `BLOCK_DESCENDANT_SELECTOR` itself and never
     /// `img, image`: both selects are "no such strict descendant", `Tree.hasDescendant`.)
     static func isLeafTextBlock(_ el: Element, _ tree: Tree) throws -> Bool {
-        tree.closest(el, .p) == nil &&
+        try tree.closest(el, .p) == nil &&
             tree.closest(el, .li) == nil &&
             tree.closest(el, .blockquote) == nil &&
             tree.closest(el, .pre) == nil &&

@@ -146,6 +146,103 @@ import SwiftSoup
         #expect(throws: tooLarge) { try parse("<h1>t</h1>" + r("<blockquote><p>a</p>", 2_000)) }
     }
 
+    // ── Plan 1B Task 1: shapes that produce no output (followups §1.1, §1.2) ──
+
+    /// Ends in a result or the work budget's `BookTooLargeException`, nothing else.
+    private func endsInResultOrTooLarge(_ name: String) -> (Result<HtmlChapterExtractor.Result, any Error>) -> Void {
+        { result in
+            if case .failure(let error) = result {
+                #expect((error as? BookTooLargeException) == tooLarge, "\(name): \(error)")
+            }
+        }
+    }
+
+    /// 2x the input: at most 3x the time (plus 0.2 s of noise) — 4x when quadratic.
+    private func expectEndsLinear(_ name: String, _ make: (Int) -> String, n: Int) {
+        let check = endsInResultOrTooLarge(name)
+        let a = fastest(make(n), check), b = fastest(make(n * 2), check)
+        #expect(b < a * 3 + .milliseconds(200), "\(name): \(n): \(a), \(n * 2): \(b)")
+    }
+
+    @Test("an hr undo under deep ancestors is linear (§1.1)")
+    func hrUndoUnderDeepAncestorsLinear() {
+        expectEndsLinear("<div>×n + <p><b>x<hr>y</b></p>×n", { r("<div>", $0) + r("<p><b>x<hr>y</b></p>", $0) }, n: 400)
+    }
+
+    @Test("nested empty blockquotes are linear (§1.2: blockquoteTexts)")
+    func emptyBlockquotesLinear() {
+        expectEndsLinear("<h1>t</h1> + <blockquote>×n", { "<h1>t</h1>" + r("<blockquote>", $0) }, n: 1_000)
+    }
+
+    @Test("list items nested through tables are linear (§1.2: liOwnClone)")
+    func itemsInTablesLinear() {
+        expectEndsLinear("<h1>t</h1><ul> + <li><table><tr><td>×n", { "<h1>t</h1><ul>" + r("<li><table><tr><td>", $0) }, n: 400)
+    }
+
+    @Test("nested tables behind an empty first row are linear (§1.2: textIsBlank)")
+    func blankRowTablesLinear() {
+        expectEndsLinear("<h1>t</h1> + <table><tr><td></td></tr><tr><td>×n", { "<h1>t</h1>" + r("<table><tr><td></td></tr><tr><td>", $0) }, n: 600)
+    }
+
+    @Test("paragraphs nested through buttons are linear (§1.2: text of every p)")
+    func buttonParagraphsLinear() {
+        expectEndsLinear("<p><button>×n", { r("<p><button>", $0) }, n: 1_000)
+    }
+
+    @Test("glyphs replaced under deep ancestors are linear (§1.2: glyph lookup)")
+    func glyphsUnderDeepAncestorsLinear() {
+        expectEndsLinear("<div>×n + <p>x<img alt=A>y</p>×n", { r("<div>", $0) + r("<p>x<img alt=\"A\" src=\"a\">y</p>", $0) }, n: 1_000)
+    }
+
+    @Test("nested tables with a link in every row are linear (§1.2: isLinkTargetCell)")
+    func linkRowTablesLinear() {
+        expectEndsLinear("<h1>t</h1> + <table><tr><td><a href>a</a></td></tr><tr><td>×n",
+                         { "<h1>t</h1>" + r("<table><tr><td><a href=\"#a\">a</a></td></tr><tr><td>", $0) }, n: 300)
+    }
+
+    @Test("a running extraction stops within 1 s of its cancel")
+    func aRunningExtractionStopsOnCancel() async {
+        // The §1.1 shape no longer runs long (the hr undo is skipped, about 0.1 s in release at
+        // 2,500): list items nested through tables, which run on to the work budget (1.7 s in
+        // release, longer in debug) — a result other than CancellationError means it ended before
+        // the cancel.
+        let html = "<h1>t</h1><ul>" + r("<li><table><tr><td>", 5_000)
+        let clock = ContinuousClock()
+        let task = Task.detached { try HtmlChapterExtractor.parse(html) }
+        try? await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        let cancelled = clock.now
+        let result = await task.result
+        let stopped = clock.now - cancelled
+        #expect(throws: CancellationError.self) { try result.get() }
+        #expect(stopped < .seconds(1), "stopped \(stopped) after the cancel")
+    }
+
+    @Test("the hr undo stops at its first hr once cancelled (§1.1)")
+    func hrUndoChecksCancellation() async {
+        // Nothing before the undo checks for cancellation: an already-cancelled parse of a
+        // document without an hr to undo returns its tree, one with an hr to undo throws.
+        // (Outcomes as text: a Document cannot leave the task.)
+        func outcome(_ html: String) -> String {
+            do { _ = try JsoupCompat.parse(html); return "parsed" } catch { return "\(type(of: error))" }
+        }
+        let outcomes = await Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return [outcome("<p>x</p>"), outcome("<p><b>x<hr>y</b></p>")]
+        }.value
+        #expect(outcomes == ["parsed", "CancellationError"])
+    }
+
+    @Test("a document read by both v25's and v26's rules is counted once against the output budget (§1.5)")
+    func outputBudgetCountsOnce() throws {
+        // 100 nested blockquotes, each re-reading the 300-unit paragraphs below it: 5,050
+        // paragraphs, 1,515,000 units per rules' list, 3,030,000 for both, against a budget of
+        // 32 × 31,910 + 1,048,576 = 2,069,696.
+        let html = "<h1>t</h1>" + r("<blockquote><p>" + String(repeating: "a", count: 300) + "</p>", 100)
+        #expect(html.utf16.count == 31_910)
+        #expect(try parse(html).epigraphParagraphs.count == 5_050)
+    }
+
     @Test("a few nested blockquotes are read as before")
     func fewNestedBlockquotes() throws {
         let result = try parse("<h1>t</h1>" + r("<blockquote><p>a</p>", 3))

@@ -33,8 +33,9 @@ import SwiftSoup
 /// - an `hr` in a `p` that the repair leaves as SwiftSoup built it: when the `hr` tags found in
 ///   the source are not exactly the `hr` elements, when the re-parse changes anything but the
 ///   closed `p`s and reopened formatting elements, after 8 re-parse rounds, when a re-parse nests
-///   more than 8 levels deeper than the plain parse (`<p><b>a<hr>`×N), or when a closed `hr`
-///   still has a `p` in button scope (see `parseClosingParagraphsAtHr`);
+///   more than 8 levels deeper than the plain parse (`<p><b>a<hr>`×N), when a closed `hr`
+///   still has a `p` in button scope, or when the undo would walk more than 4 × nodes + 100,000
+///   ancestors (`<div>`×N + `<p><b>x<hr>y</b></p>`×N; see `parseClosingParagraphsAtHr`);
 /// - limit: SwiftSoup's own parse is quadratic on formatting elements nested across paragraphs
 ///   (`<p><b>a</p><hr>`×N: 0.47 s at 4,000, 13.3 s at 20,000) — inside the dependency, not here.
 ///   The repair's re-parse of `<p><b>a<hr>`×N is that shape, so such a book pays it once before
@@ -101,7 +102,12 @@ enum JsoupCompat {
     /// (SwiftSoup's `.hr` reopens an open `<b>` and every later `<p>` lands inside it, so
     /// `<p><b>a<hr>`×N nested N deep where Jsoup stays flat); (5) after the last re-parse no `hr`
     /// given a `</p>` still has a `p` in button scope (a `</p>` that closed something else: the
-    /// n-th tag was not the n-th element after all, two divergences cancelling in the count).
+    /// n-th tag was not the n-th element after all, two divergences cancelling in the count); (6)
+    /// the undo below would walk more than `HR_UNDO_WORK_PER_NODE × (nodes of the document) +
+    /// HR_UNDO_WORK_SLACK` ancestors (`hr`s to undo × their depth: SwiftSoup's mutators walk to the
+    /// document on each call, so `<div>`×N + `<p><b>x<hr>y</b></p>`×N was quadratic). It is checked
+    /// on the tree at hand before each re-parse too (an `hr` keeps about its depth when its `p` is
+    /// closed), since SwiftSoup's own re-parse of that shape is quadratic as well.
     private static func parseClosingParagraphsAtHr(_ html: String) throws -> Document {
         let plain = try SwiftSoup.parseHTML(html)
         let plainScan = scanHrs(plain)
@@ -127,14 +133,21 @@ enum JsoupCompat {
             if !added { break }
             rounds += 1
             if rounds > HR_MAX_ROUNDS { return plain }
+            if undoTooCostly(closing, scan) { return plain }
             doc = try SwiftSoup.parseHTML(insertingParagraphEnds(scalars, tags, before: closing))
             scan = scanHrs(doc)
             guard scan.depth <= plainScan.depth + HR_MAX_EXTRA_DEPTH else { return plain }
             guard scan.hrs.count == tags.count, fingerprint(doc) == reference else { return plain }
         }
         if closing.contains(where: { scan.paragraphs[$0] != nil }) { return plain }
+        if undoTooCostly(closing, scan) { return plain }
         try undoFormattingReconstructions(around: scan.hrs.enumerated().filter { closing.contains($0.offset) }.map(\.element))
         return doc
+    }
+
+    /// (6) above: the `hr`s of `closing` × their depth in `scan`'s tree is over the limit.
+    private static func undoTooCostly(_ closing: Set<Int>, _ scan: (hrs: [Element], paragraphs: [Element?], hrDepths: [Int], depth: Int, nodeCount: Int)) -> Bool {
+        closing.reduce(0) { $0 + scan.hrDepths[$1] } > HR_UNDO_WORK_PER_NODE * scan.nodeCount + HR_UNDO_WORK_SLACK
     }
 
     /// See (3) above. Every repaired case in the test suites took one round (no golden or corpus
@@ -143,14 +156,21 @@ enum JsoupCompat {
     /// See (4) above: how much deeper than the plain parse a re-parsed tree may be. Every repaired
     /// case in the test suites was 0 or 1 level shallower; `<p><b>a<hr>`×N is N deeper.
     static let HR_MAX_EXTRA_DEPTH = 8
+    /// See (6) above. No golden or corpus book has an `hr` to undo; a shallow document stays far
+    /// below (each `hr` costs its depth, a few levels, against at least the 4 nodes it brings).
+    static let HR_UNDO_WORK_PER_NODE = 4
+    static let HR_UNDO_WORK_SLACK = 100_000
 
     /// Every `hr` of `doc` in document order (as `select("hr")`), the `p` Jsoup's
-    /// `inButtonScope("p")` finds above each (see `paragraphInButtonScope`), and the depth of the
-    /// deepest element: one iterative top-down pass, linear in the document whatever its depth.
-    private static func scanHrs(_ doc: Document) -> (hrs: [Element], paragraphs: [Element?], depth: Int) {
+    /// `inButtonScope("p")` finds above each (see `paragraphInButtonScope`), the depth of each `hr`
+    /// and of the deepest element, and the number of nodes: one iterative top-down pass, linear in
+    /// the document whatever its depth.
+    private static func scanHrs(_ doc: Document) -> (hrs: [Element], paragraphs: [Element?], hrDepths: [Int], depth: Int, nodeCount: Int) {
         var hrs: [Element] = []
         var paragraphs: [Element?] = []
+        var hrDepths: [Int] = []
         var maxDepth = 0
+        var nodeCount = 1
         // Per element: its namespace, the p in button scope for its children, its depth.
         let root = (namespace: JsoupNamespaces.compute(doc), tag: doc.tagName())
         var stack: [(element: Element, namespace: JsoupNamespace, scope: Element?, depth: Int)] = [(doc, root.namespace, nil, 0)]
@@ -160,6 +180,7 @@ enum JsoupCompat {
             if tag == "hr" {
                 hrs.append(el)
                 paragraphs.append(scopeAbove)
+                hrDepths.append(depth)
             }
             // Jsoup's inSpecificScope looks only at HTML-namespace elements.
             var scope = scopeAbove
@@ -167,11 +188,13 @@ enum JsoupCompat {
                 if tag == "p" { scope = el } else if buttonScopeBoundaries.contains(tag) { scope = nil }
             }
             let parent = (namespace: ns, tag: tag)
-            for case let child as Element in el.getChildNodes().reversed() {
+            let children = el.getChildNodes()
+            nodeCount += children.count
+            for case let child as Element in children.reversed() {
                 stack.append((child, childNamespace(child.tagName(), parent: parent), scope, depth + 1))
             }
         }
-        return (hrs, paragraphs, maxDepth)
+        return (hrs, paragraphs, hrDepths, maxDepth, nodeCount)
     }
 
     /// SwiftSoup's `.hr` case also reopens the active formatting elements before inserting the `hr`
@@ -201,6 +224,7 @@ enum JsoupCompat {
         var pending: [Pending] = []
         var pendingByParent: [ObjectIdentifier: Pending] = [:]
         for hr in hrs {
+            try Task.checkCancellation()
             var outermost: Element?
             var child: Element = hr
             while let parent = child.parent(), formattingTags.contains(parent.tagName()),
@@ -523,9 +547,16 @@ enum JsoupCompat {
     /// `el.select(query)` for a query of tag names, without `el` itself, and without the tag index
     /// SwiftSoup keeps on every element used as a `select` root.
     static func descendants(_ el: Element, where matches: (Element) -> Bool) -> [Element] {
+        var visited = 0
+        return descendants(el, visited: &visited, where: matches)
+    }
+
+    /// `descendants`, adding the number of elements it visited to `visited`.
+    static func descendants(_ el: Element, visited: inout Int, where matches: (Element) -> Bool) -> [Element] {
         var result: [Element] = []
         var stack: [Element] = el.children().array().reversed()
         while let e = stack.popLast() {
+            visited += 1
             if matches(e) { result.append(e) }
             stack.append(contentsOf: e.children().array().reversed())
         }
@@ -551,6 +582,12 @@ enum JsoupCompat {
     /// up to five ancestors (for `preserveWhitespace`) are looked up: in `namespaces` when given
     /// (one table per parsed document, O(1) each), otherwise by a walk up to the root.
     static func text(_ el: Element, _ namespaces: JsoupNamespaces? = nil) -> String {
+        var visited = 0
+        return text(el, namespaces, visited: &visited)
+    }
+
+    /// `text`, adding the number of nodes it visited below `el` to `visited`.
+    static func text(_ el: Element, _ namespaces: JsoupNamespaces?, visited: inout Int) -> String {
         var accum = TextAccumulator()
         let start = startInfo(el, namespaces)
         // NodeTraversor.traverse: depth-first, head on the way down, tail on the way up. A frame's
@@ -560,6 +597,7 @@ enum JsoupCompat {
         while let top = stack.last {
             if top.next < top.children.count {
                 stack[stack.count - 1].next += 1
+                visited += 1
                 let child = top.children[top.next]
                 if let text = child as? TextNode {
                     // TextNode.parent() is the frame's element; Jsoup looks at it and 5 ancestors.
@@ -585,11 +623,18 @@ enum JsoupCompat {
     /// the first one. Only when there is none is the text built and checked. (A row holding a
     /// nested table was read whole once per level of nesting: quadratic.)
     static func textIsBlank(_ el: Element, _ namespaces: JsoupNamespaces? = nil) -> Bool {
+        var visited = 0
+        return textIsBlank(el, namespaces, visited: &visited)
+    }
+
+    /// `textIsBlank`, adding the number of nodes it visited below `el` to `visited`.
+    static func textIsBlank(_ el: Element, _ namespaces: JsoupNamespaces?, visited: inout Int) -> Bool {
         let start = startInfo(el, namespaces)
         var stack: [(children: [Node], next: Int, info: ElementInfo)] = [(el.getChildNodes(), 0, start.info)]
         while let top = stack.last {
             guard top.next < top.children.count else { stack.removeLast(); continue }
             stack[stack.count - 1].next += 1
+            visited += 1
             let child = top.children[top.next]
             if let text = child as? TextNode {
                 let preserve = top.info.preserveDistance <= 5
@@ -600,7 +645,7 @@ enum JsoupCompat {
                 stack.append((childEl.getChildNodes(), 0, ElementInfo(childEl.tagName(), parent: top.info)))
             }
         }
-        return text(el, namespaces).kotlinIsBlank
+        return text(el, namespaces, visited: &visited).kotlinIsBlank
     }
 
     /// `Element.ownText()`: the normalised text of the element's own text children, a `<br>` child

@@ -31,13 +31,18 @@ extension HtmlChapterExtractor {
         var textCount = 0
         var linkCount = 0
         for li in items {
-            let clone = try liOwnClone(li)
+            let clone = try liOwnClone(li, tree)
             let cloneNamespaces = JsoupNamespaces(clone)
-            let text = JsoupCompat.text(clone, cloneNamespaces).kotlinTrim()
+            var visited = 0
+            let text = JsoupCompat.text(clone, cloneNamespaces, visited: &visited).kotlinTrim()
+            try tree.charge(visited)
             if text.isEmpty { continue }
             textCount += 1
-            let links = JsoupCompat.descendants(clone) { $0.tagName() == "a" && $0.hasAttr("href") }
-            if links.reduce(0, { $0 + JsoupCompat.text($1, cloneNamespaces).kotlinTrim().utf16Length }) >= text.utf16Length { linkCount += 1 }
+            visited = 0
+            let links = JsoupCompat.descendants(clone, visited: &visited) { $0.tagName() == "a" && $0.hasAttr("href") }
+            let linkUnits = links.reduce(0) { $0 + JsoupCompat.text($1, cloneNamespaces, visited: &visited).kotlinTrim().utf16Length }
+            try tree.charge(visited)
+            if linkUnits >= text.utf16Length { linkCount += 1 }
         }
         if textCount < 2 { return false }
         return Double(linkCount) / Double(textCount) >= 0.8
@@ -52,13 +57,15 @@ extension HtmlChapterExtractor {
     /// alone, bottom-up with an explicit stack, and a `ul`/`ol`/`dl` below the item is skipped with
     /// everything inside it. The same tree as `copy()` + `select("ul, ol, dl").remove()`: the
     /// select matches every such element below the item (the item itself is an li, dd or dt), and
-    /// removing one removes the ones inside it.
-    static func liOwnClone(_ li: Element) throws -> Element {
+    /// removing one removes the ones inside it. The nodes copied are charged to the work budget.
+    static func liOwnClone(_ li: Element, _ tree: Tree) throws -> Element {
         // Post-order: a node's copy is made once its children's are, so each append is into an
         // element that has no parent yet (SwiftSoup walks up to the root on every append).
         var copies: [[Node]] = [[]]   // per open element: the copies of its children so far
         var stack: [(node: Node, entered: Bool)] = [(li, false)]
+        var copied = 0
         while let (node, entered) = stack.popLast() {
+            if !entered { copied += 1 }
             guard let el = node as? Element else {
                 copies[copies.count - 1].append(node.copy() as! Node)   // a leaf: text, data, comment
                 continue
@@ -75,6 +82,7 @@ extension HtmlChapterExtractor {
                 copies[copies.count - 1].append(copy)
             }
         }
+        try tree.charge(copied)
         return copies[0][0] as! Element
     }
 
@@ -85,7 +93,10 @@ extension HtmlChapterExtractor {
     /// `<p>` in a `<dd>`) are part of this text and are not read again.
     static func itemOwnText(_ item: Element, _ tree: Tree) throws -> String {
         // The copy has no parent: its namespace is its own (O(1)), the rest follows on the way down.
-        JsoupCompat.text(try liOwnClone(item)).kotlinTrim()
+        var visited = 0
+        let text = JsoupCompat.text(try liOwnClone(item, tree), nil, visited: &visited).kotlinTrim()
+        try tree.charge(visited)
+        return text
     }
 
     /// `li`'s own readable text, or nil if it belongs to a table-of-contents/plate-list `tocLists`.
