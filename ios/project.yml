@@ -37,6 +37,22 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  MirrolitTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: AppTests
+    dependencies:
+      - target: Mirrolit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.app.dev.tests
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        SWIFT_VERSION: "6"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: YES
   ReaderSpike:
     type: application
     platform: iOS
@@ -77,8 +93,10 @@ schemes:
     build:
       targets:
         Mirrolit: all
+        MirrolitTests: [test]
     test:
-      targets: []
+      targets:
+        - MirrolitTests
   ReaderSpike:
     build:
       targets:

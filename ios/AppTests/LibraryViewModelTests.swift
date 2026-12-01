@@ -1,0 +1,196 @@
+import Foundation
+import MirrolitCore
+import Testing
+@testable import Mirrolit
+
+/// The Library's view model over the fakes. Ports of `HomeImportLoadingTest.kt`, `HomeErrorTest.kt`
+/// (the error case) and `HomeDeleteBookTest.kt`, plus the shelves, search, the free limit and the
+/// startup sweep.
+@MainActor
+struct LibraryViewModelTests {
+    // ── Import ──────────────────────────────────────────────────────────────
+
+    /// Importing a book must not flash "Your library is empty" between the parse and the reader:
+    /// loading ends only once the book is in the library list.
+    @Test("the screen stays in loading until the imported book is saved")
+    func loadingUntilListed() async throws {
+        let gate = Gate()
+        let h = try LibraryHarness(library: FakeBookLibraryRepository(saveGate: gate, listsSaves: false))
+        defer { h.close() }
+        let file = try h.incoming()
+
+        let task = h.viewModel.importBook(file, displayName: "import.epub")
+        await eventually { gate.reached }
+        await settle()
+        #expect(
+            h.viewModel.isLoading,
+            "The book is still being saved, so the library is still empty: the screen must keep its loading state.")
+
+        gate.open()
+        await settle()
+        #expect(h.viewModel.isLoading, "The book is saved but not in the library list yet: the screen must stay in loading.")
+        #expect(h.viewModel.openedBook == nil)
+
+        let uri = contentKey(try Data(contentsOf: file))
+        h.library.put(uri)
+        await task.value
+        #expect(!h.viewModel.isLoading)
+        #expect(h.viewModel.openedBook == uri)
+    }
+
+    @Test("an imported book that never shows in the list ends loading after the wait", .timeLimit(.minutes(1)))
+    func loadingIsBounded() async throws {
+        let h = try LibraryHarness(library: FakeBookLibraryRepository(listsSaves: false), libraryWait: .milliseconds(200))
+        defer { h.close() }
+        let file = try h.incoming()
+
+        await h.viewModel.importBook(file, displayName: "import.epub").value
+
+        #expect(!h.viewModel.isLoading)
+        #expect(h.viewModel.openedBook == contentKey(try Data(contentsOf: file)))
+    }
+
+    @Test("an import waits for the startup sweep before it touches the files")
+    func importWaitsForTheSweep() async throws {
+        let sweepGate = Gate()
+        let sweep = Task { await sweepGate.wait() }
+        let h = try LibraryHarness(startupSweep: sweep)
+        defer { h.close() }
+
+        let task = h.viewModel.importBook(try h.incoming(), displayName: "import.epub")
+        await eventually { sweepGate.reached }
+        await settle()
+        #expect(h.files.copies == 0, "the sweep is still running: the import must not have copied anything")
+        #expect(h.viewModel.isLoading)
+
+        sweepGate.open()
+        await task.value
+        #expect(h.files.copies == 1)
+        #expect(h.viewModel.books.map(\.uri) == [h.viewModel.openedBook])
+    }
+
+    @Test("an error is shown, and OK dismisses it")
+    func errorShownAndDismissed() async throws {
+        let h = try LibraryHarness(parser: FakeBookParser(failure: FakeFailure("This book is broken.")))
+        defer { h.close() }
+
+        await h.viewModel.importBook(try h.incoming(), displayName: "import.epub").value
+
+        #expect(h.viewModel.errorMessage == "This book is broken.")
+        #expect(!h.viewModel.isLoading)
+        #expect(h.viewModel.openedBook == nil)
+        h.viewModel.dismissError()
+        #expect(h.viewModel.errorMessage == nil)
+    }
+
+    @Test("the limit shows the Library is full alert and no error")
+    func limitShowsAlert() async throws {
+        let library = FakeBookLibraryRepository()
+        for n in 1...3 { library.put(key(n)) }
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+
+        await h.viewModel.importBook(try h.incoming(), displayName: "import.epub").value
+
+        #expect(h.viewModel.showLimitReached)
+        #expect(h.viewModel.errorMessage == nil)
+        #expect(!h.viewModel.isLoading)
+        #expect(h.viewModel.openedBook == nil)
+        #expect(try await library.bookCount() == 3)
+    }
+
+    @Test("a book opened from the library is touched, then opened")
+    func openFromLibrary() async throws {
+        let library = FakeBookLibraryRepository()
+        library.put(key(1))
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+
+        await h.viewModel.openBookFromLibrary(key(1)).value
+
+        #expect(library.touched == [key(1)])
+        #expect(h.viewModel.openedBook == key(1))
+    }
+
+    // ── Delete (HomeDeleteBookTest.kt) ──────────────────────────────────────
+
+    @Test("deleting a book from the library keeps its position and deletes its files")
+    func deleteKeepsPosition() async throws {
+        let library = FakeBookLibraryRepository()
+        library.put(key(1))
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        h.preferences.saveReadingPosition(key(1), ReadingPosition(chapter: 3, paragraph: 7, offset: 42))
+
+        await h.viewModel.deleteBook(key(1), alsoReadingData: false).value
+
+        #expect(try await library.exists(key(1)) == false)
+        #expect(h.preferences.getReadingPosition(key(1)) == ReadingPosition(chapter: 3, paragraph: 7, offset: 42))
+        #expect(h.files.deleted == [key(1)])
+    }
+
+    @Test("deleting a book with its reading data forgets its position and deletes its files")
+    func deleteForgetsPosition() async throws {
+        let library = FakeBookLibraryRepository()
+        library.put(key(1))
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        h.preferences.saveReadingPosition(key(1), ReadingPosition(chapter: 3, paragraph: 7, offset: 42))
+
+        await h.viewModel.deleteBook(key(1), alsoReadingData: true).value
+
+        #expect(try await library.exists(key(1)) == false)
+        #expect(h.preferences.getReadingPosition(key(1)) == .START)
+        #expect(h.files.deleted == [key(1)])
+    }
+
+    // ── Shelves and search ──────────────────────────────────────────────────
+
+    @Test("the shelf filters split started, finished and unread")
+    func shelves() async throws {
+        let library = FakeBookLibraryRepository()
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        h.preferences.markFinished(key(1))
+        h.preferences.saveProgress(key(2), 0.3)
+        h.preferences.saveExcerpt(key(4), "It was") // started, at 0%
+        for n in 1...4 { library.put(key(n), title: "B\(n)") }
+        let vm = h.viewModel
+        await eventually { vm.books.count == 4 }
+
+        #expect(vm.visibleBooks.map(\.title) == ["B1", "B2", "B3", "B4"])
+        vm.shelf = .reading
+        #expect(vm.visibleBooks.map(\.title) == ["B2", "B4"])
+        vm.shelf = .finished
+        #expect(vm.visibleBooks.map(\.title) == ["B1"])
+        vm.shelf = .unread
+        #expect(vm.visibleBooks.map(\.title) == ["B3"])
+        #expect(ShelfFilter.allCases.map(vm.count) == [4, 2, 1, 1])
+        // The Continue reading card: the first started book that is not finished.
+        #expect(vm.continueReading?.title == "B2")
+    }
+
+    @Test("search matches title or author, ignoring case")
+    func search() async throws {
+        let library = FakeBookLibraryRepository()
+        library.put(key(1), title: "Emma", author: "Jane Austen")
+        library.put(key(2), title: "Dracula", author: "Bram Stoker")
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        let vm = h.viewModel
+        await eventually { vm.books.count == 2 }
+
+        vm.query = "emma"
+        #expect(vm.visibleBooks.map(\.title) == ["Emma"])
+        vm.query = "STOKER"
+        #expect(vm.visibleBooks.map(\.title) == ["Dracula"])
+        vm.query = "  austen "
+        #expect(vm.visibleBooks.map(\.title) == ["Emma"])
+        vm.query = "zzz"
+        #expect(vm.visibleBooks.isEmpty)
+        // Search and shelf together: Emma is unread.
+        vm.query = "a"
+        vm.shelf = .reading
+        #expect(vm.visibleBooks.isEmpty)
+    }
+}

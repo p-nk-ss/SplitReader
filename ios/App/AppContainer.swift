@@ -1,0 +1,65 @@
+import Foundation
+import MirrolitCore
+import MirrolitData
+
+/// The composition root (manual DI, Android's Hilt modules): builds the Library's pieces once and
+/// hands them to the screens. Starts the orphan sweep (`SweepOrphanBookFilesUseCase`) once, in the
+/// background; every import waits for it (`LibraryViewModel`), so the sweep never judges the files
+/// of an import that has just begun.
+@MainActor
+final class AppContainer {
+    let paths: AppPaths
+    let library: any BookLibraryRepository
+    let files: any BookFiles
+    let preferences: any ReadingPreferences
+    let entitlement: any EntitlementRepository
+    let parse: ParseBookUseCase
+    let addBook: AddBookToLibraryUseCase
+    let deleteBook: DeleteBookUseCase
+    let importBook: ImportBookUseCase
+    /// The start's orphan sweep: imports await it.
+    let startupSweep: Task<Void, Never>
+
+    /// The app's own container, with the `UserDefaults` suites of the reading data and entitlement.
+    static func live() throws -> AppContainer {
+        try AppContainer(paths: AppPaths.container()) { name in
+            // nil only for a reserved name (the app's own domain, NSGlobalDomain): never these.
+            guard let suite = UserDefaults(suiteName: name) else { preconditionFailure("no UserDefaults suite \(name)") }
+            return suite
+        }
+    }
+
+    /// `defaults` gives the `UserDefaults` for a suite name (`ReadingProgressManager.suiteName`,
+    /// `EntitlementRepositoryImpl.suiteName`); tests give suites of their own.
+    init(paths: AppPaths, defaults: (_ suiteName: String) -> UserDefaults) throws {
+        self.paths = paths
+        let crashReporter: any CrashReporter = .none // Crashlytics arrives in Phase 5
+        let database = try AppDatabase(path: paths.databaseFile)
+        let library = BookLibraryRepositoryImpl(database: database, filesDir: paths.filesDir, crashReporter: crashReporter)
+        let files = AppPrivateBookFiles(filesDir: paths.filesDir)
+        let entitlement = EntitlementRepositoryImpl(defaults: defaults(EntitlementRepositoryImpl.suiteName))
+        let preferences = ReadingProgressManager(defaults: defaults(ReadingProgressManager.suiteName))
+        let environment = ParserEnvironment(filesDir: paths.filesDir, cacheDir: paths.cacheDir)
+        let parse = ParseBookUseCase(
+            parsers: ParseBookUseCase.standardParsers(crashReporter: crashReporter),
+            environment: environment, crashReporter: crashReporter)
+        let addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement)
+        self.library = library
+        self.files = files
+        self.entitlement = entitlement
+        self.preferences = preferences
+        self.parse = parse
+        self.addBook = addBook
+        deleteBook = DeleteBookUseCase(library: library, preferences: preferences, files: files)
+        importBook = ImportBookUseCase(
+            files: files, keys: FileBookContentKeys(), library: library, addBook: addBook, parse: parse,
+            maxUnwrappedBytes: environment.textBudget)
+        let sweep = SweepOrphanBookFilesUseCase(library: library, files: files)
+        startupSweep = Task.detached(priority: .utility) { await sweep() }
+    }
+
+    /// The Library screen's view model: one for the app's life.
+    private(set) lazy var libraryViewModel = LibraryViewModel(
+        library: library, preferences: preferences, importBook: importBook, deleteBook: deleteBook,
+        startupSweep: startupSweep)
+}

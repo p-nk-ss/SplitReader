@@ -1,0 +1,69 @@
+import SwiftUI
+
+/// The delete confirmation's state (Kotlin keeps it in `BookCoverCard`): which book is being
+/// deleted and whether its reading data goes too. Every opening starts with the box unticked.
+struct DeleteBookSheetState: Equatable {
+    struct Pending: Equatable, Identifiable {
+        let uri: String
+        let title: String
+        var alsoReadingData = false
+
+        var id: String { uri }
+
+        var message: String {
+            "\"\(title)\" will be removed from your library. "
+                + (alsoReadingData
+                    ? "Your place, bookmarks and notes will be deleted with it."
+                    : "Your place, bookmarks and notes are kept in case you add it again.")
+        }
+    }
+
+    /// What "Delete" asks for.
+    struct Deletion: Equatable {
+        let uri: String
+        let alsoReadingData: Bool
+    }
+
+    var pending: Pending?
+
+    mutating func open(_ book: BookItem) {
+        pending = Pending(uri: book.uri, title: book.title)
+    }
+
+    /// "Delete": the deletion to run, and the sheet closes.
+    mutating func confirm() -> Deletion? {
+        defer { pending = nil }
+        return pending.map { Deletion(uri: $0.uri, alsoReadingData: $0.alsoReadingData) }
+    }
+
+    mutating func cancel() {
+        pending = nil
+    }
+}
+
+/// The "Delete book" sheet: what goes, the toggle for the reading data, Delete and Cancel.
+struct DeleteBookSheet: View {
+    @Binding var pending: DeleteBookSheetState.Pending
+    let onDelete: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(pending.message)
+                        .foregroundStyle(.secondary)
+                    Toggle("Also delete my reading progress, bookmarks and notes", isOn: $pending.alsoReadingData)
+                        .accessibilityIdentifier("delete_book_also_data_checkbox")
+                }
+                Section {
+                    Button("Delete", role: .destructive, action: onDelete)
+                    Button("Cancel", role: .cancel, action: onCancel)
+                }
+            }
+            .navigationTitle("Delete book")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .presentationDetents([.medium])
+    }
+}
