@@ -3,18 +3,6 @@ import GRDB
 import Testing
 @testable import MirrolitData
 
-/// The repository root: the first directory above this file that holds `golden/README.md`.
-private let repoRoot: URL = {
-    var url = URL(fileURLWithPath: #filePath)
-    while url.path != "/" {
-        url.deleteLastPathComponent()
-        if FileManager.default.fileExists(atPath: url.appendingPathComponent("golden/README.md").path) {
-            return url
-        }
-    }
-    fatalError("repository root not found above \(#filePath)")
-}()
-
 /// The parts of Room's exported schema (`app/schemas/…/6.json`) the tests compare against.
 private struct RoomSchema: Decodable {
     struct Database: Decodable { let version: Int; let entities: [Entity] }
@@ -23,9 +11,17 @@ private struct RoomSchema: Decodable {
         let fields: [Field]
         let primaryKey: PrimaryKey
         let indices: [Index]?
+        let foreignKeys: [ForeignKey]?
     }
     struct Field: Decodable { let columnName: String; let affinity: String; let notNull: Bool? }
-    struct PrimaryKey: Decodable { let columnNames: [String] }
+    struct PrimaryKey: Decodable { let autoGenerate: Bool; let columnNames: [String] }
+    struct ForeignKey: Decodable {
+        let table: String
+        let onDelete: String
+        let onUpdate: String
+        let columns: [String]
+        let referencedColumns: [String]
+    }
     struct Index: Decodable { let name: String; let unique: Bool; let columnNames: [String] }
 
     let database: Database
@@ -56,12 +52,16 @@ private struct IndexShape: Equatable, CustomStringConvertible {
     var description: String { "\(name)\(unique ? " UNIQUE" : "")(\(columns.joined(separator: ",")))" }
 }
 
-private func withTempDir<T>(_ body: (URL) throws -> T) throws -> T {
-    let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("mirrolit-test-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: url) }
-    return try body(url)
+/// One foreign-key column as `PRAGMA foreign_key_list` reports it.
+private struct ForeignKeyShape: Equatable, Comparable, CustomStringConvertible {
+    let from: String
+    let table: String
+    let to: String
+    let onUpdate: String
+    let onDelete: String
+
+    var description: String { "\(from) -> \(table)(\(to)) ON UPDATE \(onUpdate) ON DELETE \(onDelete)" }
+    static func < (a: Self, b: Self) -> Bool { a.description < b.description }
 }
 
 struct SchemaTests {
@@ -163,15 +163,51 @@ struct SchemaTests {
         #expect(try count("SELECT COUNT(*) FROM reading_sessions WHERE bookUri IS NULL") == 1)
     }
 
+    @Test func theAutoincrementKeysAreRoomV6s() throws {
+        let room = try RoomSchema.load()
+        let db = try AppDatabase.inMemory()
+
+        for entity in room.database.entities {
+            let sql = try db.writer.read { db in
+                try String.fetchOne(
+                    db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    arguments: [entity.tableName])
+            }
+            #expect(sql?.contains("AUTOINCREMENT") == entity.primaryKey.autoGenerate, "\(entity.tableName)")
+        }
+    }
+
+    @Test func theForeignKeysAreRoomV6s() throws {
+        let room = try RoomSchema.load()
+        let db = try AppDatabase.inMemory()
+
+        for entity in room.database.entities {
+            let expected = (entity.foreignKeys ?? []).flatMap { key in
+                zip(key.columns, key.referencedColumns).map { from, to in
+                    ForeignKeyShape(from: from, table: key.table, to: to, onUpdate: key.onUpdate, onDelete: key.onDelete)
+                }
+            }.sorted()
+            let actual = try db.writer.read { db in
+                try Row.fetchAll(db, sql: "PRAGMA foreign_key_list(\(entity.tableName.quotedDatabaseIdentifier))").map { row in
+                    ForeignKeyShape(
+                        from: row["from"], table: row["table"], to: row["to"],
+                        onUpdate: row["on_update"], onDelete: row["on_delete"])
+                }
+            }.sorted()
+            #expect(actual == expected, "\(entity.tableName)")
+        }
+    }
+
     @Test func foreignKeysAreEnforced() throws {
         let db = try AppDatabase.inMemory()
-        #expect(throws: DatabaseError.self) {
+        let error = #expect(throws: DatabaseError.self) {
             try db.writer.write { db in
                 try db.execute(sql: """
                     INSERT INTO bookmarks (bookUri, chapterIndex, paragraphIndex, createdAt) VALUES ('unknown', 0, 0, 1)
                     """)
             }
         }
+        #expect(error?.extendedResultCode == .SQLITE_CONSTRAINT_FOREIGNKEY)
         let count = try db.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM bookmarks") }
         #expect(count == 0)
     }
