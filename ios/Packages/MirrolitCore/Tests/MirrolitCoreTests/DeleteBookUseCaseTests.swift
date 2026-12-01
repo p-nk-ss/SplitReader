@@ -122,6 +122,41 @@ import Testing
         #expect(log.entries == ["row \(uri)", "files \(uri)"])
         #expect(prefs.forgotten == [uri])
     }
+
+    @Test("a delete waits for the library's lock, and runs to its end when its caller is cancelled while it waits")
+    func waitsForTheLockEvenWhenCancelled() async throws {
+        let lock = LibraryLock()
+        let useCase = DeleteBookUseCase(library: library, preferences: prefs, files: files, lock: lock)
+        let holderGate = Gate()
+        let holder = Task { await lock.withLock { await holderGate.wait() } }
+        await eventually { holderGate.reached }
+        let uri = self.uri
+
+        let caller = Task { try await useCase.delete(uri, alsoReadingData: true) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(log.entries == [], "the delete waits while the lock is held")
+        caller.cancel()
+        holderGate.open()
+        await holder.value
+        try await caller.value
+
+        #expect(log.entries == ["row \(uri)", "files \(uri)"])
+        #expect(prefs.forgotten == [uri])
+    }
+
+    @Test("two deletes at once both end")
+    func twoDeletesAtOnce() async throws {
+        let useCase = DeleteBookUseCase(library: library, preferences: prefs, files: files, lock: LibraryLock())
+        let uri = self.uri, other = self.other
+
+        async let first: Void = useCase.delete(uri, alsoReadingData: false)
+        async let second: Void = useCase.delete(other, alsoReadingData: true)
+        _ = try await (first, second)
+
+        #expect(Set(log.entries) == ["hide \(uri)", "files \(uri)", "row \(other)", "files \(other)"])
+        #expect(log.entries.count == 4)
+        #expect(try await library.bookCount() == 0)
+    }
 }
 
 /// A library whose `deleteBook` waits for `start`, then runs `onDelete` (the test cancels the

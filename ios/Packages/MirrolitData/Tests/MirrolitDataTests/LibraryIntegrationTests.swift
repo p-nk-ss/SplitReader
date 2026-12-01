@@ -204,6 +204,59 @@ struct LibraryIntegrationTests {
         }
     }
 
+    @Test("imports, adds and deletes share one library lock, as in the app's container")
+    func oneLibraryLock() async throws {
+        try await withStack { s in
+            #expect(s.importBook.lock === s.addBook.lock)
+            #expect(s.delete.lock === s.addBook.lock)
+        }
+    }
+
+    /// Review Focus 4 with the real pieces: the real `exists()` and the real `deleteFor()` must
+    /// agree about the key. The same bytes under an EPUB name: the EPUB parser (chosen by the name,
+    /// over the FB2 parser's lower priority) fails on an FB2. (An EPUB under an FB2 name still
+    /// opens: the EPUB parser claims it by its magic bytes.)
+    @Test("a failed import of a library book keeps its row, file, cover, bookmark and place")
+    func failedImportKeepsLibraryBook() async throws {
+        try await withStack { s in
+            let key = try await s.importAndMark("full-features.fb2")
+            let covers = s.names("covers")
+            #expect(covers.count == 1)
+
+            let outcome = try await s.importBook(s.fixture("full-features.fb2"), displayName: "full-features.epub")
+
+            guard case .failed = outcome else {
+                Issue.record("\(outcome)")
+                return
+            }
+            #expect(try s.column("SELECT uri FROM books") == [key])
+            #expect(await s.books().map(\.uri) == [key])
+            #expect(s.names("books") == ["\(key).fb2"], "a library book's copy is never replaced")
+            #expect(s.names("covers") == covers)
+            #expect(try s.column("SELECT chapterIndex || '/' || paragraphIndex FROM bookmarks WHERE bookUri = '\(key)'") == ["1/0"])
+            #expect(s.preferences.getReadingPosition(key) == ReadingPosition(chapter: 1, paragraph: 0, offset: 12))
+            #expect(s.preferences.getProgress(key) == 0.6)
+        }
+    }
+
+    /// An import killed after it adopted the file under a wrong extension leaves `<key>.fb2` of an
+    /// EPUB; the same bytes imported again under their right name, within the hour, must not open
+    /// that copy by its stored name.
+    @Test("an orphan copy kept under another extension is replaced by the right one")
+    func orphanCopyUnderAnotherExtension() async throws {
+        try await withStack { s in
+            let key = try s.key("cover-b.epub")
+            let temp = try await s.files.copyIncoming(s.fixture("cover-b.epub"))
+            _ = try await s.files.adopt(temp, key: key, ext: "fb2")
+            #expect(s.names("books") == ["\(key).fb2"])
+
+            #expect(try await s.importFixture("cover-b.epub") == .opened(uri: key))
+
+            #expect(s.names("books") == ["\(key).epub"])
+            #expect(await s.files.bookFile(for: key)?.lastPathComponent == "\(key).epub")
+        }
+    }
+
     // ── RemovedBookTest.kt (the cases that need the use cases) ──────────────
     // Kotlin's setUp: the book added with a cover, a bookmark, a note, a place and progress. A
     // re-add is `AddBookToLibraryUseCase.add` with the parsed book, as Kotlin's `add.add(book())`.
@@ -376,8 +429,9 @@ struct LibraryStack {
         let environment = ParserEnvironment(filesDir: parserPaths.filesDir, cacheDir: parserPaths.cacheDir, now: { clock.now() })
         parse = ParseBookUseCase(
             parsers: ParseBookUseCase.standardParsers(crashReporter: .none), environment: environment, crashReporter: .none)
-        addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement)
-        delete = DeleteBookUseCase(library: library, preferences: preferences, files: files)
+        let lock = LibraryLock()
+        addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement, lock: lock)
+        delete = DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock)
         importBook = ImportBookUseCase(
             files: files, keys: keys, library: library, addBook: addBook, parse: parse,
             maxUnwrappedBytes: environment.textBudget)

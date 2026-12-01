@@ -7,11 +7,13 @@ import Foundation
 ///
 /// The sequence: copy the file into the container (unwrapping a `.fb2.zip`), key it by content,
 /// refuse it at the free limit before any parse, keep the owned copy `books/<key>.<ext>` (an
-/// existing one wins), parse it, add it. A failed or cancelled import of a book that is not in the
+/// existing one wins, unless it is an orphan under another extension), parse it, add it. A failed or cancelled import of a book that is not in the
 /// library leaves nothing behind; of a library book, it touches nothing of it.
 ///
-/// One import runs at a time: a second call waits for the first, so the same file imported twice
-/// at once is one card and one file.
+/// One import runs at a time, and never beside an add or a delete: the whole import holds the
+/// library's `LibraryLock` (the one its `AddBookToLibraryUseCase` holds, shared with
+/// `DeleteBookUseCase`). So the same file imported twice at once is one card and one file, and a
+/// delete of a book being imported again waits for that import to end.
 public actor ImportBookUseCase {
     public enum Outcome: Equatable, Sendable {
         /// The book is in the library under `uri` (its content key): open it.
@@ -28,7 +30,8 @@ public actor ImportBookUseCase {
     private let addBook: AddBookToLibraryUseCase
     private let parse: ParseBookUseCase
     private let maxUnwrappedBytes: Int64
-    private let mutex = AsyncMutex()
+    /// The library's one lock: `addBook`'s, so an import and its add can never hold different ones.
+    public nonisolated let lock: LibraryLock
 
     /// `maxUnwrappedBytes` bounds the FB2 unwrapped from a `.fb2.zip`: the parsers' text budget
     /// (`ParserEnvironment.textBudget`). The stored copy's extension is chosen among `parse`'s
@@ -47,12 +50,13 @@ public actor ImportBookUseCase {
         self.addBook = addBook
         self.parse = parse
         self.maxUnwrappedBytes = maxUnwrappedBytes
+        lock = addBook.lock
     }
 
     /// Imports `source`, named `displayName` (the name the reader sees; it picks the parser and the
     /// stored extension). Throws only `CancellationError`, after cleaning up.
     public func callAsFunction(_ source: URL, displayName: String) async throws -> Outcome {
-        try await mutex.withLock {
+        try await lock.withLock {
             var cleanup = Cleanup()
             do {
                 return try await run(source, displayName: displayName, &cleanup)
@@ -99,14 +103,23 @@ public actor ImportBookUseCase {
         // Always through adopt, even when the key is owned already: it keeps that copy, discards
         // the temp and dates the kept copy now, so the orphan sweep leaves it to this import.
         cleanup.key = key // before the move: a cancelled adopt may have moved it already
-        let owned = try await files.adopt(file, key: key, ext: storedExtension(forDisplayName: name, supported: parse.supportedExtensions))
+        let ext = storedExtension(forDisplayName: name, supported: parse.supportedExtensions)
+        // An orphan copy under another extension (an import under a wrong name, killed after its
+        // adopt) goes, so this one is kept under its own name: kept, it would be opened by its stored
+        // name later. A library book's copy is never replaced (nor when the library cannot say).
+        if let existing = await files.bookFile(for: key),
+           !scalarsEqual(existing.lastPathComponent, "\(key).\(ext)"),
+           (try? await library.exists(key)) == false {
+            await files.deleteFor(key)
+        }
+        let owned = try await files.adopt(file, key: key, ext: ext)
         cleanup.temps = []
         switch try await parse(BookSource(file: owned, fileName: name, key: key)) {
         case .error(let message):
             await clean(cleanup)
             return .failed(message: message)
         case .success(let book):
-            switch try await addBook.add(book) {
+            switch try await addBook.addHoldingLock(book) {
             case .limitReached:
                 await clean(cleanup)
                 return .limitReached

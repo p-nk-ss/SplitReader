@@ -49,7 +49,10 @@ private struct Harness {
     let files: FakeBookFiles
     let keys = FakeBookContentKeys()
     let parser: ImportFakeParser
+    let preferences = FakeReadingPreferences()
     let useCase: ImportBookUseCase
+    /// A delete over the same fakes, wired as the app wires it: with the import's lock.
+    let delete: DeleteBookUseCase
 
     init(_ dir: URL, parsers: [any BookParser]? = nil, premium: Bool = false) throws {
         self.dir = dir
@@ -66,6 +69,7 @@ private struct Harness {
             parse: parse,
             maxUnwrappedBytes: 1024 * 1024
         )
+        delete = DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: useCase.lock)
     }
 
     /// A picked file `name` holding `text`.
@@ -145,6 +149,42 @@ private struct Harness {
             #expect(h.library.books.map(\.uri) == [keyX])
             #expect(h.files.ownedFiles == ["\(keyX).epub"])
             #expect(h.files.tempFiles == [])
+        }
+    }
+
+    /// A wrong-extension import killed after its adopt left `<key>.fb2` of an EPUB: the same bytes
+    /// imported again under their right name are kept under that name, not opened as `.fb2`.
+    @Test("an orphan owned copy under another extension is replaced, not reused under the new name")
+    func orphanCopyWithOtherExtensionIsReplaced() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let books = dir.appendingPathComponent("container/books", isDirectory: true)
+            try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+            try Data("book x".utf8).write(to: books.appendingPathComponent("\(keyX).fb2"))
+
+            let outcome = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            #expect(outcome == .opened(uri: keyX))
+            #expect(h.files.deleted == [keyX])
+            #expect(h.files.adoptions == [.init(key: keyX, keptExisting: false)])
+            #expect(h.parser.sources.map(\.file.lastPathComponent) == ["\(keyX).epub"])
+            #expect(h.files.ownedFiles == ["\(keyX).epub"])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("a library book's copy under another extension is kept by an import under another name")
+    func libraryCopyWithOtherExtensionIsKept() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            _ = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            let outcome = try await h.useCase(try h.incoming("a.bin", "book x"), displayName: "a.bin")
+
+            #expect(outcome == .opened(uri: keyX))
+            #expect(h.files.deleted == [])
+            #expect(h.files.adoptions.last == .init(key: keyX, keptExisting: true))
+            #expect(h.files.ownedFiles == ["\(keyX).epub"])
         }
     }
 
@@ -417,6 +457,72 @@ private struct Harness {
             #expect(h.library.books.map(\.uri) == [key])
             #expect(h.files.ownedFiles == ["\(key).fb2"])
             #expect(h.files.tempFiles == [])
+        }
+    }
+
+    // ── A delete beside an import (the library's one lock) ──────────────────
+
+    @Test("a delete asked for while the same book is imported again waits for the import; row and file go together", arguments: [false, true])
+    func deleteDuringReimport(alsoReadingData: Bool) async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            _ = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+            h.preferences.saveReadingPosition(keyX, ReadingPosition(chapter: 2, paragraph: 1, offset: 0))
+            h.preferences.saveProgress(keyX, 0.4)
+            let gate = Gate()
+            h.parser.gate = gate
+            let source = try h.incoming("b.epub", "book x")
+            let useCase = h.useCase, delete = h.delete, key = keyX
+
+            let reimport = Task { try await useCase(source, displayName: "b.epub") }
+            await eventually { gate.reached }
+            let deleting = Task { try await delete.delete(key, alsoReadingData: alsoReadingData) }
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(h.files.deleted == [], "the delete waits while the import parses")
+            #expect(h.library.books.map(\.uri) == [keyX])
+            gate.open()
+
+            #expect(try await reimport.value == .opened(uri: keyX))
+            try await deleting.value
+            let row = alsoReadingData ? "row \(keyX)" : "hide \(keyX)"
+            #expect(Array(h.log.entries.suffix(4)) == ["parse", "save \(keyX)", row, "files \(keyX)"])
+            #expect(h.library.books == [])
+            #expect(h.files.ownedFiles == [])
+            if alsoReadingData {
+                #expect(try await h.library.stored(keyX) == nil)
+                #expect(h.preferences.getReadingPosition(keyX) == .START)
+                #expect(h.preferences.getProgress(keyX) == nil)
+            } else {
+                #expect(h.library.removed == [keyX])
+                #expect(h.preferences.getProgress(keyX) == 0.4)
+            }
+        }
+    }
+
+    @Test("an add from outside waits for a running import, and a delete waits for both")
+    func addAndDeleteQueueBehindImport() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let addBook = AddBookToLibraryUseCase(library: h.library, entitlement: FakeEntitlement(), lock: h.useCase.lock)
+            let gate = Gate()
+            h.parser.gate = gate
+            let source = try h.incoming("a.epub", "book x")
+            let useCase = h.useCase, delete = h.delete, key = keyX
+            let other = Book(title: "Y", author: "A", chapters: [], filePath: "other")
+
+            let importing = Task { try await useCase(source, displayName: "a.epub") }
+            await eventually { gate.reached }
+            let adding = Task { try await addBook.add(other) }
+            try await Task.sleep(for: .milliseconds(20))
+            let deleting = Task { try await delete.delete(key, alsoReadingData: true) }
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(h.log.entries == ["copy", "parse"], "the add and the delete wait for the import")
+            gate.open()
+
+            #expect(try await importing.value == .opened(uri: keyX))
+            #expect(try await adding.value == .added)
+            try await deleting.value
+            #expect(h.log.entries == ["copy", "parse", "save \(keyX)", "save other", "row \(keyX)", "files \(keyX)"])
         }
     }
 }

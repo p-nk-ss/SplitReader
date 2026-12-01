@@ -29,14 +29,15 @@ final class LibraryHarness {
             filesDir: root.appendingPathComponent("files", isDirectory: true),
             cacheDir: root.appendingPathComponent("cache", isDirectory: true))
         let parse = ParseBookUseCase(parsers: [parser], environment: environment, crashReporter: .none)
-        let addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement)
+        let lock = LibraryLock() // one for the import, add and delete, as in the app's container
+        let addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement, lock: lock)
         viewModel = LibraryViewModel(
             library: library,
             preferences: preferences,
             importBook: ImportBookUseCase(
                 files: files, keys: FakeBookContentKeys(), library: library, addBook: addBook, parse: parse,
                 maxUnwrappedBytes: environment.textBudget),
-            deleteBook: DeleteBookUseCase(library: library, preferences: preferences, files: files),
+            deleteBook: DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock),
             startupSweep: startupSweep,
             crashReporter: crashReporter,
             libraryWait: libraryWait)
