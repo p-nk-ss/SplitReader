@@ -3,7 +3,7 @@ import Testing
 @testable import MirrolitCore
 
 /// A parser that claims every file and parses it into a book titled after the source's name, or
-/// throws `failure`. The first parse can be held at `gate`. With `log`, each parse appends "parse".
+/// throws `failure`. Parses can be held at `gate`. With `log`, each parse appends "parse".
 private final class ImportFakeParser: BookParser, @unchecked Sendable {
     let supportedExtensions = ["epub"]
     private let lock = NSLock()
@@ -19,7 +19,7 @@ private final class ImportFakeParser: BookParser, @unchecked Sendable {
         set { lock.withLock { _failure = newValue } }
     }
 
-    /// Holds the first parse; it checks for cancellation once let through.
+    /// Holds every parse until it opens; a parse checks for cancellation once let through.
     var gate: Gate? {
         get { lock.withLock { _gate } }
         set { lock.withLock { _gate = newValue } }
@@ -30,12 +30,9 @@ private final class ImportFakeParser: BookParser, @unchecked Sendable {
     func canParse(fileName: String, mimeType: String, header: Data) -> Bool { true }
 
     func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
-        let first = lock.withLock { () -> Bool in
-            _sources.append(source)
-            return _sources.count == 1
-        }
+        lock.withLock { _sources.append(source) }
         log?.add("parse")
-        if first, let gate {
+        if let gate {
             await gate.wait()
             try Task.checkCancellation()
         }
@@ -259,6 +256,7 @@ private struct Harness {
     func cancelled() async throws {
         try await withTempDir { dir in
             let h = try Harness(dir)
+            h.library.cancellable = true
             let gate = Gate()
             h.parser.gate = gate
             let source = try h.incoming("a.epub", "book x")
@@ -272,6 +270,94 @@ private struct Harness {
             await #expect(throws: CancellationError.self) { try await task.value }
             #expect(h.library.books == [])
             #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("a cancelled import of a library book keeps its file and row")
+    func cancelledLibraryBook() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.library.cancellable = true
+            _ = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+            let gate = Gate()
+            h.parser.gate = gate
+            let source = try h.incoming("b.epub", "book x")
+            let useCase = h.useCase
+
+            let task = Task { try await useCase(source, displayName: "b.epub") }
+            await eventually { gate.reached }
+            task.cancel()
+            gate.open()
+
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(h.library.books.map(\.uri) == [keyX])
+            #expect(h.files.ownedFiles == ["\(keyX).epub"])
+            #expect(h.files.deleted == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("an import cancelled while a step fails with an error of its own is still cancelled")
+    func cancelledWithOtherError() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let gate = Gate()
+            h.files.beforeCopy = { await gate.wait() }
+            h.files.failCopy = FakeFailure("copy cut short")
+            let source = try h.incoming("a.epub", "book x")
+            let useCase = h.useCase
+
+            let task = Task { try await useCase(source, displayName: "a.epub") }
+            await eventually { gate.reached }
+            task.cancel()
+            gate.open()
+
+            await #expect(throws: CancellationError.self) { try await task.value }
+        }
+    }
+
+    @Test("a library that cannot save the book fails the import and leaves no file")
+    func failedSave() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.library.failSave = FakeFailure("disk I/O error")
+
+            let outcome = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            #expect(outcome == .failed(message: "disk I/O error"))
+            #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("a library that cannot say whether it holds the book keeps the files")
+    func unknownLibraryKeepsFiles() async throws {
+        try await withTempDir { dir in
+            // Premium: the limit gate reads no row, so `exists` is asked only by the cleanup.
+            let h = try Harness(dir, premium: true)
+            h.parser.failure = FakeFailure("bad book")
+            h.library.failExists = FakeFailure("database is locked")
+
+            let outcome = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            #expect(outcome == .failed(message: "bad book"))
+            #expect(h.files.ownedFiles == ["\(keyX).epub"], "the orphan sweep removes it if it is an orphan")
+            #expect(h.files.deleted == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("a .fb2.zip with two books fails and leaves no file")
+    func fb2ZipWithTwoBooks() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir, parsers: ParseBookUseCase.standardParsers(crashReporter: .none))
+            let zip = dir.appendingPathComponent("two.fb2.zip")
+            try writeZip(zip, [ZipEntrySpec("one.fb2", "<FictionBook/>"), ZipEntrySpec("two.fb2", "<FictionBook/>")])
+
+            let outcome = try await h.useCase(zip, displayName: "two.fb2.zip")
+
+            #expect(outcome == .failed(message: "This archive doesn't contain a single FB2 book."))
             #expect(h.files.tempFiles == [])
         }
     }

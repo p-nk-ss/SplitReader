@@ -61,6 +61,8 @@ public actor ImportBookUseCase {
                 throw CancellationError()
             } catch {
                 await clean(cleanup)
+                // A step of a cancelled import may fail with an error of its own (a copy cut short).
+                if Task.isCancelled { throw CancellationError() }
                 return .failed(message: ParseBookUseCase.friendlyMessage(error))
             }
         }
@@ -122,10 +124,17 @@ public actor ImportBookUseCase {
 
     /// Discards the temps; deletes the key's owned files unless the book is in the library. A
     /// library that cannot say keeps the files: the orphan sweep removes them if they are orphans.
+    ///
+    /// Runs in an unstructured task, so a cancelled import still cleans up: in the cancelled task
+    /// itself the library's reads throw `CancellationError` (GRDB's async accesses do), and the
+    /// adopted file of a new book would be kept.
     private func clean(_ cleanup: Cleanup) async {
-        for temp in cleanup.temps { await files.discard(temp) }
-        if let key = cleanup.key, (try? await library.exists(key)) == false {
-            await files.deleteFor(key)
-        }
+        let files = files, library = library
+        await Task {
+            for temp in cleanup.temps { await files.discard(temp) }
+            if let key = cleanup.key, (try? await library.exists(key)) == false {
+                await files.deleteFor(key)
+            }
+        }.value
     }
 }

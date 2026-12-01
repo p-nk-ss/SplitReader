@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Testing
 @testable import MirrolitCore
 
 // A port of `fakes/LibraryFakes.kt` (and the per-book part of `FakeReadingPreferences.kt`). Every
@@ -47,11 +48,13 @@ final class Gate: @unchecked Sendable {
     }
 }
 
-/// Waits (bounded) until `condition` holds, yielding to the other tasks meanwhile.
-func eventually(_ condition: () -> Bool) async {
+/// Waits (bounded, about 2 s) until `condition` holds, yielding to the other tasks meanwhile; a
+/// timeout is recorded as an issue.
+func eventually(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
     for _ in 0..<2_000 where !condition() {
         try? await Task.sleep(for: .milliseconds(1))
     }
+    if !condition() { Issue.record("the condition never held", sourceLocation: sourceLocation) }
 }
 
 struct FakeFailure: Error, LocalizedError, Equatable {
@@ -100,6 +103,18 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
         set { lock.withLock { _unreadable = newValue } }
     }
 
+    private var _cancellable = false
+
+    /// Every async access throws `CancellationError` in a cancelled task, as GRDB's do.
+    var cancellable: Bool {
+        get { lock.withLock { _cancellable } }
+        set { lock.withLock { _cancellable = newValue } }
+    }
+
+    private func checkCancellation() throws {
+        if cancellable { try Task.checkCancellation() }
+    }
+
     private var _beforeCount: @Sendable () async -> Void = {}
 
     /// Runs at the start of every `bookCount`: a test can hold a count here.
@@ -145,14 +160,16 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
     }
 
     func saveBook(_ book: Book) async throws {
+        try checkCancellation()
         if let failSave { throw failSave }
         log?.add("save \(book.filePath)")
         put(book.filePath, title: book.title)
     }
 
-    func touchBook(_ uri: String) async throws {}
+    func touchBook(_ uri: String) async throws { try checkCancellation() }
 
     func removeBook(_ uri: String) async throws {
+        try checkCancellation()
         if let failDelete { throw failDelete }
         log?.add("hide \(uri)")
         let snapshot = lock.withLock { () -> [LibraryBook] in
@@ -164,6 +181,7 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
     }
 
     func deleteBook(_ uri: String) async throws {
+        try checkCancellation()
         if let failDelete { throw failDelete }
         log?.add("row \(uri)")
         let snapshot = lock.withLock { () -> [LibraryBook] in
@@ -175,17 +193,20 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
     }
 
     func bookCount() async throws -> Int {
+        try checkCancellation()
         await beforeCount()
         return books.count
     }
 
     func exists(_ uri: String) async throws -> Bool {
+        try checkCancellation()
         if let failExists { throw failExists }
         return books.contains { $0.uri == uri }
     }
 
     func stored(_ uri: String) async throws -> StoredBook? {
-        lock.withLock {
+        try checkCancellation()
+        return lock.withLock {
             if shown.contains(where: { $0.uri == uri }) { return StoredBook(uri: uri, contentKey: uri, removed: false) }
             if hidden.contains(uri) { return StoredBook(uri: uri, contentKey: uri, removed: true) }
             return nil
@@ -283,8 +304,17 @@ final class FakeBookFiles: BookFiles, @unchecked Sendable {
         ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted()
     }
 
+    private var _failCopy: (any Error)?
+
+    /// Thrown by `copyIncoming` (after `beforeCopy`), before it writes anything.
+    var failCopy: (any Error)? {
+        get { lock.withLock { _failCopy } }
+        set { lock.withLock { _failCopy = newValue } }
+    }
+
     func copyIncoming(_ source: URL) async throws -> URL {
         await beforeCopy()
+        if let failCopy { throw failCopy }
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         let temp = newTemp()
         try FileManager.default.copyItem(at: source, to: temp)

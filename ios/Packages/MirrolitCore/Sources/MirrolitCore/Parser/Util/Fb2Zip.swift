@@ -17,8 +17,14 @@ public func unwrapFb2Zip(_ zip: URL, to destination: URL, maxBytes: Int64) throw
     } catch Archive.ArchiveError.missingEndOfCentralDirectoryRecord {
         throw notSingle
     }
-    let books = archive.filter { $0.type == .file && $0.path(using: .utf8).kotlinHasSuffixIgnoringCase(".fb2") }
-    guard books.count == 1, let entry = books.first else { throw notSingle }
+    // `path` decodes a name without the UTF-8 flag as CP437, which accepts any bytes and keeps the
+    // ASCII ".fb2": a Cyrillic name from a Windows archiver (CP866, CP1251) is not UTF-8.
+    var found: Entry?
+    for candidate in archive where candidate.type == .file && candidate.path.kotlinHasSuffixIgnoringCase(".fb2") {
+        if found != nil { throw notSingle } // a second book: no need to look further
+        found = candidate
+    }
+    guard let entry = found else { throw notSingle }
     let tooLarge = BookTooLargeException(message: "Book is too large to open safely.")
     // The declared size can lie (that is how some zip bombs work): the streamed count below is the
     // authoritative check, this one only spares the copy of an honest oversized entry.
