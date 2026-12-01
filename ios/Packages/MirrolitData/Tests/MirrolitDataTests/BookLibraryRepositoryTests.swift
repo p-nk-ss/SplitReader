@@ -34,9 +34,11 @@ struct BookLibraryRepositoryTests {
     private let uri = String(repeating: "ab", count: 32)
 
     /// Kotlin's `setUp`: the book saved, with a bookmark, a saved word and a reading session.
-    private func withSavedBook(_ body: (LibraryFixture) async throws -> Void) async throws {
+    private func withSavedBook(
+        on storage: Storage = .inMemory, _ body: (LibraryFixture) async throws -> Void
+    ) async throws {
         try await withTempDir { root in
-            let fixture = try LibraryFixture(root: root)
+            let fixture = try LibraryFixture(root: root, database: storage.open(in: root))
             try await fixture.library.saveBook(libraryBook(uri))
             try fixture.addBookmark(uri)
             try fixture.addSavedWord(uri)
@@ -122,9 +124,10 @@ struct BookLibraryRepositoryTests {
     /// the file that removal deleted. Kotlin pins it with a DAO whose cover read removes the book;
     /// GRDB serialises writes, so here the trace pins that nothing ends the transaction between
     /// the read and the write.
-    @Test("a removal can not land between reading the stored cover and saving the book")
-    func coverReadAndSaveAreOneTransaction() async throws {
-        try await withSavedBook { f in
+    @Test("a removal can not land between reading the stored cover and saving the book",
+          arguments: Storage.allCases)
+    func coverReadAndSaveAreOneTransaction(storage: Storage) async throws {
+        try await withSavedBook(on: storage) { f in
             let cover = try f.makeFile("covers/x.jpg")
             try await f.library.saveBook(libraryBook(uri, cover: cover.path))
             let log = StatementLog(f.database)
@@ -216,20 +219,97 @@ struct BookLibraryRepositoryTests {
         }
     }
 
-    enum Storage: String, CustomTestStringConvertible, CaseIterable {
-        case inMemory, file
-        var testDescription: String { rawValue }
+    /// "Not under filesDir" means "no cover given": the stored one is kept, as for a book without one.
+    @Test("a cover outside the files folder keeps the stored cover")
+    func coverOutsideFilesKeepsStored() async throws {
+        try await withTempDir { root in
+            let f = try LibraryFixture(root: root)
+            let stored = try f.makeFile("covers/x.jpg")
+            try await f.library.saveBook(libraryBook(uri, cover: stored.path))
+            try await f.library.saveBook(libraryBook(uri, cover: root.appendingPathComponent("outside/y.jpg").path))
+            #expect(try f.column("SELECT coverPath FROM books") == ["covers/x.jpg"])
+        }
+    }
+
+    /// `/var/…` and `/private/var/…` (or any symlink) spell one folder: the cover is under it.
+    @Test("a cover reached through a symlink of the files folder is stored relative",
+          arguments: [true, false])
+    func coverThroughSymlink(repositoryUsesLink: Bool) async throws {
+        try await withTempDir { root in
+            let real = root.appendingPathComponent("real", isDirectory: true)
+            let link = root.appendingPathComponent("link", isDirectory: true)
+            try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+            let repositorySide = (repositoryUsesLink ? link : real).appendingPathComponent("files", isDirectory: true)
+            let coverSide = (repositoryUsesLink ? real : link).appendingPathComponent("files", isDirectory: true)
+            let f = try LibraryFixture(root: root, filesDir: repositorySide)
+            let cover = coverSide.appendingPathComponent("covers/x.jpg")
+            try f.makeFile("covers/x.jpg")
+
+            try await f.library.saveBook(libraryBook(uri, cover: cover.path))
+
+            #expect(try f.column("SELECT coverPath FROM books") == ["covers/x.jpg"])
+            #expect(await f.books().map(\.coverPath) == [repositorySide.appendingPathComponent("covers/x.jpg").path])
+        }
+    }
+
+    @Test("lastOpenedAt is the current time in milliseconds on the default clock")
+    func defaultClockIsMilliseconds() async throws {
+        try await withTempDir { root in
+            let f = try LibraryFixture(root: root, systemClock: true)
+            let before = Int64(Date().timeIntervalSince1970 * 1000)
+            try await f.library.saveBook(libraryBook(uri))
+            let after = Int64(Date().timeIntervalSince1970 * 1000)
+            let saved = try #require(await f.books().first?.lastOpenedAt)
+            #expect(saved >= before - 1 && saved <= after + 1, "\(before) ≤ \(saved) ≤ \(after)")
+        }
+    }
+
+    @Test("a failed library read is reported and ends the stream")
+    func failedReadIsReported() async throws {
+        try await withTempDir { root in
+            let crashes = FakeCrashReporter()
+            let f = try LibraryFixture(root: root, crashReporter: crashes)
+            try await f.library.saveBook(libraryBook(uri))
+            let collector = StreamCollector(f.library.getAllBooks())
+            defer { collector.stop() }
+            await collector.waitFor(count: 1)
+
+            // The library's query no longer runs: `books` comes back without its columns.
+            try await f.database.writer.write { db in
+                try db.execute(sql: "DROP TABLE books")
+                try db.execute(sql: "CREATE TABLE books (uri TEXT NOT NULL PRIMARY KEY)")
+                try db.execute(sql: "INSERT INTO books (uri) VALUES ('x')")
+            }
+
+            await collector.waitForEnd()
+            #expect(collector.values.count == 1)
+            #expect(crashes.calls.count == 1)
+            #expect(crashes.calls.first?.message == "Library read failed")
+            #expect(crashes.calls.first?.error is DatabaseError)
+        }
+    }
+
+    /// A real observation cannot be made to fail with `CancellationError`, so the handler every
+    /// observation error goes through is called directly.
+    @Test("a cancelled library read is not reported, and ends the stream")
+    func cancelledReadIsNotReported() async {
+        let crashes = FakeCrashReporter()
+        let (stream, continuation) = AsyncStream.makeStream(of: [LibraryBook].self)
+        let collector = StreamCollector(stream)
+        defer { collector.stop() }
+
+        BookLibraryRepositoryImpl.libraryReadFailed(CancellationError(), crashReporter: crashes, continuation: continuation)
+
+        await collector.waitForEnd()
+        #expect(crashes.calls.isEmpty)
     }
 
     @Test("getAllBooks emits the current list first and again after a save, a touch and a removal",
           arguments: Storage.allCases)
     func getAllBooksIsLive(storage: Storage) async throws {
         try await withTempDir { root in
-            let database = switch storage {
-            case .inMemory: try AppDatabase.inMemory()
-            case .file: try AppDatabase(path: root.appendingPathComponent("db/mirrolit.sqlite"))
-            }
-            let f = try LibraryFixture(root: root, database: database)
+            let f = try LibraryFixture(root: root, database: storage.open(in: root))
             let other = String(repeating: "cd", count: 32)
             try await f.library.saveBook(libraryBook(uri, title: "First"))
 

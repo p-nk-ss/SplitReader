@@ -12,20 +12,35 @@ import MirrolitCore
 public final class BookLibraryRepositoryImpl: BookLibraryRepository {
     private let database: AppDatabase
     private let filesDir: URL
+    private let crashReporter: any CrashReporter
     private let now: @Sendable () -> Int64
 
     public init(
         database: AppDatabase,
         filesDir: URL,
+        crashReporter: any CrashReporter = .none,
         now: @escaping @Sendable () -> Int64 = { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) }
     ) {
         self.database = database
         self.filesDir = filesDir
+        self.crashReporter = crashReporter
         self.now = now
     }
 
+    /// Where every observation error of `getAllBooks` goes: a failed read (I/O error, a damaged
+    /// database) is reported, a cancellation is not; either way the stream ends.
+    static func libraryReadFailed(
+        _ error: any Error, crashReporter: any CrashReporter,
+        continuation: AsyncStream<[LibraryBook]>.Continuation
+    ) {
+        if !(error is CancellationError) {
+            crashReporter.recordNonFatal(error, message: "Library read failed")
+        }
+        continuation.finish()
+    }
+
     public func getAllBooks() -> AsyncStream<[LibraryBook]> {
-        let filesDir = filesDir
+        let filesDir = filesDir, crashReporter = crashReporter
         let observation = ValueObservation.tracking { db in
             try BookRecord
                 .fetchAll(db, sql: "SELECT * FROM books WHERE removedAt IS NULL ORDER BY lastOpenedAt DESC")
@@ -35,7 +50,7 @@ public final class BookLibraryRepositoryImpl: BookLibraryRepository {
         let cancellable = observation.start(
             in: database.writer,
             scheduling: .async(onQueue: DispatchQueue(label: "BookLibraryRepositoryImpl.getAllBooks")),
-            onError: { _ in continuation.finish() },
+            onError: { Self.libraryReadFailed($0, crashReporter: crashReporter, continuation: continuation) },
             onChange: { continuation.yield($0) })
         continuation.onTermination = { _ in cancellable.cancel() }
         return stream
@@ -123,16 +138,34 @@ public final class BookLibraryRepositoryImpl: BookLibraryRepository {
         }
     }
 
-    /// `path` relative to `filesDir`, or nil when it does not lie under it (`..` resolved first).
+    /// `path` relative to `filesDir`, or nil when it does not lie under it. Both sides are compared
+    /// as canonical paths (`..` resolved, then symlinks), so `/var/…` and `/private/var/…` -- or any
+    /// other spelling through a symlink -- are the same folder.
     private func relativeToFilesDir(_ path: String) -> String? {
         guard path.hasPrefix("/") else { return nil }
-        let base = filesDir.standardizedFileURL.pathComponents
-        let components = URL(fileURLWithPath: path).standardizedFileURL.pathComponents
+        let base = canonicalComponents(filesDir)
+        let components = canonicalComponents(URL(fileURLWithPath: path))
         guard components.count > base.count,
               zip(base, components).allSatisfy({ $0.unicodeScalars.elementsEqual($1.unicodeScalars) })
         else { return nil }
         return components.dropFirst(base.count).joined(separator: "/")
     }
+}
+
+/// The path components of `url` with `.` and `..` removed and the symlinks of its deepest existing
+/// folder resolved (`realpath`); the part that does not exist yet is kept as written.
+private func canonicalComponents(_ url: URL) -> [String] {
+    var existing = url.standardizedFileURL.pathComponents
+    var missing: [String] = []
+    while existing.count > 1 {
+        let candidate = NSString.path(withComponents: existing)
+        if let resolved = realpath(candidate, nil) {
+            defer { free(resolved) }
+            return URL(fileURLWithPath: String(cString: resolved)).pathComponents + missing
+        }
+        missing.insert(existing.removeLast(), at: 0)
+    }
+    return existing + missing
 }
 
 /// Android's `File.isFile`: there, and not a folder.

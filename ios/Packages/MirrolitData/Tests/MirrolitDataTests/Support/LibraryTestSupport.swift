@@ -22,13 +22,22 @@ struct LibraryFixture {
     let database: AppDatabase
     let library: BookLibraryRepositoryImpl
 
-    init(root: URL, database: AppDatabase? = nil, filesDir: URL? = nil) throws {
+    /// With `systemClock` the repository runs on its default clock instead of a ticking one.
+    init(
+        root: URL, database: AppDatabase? = nil, filesDir: URL? = nil,
+        crashReporter: any CrashReporter = .none, systemClock: Bool = false
+    ) throws {
         self.root = root
         self.filesDir = filesDir ?? root.appendingPathComponent("files", isDirectory: true)
         try FileManager.default.createDirectory(at: self.filesDir, withIntermediateDirectories: true)
         self.database = try database ?? AppDatabase.inMemory()
-        let clock = TickingClock()
-        library = BookLibraryRepositoryImpl(database: self.database, filesDir: self.filesDir, now: { clock.now() })
+        if systemClock {
+            library = BookLibraryRepositoryImpl(database: self.database, filesDir: self.filesDir, crashReporter: crashReporter)
+        } else {
+            let clock = TickingClock()
+            library = BookLibraryRepositoryImpl(
+                database: self.database, filesDir: self.filesDir, crashReporter: crashReporter, now: { clock.now() })
+        }
     }
 
     /// Creates `filesDir/relative` (and its folders), returning the file.
@@ -112,15 +121,44 @@ func libraryBook(
         filePath: path, coverPath: cover)
 }
 
+/// Records every non-fatal, in order.
+final class FakeCrashReporter: CrashReporter, @unchecked Sendable {
+    struct Call { let error: any Error; let message: String? }
+
+    private let lock = NSLock()
+    private var recorded: [Call] = []
+
+    var calls: [Call] { lock.withLock { recorded } }
+
+    func recordNonFatal(_ error: any Error, message: String?) {
+        lock.withLock { recorded.append(Call(error: error, message: message)) }
+    }
+}
+
+/// Which database a test runs on: in memory (`DatabaseQueue`) or the app's file-backed `DatabasePool`.
+enum Storage: String, CustomTestStringConvertible, CaseIterable, Sendable {
+    case inMemory, file
+    var testDescription: String { rawValue }
+
+    func open(in root: URL) throws -> AppDatabase {
+        switch self {
+        case .inMemory: try AppDatabase.inMemory()
+        case .file: try AppDatabase(path: root.appendingPathComponent("db/mirrolit.sqlite"))
+        }
+    }
+}
+
 /// Collects every value of a stream, in order, until the stream ends or `stop` is called.
 final class StreamCollector<Element: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var received: [Element] = []
+    private var ended = false
     private var task: Task<Void, Never>?
 
     init(_ stream: AsyncStream<Element>) {
         let task = Task { [weak self] in
             for await value in stream { self?.append(value) }
+            self?.lock.withLock { self?.ended = true }
         }
         lock.withLock { self.task = task }
     }
@@ -128,6 +166,17 @@ final class StreamCollector<Element: Sendable>: @unchecked Sendable {
     private func append(_ value: Element) { lock.withLock { received.append(value) } }
 
     var values: [Element] { lock.withLock { received } }
+
+    /// The stream ended (or `stop` was called).
+    var finished: Bool { lock.withLock { ended } }
+
+    /// Waits (bounded, about 5 s) until the stream has ended; a timeout is recorded.
+    func waitForEnd(sourceLocation: SourceLocation = #_sourceLocation) async {
+        for _ in 0..<5_000 where !finished {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        if !finished { Issue.record("the stream never ended", sourceLocation: sourceLocation) }
+    }
 
     func stop() { lock.withLock { task }?.cancel() }
 

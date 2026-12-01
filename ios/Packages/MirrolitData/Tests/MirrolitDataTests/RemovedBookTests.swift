@@ -108,6 +108,7 @@ struct RemovedBookTests {
         try await withStoredBook { f in
             try await f.library.removeBook(uri)
             try await f.library.touchBook(uri)
+            #expect(await f.books().map(\.uri) == [])
             #expect(try await f.library.exists(uri) == false)
             #expect(try await f.library.bookCount() == 0)
         }
