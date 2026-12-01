@@ -139,6 +139,8 @@ struct ContinueReadingCard: View {
         HStack(alignment: .top, spacing: 16) {
             BookCover(book: book)
                 .frame(width: 96)
+                .accessibilityHidden(true) // the title beside it is read
+
             VStack(alignment: .leading, spacing: 6) {
                 Text(book.title)
                     .font(.title3.weight(.semibold))

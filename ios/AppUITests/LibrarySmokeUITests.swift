@@ -24,6 +24,8 @@ final class LibrarySmokeUITests: XCTestCase {
         // Three books, one of each format: three cards.
         var app = launch(["-debugFreshData", "-debugImport", books("cover-b.epub", "full-features.fb2", "plain.mobi")])
         assertCards(app, [coverBook, fb2Book, mobiBook])
+        // One accessibility element per card: the title read once (not again for the cover).
+        XCTAssertEqual(card(app, coverBook).label, "\(coverBook), by Test Author")
         screenshot(app, "library")
 
         // They survive a relaunch.
