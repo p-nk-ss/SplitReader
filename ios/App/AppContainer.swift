@@ -5,7 +5,8 @@ import MirrolitData
 /// The composition root (manual DI, Android's Hilt modules): builds the Library's pieces once and
 /// hands them to the screens. Starts the orphan sweep (`SweepOrphanBookFilesUseCase`) once, in the
 /// background; every import waits for it (`LibraryViewModel`), so the sweep never judges the files
-/// of an import that has just begun.
+/// of an import that has just begun. The same task then removes the "Open in" copies left in the
+/// Inbox over an hour ago (`IncomingFiles.removeStaleInboxCopies`).
 @MainActor
 final class AppContainer {
     let paths: AppPaths
@@ -21,7 +22,7 @@ final class AppContainer {
     let addBook: AddBookToLibraryUseCase
     let deleteBook: DeleteBookUseCase
     let importBook: ImportBookUseCase
-    /// The start's orphan sweep: imports await it.
+    /// The start's orphan sweep (and Inbox clean-up): imports await it.
     let startupSweep: Task<Void, Never>
 
     /// The app's own container, with the `UserDefaults` suites of the reading data and entitlement.
@@ -34,8 +35,12 @@ final class AppContainer {
     }
 
     /// `defaults` gives the `UserDefaults` for a suite name (`ReadingProgressManager.suiteName`,
-    /// `EntitlementRepositoryImpl.suiteName`); tests give suites of their own.
-    init(paths: AppPaths, inbox: URL, defaults: (_ suiteName: String) -> UserDefaults) throws {
+    /// `EntitlementRepositoryImpl.suiteName`); tests give suites of their own. `now`: the clock the
+    /// Inbox clean-up judges ages by.
+    init(
+        paths: AppPaths, inbox: URL, defaults: (_ suiteName: String) -> UserDefaults,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) throws {
         self.paths = paths
         self.inbox = inbox
         let crashReporter = crashReporter
@@ -48,19 +53,24 @@ final class AppContainer {
         let parse = ParseBookUseCase(
             parsers: ParseBookUseCase.standardParsers(crashReporter: crashReporter),
             environment: environment, crashReporter: crashReporter)
-        let addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement)
+        // One lock for every library write: a delete never runs inside an import of the same book.
+        let lock = LibraryLock()
+        let addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement, lock: lock)
         self.library = library
         self.files = files
         self.entitlement = entitlement
         self.preferences = preferences
         self.parse = parse
         self.addBook = addBook
-        deleteBook = DeleteBookUseCase(library: library, preferences: preferences, files: files)
+        deleteBook = DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock)
         importBook = ImportBookUseCase(
             files: files, keys: FileBookContentKeys(), library: library, addBook: addBook, parse: parse,
             maxUnwrappedBytes: environment.textBudget)
         let sweep = SweepOrphanBookFilesUseCase(library: library, files: files)
-        startupSweep = Task.detached(priority: .utility) { await sweep() }
+        startupSweep = Task.detached(priority: .utility) {
+            await sweep()
+            IncomingFiles.removeStaleInboxCopies(in: inbox, now: now())
+        }
     }
 
     /// The Library screen's view model: one for the app's life.

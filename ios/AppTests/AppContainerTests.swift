@@ -25,6 +25,38 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the startup sweep also clears the Inbox of copies left an hour ago, keeping fresh ones")
+    func startupSweepClearsTheInbox() async throws {
+        try await withContainer(plant: { paths in
+            let inbox = paths.filesDir.deletingLastPathComponent().appendingPathComponent("Documents/Inbox", isDirectory: true)
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let fresh = inbox.appendingPathComponent("fresh.epub")
+            try Data("fresh".utf8).write(to: fresh)
+            return fresh
+        }, now: { Date() }) { container, fresh in
+            await container.startupSweep.value
+            #expect(FileManager.default.fileExists(atPath: fresh.path))
+        }
+        try await withContainer(plant: { paths in
+            let inbox = paths.filesDir.deletingLastPathComponent().appendingPathComponent("Documents/Inbox", isDirectory: true)
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let left = inbox.appendingPathComponent("left.epub")
+            try Data("left".utf8).write(to: left)
+            return left
+        }, now: { Date().addingTimeInterval(2 * 3600) }) { container, left in
+            await container.startupSweep.value
+            #expect(!FileManager.default.fileExists(atPath: left.path))
+        }
+    }
+
+    @Test("imports, adds and deletes share the container's one library lock")
+    func oneLibraryLock() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            #expect(container.importBook.lock === container.addBook.lock)
+            #expect(container.deleteBook.lock === container.addBook.lock)
+        }
+    }
+
     @Test("a real book imported through the container shows as one card with its cover")
     func importsARealBook() async throws {
         try await withContainer(plant: { _ in () }) { container, _ in
@@ -63,7 +95,8 @@ struct AppContainerTests {
     /// A container over a fresh temp folder (its Inbox is `Documents/Inbox` beside `files`); `plant` runs on its paths before the container is
     /// built (the startup sweep runs at once).
     private func withContainer<P: Sendable>(
-        plant: (AppPaths) throws -> P, _ body: (AppContainer, P) async throws -> Void
+        plant: (AppPaths) throws -> P, now: @escaping @Sendable () -> Date = { Date() },
+        _ body: (AppContainer, P) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("mirrolit-test-\(UUID().uuidString)", isDirectory: true)
@@ -76,7 +109,7 @@ struct AppContainerTests {
         let planted = try plant(paths)
         try await withTestSuites { suite in
             let container = try AppContainer(
-                paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true), defaults: suite)
+                paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true), defaults: suite, now: now)
             try await body(container, planted)
         }
     }

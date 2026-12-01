@@ -144,6 +144,51 @@ struct IncomingFilesTests {
         #expect(h.viewModel.errorMessage == nil)
     }
 
+    // ── Inbox copies left behind (a kill mid-import, a failed remove) ───────
+
+    @Test("an Inbox copy older than an hour is removed; a fresh one, a folder and a file elsewhere are kept")
+    func staleInboxCopiesRemoved() async throws {
+        let h = try LibraryHarness()
+        defer { h.close() }
+        let inbox = inbox(h)
+        let old = try write("old.epub", in: inbox)
+        let folder = inbox.appendingPathComponent("Folder", isDirectory: true)
+        let inFolder = try write("inside.epub", in: folder)
+        let outside = try write("outside.epub", in: h.root.appendingPathComponent("Documents", isDirectory: true))
+        let later = Date().addingTimeInterval(61 * 60)
+
+        // A minute short of the hour: everything is fresh.
+        IncomingFiles.removeStaleInboxCopies(in: inbox, now: Date().addingTimeInterval(59 * 60))
+        #expect(FileManager.default.fileExists(atPath: old.path), "a fresh Inbox copy may be about to be imported")
+
+        IncomingFiles.removeStaleInboxCopies(in: inbox, now: later)
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+        #expect(FileManager.default.fileExists(atPath: folder.path), "a folder is never removed")
+        #expect(FileManager.default.fileExists(atPath: inFolder.path), "only files directly in the Inbox")
+        #expect(FileManager.default.fileExists(atPath: outside.path), "nothing outside the Inbox")
+    }
+
+    @Test("a backdated file in the Inbox counts as fresh while it has just arrived")
+    func backdatedArrivalIsFresh() async throws {
+        let h = try LibraryHarness()
+        defer { h.close() }
+        // A copy keeps its source's modification date: a book downloaded last year, handed over now.
+        let file = try write("downloaded long ago.epub", in: inbox(h))
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-365 * 86_400)], ofItemAtPath: file.path)
+
+        IncomingFiles.removeStaleInboxCopies(in: inbox(h), now: Date())
+
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test("a missing Inbox is fine")
+    func missingInbox() throws {
+        let h = try LibraryHarness()
+        defer { h.close() }
+        IncomingFiles.removeStaleInboxCopies(in: inbox(h), now: Date().addingTimeInterval(2 * 3600))
+        #expect(!FileManager.default.fileExists(atPath: inbox(h).path))
+    }
+
     private func inbox(_ h: LibraryHarness) -> URL {
         h.root.appendingPathComponent("Documents/Inbox", isDirectory: true)
     }
