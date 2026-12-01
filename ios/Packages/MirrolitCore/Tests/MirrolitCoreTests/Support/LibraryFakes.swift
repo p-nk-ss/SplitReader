@@ -267,6 +267,18 @@ final class FakeBookFiles: BookFiles, @unchecked Sendable {
     /// Temps `discard` was called for, in order.
     var discarded: [URL] { lock.withLock { _discarded } }
 
+    /// One `adopt` call: its key, and whether it kept an owned copy that was already there (the
+    /// real one re-dates that copy).
+    struct Adoption: Equatable {
+        let key: String
+        let keptExisting: Bool
+    }
+
+    private var _adoptions: [Adoption] = []
+
+    /// Every `adopt`, in order.
+    var adoptions: [Adoption] { lock.withLock { _adoptions } }
+
     /// `deleteFor` cannot remove anything (it never throws: it gives up, as the real one does).
     var fail: Bool {
         get { lock.withLock { _fail } }
@@ -329,9 +341,11 @@ final class FakeBookFiles: BookFiles, @unchecked Sendable {
         try FileManager.default.createDirectory(at: booksDir, withIntermediateDirectories: true)
         let target = booksDir.appendingPathComponent("\(key).\(ext)")
         if let existing = await bookFile(for: key) {
+            lock.withLock { _adoptions.append(Adoption(key: key, keptExisting: true)) }
             try? FileManager.default.removeItem(at: temp)
             return existing
         }
+        lock.withLock { _adoptions.append(Adoption(key: key, keptExisting: false)) }
         try FileManager.default.moveItem(at: temp, to: target)
         return target
     }

@@ -96,17 +96,11 @@ public actor ImportBookUseCase {
             await clean(cleanup)
             return .limitReached
         }
-        let owned: URL
-        if let existing = await files.bookFile(for: key) {
-            await clean(cleanup)
-            cleanup.temps = []
-            owned = existing
-        } else {
-            cleanup.key = key // before the move: a cancelled adopt may have moved it already
-            owned = try await files.adopt(file, key: key, ext: storedExtension(forDisplayName: name, supported: parse.supportedExtensions))
-            cleanup.temps = []
-        }
-        cleanup.key = key
+        // Always through adopt, even when the key is owned already: it keeps that copy, discards
+        // the temp and dates the kept copy now, so the orphan sweep leaves it to this import.
+        cleanup.key = key // before the move: a cancelled adopt may have moved it already
+        let owned = try await files.adopt(file, key: key, ext: storedExtension(forDisplayName: name, supported: parse.supportedExtensions))
+        cleanup.temps = []
         switch try await parse(BookSource(file: owned, fileName: name, key: key)) {
         case .error(let message):
             await clean(cleanup)

@@ -11,7 +11,8 @@ public protocol BookFiles: Sendable {
     func newTemp() -> URL
 
     /// Moves `temp` to the owned copy `books/<key>.<ext>` and returns it. When an owned copy of
-    /// `key` already exists it is kept and `temp` is discarded.
+    /// `key` already exists, it keeps and re-dates that copy (now: the orphan sweep leaves it to the
+    /// import that adopted it), discarding the temp. The returned copy is always dated now.
     func adopt(_ temp: URL, key: String, ext: String) async throws -> URL
 
     /// Deletes a temp file. Never throws.

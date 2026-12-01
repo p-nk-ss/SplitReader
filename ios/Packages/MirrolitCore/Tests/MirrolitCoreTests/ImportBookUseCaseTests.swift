@@ -122,6 +122,29 @@ private struct Harness {
             #expect(h.library.books.map(\.uri) == [keyX])
             #expect(h.files.ownedFiles == ["\(keyX).epub"])
             #expect(h.files.tempFiles == [])
+            // The second import goes through adopt too: it keeps (and, for real, re-dates) the copy.
+            #expect(h.files.adoptions == [.init(key: keyX, keptExisting: false), .init(key: keyX, keptExisting: true)])
+        }
+    }
+
+    /// An owned copy left by an import the app was killed in (no library row): a new import of
+    /// the same file takes it over through adopt, which dates it now, so the orphan sweep that runs
+    /// at start-up beside an "Open in" import leaves it alone.
+    @Test("an import over an orphan owned copy adopts it")
+    func orphanCopyIsAdopted() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let books = dir.appendingPathComponent("container/books", isDirectory: true)
+            try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+            try Data("book x".utf8).write(to: books.appendingPathComponent("\(keyX).epub"))
+
+            let outcome = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            #expect(outcome == .opened(uri: keyX))
+            #expect(h.files.adoptions == [.init(key: keyX, keptExisting: true)])
+            #expect(h.library.books.map(\.uri) == [keyX])
+            #expect(h.files.ownedFiles == ["\(keyX).epub"])
+            #expect(h.files.tempFiles == [])
         }
     }
 
@@ -249,6 +272,7 @@ private struct Harness {
             #expect(h.files.ownedFiles == ["\(keyX).epub"])
             #expect(h.files.deleted == [])
             #expect(h.files.tempFiles == [])
+            #expect(h.files.adoptions.last == .init(key: keyX, keptExisting: true))
         }
     }
 
