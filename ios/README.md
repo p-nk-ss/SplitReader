@@ -8,7 +8,10 @@ Android app in `app/`.
 ```
 ios/
 ├── project.yml              # XcodeGen spec; Mirrolit.xcodeproj is generated from it, never committed
-├── App/                     # the Mirrolit app target (SwiftUI); App/Debug holds the Bergamot probe screen
+├── Generated/               # Info.plist additions gen.sh writes from project.yml (gitignored)
+├── App/                     # the Mirrolit app target (SwiftUI); App/Debug: Bergamot probe, debug launch arguments
+├── AppTests/                # MirrolitTests: hosted unit tests of the view models, fakes in Support/
+├── AppUITests/              # MirrolitUITests: the Library smoke test
 ├── Packages/
 │   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/)
 │   ├── MirrolitData/        # depends on MirrolitCore, GRDB, BergamotKit (iOS only); database, engine bridge
@@ -78,16 +81,66 @@ macOS (`#if canImport(BergamotKit)`).
 | Parser golden only (the Android output for every book in `e2e/books`) | `swift test --package-path ios/Packages/MirrolitCore --filter ParserGoldenTests` |
 | Parser corpus check (after the Android corpus export, see `golden/README.md`) | `GOLDEN_EXTRA_GOLDEN=<Android export> GOLDEN_EXTRA_BOOKS=<books> swift test --package-path ios/Packages/MirrolitCore -c release --filter ParserCorpusTests` |
 | Replay one MOBI fuzz case (named in `$TMPDIR/mirrolit-mobi-fuzz-last-case-*.txt` after a crash) | `MOBI_FUZZ_CASE='<seed>#<iteration>' swift test --package-path ios/Packages/MirrolitCore --filter MobiParserTests/fuzz` |
-| MirrolitData tests (macOS, without the Bergamot tests) | `swift test --package-path ios/Packages/MirrolitData` |
+| MirrolitData tests (macOS, without the Bergamot tests; the xcframework must be built: SwiftPM checks the local binary target even where it is not linked) | `swift test --package-path ios/Packages/MirrolitData` |
 | MirrolitData tests (simulator, with packs) | `cd ios/Packages/MirrolitData && TEST_RUNNER_BERGAMOT_PACKS=$PWD/../../tools/bergamot/packs xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | MirrolitData tests (simulator, without packs: the pack tests are skipped) | `cd ios/Packages/MirrolitData && xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | BergamotKit tests | see `ios/tools/bergamot/README.md` |
 | App build | `xcodebuild -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build build` |
+| App unit tests (`MirrolitTests`, view models over fakes and the real container over temp folders) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
+| Library smoke test (`MirrolitUITests`, about a minute; repeat with `name=iPad Pro 11-inch (M5)`) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
+| Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
 `swift test` runs MirrolitData's tests on macOS without the Bergamot ones (BergamotKit has iOS
-slices only); the simulator run with `xcodebuild` includes them. Any installed iOS 26.5 simulator works
+slices only); the simulator run with `xcodebuild` includes them. Both need
+`ios/tools/bergamot/build.sh` to have run once. The `Mirrolit` scheme tests only `MirrolitTests`;
+the smoke test has its own scheme, `MirrolitUITests`. Simulators are named, never "generic": the
+BergamotKit simulator slice is arm64 only, so an x86_64 build does not link. Any installed iOS 26.5 simulator works
 (`xcrun simctl list devices available`). Build output goes to `ios/build` (gitignored).
+
+## The app's data
+
+Everything the app keeps lives in its own container; nothing outside it is ever written or
+deleted, except the system's "Open in" copy (below).
+
+```
+Library/Application Support/Mirrolit/     filesDir (kept, backed up)
+├── database/mirrolit.sqlite              GRDB; Room v6's tables and columns
+├── books/<contentKey>.<ext>              the owned copy of every book (a parser's extension, else `bin`)
+├── covers/<id>.jpg                       covers; books.coverPath holds this path relative to filesDir
+└── …                                     pictures and the parsers' staged files
+Library/Caches/Mirrolit/                  cacheDir (the system may empty it)
+Library/Preferences/                      UserDefaults suites `reading_progress` (per-book reading data)
+                                          and `entitlement` (`is_premium`, the debug switch in 1B)
+Documents/Inbox/                          the system's copies of "Open in" files; each is deleted once
+                                          its import has ended
+```
+
+A book's key is the SHA-256 of its bytes (`books.uri` = `contentKey`); no absolute path is stored,
+because the container's path changes on reinstall, restore and updates. An import that was killed
+half-way leaves an orphan file that the next start's sweep removes after an hour.
+
+## Open in Mirrolit
+
+The app is an alternate viewer for EPUB (`org.idpf.epub-container`), FB2 (`io.mirrolit.fb2`,
+extension `fb2`) and MOBI (`io.mirrolit.mobi`, extensions `mobi`, `prc`, `azw`); the last two are
+imported type declarations of the app's own (`project.yml`, `info:`). `.fb2.zip` is import-only,
+through "Open book": registering it would make the app an opener for every zip. Documents are not
+opened in place: the system copies the file into `Documents/Inbox`, the app imports it like a picked
+file (switching to the Library) and then deletes that copy, whatever the outcome. On the simulator,
+`xcrun simctl openurl <device> file:///<host path>/book.epub` hands a host file to the app this way.
+
+## Debug launch arguments
+
+Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
+
+| Argument | Effect |
+|----------|--------|
+| `-debugFreshData` | Deletes `Application Support/Mirrolit`, `Caches/Mirrolit` and the two suites before the library opens: a run that depends on nothing left by an earlier one. A relaunch without it keeps the data. |
+| `-debugImport <path>[,<path>…]` | Imports those files at start through the Library's own import, in order, without opening any of them (the Library stays on screen). The simulator reads the host's paths, e.g. the fixtures in `e2e/books`. |
+
+Pass them in Xcode (scheme → Run → Arguments) or with
+`xcrun simctl launch <device> io.mirrolit.app.dev -debugFreshData -debugImport /path/a.epub,/path/b.fb2`.
 
 ## Related documents
 

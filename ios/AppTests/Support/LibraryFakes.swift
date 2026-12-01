@@ -64,8 +64,9 @@ struct FakeFailure: Error, LocalizedError, Equatable {
 /// An in-memory library; a removed book is hidden from every read until it is saved again. With
 /// `saveGate` a save waits for the gate; with `listsSaves` off a save does not reach `getAllBooks`
 /// (Kotlin's `GatedLibrary`: the test publishes the list itself). With `quietUntilPut` a new
-/// subscriber gets no list until the next `put` (a database still opening). `failDelete` is thrown
-/// by `removeBook` and `deleteBook`, `failTouch` by `touchBook`, before they change anything.
+/// subscriber gets no list until the next `put` (a database still opening); with `endsAtOnce` its
+/// stream ends before any list (a database that cannot be read). `failDelete` is thrown by
+/// `removeBook` and `deleteBook`, `failTouch` by `touchBook`, before they change anything.
 final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendable {
     private let lock = NSLock()
     private var shown: [LibraryBook] = []
@@ -76,16 +77,18 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
     let saveGate: Gate?
     let listsSaves: Bool
     let quietUntilPut: Bool
+    let endsAtOnce: Bool
     let failDelete: (any Error)?
     let failTouch: (any Error)?
 
     init(
-        saveGate: Gate? = nil, listsSaves: Bool = true, quietUntilPut: Bool = false,
+        saveGate: Gate? = nil, listsSaves: Bool = true, quietUntilPut: Bool = false, endsAtOnce: Bool = false,
         failDelete: (any Error)? = nil, failTouch: (any Error)? = nil
     ) {
         self.saveGate = saveGate
         self.listsSaves = listsSaves
         self.quietUntilPut = quietUntilPut
+        self.endsAtOnce = endsAtOnce
         self.failDelete = failDelete
         self.failTouch = failTouch
     }
@@ -112,6 +115,10 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
 
     func getAllBooks() -> AsyncStream<[LibraryBook]> {
         let (stream, continuation) = AsyncStream.makeStream(of: [LibraryBook].self)
+        if endsAtOnce {
+            continuation.finish()
+            return stream
+        }
         let id = UUID()
         continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
         lock.withLock {

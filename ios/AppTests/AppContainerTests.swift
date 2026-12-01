@@ -42,7 +42,25 @@ struct AppContainerTests {
         }
     }
 
-    /// A container over a fresh temp folder; `plant` runs on its paths before the container is
+    @Test("a file opened from another app goes through the container to the library's view model")
+    func incomingFilesHandOff() async throws {
+        try await withContainer(plant: { paths in
+            let inbox = paths.filesDir.deletingLastPathComponent().appendingPathComponent("Documents/Inbox", isDirectory: true)
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let file = inbox.appendingPathComponent("cover-b.epub")
+            try FileManager.default.copyItem(at: fixture("cover-b.epub"), to: file)
+            return file
+        }) { container, file in
+            let key = contentKey(try Data(contentsOf: fixture("cover-b.epub")))
+            await container.incomingFiles.handle(file).value
+
+            #expect(container.libraryViewModel.books.map(\.title) == ["The Blue Cover Book"])
+            #expect(container.libraryViewModel.openedBook == key)
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    /// A container over a fresh temp folder (its Inbox is `Documents/Inbox` beside `files`); `plant` runs on its paths before the container is
     /// built (the startup sweep runs at once).
     private func withContainer<P: Sendable>(
         plant: (AppPaths) throws -> P, _ body: (AppContainer, P) async throws -> Void
@@ -57,7 +75,8 @@ struct AppContainerTests {
         try FileManager.default.createDirectory(at: paths.cacheDir, withIntermediateDirectories: true)
         let planted = try plant(paths)
         try await withTestSuites { suite in
-            let container = try AppContainer(paths: paths, defaults: suite)
+            let container = try AppContainer(
+                paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true), defaults: suite)
             try await body(container, planted)
         }
     }

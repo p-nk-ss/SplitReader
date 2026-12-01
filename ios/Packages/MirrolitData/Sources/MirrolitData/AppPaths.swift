@@ -17,6 +17,13 @@ public struct AppPaths: Sendable {
         filesDir.appendingPathComponent("database", isDirectory: true).appendingPathComponent("mirrolit.sqlite")
     }
 
+    /// The system's `Documents/Inbox` of the app's container, where "Open in" files arrive (not
+    /// created: the system makes it).
+    public static func inbox() throws -> URL {
+        try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+            .appendingPathComponent("Inbox", isDirectory: true)
+    }
+
     /// `Application Support/Mirrolit` and `Caches/Mirrolit` of the app's container, created.
     public static func container() throws -> AppPaths {
         let fm = FileManager.default

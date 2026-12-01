@@ -9,6 +9,8 @@ import MirrolitData
 @MainActor
 final class AppContainer {
     let paths: AppPaths
+    /// The system's `Documents/Inbox`, where "Open in" files arrive.
+    let inbox: URL
     /// Where handled failures go: nothing yet (Crashlytics arrives in Phase 5).
     let crashReporter: any CrashReporter = .none
     let library: any BookLibraryRepository
@@ -24,7 +26,7 @@ final class AppContainer {
 
     /// The app's own container, with the `UserDefaults` suites of the reading data and entitlement.
     static func live() throws -> AppContainer {
-        try AppContainer(paths: AppPaths.container()) { name in
+        try AppContainer(paths: AppPaths.container(), inbox: AppPaths.inbox()) { name in
             // nil only for a reserved name (the app's own domain, NSGlobalDomain): never these.
             guard let suite = UserDefaults(suiteName: name) else { preconditionFailure("no UserDefaults suite \(name)") }
             return suite
@@ -33,8 +35,9 @@ final class AppContainer {
 
     /// `defaults` gives the `UserDefaults` for a suite name (`ReadingProgressManager.suiteName`,
     /// `EntitlementRepositoryImpl.suiteName`); tests give suites of their own.
-    init(paths: AppPaths, defaults: (_ suiteName: String) -> UserDefaults) throws {
+    init(paths: AppPaths, inbox: URL, defaults: (_ suiteName: String) -> UserDefaults) throws {
         self.paths = paths
+        self.inbox = inbox
         let crashReporter = crashReporter
         let database = try AppDatabase(path: paths.databaseFile)
         let library = BookLibraryRepositoryImpl(database: database, filesDir: paths.filesDir, crashReporter: crashReporter)
@@ -64,4 +67,7 @@ final class AppContainer {
     private(set) lazy var libraryViewModel = LibraryViewModel(
         library: library, preferences: preferences, importBook: importBook, deleteBook: deleteBook,
         startupSweep: startupSweep, crashReporter: crashReporter)
+
+    /// "Open in Mirrolit": imports through the Library's view model, then removes the Inbox copy.
+    private(set) lazy var incomingFiles = IncomingFiles(library: libraryViewModel, inbox: inbox)
 }

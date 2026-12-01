@@ -7,7 +7,7 @@ import Observation
 /// of every book, see there).
 ///
 /// The library list comes from `getAllBooks`; if that stream ends (a database that cannot be read)
-/// the last list stays on screen.
+/// the last list stays on screen, or the empty state if no list ever came.
 @MainActor
 @Observable
 final class LibraryViewModel {
@@ -29,6 +29,10 @@ final class LibraryViewModel {
     /// Imports running or waiting (they run one at a time): the screen shows its loading state
     /// until each one's book is in the list.
     private var runningImports = 0
+    /// Counts the imports asked for: only the latest one opens its book.
+    private var importRequests = 0
+    /// The import asked for last: the next one starts after it, so imports run in the order asked.
+    @ObservationIgnored private var lastImport: Task<Void, Never>?
 
     @ObservationIgnored private let library: any BookLibraryRepository
     @ObservationIgnored private let preferences: any ReadingPreferences
@@ -66,6 +70,9 @@ final class LibraryViewModel {
                 guard let self else { return }
                 self.show(list)
             }
+            // Ended (or never started): what has been shown stays, and a blank screen becomes
+            // the empty state.
+            self?.hasLoaded = true
         }
     }
 
@@ -120,14 +127,20 @@ final class LibraryViewModel {
     }
 
     /// Imports a picked or "Open in" file, `displayName` being the name the reader sees, and opens
-    /// it once it is in the list. A security-scoped `url` (the file picker's) is accessed for the
-    /// import only. The single entry for every import; the returned task ends with it.
+    /// it once it is in the list -- unless `opensBook` is off or a later import has been asked for
+    /// meanwhile (of queued imports only the last one opens). A security-scoped `url` (the file
+    /// picker's) is accessed for the import only. The single entry for every import; the returned
+    /// task ends with it.
     @discardableResult
-    func importBook(_ url: URL, displayName: String) -> Task<Void, Never> {
+    func importBook(_ url: URL, displayName: String, opensBook: Bool = true) -> Task<Void, Never> {
         runningImports += 1
+        importRequests += 1
+        let request = importRequests
         errorMessage = nil
-        return Task {
+        let previous = lastImport
+        let task = Task {
             defer { runningImports -= 1 }
+            await previous?.value
             // The start's sweep must not judge the files of an import that has just begun.
             await startupSweep.value
             let outcome: ImportBookUseCase.Outcome
@@ -143,13 +156,15 @@ final class LibraryViewModel {
                 // Loading ends only once the book is in the list: dropping it before showed
                 // "Your library is empty" while the book opened over it.
                 await awaitInLibrary(uri)
-                openedBook = uri
+                if opensBook, request == importRequests { openedBook = uri }
             case .limitReached:
                 showLimitReached = true
             case .failed(let message):
                 showError(Self.openFailedTitle, message)
             }
         }
+        lastImport = task
+        return task
     }
 
     /// Waits (bounded by `libraryWait`) until the list shows `uri`; the bound keeps a lost update

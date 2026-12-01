@@ -50,6 +50,69 @@ struct LibraryViewModelTests {
         #expect(h.viewModel.openedBook == contentKey(try Data(contentsOf: file)))
     }
 
+    /// The later import is refused (the free tier is full after the first): the first book must not
+    /// open either, since a later import was asked for while it ran.
+    @Test("of two queued imports only the later one may open its book")
+    func laterImportOpens() async throws {
+        let library = FakeBookLibraryRepository()
+        library.put(key(1))
+        library.put(key(2))
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        let first = try h.incoming("first.epub", content: Data("first".utf8))
+        let second = try h.incoming("second.epub", content: Data("second".utf8))
+
+        let firstTask = h.viewModel.importBook(first, displayName: "first.epub")
+        let secondTask = h.viewModel.importBook(second, displayName: "second.epub")
+        await firstTask.value
+        await secondTask.value
+
+        #expect(h.viewModel.books.contains { $0.uri == contentKey(Data("first".utf8)) })
+        #expect(h.viewModel.showLimitReached)
+        #expect(h.viewModel.openedBook == nil, "a later import was queued: the first book must not open")
+    }
+
+    /// Two imports asked for at once must not overtake each other: with one free slot left, the
+    /// first one asked for gets it. Both wait for the startup sweep, whose waiters are not resumed in
+    /// the order they came; several rounds run.
+    @Test("imports run in the order they were asked for")
+    func importsKeepTheirOrder() async throws {
+        for round in 0..<10 {
+            let library = FakeBookLibraryRepository()
+            library.put(key(1))
+            library.put(key(2))
+            let sweepGate = Gate()
+            let h = try LibraryHarness(library: library, startupSweep: Task { await sweepGate.wait() })
+            defer { h.close() }
+            let first = try h.incoming("first.epub", content: Data("first \(round)".utf8))
+            let second = try h.incoming("second.epub", content: Data("second \(round)".utf8))
+
+            let firstTask = h.viewModel.importBook(first, displayName: "first.epub")
+            let secondTask = h.viewModel.importBook(second, displayName: "second.epub")
+            await settle(.milliseconds(50))
+            sweepGate.open()
+            await firstTask.value
+            await secondTask.value
+
+            let uris = Set(h.viewModel.books.map(\.uri))
+            #expect(uris.contains(contentKey(Data("first \(round)".utf8))), "round \(round): the first import must get the slot")
+            #expect(!uris.contains(contentKey(Data("second \(round)".utf8))), "round \(round)")
+        }
+    }
+
+    @Test("an import asked not to open its book only adds it")
+    func importWithoutOpening() async throws {
+        let h = try LibraryHarness()
+        defer { h.close() }
+        let file = try h.incoming()
+
+        await h.viewModel.importBook(file, displayName: "import.epub", opensBook: false).value
+
+        #expect(h.viewModel.openedBook == nil)
+        #expect(h.viewModel.books.map(\.uri) == [contentKey(try Data(contentsOf: file))])
+        #expect(!h.viewModel.isLoading)
+    }
+
     @Test("an import waits for the startup sweep before it touches the files")
     func importWaitsForTheSweep() async throws {
         let sweepGate = Gate()
@@ -218,6 +281,15 @@ struct LibraryViewModelTests {
         library.put(key(1))
         await eventually { h.viewModel.hasLoaded }
         #expect(h.viewModel.books.count == 1)
+    }
+
+    @Test("a library stream that ends before its first list shows the empty state, not a blank screen")
+    func streamEndsBeforeFirstList() async throws {
+        let h = try LibraryHarness(library: FakeBookLibraryRepository(endsAtOnce: true))
+        defer { h.close() }
+
+        await eventually { h.viewModel.hasLoaded }
+        #expect(h.viewModel.books.isEmpty)
     }
 
     @Test("an empty shelf says so; a search with no match says no books match")
