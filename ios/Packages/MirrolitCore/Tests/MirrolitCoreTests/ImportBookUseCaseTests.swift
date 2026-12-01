@@ -1,0 +1,312 @@
+import Foundation
+import Testing
+@testable import MirrolitCore
+
+/// A parser that claims every file and parses it into a book titled after the source's name, or
+/// throws `failure`. The first parse can be held at `gate`. With `log`, each parse appends "parse".
+private final class ImportFakeParser: BookParser, @unchecked Sendable {
+    let supportedExtensions = ["epub"]
+    private let lock = NSLock()
+    private let log: CallLog?
+    private var _failure: FakeFailure?
+    private var _sources: [BookSource] = []
+    private var _gate: Gate?
+
+    init(log: CallLog? = nil) { self.log = log }
+
+    var failure: FakeFailure? {
+        get { lock.withLock { _failure } }
+        set { lock.withLock { _failure = newValue } }
+    }
+
+    /// Holds the first parse; it checks for cancellation once let through.
+    var gate: Gate? {
+        get { lock.withLock { _gate } }
+        set { lock.withLock { _gate = newValue } }
+    }
+
+    var sources: [BookSource] { lock.withLock { _sources } }
+
+    func canParse(fileName: String, mimeType: String, header: Data) -> Bool { true }
+
+    func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
+        let first = lock.withLock { () -> Bool in
+            _sources.append(source)
+            return _sources.count == 1
+        }
+        log?.add("parse")
+        if first, let gate {
+            await gate.wait()
+            try Task.checkCancellation()
+        }
+        if let failure { throw failure }
+        return Book(title: source.fileName, author: "A", chapters: [], filePath: source.key)
+    }
+}
+
+/// The use case over fakes, in a per-test directory: `incoming/` holds the files the reader picks.
+private struct Harness {
+    let dir: URL
+    let log = CallLog()
+    let library: FakeBookLibraryRepository
+    let files: FakeBookFiles
+    let keys = FakeBookContentKeys()
+    let parser: ImportFakeParser
+    let useCase: ImportBookUseCase
+
+    init(_ dir: URL, parsers: [any BookParser]? = nil, premium: Bool = false) throws {
+        self.dir = dir
+        library = FakeBookLibraryRepository(log: log)
+        files = FakeBookFiles(root: dir.appendingPathComponent("container"), log: log)
+        let log = self.log
+        files.beforeCopy = { log.add("copy") }
+        parser = ImportFakeParser(log: log)
+        let env = try EpubFixtures.environment(dir)
+        let parse = ParseBookUseCase(parsers: parsers ?? [parser], environment: env, crashReporter: .none)
+        useCase = ImportBookUseCase(
+            files: files, keys: keys, library: library,
+            addBook: AddBookToLibraryUseCase(library: library, entitlement: FakeEntitlement(premium: premium)),
+            parse: parse,
+            maxUnwrappedBytes: 1024 * 1024
+        )
+    }
+
+    /// A picked file `name` holding `text`.
+    func incoming(_ name: String, _ text: String) throws -> URL {
+        let folder = dir.appendingPathComponent("incoming", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(name)
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    /// Fills the library with other books up to `count`.
+    func fill(to count: Int) {
+        var i = 0
+        while library.books.count < count {
+            library.put("other-\(i)")
+            i += 1
+        }
+    }
+}
+
+@Suite struct ImportBookUseCaseTests {
+    private let keyX = contentKey(Data("book x".utf8))
+
+    @Test("a new book is copied, parsed and added")
+    func newBook() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let source = try h.incoming("Book.EPUB", "book x")
+
+            let outcome = try await h.useCase(source, displayName: "Book.EPUB")
+
+            #expect(outcome == .opened(uri: keyX))
+            #expect(h.library.books.map(\.uri) == [keyX])
+            #expect(h.files.ownedFiles == ["\(keyX).epub"])
+            #expect(h.files.tempFiles == [])
+            let parsed = try #require(h.parser.sources.first)
+            #expect(parsed.fileName == "Book.EPUB")
+            #expect(parsed.key == keyX)
+            #expect(parsed.file.lastPathComponent == "\(keyX).epub")
+            #expect(FileManager.default.fileExists(atPath: source.path), "the picked file is never touched")
+        }
+    }
+
+    @Test("the same file twice is one card and one file")
+    func sameFileTwice() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let first = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+            let second = try await h.useCase(try h.incoming("copy of a.epub", "book x"), displayName: "copy of a.epub")
+
+            #expect(first == .opened(uri: keyX))
+            #expect(second == .opened(uri: keyX))
+            #expect(h.library.books.map(\.uri) == [keyX])
+            #expect(h.files.ownedFiles == ["\(keyX).epub"])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("two imports of one file at once leave one card")
+    func twoAtOnce() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let gate = Gate()
+            h.parser.gate = gate
+            let source = try h.incoming("a.epub", "book x")
+            let useCase = h.useCase
+
+            let first = Task { try await useCase(source, displayName: "a.epub") }
+            await eventually { gate.reached }
+            let second = Task { try await useCase(source, displayName: "a.epub") }
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(h.log.entries == ["copy", "parse"], "the second import waits for the first")
+            gate.open()
+
+            #expect(try await first.value == .opened(uri: keyX))
+            #expect(try await second.value == .opened(uri: keyX))
+            #expect(h.log.entries == ["copy", "parse", "save \(keyX)", "copy", "parse", "save \(keyX)"])
+            #expect(h.library.books.map(\.uri) == [keyX])
+            #expect(h.files.ownedFiles == ["\(keyX).epub"])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("at the limit a new file is refused before it is parsed and nothing is kept")
+    func limitRefusesNewFile() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.fill(to: AddBookToLibraryUseCase.FREE_BOOK_LIMIT)
+
+            let outcome = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            #expect(outcome == .limitReached)
+            #expect(h.parser.sources.isEmpty)
+            #expect(h.library.books.count == AddBookToLibraryUseCase.FREE_BOOK_LIMIT)
+            #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("at the limit a library book imported again opens")
+    func limitReopensLibraryBook() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            _ = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+            h.fill(to: AddBookToLibraryUseCase.FREE_BOOK_LIMIT)
+
+            // The same file under another name (picked from elsewhere) is the same book.
+            let outcome = try await h.useCase(try h.incoming("b.epub", "book x"), displayName: "b.epub")
+
+            #expect(outcome == .opened(uri: keyX))
+            #expect(h.parser.sources.count == 2)
+            #expect(h.library.books.count == AddBookToLibraryUseCase.FREE_BOOK_LIMIT)
+            #expect(h.files.ownedFiles == ["\(keyX).epub"])
+        }
+    }
+
+    @Test("a removed book imported again needs a free slot")
+    func removedNeedsSlot() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            _ = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+            try await h.library.removeBook(keyX)
+            await h.files.deleteFor(keyX)
+            h.fill(to: AddBookToLibraryUseCase.FREE_BOOK_LIMIT)
+
+            let outcome = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            #expect(outcome == .limitReached)
+            #expect(h.parser.sources.count == 1)
+            #expect(h.library.removed == [keyX])
+            #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("a removed book imported again with a free slot is back in the library")
+    func removedComesBack() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            _ = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+            try await h.library.removeBook(keyX)
+            await h.files.deleteFor(keyX)
+
+            let outcome = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            #expect(outcome == .opened(uri: keyX))
+            #expect(h.library.books.map(\.uri) == [keyX])
+            #expect(h.library.removed == [])
+            #expect(h.files.ownedFiles == ["\(keyX).epub"])
+        }
+    }
+
+    @Test("a file that fails to parse uses no slot and leaves no file")
+    func failedParseLeavesNothing() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.parser.failure = FakeFailure("bad book")
+
+            let outcome = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            #expect(outcome == .failed(message: "bad book"))
+            #expect(h.library.books == [])
+            #expect(h.library.removed == [])
+            #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("a failed parse of a library book keeps its file and row")
+    func failedParseKeepsLibraryBook() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            _ = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+            h.parser.failure = FakeFailure("bad book")
+
+            let outcome = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            #expect(outcome == .failed(message: "bad book"))
+            #expect(h.library.books.map(\.uri) == [keyX])
+            #expect(h.files.ownedFiles == ["\(keyX).epub"])
+            #expect(h.files.deleted == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("a cancelled import leaves nothing and rethrows")
+    func cancelled() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let gate = Gate()
+            h.parser.gate = gate
+            let source = try h.incoming("a.epub", "book x")
+            let useCase = h.useCase
+
+            let task = Task { try await useCase(source, displayName: "a.epub") }
+            await eventually { gate.reached }
+            task.cancel()
+            gate.open()
+
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(h.library.books == [])
+            #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("a file whose key cannot be read fails with \"Cannot open file\"")
+    func unreadableKey() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.keys.unreadable = true
+
+            let outcome = try await h.useCase(try h.incoming("a.epub", "book x"), displayName: "a.epub")
+
+            #expect(outcome == .failed(message: "Cannot open file"))
+            #expect(h.parser.sources.isEmpty)
+            #expect(h.library.books == [])
+            #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("a .fb2.zip imports as the fb2 inside it, under the fb2's key")
+    func fb2Zip() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir, parsers: ParseBookUseCase.standardParsers(crashReporter: .none))
+            let fb2 = try Data(contentsOf: fixture("full-features.fb2"))
+            let key = contentKey(fb2)
+            let zip = dir.appendingPathComponent("Book.FB2.ZIP")
+            try writeZip(zip, [ZipEntrySpec("Book.fb2", fb2)])
+
+            let outcome = try await h.useCase(zip, displayName: "Book.FB2.ZIP")
+
+            #expect(outcome == .opened(uri: key))
+            #expect(h.library.books.map(\.uri) == [key])
+            #expect(h.files.ownedFiles == ["\(key).fb2"])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+}
