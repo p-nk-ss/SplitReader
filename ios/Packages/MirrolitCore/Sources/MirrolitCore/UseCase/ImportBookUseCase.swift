@@ -7,8 +7,9 @@ import Foundation
 ///
 /// The sequence: copy the file into the container (unwrapping a `.fb2.zip`), key it by content,
 /// refuse it at the free limit before any parse, keep the owned copy `books/<key>.<ext>` (an
-/// existing one wins, unless it is an orphan under another extension), parse it, add it. A failed or cancelled import of a book that is not in the
-/// library leaves nothing behind; of a library book, it touches nothing of it.
+/// existing one wins, unless it is an orphan under another extension), parse it, add it. A failed
+/// or cancelled import of a book that is not in the library leaves nothing behind; of a library
+/// book, it touches nothing of it.
 ///
 /// One import runs at a time, and never beside an add or a delete: the whole import holds the
 /// library's `LibraryLock` (the one its `AddBookToLibraryUseCase` holds, shared with
