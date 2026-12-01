@@ -164,40 +164,54 @@ import SwiftSoup
         #expect(b < a * 3 + .milliseconds(200), "\(name): \(n): \(a), \(n * 2): \(b)")
     }
 
-    @Test("an hr undo under deep ancestors is linear (§1.1)")
-    func hrUndoUnderDeepAncestorsLinear() {
-        expectEndsLinear("<div>×n + <p><b>x<hr>y</b></p>×n", { r("<div>", $0) + r("<p><b>x<hr>y</b></p>", $0) }, n: 400)
+    @Test("an hr undo under deep ancestors is skipped, the plain parse kept, and linear (§1.1)")
+    func hrUndoUnderDeepAncestorsLinear() throws {
+        let make = { (n: Int) in self.r("<div>", n) + self.r("<p><b>x<hr>y</b></p>", n) }
+        // 1,000 hrs about 1,000 deep: far over 4 × nodes + 100,000. The tree is SwiftSoup's own,
+        // each hr still inside its b (the undo would have moved it out), and the book opens.
+        let html = make(1_000)
+        let kept = try JsoupCompat.parse(html)
+        #expect(try kept.select("p > b > hr").size() == 1_000)
+        #expect(scalarsEqual(try kept.body()?.outerHtml() ?? "", try SwiftSoup.parseHTML(html).body()?.outerHtml() ?? "-"))
+        #expect(try parse(html).mainParagraphs.count == 1_000)
+        expectEndsLinear("<div>×n + <p><b>x<hr>y</b></p>×n", make, n: 400)
     }
 
-    @Test("nested empty blockquotes are linear (§1.2: blockquoteTexts)")
+    /// One §1.2 shape: at `n` it is over the work budget, and doubling it is linear.
+    private func expectTooLargeAndLinear(_ name: String, _ make: (Int) -> String, n: Int) {
+        #expect(throws: tooLarge, "\(name) at \(n)") { try parse(make(n)) }
+        expectEndsLinear(name, make, n: n)
+    }
+
+    @Test("nested empty blockquotes end at the work budget, in linear time (§1.2: blockquoteTexts)")
     func emptyBlockquotesLinear() {
-        expectEndsLinear("<h1>t</h1> + <blockquote>×n", { "<h1>t</h1>" + r("<blockquote>", $0) }, n: 1_000)
+        expectTooLargeAndLinear("<h1>t</h1> + <blockquote>×n", { "<h1>t</h1>" + r("<blockquote>", $0) }, n: 1_000)
     }
 
-    @Test("list items nested through tables are linear (§1.2: liOwnClone)")
+    @Test("list items nested through tables end at the work budget, in linear time (§1.2: liOwnClone)")
     func itemsInTablesLinear() {
-        expectEndsLinear("<h1>t</h1><ul> + <li><table><tr><td>×n", { "<h1>t</h1><ul>" + r("<li><table><tr><td>", $0) }, n: 400)
+        expectTooLargeAndLinear("<h1>t</h1><ul> + <li><table><tr><td>×n", { "<h1>t</h1><ul>" + r("<li><table><tr><td>", $0) }, n: 400)
     }
 
-    @Test("nested tables behind an empty first row are linear (§1.2: textIsBlank)")
+    @Test("nested tables behind an empty first row end at the work budget, in linear time (§1.2: textIsBlank)")
     func blankRowTablesLinear() {
-        expectEndsLinear("<h1>t</h1> + <table><tr><td></td></tr><tr><td>×n", { "<h1>t</h1>" + r("<table><tr><td></td></tr><tr><td>", $0) }, n: 600)
+        expectTooLargeAndLinear("<h1>t</h1> + <table><tr><td></td></tr><tr><td>×n", { "<h1>t</h1>" + r("<table><tr><td></td></tr><tr><td>", $0) }, n: 600)
     }
 
-    @Test("paragraphs nested through buttons are linear (§1.2: text of every p)")
+    @Test("paragraphs nested through buttons end at the work budget, in linear time (§1.2: text of every p)")
     func buttonParagraphsLinear() {
-        expectEndsLinear("<p><button>×n", { r("<p><button>", $0) }, n: 1_000)
+        expectTooLargeAndLinear("<p><button>×n", { r("<p><button>", $0) }, n: 1_000)
     }
 
-    @Test("glyphs replaced under deep ancestors are linear (§1.2: glyph lookup)")
+    @Test("glyphs replaced under deep ancestors end at the work budget, in linear time (§1.2: glyph lookup)")
     func glyphsUnderDeepAncestorsLinear() {
-        expectEndsLinear("<div>×n + <p>x<img alt=A>y</p>×n", { r("<div>", $0) + r("<p>x<img alt=\"A\" src=\"a\">y</p>", $0) }, n: 1_000)
+        expectTooLargeAndLinear("<div>×n + <p>x<img alt=A>y</p>×n", { r("<div>", $0) + r("<p>x<img alt=\"A\" src=\"a\">y</p>", $0) }, n: 1_000)
     }
 
-    @Test("nested tables with a link in every row are linear (§1.2: isLinkTargetCell)")
+    @Test("nested tables with a link in every row end at the work budget, in linear time (§1.2: isLinkTargetCell)")
     func linkRowTablesLinear() {
-        expectEndsLinear("<h1>t</h1> + <table><tr><td><a href>a</a></td></tr><tr><td>×n",
-                         { "<h1>t</h1>" + r("<table><tr><td><a href=\"#a\">a</a></td></tr><tr><td>", $0) }, n: 300)
+        expectTooLargeAndLinear("<h1>t</h1> + <table><tr><td><a href>a</a></td></tr><tr><td>×n",
+                                { "<h1>t</h1>" + r("<table><tr><td><a href=\"#a\">a</a></td></tr><tr><td>", $0) }, n: 300)
     }
 
     @Test("a running extraction stops within 1 s of its cancel")
@@ -233,14 +247,14 @@ import SwiftSoup
         #expect(outcomes == ["parsed", "CancellationError"])
     }
 
-    @Test("a document read by both v25's and v26's rules is counted once against the output budget (§1.5)")
+    @Test("150 nested blockquotes around 300-unit paragraphs open, counted once against the output budget (§1.5)")
     func outputBudgetCountsOnce() throws {
-        // 100 nested blockquotes, each re-reading the 300-unit paragraphs below it: 5,050
-        // paragraphs, 1,515,000 units per rules' list, 3,030,000 for both, against a budget of
-        // 32 × 31,910 + 1,048,576 = 2,069,696.
-        let html = "<h1>t</h1>" + r("<blockquote><p>" + String(repeating: "a", count: 300) + "</p>", 100)
-        #expect(html.utf16.count == 31_910)
-        #expect(try parse(html).epigraphParagraphs.count == 5_050)
+        // Each blockquote re-reads the paragraphs below it: 11,325 paragraphs, 3,397,500 units per
+        // rules' list (6,795,000 for both), against 64 × 47,860 + 1,048,576 = 4,111,616. Android
+        // opens this file.
+        let html = "<h1>t</h1>" + r("<blockquote><p>" + String(repeating: "a", count: 300) + "</p>", 150)
+        #expect(html.utf16.count == 47_860)
+        #expect(try parse(html).epigraphParagraphs.count == 11_325)
     }
 
     @Test("a few nested blockquotes are read as before")

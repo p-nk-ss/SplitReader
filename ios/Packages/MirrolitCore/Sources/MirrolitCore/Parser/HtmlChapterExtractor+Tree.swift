@@ -297,11 +297,13 @@ extension HtmlChapterExtractor {
     }
 
     /// Ruling R24: the paragraphs produced for one document may hold at most
-    /// `32 × (input UTF-16 units) + 1,048,576` UTF-16 units. A real chapter never produces more
+    /// `64 × (input UTF-16 units) + 1,048,576` UTF-16 units. A real chapter never produces more
     /// text than its source except by small duplication (v25's rule and v26's are both computed,
-    /// and each list is held to the budget alone, Plan 1B Task 1): over the golden's and the corpus's 163 HTML documents the most was 1.98 × the input's units
-    /// and 0.087 paragraphs per input unit.
-    static let OUTPUT_UNITS_PER_INPUT_UNIT = 32
+    /// and each list is held to the budget alone, Plan 1B Task 1): over the golden's and the
+    /// corpus's 163 HTML documents the most was 1.98 × the input's units and 0.087 paragraphs
+    /// per input unit. 64, not 32 (ruling R4): 150 nested `<blockquote>`s around 300-unit
+    /// paragraphs (48 KB, 3.4 M units per list), a file Android opens, open here too.
+    static let OUTPUT_UNITS_PER_INPUT_UNIT = 64
     static let OUTPUT_UNITS_SLACK = 1_048_576
     /// And at most `(input UTF-16 units) + 65,536` paragraphs: every paragraph comes from a
     /// source element of at least three units (`<p>`), so a real chapter stays far below; without

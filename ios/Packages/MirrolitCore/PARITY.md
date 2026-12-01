@@ -218,10 +218,12 @@ hands over (`KXmlCompatTests.events` prints them in the same `S`/`T`/`E` shape).
 ## §9 Limits that are Swift only (final review)
 
 Each is a thrown error where Android would run on, chosen so that no real book comes near:
-- HTML output budget (ruling R24): per document, at most 32 × input + 1,048,576 UTF-16 units and
-  input + 65,536 paragraphs → `BookTooLargeException`. v25's and v26's paragraph lists are each
-  held to it (the larger total counts, not their sum: both read the same text), so 100 nested
-  `<blockquote>`s around 300-unit paragraphs (32 KB, 1.5 M units per list) open.
+- HTML output budget (ruling R24): per document, at most 64 × input + 1,048,576 UTF-16 units and
+  input + 65,536 paragraphs → `BookTooLargeException`. Over the golden's and the corpus's 163 HTML
+  documents the most was 1.98 × input. v25's and v26's paragraph lists are each held to it (the
+  larger total counts, not their sum: both read the same text), and the factor is 64, not 32
+  (Plan 1B ruling R4), so 150 nested `<blockquote>`s around 300-unit paragraphs (48 KB, 3.4 M
+  units per list), a file Android opens, open.
 - HTML work budget (Plan 1B Task 1): per document, the extractor's per-element helpers (a block's
   text and blank check, a list item's copy, a blockquote's and a cell's walks, a pre's text, the
   glyph rule's replacement — as many as the image has ancestors) may visit, copy or move under at
