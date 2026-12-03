@@ -55,6 +55,11 @@ final class LibrarySmokeUITests: XCTestCase {
         // A tab bar at the bottom on iPhone, a tab button at the top on iPad: any "Settings" button.
         app.buttons["Settings"].firstMatch.tap()
         let premium = app.switches["settings_debug_premium_switch"]
+        // Below the Reading section: the form makes its rows only when they scroll into view.
+        let screen = app.windows.firstMatch.frame
+        for _ in 0..<8 where !premium.isHittable || premium.frame.maxY > screen.maxY - 100 {
+            app.swipeUp()
+        }
         XCTAssertTrue(premium.waitForExistence(timeout: 5))
         XCTAssertEqual(premium.value as? String, "0", "fresh data: the free tier")
         // The switch itself sits at the row's trailing edge; a tap on the label does not toggle it.
@@ -66,11 +71,12 @@ final class LibrarySmokeUITests: XCTestCase {
         assertCards(app, [coverBook, mobiBook, fourthBook, fifthBook])
         XCTAssertFalse(app.alerts["Library is full"].exists)
 
-        // A card opens the reader placeholder with the book's title.
+        // A card opens the reader; its top bar shows the book's title (before the bars hide).
         card(app, fourthBook).tap()
-        let title = app.descendants(matching: .any)["reader_placeholder_title"]
+        let title = app.descendants(matching: .any)["reader_title"]
         XCTAssertTrue(title.waitForExistence(timeout: 30))
-        XCTAssertTrue(app.staticTexts[fourthBook].exists, "the placeholder shows the book's title")
+        XCTAssertTrue(title.label.hasPrefix(fourthBook + " · "), "the reader's top bar shows the book's title")
+        screenshot(app, "reader")
     }
 
     // MARK: - Helpers

@@ -18,7 +18,8 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
     ]
 
     private let store: any KeyValueStore
-    private let lock = NSLock()
+    /// Recursive: an appearance transform may read `appearance` (the update holds the lock).
+    private let lock = NSRecursiveLock()
     /// The stored appearance, read once at init and kept in step by `updateAppearance`.
     private var current: ReadingAppearance
     private var subscribers: [UUID: AsyncStream<ReadingAppearance>.Continuation] = [:]
@@ -49,8 +50,8 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
 
     public func updateAppearance(_ transform: @Sendable (ReadingAppearance) -> ReadingAppearance) {
         // Under the lock from read to publication: updates are serialized and every stream gets
-        // them in the order they were stored. `transform` runs under it too, so it must not call
-        // back into this manager (the lock is not reentrant, unlike Kotlin's `@Synchronized`).
+        // them in the order they were stored. `transform` runs under it too; the lock is
+        // reentrant (as Kotlin's `@Synchronized`), so it may read `appearance`.
         lock.withLock {
             let cur = current
             let next = transform(cur).sanitized()

@@ -26,6 +26,8 @@ final class AppContainer {
     let importBook: ImportBookUseCase
     /// The start's orphan sweep (and Inbox clean-up): imports await it.
     let startupSweep: Task<Void, Never>
+    /// Reads picture sizes when the reader loads a book.
+    let pictureSizes = PictureSizes()
 
     /// The app's own container, with the `UserDefaults` suites of the reading data and entitlement.
     static func live() throws -> AppContainer {
@@ -76,6 +78,13 @@ final class AppContainer {
     private(set) lazy var libraryViewModel = LibraryViewModel(
         library: library, preferences: preferences, importBook: importBook, deleteBook: deleteBook,
         startupSweep: startupSweep, crashReporter: crashReporter)
+
+    /// The reader's view model for the book `uri`: one per opened reader.
+    func makeReaderViewModel(uri: String) -> ReaderViewModel {
+        ReaderViewModel(
+            uri: uri, files: files, parse: parse, preferences: preferences, appearance: appearance,
+            pictureSizes: pictureSizes)
+    }
 
     /// "Open in Mirrolit": imports through the Library's view model, then removes the Inbox copy.
     private(set) lazy var incomingFiles = IncomingFiles(library: libraryViewModel, inbox: inbox)

@@ -7,8 +7,10 @@ import NaturalLanguage
 struct ReaderContent: Sendable {
     /// The book, unreadable pictures already dropped (`keepingImages`; paragraphs untouched).
     let book: Book
-    /// The rows for the current `showIllustrations`.
+    /// The rows for `showIllustrations`.
     let index: BookItemIndex
+    /// Whether `index` has the pictures' rows.
+    let showIllustrations: Bool
     /// Every remaining picture's upright size, by path.
     let pictureSizes: [String: PixelSize]
     /// BCP-47 tag of the book's dominant language; nil when none could be told.
@@ -38,6 +40,7 @@ struct ReaderContent: Sendable {
         return ReaderContent(
             book: kept,
             index: BookItemIndex(book: kept, showIllustrations: showIllustrations),
+            showIllustrations: showIllustrations,
             pictureSizes: found,
             hyphenationLanguage: await language)
     }
@@ -46,7 +49,7 @@ struct ReaderContent: Sendable {
     func with(showIllustrations: Bool) -> ReaderContent {
         ReaderContent(
             book: book, index: BookItemIndex(book: book, showIllustrations: showIllustrations),
-            pictureSizes: pictureSizes, hyphenationLanguage: hyphenationLanguage)
+            showIllustrations: showIllustrations, pictureSizes: pictureSizes, hyphenationLanguage: hyphenationLanguage)
     }
 
     /// The dominant language of up to `languageSampleCharacters` characters taken in equal parts

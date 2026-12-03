@@ -1,0 +1,80 @@
+import Foundation
+import MirrolitCore
+@testable import Mirrolit
+
+/// Parses every `.epub` into the next of `results` (the last one repeats), counting the calls.
+final class ScriptedBookParser: BookParser, @unchecked Sendable {
+    private let lock = NSLock()
+    private var remaining: [Result<Book, FakeFailure>]
+    private var count = 0
+
+    init(_ results: [Result<Book, FakeFailure>]) { remaining = results }
+
+    var calls: Int { lock.withLock { count } }
+
+    var supportedExtensions: [String] { ["epub"] }
+    var priority: Int { 0 }
+
+    func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
+        let result = lock.withLock { () -> Result<Book, FakeFailure> in
+            count += 1
+            return remaining.count > 1 ? remaining.removeFirst() : remaining[0]
+        }
+        return try result.get()
+    }
+}
+
+/// A `ReaderViewModel` for the book `test-book` over the fakes: the book file exists (unless
+/// `fileExists` is off) and parses into `results` in turn. Pictures and files live in `files`'
+/// per-test folder (removed by `close`).
+@MainActor
+final class ReaderHarness {
+    static let uri = "test-book"
+
+    let files: ReaderTestFiles
+    let bookFiles: FakeBookFiles
+    let preferences = FakeReadingPreferences()
+    let parser: ScriptedBookParser
+    let live: LiveAppearance
+    let viewModel: ReaderViewModel
+
+    init(files: ReaderTestFiles, results: [Result<Book, FakeFailure>], fileExists: Bool = true) throws {
+        self.files = files
+        bookFiles = FakeBookFiles(root: files.root)
+        if fileExists {
+            let books = files.root.appendingPathComponent("books", isDirectory: true)
+            try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+            try Data("a book".utf8).write(to: books.appendingPathComponent("\(Self.uri).epub"))
+        }
+        parser = ScriptedBookParser(results)
+        let environment = ParserEnvironment(
+            filesDir: files.root.appendingPathComponent("files", isDirectory: true),
+            cacheDir: files.root.appendingPathComponent("cache", isDirectory: true))
+        live = LiveAppearance(preferences: preferences)
+        viewModel = ReaderViewModel(
+            uri: Self.uri, files: bookFiles,
+            parse: ParseBookUseCase(parsers: [parser], environment: environment, crashReporter: .none),
+            preferences: preferences, appearance: live, pictureSizes: PictureSizes())
+    }
+
+    convenience init(files: ReaderTestFiles, book: Book) throws {
+        try self.init(files: files, results: [.success(book)])
+    }
+
+    /// The shown content; nil unless the book is ready.
+    var content: ReaderContent? {
+        if case .ready(let content) = viewModel.state { content } else { nil }
+    }
+
+    /// The failure message; nil unless the load failed.
+    var failure: String? {
+        if case .failed(let message) = viewModel.state { message } else { nil }
+    }
+}
+
+/// `chapters` chapters of `paragraphs` paragraphs "c<c>p<p> …" (long enough for an excerpt).
+func plainBook(chapters: Int = 3, paragraphs: Int = 10) -> Book {
+    makeBook((0..<chapters).map { c in
+        (title: "Chapter title \(c)", paragraphs: (0..<paragraphs).map { "c\(c)p\($0)" }, images: [])
+    })
+}

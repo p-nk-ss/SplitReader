@@ -25,3 +25,9 @@ public func percentText(_ progress: Float) -> String {
     let whole = percent.isNaN ? 0 : Int(min(max(percent, -1_000_000), 1_000_000))
     return "\(whole)%"
 }
+
+/// A chapter's title as the chapter picker shows it: `title`, or "Chapter N" (N = `index` + 1)
+/// when it is blank (Kotlin: `chapter.title.ifBlank { "Chapter ${index + 1}" }`, ReaderDialogs.kt).
+public func chapterTitle(_ title: String, index: Int) -> String {
+    title.kotlinIsBlank ? "Chapter \(index + 1)" : title
+}

@@ -30,4 +30,12 @@ import Testing
     func percentNaN() {
         #expect(percentText(.nan) == "0%")
     }
+
+    @Test("chapterTitle keeps a title and reads a blank one as Chapter N")
+    func chapterTitles() {
+        #expect(chapterTitle("The Mill", index: 0) == "The Mill")
+        #expect(chapterTitle("", index: 0) == "Chapter 1")
+        #expect(chapterTitle(" \t\u{3000}", index: 4) == "Chapter 5")
+        #expect(chapterTitle(" x ", index: 4) == " x ")
+    }
 }

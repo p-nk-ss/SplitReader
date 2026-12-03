@@ -241,6 +241,22 @@ struct ReadingProgressManagerAppearanceTests {
         #expect(store.storedKeys == Self.everyKeySeeded.keys.sorted())
         #expect(ReadingProgressManager(store: store).appearance.theme == .NIGHT)
     }
+
+    @Test("a transform that reads the manager's appearance returns")
+    func transformReadingAppearanceReturns() {
+        let manager = ReadingProgressManager(store: InMemoryKeyValueStore())
+        let done = DispatchSemaphore(value: 0)
+        // On a thread of its own: a deadlock there leaves the test able to fail after the wait.
+        Thread {
+            manager.updateAppearance { _ in manager.appearance.with(\.textSize, 22) }
+            done.signal()
+        }.start()
+
+        let returned = done.wait(timeout: .now() + 5) == .success
+        #expect(returned, "updateAppearance never returned")
+        // Read only if it returned: a deadlocked update still holds the lock.
+        if returned { #expect(manager.appearance.textSize == 22) }
+    }
 }
 
 /// An in-memory store that records the key of every write, in order.

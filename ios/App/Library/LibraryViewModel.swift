@@ -31,6 +31,8 @@ final class LibraryViewModel {
     private var runningImports = 0
     /// Counts the imports asked for: only the latest one opens its book.
     private var importRequests = 0
+    /// The library list last received: `refreshReadingData` maps it again.
+    @ObservationIgnored private var lastList: [LibraryBook] = []
     /// The import asked for last: the next one starts after it, so imports run in the order asked.
     @ObservationIgnored private var lastImport: Task<Void, Never>?
 
@@ -116,7 +118,18 @@ final class LibraryViewModel {
 
     private func show(_ list: [LibraryBook]) {
         hasLoaded = true
-        books = list.map {
+        lastList = list
+        mapReadingData()
+    }
+
+    /// Re-reads the reading data of the listed books (finished, position, progress, excerpt): the
+    /// reader saved them while it was open, and the library list does not change for that.
+    func refreshReadingData() {
+        mapReadingData()
+    }
+
+    private func mapReadingData() {
+        books = lastList.map {
             bookItemOf(
                 book: $0,
                 finished: preferences.isFinished($0.uri),

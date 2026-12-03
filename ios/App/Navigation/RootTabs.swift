@@ -17,7 +17,9 @@ struct RootTabs: View {
     var body: some View {
         TabView(selection: $selection) {
             Tab("Library", systemImage: "books.vertical", value: Destination.library) {
-                LibraryScreen(viewModel: container.libraryViewModel, files: container.files, parse: container.parse)
+                LibraryScreen(
+                    viewModel: container.libraryViewModel, appearance: container.appearance,
+                    makeReader: { container.makeReaderViewModel(uri: $0) })
             }
             Tab("Settings", systemImage: "gearshape", value: Destination.settings) {
                 SettingsScreen(entitlement: container.entitlement, appearance: container.appearance)

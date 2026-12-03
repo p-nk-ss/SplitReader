@@ -15,6 +15,7 @@ struct ReaderListRepresentableTests {
         var flush = 0
         var consumed = 0
         var positions: [ReadingPosition] = []
+        var shown = true
     }
 
     struct Host: View {
@@ -22,6 +23,10 @@ struct ReaderListRepresentableTests {
         let content: ReaderContent
 
         var body: some View {
+            if model.shown { list }
+        }
+
+        private var list: some View {
             ReaderList(
                 content: content, appearance: model.appearance, pendingJump: model.jump, startsAtTop: false,
                 flushToken: model.flush,
@@ -86,5 +91,42 @@ struct ReaderListRepresentableTests {
         await settle()
         #expect(model.positions.last == list.currentPosition())
         #expect(model.positions.last != target)
+    }
+
+    @Test("a list taken off the screen reports its waiting position at once")
+    func dismantleFlushes() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let content = await ReaderContent.make(book: generatedBook(files: files), showIllustrations: true, sizes: PictureSizes())
+        let model = Model()
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
+        let host = UIHostingController(rootView: Host(model: model, content: content))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        func settle() async {
+            for _ in 0..<20 {
+                window.layoutIfNeeded()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        await settle()
+        model.jump = ReaderJump(position: ReadingPosition(chapter: 3, paragraph: 10, offset: 0))
+        await settle()
+        let list = try #require(Self.controller(in: host))
+        list.scrollViewWillBeginDragging(list.collectionView)
+        list.collectionView.contentOffset.y += 300
+        await settle()
+        let shown = list.currentPosition()
+        let reportedBefore = model.positions.count
+
+        model.shown = false
+        await settle()
+
+        #expect(model.positions.count == reportedBefore + 1)
+        #expect(model.positions.last == shown)
     }
 }

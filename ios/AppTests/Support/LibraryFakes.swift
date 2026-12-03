@@ -236,9 +236,11 @@ final class FakeBookFiles: BookFiles, @unchecked Sendable {
     func sweepOrphans(_ libraryUris: [String]) async {}
 }
 
-/// The per-book reading data in memory.
+/// The per-book reading data in memory. The lock is recursive: an appearance transform may read
+/// `appearance` back.
 final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
+    private var finishCalls = 0
     private var positions: [String: ReadingPosition] = [:]
     private var progress: [String: Float] = [:]
     private var excerpts: [String: String] = [:]
@@ -250,7 +252,14 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
     func getProgress(_ bookUri: String) -> Float? { lock.withLock { progress[bookUri] } }
     func saveExcerpt(_ bookUri: String, _ excerpt: String) { lock.withLock { excerpts[bookUri] = excerpt } }
     func getExcerpt(_ bookUri: String) -> String? { lock.withLock { excerpts[bookUri] } }
-    func markFinished(_ bookUri: String) { _ = lock.withLock { finished.insert(bookUri) } }
+    func markFinished(_ bookUri: String) {
+        lock.withLock {
+            finishCalls += 1
+            finished.insert(bookUri)
+        }
+    }
+    /// How many times `markFinished` was called.
+    var markFinishedCalls: Int { lock.withLock { finishCalls } }
     func isFinished(_ bookUri: String) -> Bool { lock.withLock { finished.contains(bookUri) } }
 
     func forgetBook(_ bookUri: String) {

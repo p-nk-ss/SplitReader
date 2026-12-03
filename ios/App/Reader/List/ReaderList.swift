@@ -70,6 +70,12 @@ struct ReaderList: UIViewControllerRepresentable {
         }
     }
 
+    /// The list is leaving the screen: a waiting position is reported now (a state change made
+    /// while the screen goes away may never reach `updateUIViewController`).
+    static func dismantleUIViewController(_ controller: ReaderListController, coordinator: Coordinator) {
+        if controller.isViewLoaded { controller.flushPosition() }
+    }
+
     /// The same book with the same rows (a picture shown or hidden makes new rows).
     private static func sameContent(_ a: ReaderContent, _ b: ReaderContent) -> Bool {
         a.book.filePath == b.book.filePath && a.index.rows == b.index.rows

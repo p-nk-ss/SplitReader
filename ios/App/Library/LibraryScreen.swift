@@ -3,11 +3,11 @@ import SwiftUI
 
 /// The Library (Android's Home without the greeting, streak and minutes): "Open book", search, the
 /// "Continue reading" card, the shelf filter and the grid of book cards. A tapped card opens the
-/// placeholder reader.
+/// reader; when the reader closes, the cards re-read their reading data (progress, excerpt).
 struct LibraryScreen: View {
     @Bindable var viewModel: LibraryViewModel
-    let files: any BookFiles
-    let parse: ParseBookUseCase
+    let appearance: LiveAppearance
+    let makeReader: (String) -> ReaderViewModel
 
     @State private var showImporter = false
     @State private var deleteSheet = DeleteBookSheetState()
@@ -23,7 +23,9 @@ struct LibraryScreen: View {
                 }
                 .searchable(text: $viewModel.query, prompt: "Search by title or author")
                 .navigationDestination(item: $viewModel.openedBook) { uri in
-                    ReaderPlaceholderScreen(uri: uri, files: files, parse: parse)
+                    ReaderScreen(uri: uri, makeViewModel: makeReader, appearance: appearance) {
+                        viewModel.refreshReadingData()
+                    }
                 }
         }
         // Any file: the format is decided by its name and content, as Android's "*/*".

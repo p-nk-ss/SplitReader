@@ -374,9 +374,10 @@ final class FakeBookFiles: BookFiles, @unchecked Sendable {
     }
 }
 
-/// The per-book reading data in memory.
+/// The per-book reading data in memory. The lock is recursive: an appearance transform may read
+/// `appearance` back.
 final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
     private var positions: [String: ReadingPosition] = [:]
     private var progress: [String: Float] = [:]
     private var excerpts: [String: String] = [:]
