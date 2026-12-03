@@ -33,6 +33,18 @@ struct AppearanceControlsTests {
         #expect(AppearanceControls.wholeLabel(.infinity, unit: "sp") == "0sp")
     }
 
+    @Test("a control sets its value, so a set delivered twice is still that value")
+    func idempotentSet() {
+        let off = AppearanceControls.set(\.justify, false)
+        #expect(off(off(ReadingAppearance.defaults)).justify == false)
+        let on = AppearanceControls.set(\.hyphenate, true)
+        var a = ReadingAppearance.defaults
+        a.hyphenate = false
+        #expect(on(on(a)).hyphenate == true)
+        let size = AppearanceControls.set(\.textSize, Float(21))
+        #expect(size(size(ReadingAppearance.defaults)).textSize == 21)
+    }
+
     @Test("the font chips come in rows of three, in the enum's order")
     func chipRows() {
         #expect(AppearanceControls.fontRows.map { $0.map(\.displayName) } == [

@@ -70,6 +70,14 @@ struct AppearanceControls: View {
 
     nonisolated private static let posix = Locale(identifier: "en_US_POSIX")
 
+    /// The transform a control hands `onChange`: `field` set to `value`. Setting (not flipping)
+    /// keeps a value delivered twice before the appearance comes back the same.
+    nonisolated static func set<V: Sendable>(
+        _ field: WritableKeyPath<ReadingAppearance, V> & Sendable, _ value: V
+    ) -> @Sendable (ReadingAppearance) -> ReadingAppearance {
+        { var a = $0; a[keyPath: field] = value; return a }
+    }
+
     /// `ReadingFont.entries.chunked(3)`.
     nonisolated static let fontRows: [[ReadingFont]] = stride(from: 0, to: ReadingFont.allCases.count, by: 3).map {
         Array(ReadingFont.allCases[$0..<min($0 + 3, ReadingFont.allCases.count)])
@@ -175,7 +183,7 @@ struct AppearanceControls: View {
             Slider(
                 value: Binding(
                     get: { appearance[keyPath: field] },
-                    set: { v in onChange { var a = $0; a[keyPath: field] = v; return a } }),
+                    set: { v in onChange(Self.set(field, v)) }),
                 in: range
             ) {
                 Text(label)
@@ -191,7 +199,7 @@ struct AppearanceControls: View {
     ) -> some View {
         Toggle(isOn: Binding(
             get: { appearance[keyPath: field] },
-            set: { _ in onChange { var a = $0; a[keyPath: field].toggle(); return a } })
+            set: { v in onChange(Self.set(field, v)) })
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(label)

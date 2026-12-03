@@ -58,10 +58,26 @@ struct ParagraphLayoutTests {
         #expect(attributes(Self.input { $0.font = .LITERATA; $0.textSize = 18; $0.lineHeight = 2.0 })[.baselineOffset] as! CGFloat > 3)
     }
 
-    @Test("letter spacing is the kern in points")
+    @Test("letter spacing is the kern in points; at 0 there is no kern attribute (an explicit 0 turns pair kerning off)")
     func kern() {
         #expect(attributes(Self.input { $0.letterSpacing = 1.25 })[.kern] as? CGFloat == 1.25)
-        #expect(attributes(Self.input { $0.letterSpacing = 0 })[.kern] as? CGFloat == 0)
+        #expect(attributes(Self.input { $0.letterSpacing = 0 })[.kern] == nil)
+    }
+
+    static let kerningProbe = "AVATAR To Wave. Yes, Tomorrow LT. Type AWAY \u{201C}Ty\u{201D}"
+
+    /// Laid out on one line: at letter spacing 0 the text keeps the font's pair kerning (the width
+    /// of the same string with only the font), and a small letter spacing adds exactly that much
+    /// per character, so the text does not jump when the slider leaves 0.
+    @Test("pair kerning is kept at letter spacing 0 and when it leaves 0", arguments: [ReadingFont.LORA, .EB_GARAMOND, .LITERATA, .SERIF])
+    func pairKerning(_ font: ReadingFont) {
+        func width(_ text: NSAttributedString) -> CGFloat { TextKitLayout(text, width: 5000).lines[0].width }
+        let plain = width(NSAttributedString(string: Self.kerningProbe, attributes: [.font: font.uiFont(size: 16)]))
+        let zero = width(ParagraphLayout.attributed(Self.kerningProbe, Self.input { $0.font = font; $0.letterSpacing = 0 }))
+        let small = width(ParagraphLayout.attributed(Self.kerningProbe, Self.input { $0.font = font; $0.letterSpacing = 0.01 }))
+        let characters = CGFloat((Self.kerningProbe as NSString).length)
+        #expect(abs(zero - plain) < 0.01, "\(font): \(zero) vs \(plain)")
+        #expect(abs(small - (plain + characters * 0.01)) < 0.05, "\(font): \(small) vs \(plain)")
     }
 
     @Test("the first-line indent applies to every paragraph, the other lines start at the margin")

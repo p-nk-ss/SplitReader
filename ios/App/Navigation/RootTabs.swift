@@ -20,9 +20,7 @@ struct RootTabs: View {
                 LibraryScreen(viewModel: container.libraryViewModel, files: container.files, parse: container.parse)
             }
             Tab("Settings", systemImage: "gearshape", value: Destination.settings) {
-                SettingsScreen(
-                    entitlement: container.entitlement, appearance: container.appearance,
-                    preferences: container.preferences)
+                SettingsScreen(entitlement: container.entitlement, appearance: container.appearance)
             }
         }
         .tint(Color(container.appearance.palette.accent))

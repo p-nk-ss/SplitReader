@@ -7,7 +7,6 @@ import SwiftUI
 struct SettingsScreen: View {
     let entitlement: any EntitlementRepository
     let appearance: LiveAppearance
-    let preferences: any ReadingPreferences
 
     @State private var isPremium = false
 
@@ -16,7 +15,7 @@ struct SettingsScreen: View {
             Form {
                 Section("Reading") {
                     AppearanceControls(appearance: appearance.value, showsMargins: true) { transform in
-                        preferences.updateAppearance(transform)
+                        appearance.update(transform)
                     }
                     .padding(.vertical, 8)
                 }

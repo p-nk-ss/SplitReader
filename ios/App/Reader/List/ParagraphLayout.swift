@@ -11,7 +11,7 @@ struct ParagraphStyleInput: Equatable {
 
 /// Appearance → attributed string for one reader paragraph (Android `ReaderPane.kt:851-858`):
 /// the reading font at `textSize` pt, an absolute line height of `textSize × lineHeight`, letter
-/// spacing as kern in points, the first-line indent on every paragraph, justify or the natural
+/// spacing as kern in points (none at 0), the first-line indent on every paragraph, justify or the natural
 /// alignment, the writing direction of the paragraph's own script, and — iOS only — hyphenation.
 /// Paragraph spacing is not in the string: it is the gap under each paragraph's cell
 /// (`bottomSpacing`), as Android's spacer after each paragraph.
@@ -42,10 +42,14 @@ enum ParagraphLayout {
         var attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .paragraphStyle: style.copy(),
-            .kern: CGFloat(a.letterSpacing),
             .baselineOffset: max(0, (lineHeight - font.lineHeight) / 2),
             .foregroundColor: ReaderPalette.of(input.palette).ink,
         ]
+        // Only a non-zero letter spacing is a kern: an explicit 0 turns the font's pair kerning
+        // off (Core Text: "no kerning will be done at all"), 2–9 % wider text on the bundled faces.
+        // A non-zero kern keeps pair kerning in TextKit 1 and adds to it (measured; `.tracking`
+        // lays out the same), so the text does not jump when the slider leaves 0.
+        if a.letterSpacing != 0 { attributes[.kern] = CGFloat(a.letterSpacing) }
         if let language = input.language { attributes[.languageIdentifier] = language }
         return NSAttributedString(string: text, attributes: attributes)
     }
