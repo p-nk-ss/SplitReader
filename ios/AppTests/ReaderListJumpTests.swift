@@ -215,6 +215,51 @@ struct ReaderListJumpTests {
         #expect(measure(layout, item: 1, minY: 0, width: width) == -30)
     }
 
+    /// Only the first half of `measure`: UIKit asks whether a row above the top edge invalidates.
+    private func note(_ layout: ReaderListLayout, item: Int, minY: CGFloat, width: CGFloat) {
+        let original = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: item, section: 0))
+        original.frame = CGRect(x: 0, y: minY, width: width, height: ReaderListController.estimatedRowHeight)
+        let preferred = original.copy() as! UICollectionViewLayoutAttributes
+        preferred.frame.size.height = 42
+        #expect(layout.shouldInvalidateLayout(forPreferredLayoutAttributes: preferred, withOriginalAttributes: original))
+    }
+
+    /// An invalidation with no row of its own; returns the adjustment it carries.
+    private func unrelatedInvalidation(_ layout: ReaderListLayout) -> CGFloat {
+        let kind = ReaderListLayout.invalidationContextClass as! UICollectionViewLayoutInvalidationContext.Type
+        let context = kind.init()
+        layout.invalidateLayout(with: context)
+        return context.contentOffsetAdjustment.y
+    }
+
+    @Test("a noted change of height is dropped when compensation is off by the time it is consumed, and never accumulates")
+    func pendingCompensationIsNotKept() async {
+        let h = ReaderListHarness(content: await content(Self.shortBook))
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60))
+        endHold(h)
+        let layout = h.list.collectionViewLayout as! ReaderListLayout
+        let width = h.list.bounds.width
+        let item = h.controller.visibleRows.min()! - 3
+        let owner = layout.compensates
+        defer { layout.compensates = owner }
+        var on = true
+        layout.compensates = { on }
+
+        // Noted while free, consumed after a jump began: nothing, and nothing left for later.
+        note(layout, item: item, minY: h.list.contentOffset.y - 300, width: width)
+        on = false
+        #expect(unrelatedInvalidation(layout) == 0)
+        on = true
+        #expect(unrelatedInvalidation(layout) == 0)
+
+        // Two passes noted, one consumed: one row's change, not the sum.
+        note(layout, item: item, minY: h.list.contentOffset.y - 300, width: width)
+        note(layout, item: item, minY: h.list.contentOffset.y - 300, width: width)
+        #expect(unrelatedInvalidation(layout) == -118)
+        #expect(unrelatedInvalidation(layout) == 0)
+    }
+
     @Test("the layout adjusts nothing while a jump places the list or its hold runs")
     func noCompensationDuringHold() async {
         let h = ReaderListHarness(content: await content(Self.shortBook))

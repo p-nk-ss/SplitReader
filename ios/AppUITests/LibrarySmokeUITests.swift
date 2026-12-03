@@ -9,6 +9,7 @@ import XCTest
 /// `library-<iphone|ipad>-<appearance>.png`, the appearance named by
 /// `TEST_RUNNER_MIRROLIT_APPEARANCE` (default `light`; the simulator's own setting decides what it
 /// looks like: `xcrun simctl ui <device> appearance dark`).
+@MainActor
 final class LibrarySmokeUITests: XCTestCase {
     private let coverBook = "The Blue Cover Book" // cover-b.epub
     private let fb2Book = "The Complete Letters" // full-features.fb2
@@ -78,10 +79,11 @@ final class LibrarySmokeUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["reader_position"].waitForExistence(timeout: 30), "the book opens")
         let title = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier == 'reader_title' AND label BEGINSWITH %@", fourthBook + " · ")).firstMatch
-        if !title.waitForExistence(timeout: 2) {
+        let shown = title.waitForExistence(timeout: 2)
+        if !shown {
             app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(title.waitForExistence(timeout: 5), "the reader's top bar shows the book's title")
         }
-        XCTAssertTrue(title.waitForExistence(timeout: 5), "the reader's top bar shows the book's title")
         screenshot(app, "reader")
     }
 

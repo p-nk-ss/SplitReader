@@ -10,8 +10,13 @@ ios/
 ├── project.yml              # XcodeGen spec; Mirrolit.xcodeproj is generated from it, never committed
 ├── Generated/               # Info.plist additions gen.sh writes from project.yml (gitignored)
 ├── App/                     # the Mirrolit app target (SwiftUI); App/Debug: Bergamot probe, debug launch arguments
-├── AppTests/                # MirrolitTests: hosted unit tests of the view models, fakes in Support/
-├── AppUITests/              # MirrolitUITests: the Library smoke test
+│   ├── Reader/              # the reader screen, its view model, bars, footer, Chapters and Display sheets
+│   │   └── List/            # the row list (UIKit): controller, jump and hold, layout, cells, TextKit paragraphs
+│   ├── Theme/               # reader palettes, reading and chrome fonts, LiveAppearance
+│   ├── Settings/            # Settings, with the shared appearance controls
+│   └── Resources/OFL.txt    # the fonts' licence
+├── AppTests/                # MirrolitTests: hosted unit tests of the view models and the reader list, fakes in Support/
+├── AppUITests/              # MirrolitUITests: the Library and Reader smoke tests
 ├── Packages/
 │   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/)
 │   ├── MirrolitData/        # depends on MirrolitCore, GRDB, BergamotKit (iOS only); database, engine bridge
@@ -88,7 +93,8 @@ macOS (`#if canImport(BergamotKit)`).
 | App build | `xcodebuild -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build build` |
 | App unit tests (`MirrolitTests`, view models over fakes and the real container over temp folders) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Library smoke test (`MirrolitUITests`, about a minute; repeat with `name=iPad Pro 11-inch (M5)`) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
-| Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
+| Reader smoke test (`ReaderSmokeUITests`, a few minutes; repeat with `name=iPad Pro 11-inch (M5)`) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
+| Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters and Display sheets, Settings "Reading") | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
 `swift test` runs MirrolitData's tests on macOS without the Bergamot ones (BergamotKit has iOS
@@ -119,6 +125,26 @@ Documents/Inbox/                          the system's copies of "Open in" files
 A book's key is the SHA-256 of its bytes (`books.uri` = `contentKey`); no absolute path is stored,
 because the container's path changes on reinstall, restore and updates. An import that was killed
 half-way leaves an orphan file that the next start's sweep removes after an hour.
+
+## The reader
+
+A Library card opens the reader (`App/Reader`): the book's rows — chapter mastheads, paragraphs,
+pictures, the end padding — in one `UICollectionView` of self-sizing TextKit 1 cells
+(`App/Reader/List`, the decision of `Spikes/ReaderSpike/FINDINGS.md`), wrapped for SwiftUI, with the
+top bar and the status footer laid over it. `ReaderViewModel` loads the book, restores and saves the
+place (`ReadingPosition`, per book in the `reading_progress` suite), and the reading appearance is
+the app-wide `LiveAppearance` (`App/Theme`), changed from the reader's Display sheet or Settings
+"Reading".
+
+**Fonts.** The reading and chrome fonts are the Android app's own files, bundled by reference from
+`app/src/main/res/font/` (listed in `project.yml`, registered through `UIAppFonts`), never copied
+into `ios/`. They are under the SIL Open Font License 1.1: `App/Resources/OFL.txt`, and the "Fonts"
+section of `THIRD_PARTY_LICENSES.md` (repository root) names each font and its copyright.
+
+**`reader_position`.** Debug builds put a 1×1 accessibility element with this identifier at the
+list's top-left corner; its value is the reported place as `chapter:paragraph:offset` (offset in
+points). The smoke tests read the place from it. It is compiled out of Release builds (`#if DEBUG`
+in `App/Reader/ReaderScreen.swift`).
 
 ## Open in Mirrolit
 

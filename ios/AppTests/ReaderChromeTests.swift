@@ -86,6 +86,18 @@ struct ReaderChromeTests {
         #expect(!bars.visible)
     }
 
+    @Test("VoiceOver turned on while the 3.5 s run: the bars stay")
+    func voiceOverStartedDuringDelay() {
+        let clock = ManualClock()
+        var voiceOver = false
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { voiceOver })
+        bars.start()
+        clock.advance(2)
+        voiceOver = true
+        clock.advance(1.5)
+        #expect(bars.visible)
+    }
+
     @Test("the chapter rows of a 3-chapter book at chapter 1 are (I earlier, II current, III later)")
     func chapterRows() {
         let rows = ChapterRow.rows(of: plainBook(chapters: 3), current: 1)

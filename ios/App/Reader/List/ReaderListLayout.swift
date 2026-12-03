@@ -22,7 +22,9 @@ final class ReaderListLayout: UICollectionViewCompositionalLayout {
     var compensates: (() -> Bool)?
     /// How many adjustments were made (tests).
     private(set) var compensations = 0
-    /// Height changes of rows starting above the top edge, not yet added to an invalidation.
+    /// The height change of the row measured last, if it started above the top edge, not yet added
+    /// to an invalidation. Each measurement replaces it (never a sum of passes); it is used at most
+    /// once, and dropped if compensation is off by then (a jump began in between).
     private var pending: CGFloat = 0
 
     override func shouldInvalidateLayout(
@@ -31,24 +33,24 @@ final class ReaderListLayout: UICollectionViewCompositionalLayout {
     ) -> Bool {
         let invalidates = super.shouldInvalidateLayout(
             forPreferredLayoutAttributes: preferred, withOriginalAttributes: original)
+        pending = 0
         if invalidates, let list = collectionView, compensates?() == true {
             let top = list.contentOffset.y
             let delta = preferred.frame.height - original.frame.height
             if delta != 0, original.representedElementCategory == .cell, original.frame.minY < top {
-                pending += delta
+                pending = delta
             }
         }
         return invalidates
     }
 
     override func invalidateLayout(with context: UICollectionViewLayoutInvalidationContext) {
-        if pending != 0, let list = collectionView {
-            // UIKit's own adjustment, when it made one, already covers the row.
-            if context.contentOffsetAdjustment.y == 0 {
-                context.contentOffsetAdjustment.y = max(pending, -list.contentOffset.y)
-                compensations += 1
-            }
-            pending = 0
+        let delta = pending
+        pending = 0
+        // UIKit's own adjustment, when it made one, already covers the row.
+        if delta != 0, compensates?() == true, context.contentOffsetAdjustment.y == 0, let list = collectionView {
+            context.contentOffsetAdjustment.y = max(delta, -list.contentOffset.y)
+            compensations += 1
         }
         super.invalidateLayout(with: context)
     }

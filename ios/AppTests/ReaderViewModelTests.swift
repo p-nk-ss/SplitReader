@@ -296,6 +296,9 @@ struct ReaderViewModelTests {
         defer { files.close() }
         let gate = Gate()
         let h = try ReaderHarness(files: files, results: [.success(plainBook())], parseGate: gate)
+        // A saved place: a load wrongly applied after the cancel would set a jump to it.
+        let saved = ReadingPosition(chapter: 1, paragraph: 4, offset: 12)
+        h.preferences.saveReadingPosition(uri, saved)
 
         let first = Task { await h.viewModel.load() }
         await eventually { gate.reached }
@@ -313,6 +316,7 @@ struct ReaderViewModelTests {
         await h.viewModel.load()
         #expect(h.content != nil)
         #expect(h.parser.calls == 2)
+        #expect(h.viewModel.pendingJump == ReaderJump(position: saved))
     }
 
     // ── Leaving ─────────────────────────────────────────────────────────────

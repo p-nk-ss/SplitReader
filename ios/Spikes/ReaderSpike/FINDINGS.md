@@ -51,7 +51,11 @@ iPad Pro 11-inch (M5) = side by side, iPhone 17 = stacked (iOS 26.5). Tags: **[t
   "arrived" at 12 s; translation pane `25:60:37`, offset = original's (±1), all 12 samples (reported only).
 - **Scrolling back over rows above a far jump** (test 10) [test][sbs]: 4 slow 347 pt drags down, 4 up as
   control. Error = text travel − finger travel (XCUITest frames): down −12.4…−15.9, up +12.9…+16.4 pt
-  (touch slop), no jump. Rows "still at the estimate" and UIKit compensating them are [assumed].
+  (touch slop), no jump. Rows "still at the estimate" and UIKit compensating them were [assumed]; Plan
+  1C measured otherwise: a row at the 160 pt estimate measured while wholly above the top edge (or
+  straddling it) sometimes gets no adjustment from UIKit, and every row below moves by the difference
+  (160 → 42 pt: 118 pt of drift). Fixed in the app's `ReaderListLayout`, which adds the missing
+  adjustment through the invalidation context (never during a jump or its hold).
 - **Row whose translation landed off screen** (test 12) [test][sbs]: 25:60 laid out with its placeholder,
   dragged ~1,600 pt off the top, translation lands off screen (stale cached height [assumed]); 7 drags
   back until 25:60 is on screen: each −15.9 pt, no jump; also passes without the anchor [once]. Its

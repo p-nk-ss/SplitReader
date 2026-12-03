@@ -158,11 +158,13 @@ private struct ReaderReady: View {
     private var positionProbe: some View {
         #if DEBUG
         let p = viewModel.position
+        // A String, not a literal: a localized key would group digits ("13 440").
+        let value = "\(p.chapter):\(p.paragraph):\(p.offset)"
         Color.clear
             .frame(width: 1, height: 1)
             .accessibilityElement()
             .accessibilityLabel("Reading position")
-            .accessibilityValue("\(p.chapter):\(p.paragraph):\(p.offset)")
+            .accessibilityValue(value)
             .accessibilityIdentifier("reader_position")
         #endif
     }
@@ -223,7 +225,11 @@ final class ReaderBars {
         timer?.cancel()
         timer = nil
         guard started, visible, !sheetOpen, !voiceOverRunning() else { return }
-        timer = clock.after(Self.autoHideSeconds) { [weak self] in self?.visible = false }
+        timer = clock.after(Self.autoHideSeconds) { [weak self] in
+            // VoiceOver may have started during the delay.
+            guard let self, !self.voiceOverRunning() else { return }
+            self.visible = false
+        }
     }
 }
 
