@@ -83,6 +83,9 @@ struct ReaderListPlace {
     var trackingOverride: Bool?
     /// The position read on the last pass at the laid-out size: the place a size change keeps.
     var lastSeen: ReadingPosition?
+    /// The chapter whose masthead was the row on top on that pass; nil for any other row. The
+    /// place a size change keeps is then that masthead, not the paragraph below it that `lastSeen` names.
+    var lastSeenMasthead: Int?
     /// A changed position not yet reported, and the last one reported.
     var waiting: ReadingPosition?
     var reported: ReadingPosition?
@@ -188,20 +191,38 @@ extension ReaderListController {
         if let jump = place.deferredJump { self.jump(jump) }
     }
 
-    /// The place to keep across a reload or a size change: the running jump, or the position seen
-    /// at the top on the last pass at the laid-out size. nil before the place was decided.
+    /// The place to keep across a reload or a size change: the running jump, or the place seen at
+    /// the top on the last pass at the laid-out size — a chapter's masthead (shown from its top, even
+    /// when it was partly scrolled past) or the position. nil before the place was decided.
     func placeBeforeChange() -> ReaderJump? {
         guard place.placed else { return nil }
         if let jump = place.deferredJump { return jump }
         if isHolding, let hold = place.hold { return hold.jump }
-        guard let position = place.lastSeen ?? readablePosition() else { return nil }
-        return ReaderJump(position: position)
+        let seen: (position: ReadingPosition, masthead: Int?)
+        if let position = place.lastSeen {
+            seen = (position, place.lastSeenMasthead)
+        } else if let top = readableTop() {
+            seen = top
+        } else {
+            return nil
+        }
+        if let chapter = seen.masthead {
+            return ReaderJump(position: ReadingPosition(chapter: chapter, paragraph: 0, offset: 0), atChapterStart: true)
+        }
+        return ReaderJump(position: seen.position)
     }
 
     /// The offset into a row the hold keeps: never past the row's last point.
     private func clampedOffset(in row: CGRect) -> Int {
         guard let hold = place.hold else { return 0 }
         return min(hold.offset, max(0, Int(row.height) - 1))
+    }
+
+    /// The offset into its row the running hold keeps (clamped to the row as it is now); nil without
+    /// a hold or a laid-out target row (test hook).
+    var heldOffset: Int? {
+        guard let hold = place.hold, let row = frame(of: hold.item) else { return nil }
+        return clampedOffset(in: row)
     }
 
     /// The content offset that puts the hold's target at the top, clamped to the scrollable range.
@@ -319,13 +340,25 @@ extension ReaderListController {
 
     /// The position at the top, or nil when no row is laid out there (nothing to read or report).
     private func readablePosition() -> ReadingPosition? {
+        readableTop()?.position
+    }
+
+    /// `readablePosition`, with the chapter whose masthead is the row it was read from (nil for a
+    /// paragraph, picture or the end padding).
+    private func readableTop() -> (position: ReadingPosition, masthead: Int?)? {
         guard isViewLoaded else { return nil }
+        let item: Int, offset: Int
         if isHolding, let hold = place.hold, !holdSettledShort() {
-            let offset = frame(of: hold.item).map { clampedOffset(in: $0) } ?? 0
-            return content.index.positionAt(itemIndex: hold.item, itemOffset: offset)
+            item = hold.item
+            offset = frame(of: hold.item).map { clampedOffset(in: $0) } ?? 0
+        } else if let top = topRow() {
+            item = top.item
+            offset = Int(top.offset.rounded())
+        } else {
+            return nil
         }
-        guard let top = topRow() else { return nil }
-        return content.index.positionAt(itemIndex: top.item, itemOffset: Int(top.offset.rounded()))
+        let masthead: Int? = if case let .masthead(chapter) = content.index.rows[item] { chapter } else { nil }
+        return (content.index.positionAt(itemIndex: item, itemOffset: offset), masthead)
     }
 
     /// Reads the position and the end of the book after a layout pass or a scroll, at the laid-out
@@ -333,9 +366,10 @@ extension ReaderListController {
     private func readPlace() {
         guard place.placed, isViewLoaded, !place.jumping, place.deferredJump == nil,
               collectionView.bounds.size == laidOutSize, laidOutSize != .zero,
-              let position = readablePosition() else { return }
-        place.lastSeen = position
-        positionSeen(position)
+              let top = readableTop() else { return }
+        place.lastSeen = top.position
+        place.lastSeenMasthead = top.masthead
+        positionSeen(top.position)
         // While the hold is still correcting, the list is not where it is going: no end state yet.
         if isHolding, let y = holdY(), abs(collectionView.contentOffset.y - y) > Self.holdTolerance { return }
         checkBookEnd()

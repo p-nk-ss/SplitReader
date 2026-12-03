@@ -2,7 +2,7 @@ import MirrolitCore
 import SwiftUI
 
 /// The reader (`ReaderScreen.kt`, reading only): a full-screen destination without the tab bar or
-/// navigation bar, drawn in the reading palette. Loading shows a spinner, a failure its message and
+/// navigation bar, drawn in the reading palette. Loading shows a spinner and Back, a failure its message and
 /// "Go back", a book the row list with the top bar and the footer laid over it (they never resize
 /// the list). Leaving the screen or the app going to the background makes the list report its
 /// place at once (`flushPosition`). `onLeave` runs when the screen goes and again after every save
@@ -27,7 +27,13 @@ struct ReaderScreen: View {
             Color(palette.bg).ignoresSafeArea()
             switch viewModel?.state ?? .loading {
             case .loading:
+                // Back over the spinner: a slow or hung parse can be left (leaving cancels the
+                // `.task`, and with it the load; nothing is saved).
                 ProgressView().tint(Color(palette.accent)).controlSize(.large)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .topLeading) {
+                        ReaderBarButton.back(palette: palette) { dismiss() }.padding(.horizontal, 4)
+                    }
             case .failed(let message):
                 ReaderFailure(message: message, palette: palette) { dismiss() }
             case .ready(let content):

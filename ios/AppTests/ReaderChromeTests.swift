@@ -8,6 +8,16 @@ import Testing
 /// (`DisplaySettingsWiringTest.kt:74-103`).
 @MainActor
 struct ReaderChromeTests {
+    @Test("the reader's Back (top bar, and over the loading spinner) is identified reader:backButton, labelled Back, and runs its action")
+    func backControl() {
+        var taps = 0
+        let back = ReaderBarButton.back(palette: ReaderPalette.of(.PAPER)) { taps += 1 }
+        #expect(back.id == "reader:backButton")
+        #expect(back.label == "Back")
+        back.action()
+        #expect(taps == 1)
+    }
+
     @Test("the bars hide 3.5 s after opening")
     func barsHideAfterDelay() {
         let clock = ManualClock()

@@ -463,6 +463,66 @@ struct ReaderListJumpTests {
         expectKept(h, clock, place, "600 pt")
     }
 
+    /// The masthead of `chapter` is the row on top, its top at the list's top edge (± 0.5 pt).
+    private func mastheadOnTop(_ h: ReaderListHarness, _ chapter: Int) -> Bool {
+        guard let top = h.screenTop(of: h.controller.content.index.chapterStartItem(chapter)) else { return false }
+        return abs(top) <= 0.5
+    }
+
+    nonisolated private static let windows = ["phone", "tablet"]
+
+    @Test("a never-read book keeps its first masthead on top across text size 14 → 30 and a rotation", arguments: windows)
+    func mastheadKeptAtStart(window: String) async {
+        let clock = ManualClock()
+        let size = window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone
+        let h = ReaderListHarness(
+            content: await content(), appearance: Self.appearance { $0.textSize = 14 }, size: size, clock: clock)
+        defer { h.close(); files.close() }
+        h.controller.startAtTop()
+        h.layout()
+        clock.advance(1)
+        #expect(mastheadOnTop(h, 0), "\(window): at open")
+
+        h.update(appearance: Self.appearance { $0.textSize = 30 })
+        endHold(h)
+        #expect(mastheadOnTop(h, 0), "\(window) text size: masthead at \(String(describing: h.screenTop(of: 0)))")
+
+        h.resize(to: CGSize(width: size.height, height: size.width))
+        endHold(h)
+        #expect(mastheadOnTop(h, 0), "\(window) rotation: masthead at \(String(describing: h.screenTop(of: 0)))")
+    }
+
+    @Test("stopped on chapter 2's masthead mid-book, the masthead stays on top across text size 14 → 30 and a rotation; partly scrolled past, it comes back whole",
+          arguments: windows)
+    func mastheadKeptMidBook(window: String) async {
+        let clock = ManualClock()
+        let size = window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone
+        let h = ReaderListHarness(
+            content: await content(), appearance: Self.appearance { $0.textSize = 14 }, size: size, clock: clock)
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 2, paragraph: 0), atChapterStart: true)
+        endHold(h)  // the reader stopped there: no hold runs when the change comes
+        clock.advance(1)
+        #expect(mastheadOnTop(h, 2))
+
+        h.update(appearance: Self.appearance { $0.textSize = 30 })
+        endHold(h)
+        let masthead = h.controller.content.index.chapterStartItem(2)
+        #expect(mastheadOnTop(h, 2), "\(window) text size: masthead at \(String(describing: h.screenTop(of: masthead)))")
+
+        h.resize(to: CGSize(width: size.height, height: size.width))
+        endHold(h)
+        #expect(mastheadOnTop(h, 2), "\(window) rotation: masthead at \(String(describing: h.screenTop(of: masthead)))")
+
+        // 10 pt of the masthead scrolled past the top: a change shows it from its top again.
+        h.drag(by: 10)
+        clock.advance(1)
+        #expect(abs(h.screenTop(of: masthead)! + 10) <= 0.5)
+        h.update(appearance: Self.appearance { $0.textSize = 14 })
+        endHold(h)
+        #expect(mastheadOnTop(h, 2), "\(window) partly past: masthead at \(String(describing: h.screenTop(of: masthead)))")
+    }
+
     @Test("a theme change does not jump and reports nothing")
     func theme() async {
         let clock = ManualClock()
@@ -511,6 +571,7 @@ struct ReaderListJumpTests {
         #expect(h.controller.isHolding)
         // The hold aims at the paragraph's last point; the list stops at the scroll end, and that is
         // the place reported while the hold runs (R12) and after it.
+        #expect(h.controller.heldOffset == Int(landscape.height) - 1)
         #expect(abs(h.list.contentOffset.y - h.maxOffset) <= 0.5)
         let end = topOnScreen(h)
         #expect(end.chapter == 0 && end.paragraph == 0 && end.offset == Int((h.maxOffset - landscape.minY).rounded()), "\(end)")

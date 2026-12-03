@@ -191,13 +191,13 @@ final class LibraryViewModel {
         return task
     }
 
-    /// Cancels every running and queued import: each ends with nothing shown and nothing opened,
-    /// and the import's own cleanup keeps none of its files or rows (a book whose add has already
-    /// landed stays in the library). Imports asked for afterwards run normally.
     /// A cancel was asked for and the imports it cancelled have not all ended yet (they clean up
     /// first): the overlay says "Cancelling…" and its button is off.
     var isCancelling: Bool { !cancelledImports.isEmpty }
 
+    /// Cancels every running and queued import: each ends with nothing shown and nothing opened,
+    /// and the import's own cleanup keeps none of its files or rows (a book whose add has already
+    /// landed stays in the library). Imports asked for afterwards run normally.
     func cancelImports() {
         for (request, task) in importTasks {
             task.cancel()

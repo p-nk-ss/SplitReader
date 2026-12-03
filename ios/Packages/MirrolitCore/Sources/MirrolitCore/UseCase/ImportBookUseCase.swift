@@ -131,6 +131,9 @@ public actor ImportBookUseCase {
         cleanup.temps = []
         switch try await parse(BookSource(file: owned, fileName: name, key: key)) {
         case .error(let message):
+            // A parse cut short by a cancel may fail with an error of its own: that import was
+            // cancelled, it did not fail (the caller's catch cleans up).
+            try Task.checkCancellation()
             await clean(cleanup)
             return .failed(message: message)
         case .success(let book):

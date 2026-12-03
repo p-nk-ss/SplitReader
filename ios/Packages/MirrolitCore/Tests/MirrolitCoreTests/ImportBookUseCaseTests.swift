@@ -381,6 +381,36 @@ private struct Harness {
         }
     }
 
+    /// Waits at `gate`, then fails with an error of its own whether or not its task was cancelled
+    /// (a parse cut short by the cancel that does not say so).
+    private final class FailingAfterGateParser: BookParser, @unchecked Sendable {
+        let supportedExtensions = ["epub"]
+        let gate = Gate()
+        func canParse(fileName: String, mimeType: String, header: Data) -> Bool { true }
+        func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
+            await gate.wait()
+            throw FakeFailure("parse cut short")
+        }
+    }
+
+    @Test("an import cancelled while its parse fails with an error of its own is cancelled, reports nothing and leaves no file")
+    func cancelledWhileParseFails() async throws {
+        try await withTempDir { dir in
+            let parser = FailingAfterGateParser()
+            let h = try Harness(dir, parsers: [parser])
+            let source = try h.incoming("a.epub", "book x")
+            let useCase = h.useCase
+
+            let task = Task { try await useCase(source, displayName: "a.epub") }
+            await eventually { parser.gate.reached }
+            task.cancel()
+            parser.gate.open()
+
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(h.files.ownedFiles == [])  // the adopted copy goes with the cancel's cleanup
+        }
+    }
+
     @Test("a library that cannot save the book fails the import and leaves no file")
     func failedSave() async throws {
         try await withTempDir { dir in

@@ -17,15 +17,17 @@ struct ReaderTopBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            button("chevron.backward", label: "Back", id: "reader:backButton", action: onBack)
+            ReaderBarButton.back(palette: palette, action: onBack)
             titleChain
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 4)
                 .accessibilityIdentifier("reader_title")
-            button("textformat.size", label: "Display", id: "reader:displaySettingsButton", action: onDisplay)
-            button("list.bullet", label: "Chapters", id: "reader:chaptersButton", action: onChapters)
+            ReaderBarButton(
+                symbol: "textformat.size", label: "Display", id: "reader:displaySettingsButton", palette: palette,
+                action: onDisplay)
+            ReaderBarButton(symbol: "list.bullet", label: "Chapters", id: "reader:chaptersButton", palette: palette, action: onChapters)
         }
         .padding(.horizontal, 4)
         .frame(minHeight: 48)
@@ -44,7 +46,23 @@ struct ReaderTopBar: View {
         return Text("\(titleText)\(dot)\(authorText)\(chapter)")
     }
 
-    private func button(_ symbol: String, label: String, id: String, action: @escaping () -> Void) -> some View {
+}
+
+/// A 44 pt icon button of the reader's chrome, in the palette's `ink2`.
+struct ReaderBarButton: View {
+    let symbol: String
+    let label: String
+    let id: String
+    let palette: ReaderPalette
+    let action: () -> Void
+
+    /// The reader's Back: in the top bar, and over the loading spinner (the only way out while a
+    /// book loads: the navigation bar and its edge swipe are hidden).
+    static func back(palette: ReaderPalette, action: @escaping () -> Void) -> ReaderBarButton {
+        ReaderBarButton(symbol: "chevron.backward", label: "Back", id: "reader:backButton", palette: palette, action: action)
+    }
+
+    var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .regular))
