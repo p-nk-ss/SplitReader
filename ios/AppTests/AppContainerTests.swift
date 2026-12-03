@@ -57,6 +57,17 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the app's live appearance follows what is stored, so every screen sees a change")
+    func liveAppearance() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            #expect(container.appearance.value == ReadingAppearance.defaults)
+            container.preferences.updateAppearance { var a = $0; a.theme = .NIGHT; a.textSize = 22; return a }
+            await eventually { container.appearance.value.theme == .NIGHT }
+            #expect(container.appearance.value.textSize == 22)
+            #expect(container.appearance.palette.isDark)
+        }
+    }
+
     @Test("a real book imported through the container shows as one card with its cover")
     func importsARealBook() async throws {
         try await withContainer(plant: { _ in () }) { container, _ in

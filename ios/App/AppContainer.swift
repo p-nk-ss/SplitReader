@@ -17,6 +17,8 @@ final class AppContainer {
     let library: any BookLibraryRepository
     let files: any BookFiles
     let preferences: any ReadingPreferences
+    /// The reading appearance every screen draws with (Settings, the app's scheme and tint, the reader).
+    let appearance: LiveAppearance
     let entitlement: any EntitlementRepository
     let parse: ParseBookUseCase
     let addBook: AddBookToLibraryUseCase
@@ -56,6 +58,7 @@ final class AppContainer {
         self.files = files
         self.entitlement = entitlement
         self.preferences = preferences
+        appearance = LiveAppearance(preferences: preferences)
         self.parse = parse
         self.addBook = addBook
         deleteBook = DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock)

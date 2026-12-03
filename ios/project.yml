@@ -19,6 +19,31 @@ targets:
       # The Offline HQ manifest, bundled by reference from the Android app (one source of truth).
       - path: ../app/src/main/assets/bergamot/manifest.json
         buildPhase: resources
+      # The reading and chrome fonts, bundled by reference from the Android app (OFL 1.1; the
+      # licence is App/Resources/OFL.txt and THIRD_PARTY_LICENSES.md "Fonts"). Registered by
+      # UIAppFonts below.
+      - path: ../app/src/main/res/font/atkinson.ttf
+        buildPhase: resources
+      - path: ../app/src/main/res/font/ebgaramond.ttf
+        buildPhase: resources
+      - path: ../app/src/main/res/font/firacode.ttf
+        buildPhase: resources
+      - path: ../app/src/main/res/font/inter.ttf
+        buildPhase: resources
+      - path: ../app/src/main/res/font/jetbrainsmono.ttf
+        buildPhase: resources
+      - path: ../app/src/main/res/font/lexend.ttf
+        buildPhase: resources
+      - path: ../app/src/main/res/font/literata.ttf
+        buildPhase: resources
+      - path: ../app/src/main/res/font/lora.ttf
+        buildPhase: resources
+      - path: ../app/src/main/res/font/merriweather.ttf
+        buildPhase: resources
+      - path: ../app/src/main/res/font/newsreader.ttf
+        buildPhase: resources
+      - path: ../app/src/main/res/font/newsreader_italic.ttf
+        buildPhase: resources
     dependencies:
       - package: MirrolitCore
       - package: MirrolitData
@@ -30,6 +55,18 @@ targets:
       path: Generated/Mirrolit-Info.plist
       properties:
         LSSupportsOpeningDocumentsInPlace: false
+        UIAppFonts:
+          - atkinson.ttf
+          - ebgaramond.ttf
+          - firacode.ttf
+          - inter.ttf
+          - jetbrainsmono.ttf
+          - lexend.ttf
+          - literata.ttf
+          - lora.ttf
+          - merriweather.ttf
+          - newsreader.ttf
+          - newsreader_italic.ttf
         CFBundleDocumentTypes:
           - CFBundleTypeName: EPUB book
             CFBundleTypeRole: Viewer

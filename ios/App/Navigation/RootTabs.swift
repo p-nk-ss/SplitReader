@@ -1,7 +1,9 @@
 import SwiftUI
 
 /// The app's tabs. Catalog, Words and Almanac arrive with their phases. A book file opened from
-/// another app ("Open in Mirrolit") switches to the Library and is imported there.
+/// another app ("Open in Mirrolit") switches to the Library and is imported there. The whole app
+/// takes the reading palette's light or dark scheme and its accent as tint (Android repaints every
+/// screen in the palette; iOS keeps the system's own controls), never the system's dark mode.
 struct RootTabs: View {
     let container: AppContainer
 
@@ -18,9 +20,13 @@ struct RootTabs: View {
                 LibraryScreen(viewModel: container.libraryViewModel, files: container.files, parse: container.parse)
             }
             Tab("Settings", systemImage: "gearshape", value: Destination.settings) {
-                SettingsScreen(entitlement: container.entitlement)
+                SettingsScreen(
+                    entitlement: container.entitlement, appearance: container.appearance,
+                    preferences: container.preferences)
             }
         }
+        .tint(Color(container.appearance.palette.accent))
+        .preferredColorScheme(container.appearance.palette.isDark ? .dark : .light)
         .onOpenURL { url in
             selection = .library
             container.incomingFiles.handle(url)
