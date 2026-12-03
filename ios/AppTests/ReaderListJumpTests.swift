@@ -79,10 +79,13 @@ struct ReaderListJumpTests {
         let last = ReadingPosition(chapter: 39, paragraph: 124)
         h.jump(last)
         #expect(abs(h.list.contentOffset.y - h.maxOffset) <= 0.5)
-        #expect(h.controller.currentPosition() == last)  // while the hold runs: its target
-        endHold(h)
+        // The target cannot reach the top: once the list has settled at the end, the paragraph on
+        // top is reported while the hold still runs (R12), and after it.
+        #expect(h.controller.isHolding)
         let top = topOnScreen(h)
         #expect(top.chapter == 39 && top.paragraph < 124)
+        #expect(h.controller.currentPosition() == top)
+        endHold(h)
         #expect(h.controller.currentPosition() == top)
     }
 
@@ -506,12 +509,14 @@ struct ReaderListJumpTests {
         let landscape = h.controller.frame(of: 1)!
         #expect(CGFloat(deep) > landscape.height)
         #expect(h.controller.isHolding)
-        // The hold names the paragraph's last point; the list itself stops at the scroll end.
-        #expect(h.controller.currentPosition() == ReadingPosition(chapter: 0, paragraph: 0, offset: Int(landscape.height) - 1))
+        // The hold aims at the paragraph's last point; the list stops at the scroll end, and that is
+        // the place reported while the hold runs (R12) and after it.
         #expect(abs(h.list.contentOffset.y - h.maxOffset) <= 0.5)
-        endHold(h)
         let end = topOnScreen(h)
         #expect(end.chapter == 0 && end.paragraph == 0 && end.offset == Int((h.maxOffset - landscape.minY).rounded()), "\(end)")
+        #expect(h.controller.currentPosition() == end)
+        endHold(h)
+        #expect(topOnScreen(h) == end)
     }
 
     @Test("a jump that arrives while a finger is on the list moves it once and does not hold; a finger moving the list ends a hold")

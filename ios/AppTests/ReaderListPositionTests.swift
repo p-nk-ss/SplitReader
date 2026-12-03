@@ -179,4 +179,38 @@ struct ReaderListPositionTests {
             #expect(h.positions.last == ReadingPosition(chapter: c, paragraph: p), "\(name)")
         }
     }
+
+    /// Two long chapters, then a last one of a single paragraph: shorter than the screen.
+    private static let shortLastChapter = makeBook([
+        ("C0", prose(40, chapter: 0), []), ("C1", prose(40, chapter: 1), []), ("C2", prose(1, chapter: 2), []),
+    ])
+
+    @Test("a jump the list cannot bring to the top (a last chapter shorter than the screen) reports the row on top while the hold runs",
+          arguments: ["phone", "tablet"])
+    func unreachableTargetReportsTop(window: String) async {
+        let clock = ManualClock()
+        let content = await ReaderContent.make(book: Self.shortLastChapter, showIllustrations: true, sizes: PictureSizes())
+        let h = ReaderListHarness(
+            content: content, size: window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone, clock: clock)
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 2, paragraph: 0), atChapterStart: true)
+        clock.advance(1)
+        #expect(h.controller.isHolding)
+        let onScreen = topOnScreen(h)
+        #expect(onScreen.chapter == 1, "the list is clamped at its end: chapter 1 is on top, \(onScreen)")
+        #expect(samePlace(h.controller.currentPosition(), onScreen), "\(h.controller.currentPosition()) vs \(onScreen)")
+        #expect(h.positions.count == 1 && samePlace(h.positions[0], onScreen), "reported \(h.positions), on screen \(onScreen)")
+    }
+
+    @Test("a jump the list can bring to the top still reports its target while the hold runs")
+    func reachableTargetReportsTarget() async {
+        let clock = ManualClock()
+        let content = await ReaderContent.make(book: Self.shortLastChapter, showIllustrations: true, sizes: PictureSizes())
+        let h = ReaderListHarness(content: content, clock: clock)
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 1, paragraph: 3, offset: 12))
+        clock.advance(1)
+        #expect(h.controller.isHolding)
+        #expect(h.positions == [ReadingPosition(chapter: 1, paragraph: 3, offset: 12)])
+    }
 }

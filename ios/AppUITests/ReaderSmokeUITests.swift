@@ -71,7 +71,9 @@ final class ReaderSmokeUITests: XCTestCase {
         app = launch([])
         waitForCards(app, [novel, shortBook, fb2Book])
         open(app, novel)
-        XCTAssertTrue(settledPosition(app).samePlace(p), "relaunch: \(settledPosition(app)) is not \(p)")
+        let restored = settledPosition(app)
+        XCTAssertTrue(restored.samePlace(p), "relaunch: \(restored) is not \(p)")
+        assertOnTop(app, restored, "relaunch")
 
         // 2b. A drag forward and Home at once, with XCUITest's idle wait off (inside the 300 ms report
         // delay): the place the drag reached is saved, not P. The system reports the app in the
@@ -86,7 +88,7 @@ final class ReaderSmokeUITests: XCTestCase {
         waitForCards(app, [novel, shortBook, fb2Book])
         open(app, novel)
         let dragged = settledPosition(app)
-        XCTAssertGreaterThan(dragged, p, "the drag's place was saved on going to the background")
+        XCTAssertGreaterThan(dragged, p, "after Home and a kill, the reopened place is the one the drag reached, not P")
 
         // 3. Rotation there and back: the same paragraph on top.
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -94,6 +96,7 @@ final class ReaderSmokeUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let rotated = settledPosition(app)
         XCTAssertTrue(rotated.sameParagraph(dragged), "after rotation \(rotated), before \(dragged)")
+        assertOnTop(app, rotated, "after rotation")
 
         // 4. Chapters → row 3: its masthead on top, CH 3 OF n.
         showBars(app)
@@ -139,7 +142,7 @@ final class ReaderSmokeUITests: XCTestCase {
             // (118 pt for a short paragraph at the 160 pt estimate).
             print("ReaderSmokeUITests.dragBack \(step): \(anchor) moved \(after - before) pt (yardstick \(dragTravel))")
             XCTAssertEqual(after - before, dragTravel, accuracy: 10,
-                           "slow drag \(step): \(anchor) moved \(after - before) pt, a drag over measured rows \(dragTravel) pt")
+                           "slow drag \(step): no text jump — \(anchor) moved \(after - before) pt, the same drag over measured rows \(dragTravel) pt")
             let now = settledPosition(app)
             XCTAssertLessThan(now, last, "slow drag \(step) went back")
             last = now
@@ -182,6 +185,7 @@ final class ReaderSmokeUITests: XCTestCase {
         closeSheet(app)
         let afterLook = settledPosition(app)
         XCTAssertTrue(afterLook.sameParagraph(beforeLook), "after Night + 30: \(afterLook), before \(beforeLook)")
+        assertOnTop(app, afterLook, "after Night + 30")
         screenshot(app, "night")
 
         // 5b. Back right after a drag (idle wait off, inside the 300 ms report delay): the Library has
@@ -218,17 +222,21 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         app.buttons["reader:chaptersButton"].tap()
         app.buttons["reader:chapterRow:1"].tap()
-        let jumpedAt = Date()
-        // Chapter 2 is the book's end: its masthead cannot reach the top, yet while the jump's hold
-        // runs (10 s) the reported place is the hold's target. Read the place once the hold is over.
-        let jumped = settledPosition(app)
-        Thread.sleep(forTimeInterval: max(0, 10.5 - Date().timeIntervalSince(jumpedAt)))
+        // Chapter 2 is the book's end: at 30sp its masthead cannot reach the top. Inside the jump's
+        // 10 s hold, the place reported is already the paragraph on top (chapter 1's), not the target.
         let beforeToggle = settledPosition(app)
-        print("ReaderSmokeUITests.lastChapterJump: reported \(jumped) during the hold, \(beforeToggle) after it")
+        print("ReaderSmokeUITests.lastChapterJump: reported \(beforeToggle)")
+        XCTAssertEqual(beforeToggle.chapter, 0, "the list is clamped at the book's end: chapter 1's text is on top")
+        assertOnTop(app, beforeToggle, "after the jump to the last chapter")
+        showBars(app)
+        XCTAssertTrue(app.staticTexts["CH 1 OF 2"].exists, "the footer names the chapter on top")
+        // The picture row itself is hidden from accessibility (its `illustration` id is not in the
+        // tree): it is measured as the space it takes between the two paragraphs.
         let withPicture = pictureGap(app)
         setIllustrations(app, on: false)
         let withoutPicture = pictureGap(app)
         let whileOff = settledPosition(app)
+        assertOnTop(app, whileOff, "illustrations off")
         XCTAssertGreaterThanOrEqual(withPicture - withoutPicture, 33 - 1, "a picture row (1 pt + 2 × 16 pt) is there, then gone")
         setIllustrations(app, on: true)
         XCTAssertEqual(pictureGap(app), withPicture, accuracy: 1, "the picture row is back")
@@ -236,6 +244,7 @@ final class ReaderSmokeUITests: XCTestCase {
         print("ReaderSmokeUITests.illustrations: before \(beforeToggle), off \(whileOff), on \(afterToggle); gap \(withPicture) → \(withoutPicture)")
         XCTAssertTrue(whileOff.sameParagraph(beforeToggle), "illustrations off: \(whileOff), before \(beforeToggle)")
         XCTAssertTrue(afterToggle.sameParagraph(beforeToggle), "illustrations off and on: \(afterToggle), before \(beforeToggle)")
+        assertOnTop(app, afterToggle, "illustrations off and on")
 
         // 8. A tap shows the bars, a tap hides them (the fling half is after 4c).
         hideBars(app)
@@ -397,7 +406,11 @@ final class ReaderSmokeUITests: XCTestCase {
             guard let method = class_getInstanceMethod(process, NSSelectorFromString(name)) else { continue }
             swapped.append((method, method_setImplementation(method, imp_implementationWithBlock(block))))
         }
-        defer { for (method, original) in swapped { method_setImplementation(method, original) } }
+        // Put back after `body`, and again at teardown: a failure that stops the test inside `body`
+        // (`continueAfterFailure = false`) may skip the `defer`.
+        let restore = { for (method, original) in swapped { method_setImplementation(method, original) } }
+        addTeardownBlock { @MainActor in restore() }
+        defer { restore() }
         body()
     }
 
@@ -470,6 +483,23 @@ final class ReaderSmokeUITests: XCTestCase {
     /// The list's top edge: the window's safe-area top (the list fills the safe area). Read from
     /// the window's status bar height through the probe, which sits at the list's top-left corner.
     private func topOfList(_ app: XCUIApplication) -> CGFloat { probe(app).frame.minY }
+
+    /// The screen agrees with the reported place: paragraph `place` is laid out with its row's top
+    /// `place.offset` points above the list's top edge (the text view is `TextBlockView.inkOutset`,
+    /// 4 pt, larger than its row's text on every side; ±1.5 pt for rounding).
+    private func assertOnTop(
+        _ app: XCUIApplication, _ place: Place, _ what: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let text = element(app, "original_\(place.chapter)_\(place.paragraph)")
+        guard text.waitForExistence(timeout: 5) else {
+            return XCTFail("\(what): the probe says \(place), but that paragraph is not on screen", file: file, line: line)
+        }
+        let rowTop = text.frame.minY + 4
+        let expected = topOfList(app) - CGFloat(place.offset)
+        XCTAssertEqual(rowTop, expected, accuracy: 1.5,
+                       "\(what): the probe says \(place), but that paragraph's top is at \(rowTop), not \(expected)",
+                       file: file, line: line)
+    }
 
     /// The id of a paragraph whose top is in the middle third of the window, and that top.
     private func paragraphNearMiddle(_ app: XCUIApplication) -> (String, CGFloat) {

@@ -211,6 +211,16 @@ extension ReaderListController {
         return min(max(0, row.minY + CGFloat(clampedOffset(in: row))), maxY)
     }
 
+    /// The hold's target cannot reach the top (its place lies beyond the largest offset: a last
+    /// chapter shorter than the screen) and the list has settled at that largest offset. The paragraph
+    /// on top is then the real one, not the target: it is what is read and reported, while the hold
+    /// keeps the list there. While the list is still off the hold's offset, the target is reported.
+    private func holdSettledShort() -> Bool {
+        guard let hold = place.hold, let row = frame(of: hold.item), let y = holdY() else { return false }
+        let wanted = row.minY + CGFloat(clampedOffset(in: row))
+        return wanted - y > Self.holdTolerance && abs(collectionView.contentOffset.y - y) <= Self.holdTolerance
+    }
+
     private func setOffset(_ y: CGFloat) {
         place.applying = true
         collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: y), animated: false)
@@ -300,7 +310,8 @@ extension ReaderListController {
     }
 
     /// The Reading position at the top edge of the list (`BookItemIndex.positionAt`); while a hold
-    /// runs, the hold's target (its offset clamped to the target row as it is now). When no row is
+    /// runs, the hold's target (its offset clamped to the target row as it is now) — unless the target
+    /// cannot reach the top and the list has settled at the end (`holdSettledShort`). When no row is
     /// laid out at the top: the last position read, else the book's start (never reported).
     func currentPosition() -> ReadingPosition {
         readablePosition() ?? place.lastSeen ?? .START
@@ -309,7 +320,7 @@ extension ReaderListController {
     /// The position at the top, or nil when no row is laid out there (nothing to read or report).
     private func readablePosition() -> ReadingPosition? {
         guard isViewLoaded else { return nil }
-        if isHolding, let hold = place.hold {
+        if isHolding, let hold = place.hold, !holdSettledShort() {
             let offset = frame(of: hold.item).map { clampedOffset(in: $0) } ?? 0
             return content.index.positionAt(itemIndex: hold.item, itemOffset: offset)
         }

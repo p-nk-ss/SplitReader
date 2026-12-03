@@ -146,6 +146,15 @@ list's top-left corner; its value is the reported place as `chapter:paragraph:of
 points). The smoke tests read the place from it. It is compiled out of Release builds (`#if DEBUG`
 in `App/Reader/ReaderScreen.swift`).
 
+**A private XCTest method in the Reader smoke test.** XCUITest waits for the app to go idle before
+each event, so a tap never lands on a list that is still flinging, and Back or Home never comes
+inside the list's 300 ms report delay. `ReaderSmokeUITests.withoutIdleWait` swaps the test runner's
+private `XCUIApplicationProcess` methods `waitForQuiescenceIncludingAnimationsIdle:` and
+`waitForQuiescenceIncludingAnimationsIdle:isPreEvent:` for no-ops around a few gestures (restored
+after them and at teardown). If an Xcode release renames them, nothing is swapped and the
+fling-stopping-tap step fails ("the tap landed while the list still moved"); find the new names in
+the runner's `XCTest` framework and update the two selectors.
+
 ## Open in Mirrolit
 
 The app is an alternate viewer for EPUB (`org.idpf.epub-container`), FB2 (`io.mirrolit.fb2`,
