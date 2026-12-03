@@ -1,0 +1,116 @@
+import Foundation
+import MirrolitCore
+import MirrolitData
+import Testing
+@testable import Mirrolit
+
+/// The composition root with its real pieces over a temp folder and suites of the test's own:
+/// the wiring the app runs, not a re-typed copy of it.
+@MainActor
+struct AppContainerTests {
+    @Test("the container sweeps old orphans at start and hands that sweep to the library's imports")
+    func startupSweepHandOff() async throws {
+        try await withContainer(plant: { paths in
+            // An import killed two hours ago: a book file with no library row.
+            let orphan = paths.filesDir.appendingPathComponent("books/\(String(repeating: "e", count: 64)).epub")
+            try FileManager.default.createDirectory(at: orphan.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: orphan)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 3600)], ofItemAtPath: orphan.path)
+            return orphan
+        }) { container, orphan in
+            // R11: the imports wait for this very sweep, not for some other task.
+            #expect(container.libraryViewModel.startupSweep == container.startupSweep)
+            await container.startupSweep.value
+            #expect(!FileManager.default.fileExists(atPath: orphan.path))
+        }
+    }
+
+    @Test("the startup sweep also clears the Inbox of copies left an hour ago, keeping fresh ones")
+    func startupSweepClearsTheInbox() async throws {
+        try await withContainer(plant: { paths in
+            let inbox = paths.filesDir.deletingLastPathComponent().appendingPathComponent("Documents/Inbox", isDirectory: true)
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let fresh = inbox.appendingPathComponent("fresh.epub")
+            try Data("fresh".utf8).write(to: fresh)
+            return fresh
+        }, now: { Date() }) { container, fresh in
+            await container.startupSweep.value
+            #expect(FileManager.default.fileExists(atPath: fresh.path))
+        }
+        try await withContainer(plant: { paths in
+            let inbox = paths.filesDir.deletingLastPathComponent().appendingPathComponent("Documents/Inbox", isDirectory: true)
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let left = inbox.appendingPathComponent("left.epub")
+            try Data("left".utf8).write(to: left)
+            return left
+        }, now: { Date().addingTimeInterval(2 * 3600) }) { container, left in
+            await container.startupSweep.value
+            #expect(!FileManager.default.fileExists(atPath: left.path))
+        }
+    }
+
+    @Test("imports, adds and deletes share the container's one library lock")
+    func oneLibraryLock() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            #expect(container.importBook.lock === container.addBook.lock)
+            #expect(container.deleteBook.lock === container.addBook.lock)
+        }
+    }
+
+    @Test("a real book imported through the container shows as one card with its cover")
+    func importsARealBook() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let vm = container.libraryViewModel
+            let key = contentKey(try Data(contentsOf: fixture("cover-b.epub")))
+
+            await vm.importBook(fixture("cover-b.epub"), displayName: "cover-b.epub").value
+
+            #expect(vm.openedBook == key)
+            #expect(vm.errorMessage == nil)
+            #expect(vm.books.map(\.title) == ["The Blue Cover Book"])
+            let cover = try #require(vm.books.first?.coverPath)
+            #expect(FileManager.default.fileExists(atPath: cover), "\(cover)")
+            #expect(await container.files.bookFile(for: key) != nil)
+        }
+    }
+
+    @Test("a file opened from another app goes through the container to the library's view model")
+    func incomingFilesHandOff() async throws {
+        try await withContainer(plant: { paths in
+            let inbox = paths.filesDir.deletingLastPathComponent().appendingPathComponent("Documents/Inbox", isDirectory: true)
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let file = inbox.appendingPathComponent("cover-b.epub")
+            try FileManager.default.copyItem(at: fixture("cover-b.epub"), to: file)
+            return file
+        }) { container, file in
+            let key = contentKey(try Data(contentsOf: fixture("cover-b.epub")))
+            await container.incomingFiles.handle(file).value
+
+            #expect(container.libraryViewModel.books.map(\.title) == ["The Blue Cover Book"])
+            #expect(container.libraryViewModel.openedBook == key)
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    /// A container over a fresh temp folder (its Inbox is `Documents/Inbox` beside `files`); `plant` runs on its paths before the container is
+    /// built (the startup sweep runs at once).
+    private func withContainer<P: Sendable>(
+        plant: (AppPaths) throws -> P, now: @escaping @Sendable () -> Date = { Date() },
+        _ body: (AppContainer, P) async throws -> Void
+    ) async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mirrolit-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(
+            filesDir: root.appendingPathComponent("files", isDirectory: true),
+            cacheDir: root.appendingPathComponent("cache", isDirectory: true))
+        try FileManager.default.createDirectory(at: paths.filesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: paths.cacheDir, withIntermediateDirectories: true)
+        let planted = try plant(paths)
+        try await withTestSuites { suite in
+            let container = try AppContainer(
+                paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true), defaults: suite, now: now)
+            try await body(container, planted)
+        }
+    }
+}

@@ -218,10 +218,27 @@ hands over (`KXmlCompatTests.events` prints them in the same `S`/`T`/`E` shape).
 ## §9 Limits that are Swift only (final review)
 
 Each is a thrown error where Android would run on, chosen so that no real book comes near:
-- HTML output budget (ruling R24): per document, at most 32 × input + 1,048,576 UTF-16 units and
-  input + 65,536 paragraphs → `BookTooLargeException`.
-- `hr` repair (R23): at most 8 re-parses, and a re-parse at most 8 levels deeper than the plain
-  parse; otherwise the plain parse is kept (no error).
+- HTML output budget (ruling R24): per document, at most 64 × input + 1,048,576 UTF-16 units and
+  input + 65,536 paragraphs → `BookTooLargeException`. Over the golden's and the corpus's 163 HTML
+  documents the most was 1.98 × input. v25's and v26's paragraph lists are each held to it (the
+  larger total counts, not their sum: both read the same text), and the factor is 64, not 32
+  (Plan 1B ruling R4), so 150 nested `<blockquote>`s around 300-unit paragraphs (48 KB, 3.4 M
+  units per list), a file Android opens, open.
+- HTML work budget (Plan 1B Task 1): per document, the extractor's per-element helpers (a block's
+  text and blank check, a list item's copy, a blockquote's and a cell's walks, a pre's text, the
+  glyph rule's replacement — as many as the image has ancestors) may visit, copy or move under at
+  most 32 × nodes + 100,000 nodes → `BookTooLargeException`. Over the golden's and the corpus's
+  163 HTML documents the most was 1.99 per node (0.99 in the golden); 32 is 16× that. It ends the
+  shapes that are quadratic without producing output, which the output budget cannot see: nested
+  empty blockquotes (`blockquoteTexts` re-reads the subtree at each level — the output budget
+  bounds that only when each level has text), list items nested through tables (`liOwnClone`),
+  nested tables behind a blank row (`textIsBlank`) or with a link in every row
+  (`isLinkTargetCell`), `p`s nested through `button`s, glyphs replaced under deep ancestors.
+- `hr` repair (R23): at most 8 re-parses, a re-parse at most 8 levels deeper than the plain
+  parse, and an undo of the reopened formatting elements walking at most 4 × nodes + 100,000
+  ancestors (`hr`s to undo × their depth; checked before each re-parse and before the undo);
+  otherwise the plain parse is kept (no error). No golden or corpus book has an `hr` to undo. The
+  undo checks for cancellation at each `hr`.
 - FB2: more than 4,096 open elements (R25) → `IllegalStateException`; more than 1,024 attributes
   in one tag → `XmlPullParserException` (libxml2 is quadratic in them); strings made from the
   text buffer count against the text budget a second time (`Fb2DocumentBuilder.madeBytes`).

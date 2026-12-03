@@ -135,7 +135,9 @@ public final class StagedFiles {
 
     /// Marks a staged file's temp name: `<final name>.part-<UUID>`.
     private static let TEMP_MARKER = ".part-"
-    static let STALE_TEMP_MILLIS: Int64 = 60 * 60 * 1000
+    /// The age after which a temp -- and, for the orphan sweep, any file of a book -- is no longer
+    /// "fresh": its parse or import is taken to be dead.
+    public static let STALE_TEMP_MILLIS: Int64 = 60 * 60 * 1000
 
     /// `<final name>.part-<UUID>`, the UUID in Java's lowercase form.
     static let defaultTempName: @Sendable (URL) -> String = { target in

@@ -22,6 +22,38 @@ targets:
     dependencies:
       - package: MirrolitCore
       - package: MirrolitData
+    # "Open in Mirrolit": the book types the app opens (as an alternate viewer; the system copies
+    # the file into Documents/Inbox). Merged with the generated Info.plist (GENERATE_INFOPLIST_FILE).
+    # .fb2.zip is import-only (the file picker): registering it would make the app an opener for
+    # every zip.
+    info:
+      path: Generated/Mirrolit-Info.plist
+      properties:
+        LSSupportsOpeningDocumentsInPlace: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: EPUB book
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [org.idpf.epub-container]
+          - CFBundleTypeName: FB2 book
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [io.mirrolit.fb2]
+          - CFBundleTypeName: MOBI book
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [io.mirrolit.mobi]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: io.mirrolit.fb2
+            UTTypeDescription: FictionBook 2 book
+            UTTypeConformsTo: [public.xml]
+            UTTypeTagSpecification:
+              public.filename-extension: [fb2]
+          - UTTypeIdentifier: io.mirrolit.mobi
+            UTTypeDescription: Mobipocket book
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [mobi, prc, azw]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.app.dev
@@ -37,6 +69,38 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+  MirrolitTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: AppTests
+    dependencies:
+      - target: Mirrolit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.app.dev.tests
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        SWIFT_VERSION: "6"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: YES
+  MirrolitUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: AppUITests
+    dependencies:
+      - target: Mirrolit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.app.dev.uitests
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        SWIFT_VERSION: "6"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: YES
   ReaderSpike:
     type: application
     platform: iOS
@@ -77,8 +141,19 @@ schemes:
     build:
       targets:
         Mirrolit: all
+        MirrolitTests: [test]
     test:
-      targets: []
+      targets:
+        - MirrolitTests
+  # The UI smoke test on its own, so `-scheme Mirrolit test` stays the fast unit tests.
+  MirrolitUITests:
+    build:
+      targets:
+        Mirrolit: all
+        MirrolitUITests: [test]
+    test:
+      targets:
+        - MirrolitUITests
   ReaderSpike:
     build:
       targets:

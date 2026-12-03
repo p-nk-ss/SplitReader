@@ -1,0 +1,228 @@
+import Foundation
+import MirrolitCore
+import Observation
+
+/// The Library screen's state and actions. A port of `HomeViewModel.kt` without the header's
+/// stats (streak, minutes, words: later phases); its import is `ImportBookUseCase` (iOS owns a copy
+/// of every book, see there).
+///
+/// The library list comes from `getAllBooks`; if that stream ends (a database that cannot be read)
+/// the last list stays on screen, or the empty state if no list ever came.
+@MainActor
+@Observable
+final class LibraryViewModel {
+    /// The library, most recently opened first.
+    private(set) var books: [BookItem] = []
+    /// The first list has arrived: until then the screen shows neither the empty state nor the grid.
+    private(set) var hasLoaded = false
+    /// An error to show under `errorTitle`; `dismissError` clears it.
+    private(set) var errorMessage: String?
+    /// What failed: "Can't open this book" (an import, the file picker) or "Can't delete this book".
+    private(set) var errorTitle = LibraryViewModel.openFailedTitle
+    /// The free tier is full: the "Library is full" alert. The screen resets it on dismiss.
+    var showLimitReached = false
+    /// The book the reader opens (navigation); the screen clears it on the way back.
+    var openedBook: String?
+    var query = ""
+    var shelf: ShelfFilter = .all
+
+    /// Imports running or waiting (they run one at a time): the screen shows its loading state
+    /// until each one's book is in the list.
+    private var runningImports = 0
+    /// Counts the imports asked for: only the latest one opens its book.
+    private var importRequests = 0
+    /// The import asked for last: the next one starts after it, so imports run in the order asked.
+    @ObservationIgnored private var lastImport: Task<Void, Never>?
+
+    @ObservationIgnored private let library: any BookLibraryRepository
+    @ObservationIgnored private let preferences: any ReadingPreferences
+    @ObservationIgnored private let importer: ImportBookUseCase
+    @ObservationIgnored private let deleter: DeleteBookUseCase
+    /// The app start's orphan sweep, which every import awaits (read by the container's test).
+    @ObservationIgnored let startupSweep: Task<Void, Never>
+    @ObservationIgnored private let crashReporter: any CrashReporter
+    @ObservationIgnored private let libraryWait: Duration
+
+    static let openFailedTitle = "Can't open this book"
+    static let deleteFailedTitle = "Can't delete this book"
+
+    /// `startupSweep`: the app start's orphan sweep; every import waits for it. `crashReporter`
+    /// gets the failures of a delete or a touch. `libraryWait`: how long an imported book may take
+    /// to show in the list before loading ends anyway.
+    init(
+        library: any BookLibraryRepository,
+        preferences: any ReadingPreferences,
+        importBook: ImportBookUseCase,
+        deleteBook: DeleteBookUseCase,
+        startupSweep: Task<Void, Never>,
+        crashReporter: any CrashReporter,
+        libraryWait: Duration = .seconds(3)
+    ) {
+        self.library = library
+        self.preferences = preferences
+        importer = importBook
+        deleter = deleteBook
+        self.startupSweep = startupSweep
+        self.crashReporter = crashReporter
+        self.libraryWait = libraryWait
+        Task { [weak self, library] in
+            for await list in library.getAllBooks() {
+                guard let self else { return }
+                self.show(list)
+            }
+            // Ended (or never started): what has been shown stays, and a blank screen becomes
+            // the empty state.
+            self?.hasLoaded = true
+        }
+    }
+
+    var isLoading: Bool { runningImports > 0 }
+
+    /// The books of the chosen shelf that match the search (title or author, ignoring case).
+    var visibleBooks: [BookItem] {
+        let byShelf = books.filter(shelf.includes)
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty { return byShelf }
+        return byShelf.filter {
+            $0.title.range(of: query, options: .caseInsensitive) != nil
+                || $0.author.range(of: query, options: .caseInsensitive) != nil
+        }
+    }
+
+    /// What the grid shows: the visible books, "No books match" for a search that finds nothing, or
+    /// "Nothing on this shelf yet" for an empty shelf with no search.
+    enum ShelfContent: Equatable {
+        case books([BookItem])
+        case noMatch(query: String)
+        case emptyShelf
+    }
+
+    var shelfContent: ShelfContent {
+        let visible = visibleBooks
+        if !visible.isEmpty { return .books(visible) }
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty ? .emptyShelf : .noMatch(query: query)
+    }
+
+    /// How many books `shelf` holds (the shelf filter's labels).
+    func count(_ shelf: ShelfFilter) -> Int {
+        books.count(where: shelf.includes)
+    }
+
+    /// The "Continue reading" card: the first started book that is not finished.
+    var continueReading: BookItem? {
+        books.first { $0.isStarted && !$0.isFinished }
+    }
+
+    private func show(_ list: [LibraryBook]) {
+        hasLoaded = true
+        books = list.map {
+            bookItemOf(
+                book: $0,
+                finished: preferences.isFinished($0.uri),
+                chapter: preferences.getReadingPosition($0.uri).chapter,
+                savedProgress: preferences.getProgress($0.uri),
+                excerpt: preferences.getExcerpt($0.uri))
+        }
+    }
+
+    /// Imports a picked or "Open in" file, `displayName` being the name the reader sees, and opens
+    /// it once it is in the list -- unless `opensBook` is off or a later import has been asked for
+    /// meanwhile (of queued imports only the last one opens). A security-scoped `url` (the file
+    /// picker's) is accessed for the import only. The single entry for every import; the returned
+    /// task ends with it.
+    @discardableResult
+    func importBook(_ url: URL, displayName: String, opensBook: Bool = true) -> Task<Void, Never> {
+        runningImports += 1
+        importRequests += 1
+        let request = importRequests
+        errorMessage = nil
+        let previous = lastImport
+        let task = Task {
+            defer { runningImports -= 1 }
+            await previous?.value
+            // The start's sweep must not judge the files of an import that has just begun.
+            await startupSweep.value
+            let outcome: ImportBookUseCase.Outcome
+            do {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                outcome = try await importer(url, displayName: displayName)
+            } catch {
+                return // cancelled: nothing to show
+            }
+            switch outcome {
+            case .opened(let uri):
+                // Loading ends only once the book is in the list: dropping it before showed
+                // "Your library is empty" while the book opened over it.
+                await awaitInLibrary(uri)
+                if opensBook, request == importRequests { openedBook = uri }
+            case .limitReached:
+                showLimitReached = true
+            case .failed(let message):
+                showError(Self.openFailedTitle, message)
+            }
+        }
+        lastImport = task
+        return task
+    }
+
+    /// Waits (bounded by `libraryWait`) until the list shows `uri`; the bound keeps a lost update
+    /// from pinning loading on.
+    private func awaitInLibrary(_ uri: String) async {
+        let deadline = ContinuousClock.now.advanced(by: libraryWait)
+        while !books.contains(where: { $0.uri == uri }), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Opens a library book: touched first (it moves to the top), then opened.
+    @discardableResult
+    func openBookFromLibrary(_ uri: String) -> Task<Void, Never> {
+        Task {
+            do {
+                try await library.touchBook(uri)
+            } catch {
+                // It only leaves the order as it was: the book still opens.
+                report(error, "Book touch failed")
+            }
+            openedBook = uri
+        }
+    }
+
+    /// Takes `uri` out of the library (see `DeleteBookUseCase`), with the reader's own data when
+    /// `alsoReadingData`.
+    @discardableResult
+    func deleteBook(_ uri: String, alsoReadingData: Bool) -> Task<Void, Never> {
+        Task {
+            do {
+                try await deleter.delete(uri, alsoReadingData: alsoReadingData)
+            } catch is CancellationError {
+                // Nothing to show.
+            } catch {
+                // The row step failed: the book is whole and still listed.
+                report(error, "Book delete failed")
+                showError(Self.deleteFailedTitle, error.localizedDescription)
+            }
+        }
+    }
+
+    /// The file picker could not hand over a file.
+    func pickerFailed(_ error: any Error) {
+        showError(Self.openFailedTitle, error.localizedDescription)
+    }
+
+    func dismissError() {
+        errorMessage = nil
+    }
+
+    private func showError(_ title: String, _ message: String) {
+        errorTitle = title
+        errorMessage = message
+    }
+
+    /// Records `error` as a non-fatal, unless it is a cancellation.
+    private func report(_ error: any Error, _ message: String) {
+        if !(error is CancellationError) { crashReporter.recordNonFatal(error, message: message) }
+    }
+}

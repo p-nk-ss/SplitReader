@@ -1,3 +1,4 @@
+#if canImport(BergamotKit)
 import Foundation
 import Testing
 @testable import MirrolitData
@@ -179,3 +180,5 @@ struct NativeBridgeThrowingTests {
         #expect(try fake.translateOrThrow(handle: 42, text: "x") == "Das Wetter ist schön.")
     }
 }
+
+#endif

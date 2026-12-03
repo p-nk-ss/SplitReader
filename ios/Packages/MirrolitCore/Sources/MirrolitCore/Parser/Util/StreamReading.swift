@@ -15,6 +15,13 @@ func effectiveMaxDecompressed(maxMemory: Int64) -> Int64 {
 
 private let HEAP_BUDGET_DIVISOR: Int64 = 4
 
+public extension ParserEnvironment {
+    /// `effectiveMaxDecompressed` for this environment: the most text a parser reads -- and what
+    /// the app passes as `ImportBookUseCase`'s `maxUnwrappedBytes` (an unwrapped `.fb2.zip` is read
+    /// whole by the FB2 parser).
+    var textBudget: Int64 { effectiveMaxDecompressed(maxMemory: memoryLimit) }
+}
+
 /// Per-`<binary>` cap for decoding one FB2 image (Fb2DocumentBuilder), tighter than
 /// `effectiveMaxDecompressed`'s memory/4: decoding one binary transiently holds ~3.75x its own cap
 /// (the accumulated text, its copy, the whitespace-stripped copy and the decoded bytes); memory/16

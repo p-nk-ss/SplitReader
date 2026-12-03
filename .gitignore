@@ -46,6 +46,8 @@ app/google-services.json
 ios/**/.build
 ios/**/.swiftpm
 ios/Mirrolit.xcodeproj
+# Info.plist additions written by ios/tools/gen.sh from project.yml's `info:` (document types)
+ios/Generated
 ios/build
 ios/tools/bergamot/work
 ios/tools/bergamot/packs

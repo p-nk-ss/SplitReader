@@ -29,7 +29,7 @@ public struct ParseBookUseCase: Sendable {
         do {
             let header = try Self.readHeaderBytes(source.file, 256)
             guard let parser = selectParser(parsers, fileName: source.fileName, mimeType: "", header: header) else {
-                throw IllegalArgumentException(message: "Unsupported format: \(source.fileName)\nSupported: " + supportedExtensions())
+                throw IllegalArgumentException(message: "Unsupported format: \(source.fileName)\nSupported: " + supportedExtensionsText())
             }
             let book = try await parser.parse(source, in: environment)
             return .success(book)
@@ -41,13 +41,16 @@ public struct ParseBookUseCase: Sendable {
         }
     }
 
-    /// Every parser's extensions, distinct (exactly, as Kotlin's `distinct()`), in registry order.
-    private func supportedExtensions() -> String {
+    /// Every parser's extensions, distinct (exactly, as Kotlin's `distinct()`), in registry order,
+    /// without the dot. `ImportBookUseCase` names a book's stored copy by them (`storedExtension`).
+    public var supportedExtensions: [String] {
         var seen = Set<ExactKey>()
-        return parsers.flatMap(\.supportedExtensions)
-            .filter { seen.insert(ExactKey($0)).inserted }
-            .map { ".\($0)" }
-            .joined(separator: ", ")
+        return parsers.flatMap(\.supportedExtensions).filter { seen.insert(ExactKey($0)).inserted }
+    }
+
+    /// `supportedExtensions` as the "Unsupported format" message lists them.
+    private func supportedExtensionsText() -> String {
+        supportedExtensions.map { ".\($0)" }.joined(separator: ", ")
     }
 
     /// Disk-full while streaming a book's pictures to a temp file surfaces as a Foundation error

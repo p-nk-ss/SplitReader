@@ -17,8 +17,9 @@ extension HtmlChapterExtractor {
     /// so none can be freed and its address reused while the tree lives, and a lookup checks
     /// identity; an element the tree does not know (a copy made later) is answered by the walk.
     ///
-    /// It also keeps the extractor's output budget (ruling R24): the UTF-16 units and the count of
-    /// the paragraphs produced for this document (`produce`).
+    /// It also keeps the extractor's two budgets: the output budget (ruling R24), the UTF-16 units
+    /// and the count of the paragraphs produced for this document (`produce`), and the work budget,
+    /// the nodes the per-element helpers visit, copy or move under (`charge`).
     final class Tree {
         let namespaces: JsoupNamespaces
 
@@ -89,10 +90,19 @@ extension HtmlChapterExtractor {
             return b
         }
 
+        /// Which rules produced a paragraph: v25's (`legacyHeadingless`, `legacyWithHeading`) or
+        /// v26's. Both read the same text; each list is counted against the output budget alone.
+        enum Rules: Int { case v25 = 0, v26 = 1 }
+
         private let maxUnits: Int64
         private let maxParagraphs: Int64
-        private var producedUnits: Int64 = 0
-        private var producedParagraphs: Int64 = 0
+        private var producedUnits: [Int64] = [0, 0]
+        private var producedParagraphs: [Int64] = [0, 0]
+
+        /// The nodes of the document (elements, text and other nodes; the document itself too).
+        private(set) var nodeCount = 1
+        private var maxWork: Int64 = 0
+        private var work: Int64 = 0
 
         init(_ doc: Document, _ namespaces: JsoupNamespaces, inputUnits: Int) {
             self.namespaces = namespaces
@@ -116,8 +126,11 @@ extension HtmlChapterExtractor {
                     for k in 0..<width { nearest.append(nearest[p * width + k]) }
                     if let slot = Tags.slot(elements[p].tagName()) { nearest[Int(i) * width + slot] = parent }
                 }
-                for case let child as Element in el.getChildNodes().reversed() { stack.append((child, i)) }
+                let children = el.getChildNodes()
+                nodeCount += children.count
+                for case let child as Element in children.reversed() { stack.append((child, i)) }
             }
+            maxWork = Int64(WORK_PER_NODE) * Int64(nodeCount) + Int64(WORK_SLACK)
             epigraphAbove = [Int8](repeating: -1, count: elements.count)
             refreshBelow()
         }
@@ -140,12 +153,32 @@ extension HtmlChapterExtractor {
 
         // ── Text ──
 
-        func text(_ el: Element) -> String { JsoupCompat.text(el, namespaces) }
+        /// `JsoupCompat.text`, charged to the work budget.
+        func text(_ el: Element) throws -> String {
+            var visited = 0
+            let text = JsoupCompat.text(el, namespaces, visited: &visited)
+            try charge(visited)
+            return text
+        }
 
         func ownText(_ el: Element) -> String { JsoupCompat.ownText(el, namespaces) }
 
         /// `text(el).kotlinIsBlank`, stopping at the first char that decides it (`JsoupCompat.textIsBlank`).
-        func textIsBlank(_ el: Element) -> Bool { JsoupCompat.textIsBlank(el, namespaces) }
+        /// Charged to the work budget.
+        func textIsBlank(_ el: Element) throws -> Bool {
+            var visited = 0
+            let blank = JsoupCompat.textIsBlank(el, namespaces, visited: &visited)
+            try charge(visited)
+            return blank
+        }
+
+        /// `JsoupCompat.descendants`, charged to the work budget.
+        func descendants(_ el: Element, where matches: (Element) -> Bool) throws -> [Element] {
+            var visited = 0
+            let found = JsoupCompat.descendants(el, visited: &visited, where: matches)
+            try charge(visited)
+            return found
+        }
 
         // ── Ancestors ──
 
@@ -173,6 +206,15 @@ extension HtmlChapterExtractor {
         }
 
         func hasAncestor(_ el: Element, _ tags: Tags) -> Bool { nearestAncestor(el, tags) != nil }
+
+        /// How many ancestors `el` has (SwiftSoup's mutators walk them all).
+        func depth(of el: Element) -> Int {
+            if let i = slot(el) { return Int(depth[i]) }
+            var n = 0
+            var p = el.parent()
+            while let e = p { n += 1; p = e.parent() }
+            return n
+        }
 
         private func walkUp(_ el: Element, _ tags: Tags) -> Element? {
             var p = el.parent()
@@ -225,29 +267,61 @@ extension HtmlChapterExtractor {
 
         // ── Output budget (R24) ──
 
-        /// Counts one produced paragraph against the document's output budget and returns it.
-        /// Over budget: `BookTooLargeException`, before anything more is produced.
-        func produce(_ paragraph: String) throws -> String {
-            producedUnits += Int64(paragraph.utf16Length)
-            producedParagraphs += 1
-            if producedUnits > maxUnits || producedParagraphs > maxParagraphs {
+        /// Counts one paragraph produced by `rules` against the document's output budget and
+        /// returns it. v25's and v26's lists are each held to the budget (the larger of their
+        /// totals counts, not their sum: both read the same text). Over budget:
+        /// `BookTooLargeException`, before anything more is produced.
+        func produce(_ paragraph: String, _ rules: Rules) throws -> String {
+            producedUnits[rules.rawValue] += Int64(paragraph.utf16Length)
+            producedParagraphs[rules.rawValue] += 1
+            if producedUnits[rules.rawValue] > maxUnits || producedParagraphs[rules.rawValue] > maxParagraphs {
                 throw BookTooLargeException(message: "Book is too large to open safely.")
             }
             return paragraph
         }
+
+        /// `produce` by v25's rules, for `map`.
+        func produceV25(_ paragraph: String) throws -> String { try produce(paragraph, .v25) }
+
+        /// `produce` by v26's rules, for `map`.
+        func produceV26(_ paragraph: String) throws -> String { try produce(paragraph, .v26) }
+
+        // ── Work budget ──
+
+        /// Counts `nodes` visited, copied or walked over against the document's work budget.
+        /// Over budget: `BookTooLargeException`.
+        func charge(_ nodes: Int) throws {
+            work += Int64(nodes)
+            if work > maxWork { throw BookTooLargeException(message: "Book is too large to open safely.") }
+        }
     }
 
     /// Ruling R24: the paragraphs produced for one document may hold at most
-    /// `32 × (input UTF-16 units) + 1,048,576` UTF-16 units. A real chapter never produces more
-    /// text than its source except by small duplication (v25's rule and v26's are both computed):
-    /// over the golden's and the corpus's 163 HTML documents the most was 1.98 × the input's units
-    /// and 0.087 paragraphs per input unit.
-    static let OUTPUT_UNITS_PER_INPUT_UNIT = 32
+    /// `64 × (input UTF-16 units) + 1,048,576` UTF-16 units. A real chapter never produces more
+    /// text than its source except by small duplication (v25's rule and v26's are both computed,
+    /// and each list is held to the budget alone, Plan 1B Task 1): over the golden's and the
+    /// corpus's 163 HTML documents the most was 1.98 × the input's units and 0.087 paragraphs
+    /// per input unit. 64, not 32 (ruling R4): 150 nested `<blockquote>`s around 300-unit
+    /// paragraphs (48 KB, 3.4 M units per list), a file Android opens, open here too.
+    static let OUTPUT_UNITS_PER_INPUT_UNIT = 64
     static let OUTPUT_UNITS_SLACK = 1_048_576
     /// And at most `(input UTF-16 units) + 65,536` paragraphs: every paragraph comes from a
     /// source element of at least three units (`<p>`), so a real chapter stays far below; without
     /// it, nested blockquotes of one-letter paragraphs fit the unit budget with millions of them.
     static let OUTPUT_PARAGRAPHS_SLACK = 65_536
+
+    /// The work budget (Swift only; Android has none): per document, the per-element helpers may
+    /// visit, copy or move under at most `WORK_PER_NODE × (nodes of the document) + WORK_SLACK`
+    /// nodes — a block's text and blank check (`Tree.text`, `Tree.textIsBlank`), a list item's
+    /// copy and its text (`liOwnClone`, `isTocList`, `itemOwnText`), a blockquote's and a cell's
+    /// walks (`blockquoteTexts`, `isLinkCell`, `isLinkTargetCell`), a pre's text (`preText`), and
+    /// the glyph rule's replacement (as many as the image has ancestors). Each is linear in what it
+    /// reads, but a book decides how many levels read each node again: nested blockquotes, list
+    /// items or tables with no text, `p`s nested through `button`s, links in every nested row are
+    /// quadratic and produce nothing for the output budget to count. Over the golden's and the
+    /// corpus's 163 HTML documents the most was 1.99 units per node (0.99 in the golden).
+    static let WORK_PER_NODE = 32
+    static let WORK_SLACK = 100_000
 
     /// `hasEpigraphClass` of `looksLikeEpigraph`.
     static func hasEpigraphClass(_ e: Element) -> Bool {
