@@ -132,6 +132,71 @@ struct LibraryViewModelTests {
         #expect(h.viewModel.books.map(\.uri) == [h.viewModel.openedBook])
     }
 
+    // ── Cancel ──────────────────────────────────────────────────────────────
+
+    @Test("cancel ends loading, opens nothing, shows no error")
+    func cancelEndsLoading() async throws {
+        let gate = Gate()
+        let h = try LibraryHarness(parser: FakeBookParser(gate: gate))
+        defer { h.close() }
+
+        let task = h.viewModel.importBook(try h.incoming(), displayName: "import.epub")
+        await eventually { gate.reached }
+        #expect(h.viewModel.isLoading)
+        h.viewModel.cancelImports()
+        await eventually { !h.viewModel.isLoading }
+        gate.open() // a cancel that did not reach the parse must not hang the test
+        await task.value
+
+        #expect(h.viewModel.openedBook == nil)
+        #expect(h.viewModel.errorMessage == nil)
+        #expect(!h.viewModel.showLimitReached)
+        #expect(h.viewModel.books.isEmpty)
+        #expect(h.bookFiles == [], "nothing kept: no temp, no owned copy")
+    }
+
+    @Test("cancel with two imports queued ends both")
+    func cancelEndsQueuedImports() async throws {
+        let gate = Gate()
+        let h = try LibraryHarness(parser: FakeBookParser(gate: gate))
+        defer { h.close() }
+
+        let first = h.viewModel.importBook(try h.incoming("first.epub", content: Data("first".utf8)), displayName: "first.epub")
+        let second = h.viewModel.importBook(try h.incoming("second.epub", content: Data("second".utf8)), displayName: "second.epub")
+        await eventually { gate.reached }
+        h.viewModel.cancelImports()
+        await eventually { !h.viewModel.isLoading }
+        gate.open()
+        await first.value
+        await second.value
+
+        #expect(h.files.copies == 1, "the queued import never started")
+        #expect(h.viewModel.openedBook == nil)
+        #expect(h.viewModel.errorMessage == nil)
+        #expect(h.viewModel.books.isEmpty)
+        #expect(h.bookFiles == [])
+    }
+
+    @Test("an import started after a cancel runs normally")
+    func importAfterCancel() async throws {
+        let gate = Gate()
+        let h = try LibraryHarness(parser: FakeBookParser(gate: gate))
+        defer { h.close() }
+        let first = h.viewModel.importBook(try h.incoming("first.epub", content: Data("first".utf8)), displayName: "first.epub")
+        await eventually { gate.reached }
+        h.viewModel.cancelImports()
+        gate.open()
+        await first.value
+
+        let second = try h.incoming("second.epub", content: Data("second".utf8))
+        await h.viewModel.importBook(second, displayName: "second.epub").value
+
+        let key = contentKey(Data("second".utf8))
+        #expect(h.viewModel.openedBook == key)
+        #expect(h.viewModel.books.map(\.uri) == [key])
+        #expect(!h.viewModel.isLoading)
+    }
+
     @Test("an error is shown, and OK dismisses it")
     func errorShownAndDismissed() async throws {
         let h = try LibraryHarness(parser: FakeBookParser(failure: FakeFailure("This book is broken.")))

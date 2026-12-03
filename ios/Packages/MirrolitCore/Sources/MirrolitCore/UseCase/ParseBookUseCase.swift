@@ -29,7 +29,7 @@ public struct ParseBookUseCase: Sendable {
         do {
             let header = try Self.readHeaderBytes(source.file, 256)
             guard let parser = selectParser(parsers, fileName: source.fileName, mimeType: "", header: header) else {
-                throw IllegalArgumentException(message: "Unsupported format: \(source.fileName)\nSupported: " + supportedExtensionsText())
+                throw IllegalArgumentException(message: unsupportedFormatMessage(source.fileName))
             }
             let book = try await parser.parse(source, in: environment)
             return .success(book)
@@ -39,6 +39,23 @@ public struct ParseBookUseCase: Sendable {
             crashReporter.recordNonFatal(error, message: "Book parse failed")
             return .error(Self.friendlyMessage(error))
         }
+    }
+
+    /// Whether a parser takes `file` named `fileName`: the parser selection of `callAsFunction` (the
+    /// name and the first 256 bytes) without the parse. A file that cannot be read is taken by none.
+    /// The import asks it before it copies anything (an iOS addition: Android reads a picked file
+    /// where it is, so there is no copy to spare).
+    public func canOpen(file: URL, fileName: String) -> Bool {
+        guard let input = InputStream(url: file) else { return false }
+        input.open()
+        defer { input.close() }
+        guard let header = try? readUpTo(input, 256) else { return false }
+        return selectParser(parsers, fileName: fileName, mimeType: "", header: header) != nil
+    }
+
+    /// The message of a file no parser takes: what a parse of it returns.
+    func unsupportedFormatMessage(_ fileName: String) -> String {
+        "Unsupported format: \(fileName)\nSupported: " + supportedExtensionsText()
     }
 
     /// Every parser's extensions, distinct (exactly, as Kotlin's `distinct()`), in registry order,

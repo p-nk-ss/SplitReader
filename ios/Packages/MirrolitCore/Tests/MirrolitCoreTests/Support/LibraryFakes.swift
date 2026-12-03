@@ -228,8 +228,21 @@ final class FakeBookContentKeys: BookContentKeys, @unchecked Sendable {
         set { lock.withLock { _unreadable = newValue } }
     }
 
+    private var _gate: Gate?
+
+    /// Holds every read until it opens or the reading task is cancelled; a cancelled read has no
+    /// key, as the real one's.
+    var gate: Gate? {
+        get { lock.withLock { _gate } }
+        set { lock.withLock { _gate = newValue } }
+    }
+
     func keyOf(_ file: URL) async -> String? {
         lock.withLock { _reads.append(file) }
+        if let gate {
+            await withTaskCancellationHandler { await gate.wait() } onCancel: { gate.open() }
+            if Task.isCancelled { return nil }
+        }
         if unreadable { return nil }
         guard let data = try? Data(contentsOf: file) else { return nil }
         return contentKey(data)

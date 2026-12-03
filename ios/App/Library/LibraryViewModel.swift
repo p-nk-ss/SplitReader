@@ -35,6 +35,8 @@ final class LibraryViewModel {
     @ObservationIgnored private var lastList: [LibraryBook] = []
     /// The import asked for last: the next one starts after it, so imports run in the order asked.
     @ObservationIgnored private var lastImport: Task<Void, Never>?
+    /// The imports running or waiting, by request number: `cancelImports` cancels them.
+    @ObservationIgnored private var importTasks: [Int: Task<Void, Never>] = [:]
 
     @ObservationIgnored private let library: any BookLibraryRepository
     @ObservationIgnored private let preferences: any ReadingPreferences
@@ -152,7 +154,10 @@ final class LibraryViewModel {
         errorMessage = nil
         let previous = lastImport
         let task = Task {
-            defer { runningImports -= 1 }
+            defer {
+                runningImports -= 1
+                importTasks[request] = nil
+            }
             await previous?.value
             // The start's sweep must not judge the files of an import that has just begun.
             await startupSweep.value
@@ -164,12 +169,14 @@ final class LibraryViewModel {
             } catch {
                 return // cancelled: nothing to show
             }
+            // Cancelled as the import ended: nothing is shown or opened.
+            if Task.isCancelled { return }
             switch outcome {
             case .opened(let uri):
                 // Loading ends only once the book is in the list: dropping it before showed
                 // "Your library is empty" while the book opened over it.
                 await awaitInLibrary(uri)
-                if opensBook, request == importRequests { openedBook = uri }
+                if opensBook, request == importRequests, !Task.isCancelled { openedBook = uri }
             case .limitReached:
                 showLimitReached = true
             case .failed(let message):
@@ -177,14 +184,22 @@ final class LibraryViewModel {
             }
         }
         lastImport = task
+        importTasks[request] = task
         return task
+    }
+
+    /// Cancels every running and queued import: each ends with nothing shown and nothing opened,
+    /// and the import's own cleanup keeps none of its files or rows (a book whose add has already
+    /// landed stays in the library). Imports asked for afterwards run normally.
+    func cancelImports() {
+        for task in importTasks.values { task.cancel() }
     }
 
     /// Waits (bounded by `libraryWait`) until the list shows `uri`; the bound keeps a lost update
     /// from pinning loading on.
     private func awaitInLibrary(_ uri: String) async {
         let deadline = ContinuousClock.now.advanced(by: libraryWait)
-        while !books.contains(where: { $0.uri == uri }), ContinuousClock.now < deadline {
+        while !books.contains(where: { $0.uri == uri }), ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(20))
         }
     }

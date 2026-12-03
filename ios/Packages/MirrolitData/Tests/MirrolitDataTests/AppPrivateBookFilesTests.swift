@@ -194,6 +194,36 @@ struct AppPrivateBookFilesTests {
         }
     }
 
+    @Test("a copy larger than one buffer copies every byte")
+    func largeCopyIsWhole() async throws {
+        try await withFixture { f in
+            let source = f.root.appendingPathComponent("big.epub")
+            let bytes = Data((0..<3_000_001).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+            try bytes.write(to: source)
+
+            let temp = try await f.files.copyIncoming(source)
+
+            #expect(try Data(contentsOf: temp) == bytes)
+        }
+    }
+
+    @Test("a cancelled copy throws CancellationError and leaves no temp")
+    func cancelledCopy() async throws {
+        try await withFixture { f in
+            let source = f.root.appendingPathComponent("big.epub")
+            try Data(repeating: 7, count: 3_000_000).write(to: source)
+            let files = f.files
+
+            let task = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await files.copyIncoming(source)
+            }
+
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(f.names("books") == [])
+        }
+    }
+
     @Test("a zero-byte file is copied and adopted")
     func zeroByteFile() async throws {
         try await withFixture { f in

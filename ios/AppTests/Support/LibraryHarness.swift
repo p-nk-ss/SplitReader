@@ -52,6 +52,13 @@ final class LibraryHarness {
         return url
     }
 
+    /// The book files the imports left: owned copies (`books/`) and temps (`tmp/`), by name.
+    var bookFiles: [String] {
+        ["books", "tmp"].flatMap { dir in
+            (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(dir).path)) ?? []
+        }.sorted()
+    }
+
     func close() {
         try? FileManager.default.removeItem(at: root)
     }

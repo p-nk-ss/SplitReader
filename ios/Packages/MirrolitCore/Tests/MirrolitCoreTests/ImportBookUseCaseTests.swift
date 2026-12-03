@@ -460,6 +460,115 @@ private struct Harness {
         }
     }
 
+    // ── Refused before the copy ─────────────────────────────────────────────
+
+    private static let standardSupported = "Supported: .epub, .fb2, .fb2.xml, .mobi, .prc, .azw"
+
+    @Test("a file no parser accepts is refused without a copy or a key read")
+    func refusedBeforeCopy() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir, parsers: ParseBookUseCase.standardParsers(crashReporter: .none))
+
+            let outcome = try await h.useCase(try h.incoming("video.mp4", "not a book at all"), displayName: "video.mp4")
+
+            #expect(outcome == .failed(message: "Unsupported format: video.mp4\n" + Self.standardSupported))
+            #expect(h.log.entries == [], "nothing copied, parsed or saved")
+            #expect(h.keys.reads == [])
+            #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("the refusal's message is the parse's own")
+    func refusalMessageIsTheParses() async throws {
+        try await withTempDir { dir in
+            let parsers = ParseBookUseCase.standardParsers(crashReporter: .none)
+            let h = try Harness(dir, parsers: parsers)
+            let source = try h.incoming("notes.TXT", "plain text")
+            let parse = ParseBookUseCase(parsers: parsers, environment: try EpubFixtures.environment(dir), crashReporter: .none)
+            guard case .error(let parsed) = try await parse(BookSource(file: source, fileName: "notes.TXT", key: keyX)) else {
+                Issue.record("the parse accepted a text file")
+                return
+            }
+
+            let outcome = try await h.useCase(source, displayName: "notes.TXT")
+
+            #expect(outcome == .failed(message: parsed))
+        }
+    }
+
+    @Test("a .fb2.zip is still unwrapped first")
+    func fb2ZipIsUnwrappedFirst() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir, parsers: ParseBookUseCase.standardParsers(crashReporter: .none))
+            let fb2 = try Data(contentsOf: fixture("full-features.fb2"))
+            let zip = dir.appendingPathComponent("story.fb2.zip")
+            try writeZip(zip, [ZipEntrySpec("story.fb2", fb2)])
+
+            let outcome = try await h.useCase(zip, displayName: "story.fb2.zip")
+
+            #expect(outcome == .opened(uri: contentKey(fb2)))
+            #expect(h.log.entries.first == "copy")
+        }
+    }
+
+    @Test("an unreadable source fails cleanly")
+    func unreadableSource() async throws {
+        try await withTempDir { dir in
+            // The fake parser claims every file: only the unreadable header refuses this one.
+            let h = try Harness(dir)
+            let gone = dir.appendingPathComponent("incoming/gone.epub")
+
+            let outcome = try await h.useCase(gone, displayName: "gone.epub")
+
+            #expect(outcome == .failed(message: "Unsupported format: gone.epub\nSupported: .epub"))
+            #expect(h.log.entries == [])
+            #expect(h.keys.reads == [])
+            #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    // ── Cancelled before the parse ──────────────────────────────────────────
+
+    @Test("an import cancelled while its key is read is cancelled, not \"Cannot open file\", and leaves nothing")
+    func cancelledDuringKeyRead() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let gate = Gate()
+            h.keys.gate = gate
+            let source = try h.incoming("a.epub", "book x")
+            let useCase = h.useCase
+
+            let task = Task { try await useCase(source, displayName: "a.epub") }
+            await eventually { gate.reached }
+            task.cancel()
+
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(h.log.entries == ["copy"])
+            #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("an import cancelled before it starts copies nothing")
+    func cancelledBeforeStart() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let source = try h.incoming("a.epub", "book x")
+            let useCase = h.useCase
+
+            let task = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await useCase(source, displayName: "a.epub")
+            }
+
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(h.log.entries == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
     // ── A delete beside an import (the library's one lock) ──────────────────
 
     @Test("a delete asked for while the same book is imported again waits for the import; row and file go together", arguments: [false, true])

@@ -39,11 +39,18 @@ struct LibraryScreen: View {
             if viewModel.isLoading {
                 ZStack {
                     Rectangle().fill(.regularMaterial).ignoresSafeArea()
-                    ProgressView().controlSize(.large)
+                    VStack(spacing: 24) {
+                        ProgressView()
+                            .controlSize(.large)
+                            .accessibilityLabel("Opening book")
+                            .accessibilityIdentifier("library_loading")
+                        // A mis-picked large file need not hold the Library: every import running
+                        // or waiting ends, keeping nothing.
+                        Button("Cancel") { viewModel.cancelImports() }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("import_cancel_button")
+                    }
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Opening book")
-                .accessibilityIdentifier("library_loading")
             }
         }
         .alert(viewModel.errorTitle, isPresented: errorShown) {

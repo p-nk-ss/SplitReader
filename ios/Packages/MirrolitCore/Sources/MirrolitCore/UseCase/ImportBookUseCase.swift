@@ -5,7 +5,8 @@ import Foundation
 /// gates, parses and adds); iOS owns a copy, so a book is keyed by its content from the start and
 /// the same file is the same book by construction (see `CONTEXT.md` "Same book").
 ///
-/// The sequence: copy the file into the container (unwrapping a `.fb2.zip`), key it by content,
+/// The sequence: refuse a file no parser takes (name and header, before anything is copied), copy
+/// the file into the container (unwrapping a `.fb2.zip`), key it by content,
 /// refuse it at the free limit before any parse, keep the owned copy `books/<key>.<ext>` (an
 /// existing one wins, unless it is an orphan under another extension), parse it, add it. A failed
 /// or cancelled import of a book that is not in the library leaves nothing behind; of a library
@@ -81,6 +82,13 @@ public actor ImportBookUseCase {
     }
 
     private func run(_ source: URL, displayName: String, _ cleanup: inout Cleanup) async throws -> Outcome {
+        // A queued import cancelled while it waited for the lock starts nothing.
+        try Task.checkCancellation()
+        // A file no parser takes (a mis-picked video) is refused before it is copied and hashed,
+        // with the message its parse would give. A `.fb2.zip` is judged after it is unwrapped.
+        if !displayName.kotlinHasSuffixIgnoringCase(".fb2.zip"), !parse.canOpen(file: source, fileName: displayName) {
+            return .failed(message: parse.unsupportedFormatMessage(displayName))
+        }
         var name = displayName
         var file = try await files.copyIncoming(source)
         cleanup.temps = [file]
@@ -94,6 +102,9 @@ public actor ImportBookUseCase {
             name = String(name.unicodeScalars.dropLast(".zip".unicodeScalars.count))
         }
         guard let key = await keys.keyOf(file) else {
+            // A read cut short by a cancel has no key either: that import was cancelled, it did
+            // not fail (the caller's catch cleans up).
+            try Task.checkCancellation()
             await clean(cleanup)
             return .failed(message: "Cannot open file")
         }
