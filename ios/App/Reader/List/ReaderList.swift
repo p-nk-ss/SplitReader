@@ -44,6 +44,11 @@ struct ReaderList: UIViewControllerRepresentable {
         controller.onBookEndChanged = onBookEndChanged
         if let old = seen.content, let oldAppearance = seen.appearance,
            !Self.sameContent(old, content) || oldAppearance != appearance {
+            if old.book.filePath != content.book.filePath {
+                // Another book: its place is decided again (`startsAtTop` or its own jump).
+                seen.startedAtTop = false
+                seen.handledJump = nil
+            }
             controller.update(content: content, appearance: appearance)
         }
         seen.content = content

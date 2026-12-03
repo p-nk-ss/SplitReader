@@ -73,7 +73,24 @@ struct ReaderListBookEndTests {
         h.list.contentOffset.y = 0
         h.layout()
         #expect(h.bookEnds.isEmpty)
+        // A bounce below the top (a rubber band at the bottom of a list that cannot scroll).
+        h.list.contentOffset.y = 30
+        h.layout()
+        #expect(h.bookEnds.isEmpty)
         #expect(!h.controller.isAtBookEnd)
+    }
+
+    @Test("a hold that is off its target (corrections capped) does not enter the end")
+    func noEndWhileOffTarget() async {
+        let h = await harness()
+        defer { h.close() }
+        h.jump(ReadingPosition(chapter: 1, paragraph: 0))
+        h.controller.place.corrections = ReaderListController.correctionsPerTurn
+        h.controller.place.correctionsReset = true
+        h.list.contentOffset.y = h.maxOffset  // the end, while the hold still wants chapter 1
+        h.layout()
+        #expect(h.controller.isHolding)
+        #expect(h.bookEnds.isEmpty)
     }
 
     @Test("scrolling back above the anchor leaves it")

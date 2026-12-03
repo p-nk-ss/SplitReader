@@ -121,30 +121,41 @@ struct ReaderListJumpTests {
         #expect(abs(h.screenTop(of: h.controller.content.index.chapterStartItem(39))!) <= 0.5)
         endHold(h)
         #expect(h.controller.currentPosition() == ReadingPosition(chapter: 39, paragraph: 0))
-        // A paragraph the chapter lacks: its masthead, and the offset never carries past it.
+        // A paragraph the chapter lacks: its masthead, shown from its top (the offset was the
+        // paragraph's, not the masthead's).
         h.jump(ReadingPosition(chapter: 25, paragraph: 9_999, offset: 500))
         let masthead = h.controller.content.index.chapterStartItem(25)
-        let top = h.screenTop(of: masthead)!
-        #expect(top <= 0 && top > -h.controller.frame(of: masthead)!.height)
+        #expect(abs(h.screenTop(of: masthead)!) <= 0.5)
         endHold(h)
         #expect(h.controller.currentPosition() == ReadingPosition(chapter: 25, paragraph: 0))
     }
 
-    @Test("after a far jump, scrolling up 3,000 pt in 300 pt steps never moves the text by more than the step ± 1 pt")
-    func scrollUpAfterFarJump() async {
-        let h = ReaderListHarness(content: await content())
+    /// One-sentence paragraphs: rows far under the 160 pt estimate.
+    private static let shortBook = makeBook((0..<40).map { c in
+        (title: "C\(c)", paragraphs: (0..<125).map { "\(c):\($0) The river ran past the mill." }, images: [ChapterImage]())
+    })
+
+    @Test("after a far jump, scrolling up 3,000 pt in drag-sized 20 pt steps never moves the text by more than the step ± 1 pt",
+          arguments: [("phone", false), ("tablet", false), ("phone", true)])
+    func scrollUpAfterFarJump(window: String, shortRows: Bool) async {
+        let size = window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone
+        let h = ReaderListHarness(content: await content(shortRows ? Self.shortBook : nil), size: size)
         defer { h.close(); files.close() }
         h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
         endHold(h)
-        for step in 0..<10 {
-            // A row near the top that stays on screen after the step.
+        var worst: CGFloat = 0
+        for step in 0..<150 {
+            // The paragraph on top before the step (a row entering above it comes in through the top edge).
             let top = h.list.contentOffset.y
-            let anchor = h.controller.visibleRows.first { h.controller.frame(of: $0)!.minY >= top }!
+            let anchor = h.controller.visibleRows.first { h.controller.frame(of: $0)!.maxY > top }!
             let before = h.screenTop(of: anchor)!
-            h.drag(by: -300)
+            h.drag(by: -20)
             let after = h.screenTop(of: anchor)!
-            #expect(abs(after - before - 300) <= 1, "step \(step): row \(anchor) moved \(after - before)")
+            worst = max(worst, abs(after - before - 20))
+            #expect(abs(after - before - 20) <= 1, "\(window) short \(shortRows) step \(step): row \(anchor) moved \(after - before)")
+            if h.list.contentOffset.y <= 0 { break }
         }
+        print("ReaderListJumpTests.scrollUpAfterFarJump \(window) short \(shortRows): worst drift \(worst) pt")
     }
 
     // MARK: Hold
@@ -164,6 +175,12 @@ struct ReaderListJumpTests {
         #expect(h.layout(), "layout still pending after 50 rounds")
         #expect(h.controller.isHolding)
         #expect(abs(h.screenTop(of: row(h, 5, 37))! + 37) <= 1)
+        // A target offset longer than the 160 pt estimate is reported whole once the row is measured.
+        h.controller.jump(ReaderJump(position: ReadingPosition(chapter: 2, paragraph: 11, offset: 500)))
+        h.layout()
+        #expect(h.controller.currentPosition() == ReadingPosition(chapter: 2, paragraph: 11, offset: 500))
+        h.controller.jump(ReaderJump(position: ReadingPosition(chapter: 5, paragraph: 37, offset: 37)))
+        h.layout()
         endHold(h)
         #expect(samePlace(topOnScreen(h), ReadingPosition(chapter: 5, paragraph: 37, offset: 37)), "\(topOnScreen(h))")
     }
@@ -246,6 +263,7 @@ struct ReaderListJumpTests {
         kept.offset = min(place.offset, height - 1)
         #expect(h.positions.count == reports || (h.positions.count == reports + 1 && h.positions.last == kept),
                 "\(what): reported \(h.positions[reports...])")
+        #expect(h.controller.isHolding, "\(what): no fresh hold")  // rule 3: the change re-jumped
         endHold(h)
         #expect(samePlace(topOnScreen(h), kept), "\(what): \(topOnScreen(h)) instead of \(kept)")
         #expect(samePlace(h.controller.currentPosition(), kept), "\(what)")
@@ -353,10 +371,61 @@ struct ReaderListJumpTests {
         defer { h.close(); files.close() }
         h.jump(ReadingPosition(chapter: 0, paragraph: 0, offset: 9_000))
         #expect(abs(h.screenTop(of: 1)! + 9_000) <= 1)
+        let portraitHeight = h.controller.frame(of: 1)!.height
+        endHold(h)  // the hold after the rotation is the rotation's own
         h.resize(to: CGSize(width: 852, height: 393))
+        #expect(h.controller.isHolding)
         endHold(h)
         let top = topOnScreen(h)
         #expect(top.chapter == 0 && top.paragraph == 0 && top.offset > 0, "\(top)")
         #expect(abs(top.offset - 9_000) <= 1)
+
+        // Back in portrait, deep in the paragraph: an offset past its landscape height.
+        h.resize(to: ReaderListHarness.phone)
+        let deep = Int(portraitHeight) - 200
+        h.jump(ReadingPosition(chapter: 0, paragraph: 0, offset: deep))
+        endHold(h)
+        h.resize(to: CGSize(width: 852, height: 393))
+        let landscape = h.controller.frame(of: 1)!
+        #expect(CGFloat(deep) > landscape.height)
+        #expect(h.controller.isHolding)
+        // The hold names the paragraph's last point; the list itself stops at the scroll end.
+        #expect(h.controller.currentPosition() == ReadingPosition(chapter: 0, paragraph: 0, offset: Int(landscape.height) - 1))
+        #expect(abs(h.list.contentOffset.y - h.maxOffset) <= 0.5)
+        endHold(h)
+        let end = topOnScreen(h)
+        #expect(end.chapter == 0 && end.paragraph == 0 && end.offset == Int((h.maxOffset - landscape.minY).rounded()), "\(end)")
+    }
+
+    @Test("a jump that arrives while a finger is on the list moves it once and does not hold; a finger moving the list ends a hold")
+    func jumpMidDrag() async {
+        let h = ReaderListHarness(content: await content())
+        defer { h.close(); files.close() }
+        h.controller.place.trackingOverride = true
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
+        #expect(abs(h.screenTop(of: row(h, 25, 60))! + 37) <= 1)
+        #expect(!h.controller.isHolding)
+        h.controller.place.trackingOverride = false
+        h.jump(ReadingPosition(chapter: 10, paragraph: 5))
+        #expect(h.controller.isHolding)
+        h.controller.place.trackingOverride = true  // a touch that began after the jump moves the list
+        h.list.contentOffset.y += 40
+        h.layout()
+        #expect(!h.controller.isHolding)
+        #expect(abs(h.screenTop(of: row(h, 10, 5))! + 40) <= 1)
+    }
+
+    @Test("a correction stopped by the per-turn cap is made on the next turn")
+    func capRetry() async {
+        let h = ReaderListHarness(content: await content())
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
+        let held = h.list.contentOffset.y
+        h.controller.place.corrections = ReaderListController.correctionsPerTurn
+        h.controller.place.correctionsReset = true  // as if this turn's reset were already pending
+        h.list.contentOffset.y += 80
+        h.layout()
+        #expect(h.controller.isHolding)
+        #expect(abs(h.list.contentOffset.y - held) <= 0.25)
     }
 }

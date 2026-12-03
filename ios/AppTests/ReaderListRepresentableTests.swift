@@ -16,6 +16,9 @@ struct ReaderListRepresentableTests {
         var consumed = 0
         var positions: [ReadingPosition] = []
         var shown = true
+        var startsAtTop = false
+        /// Replaces the host's content (another book).
+        var content: ReaderContent?
     }
 
     struct Host: View {
@@ -28,7 +31,8 @@ struct ReaderListRepresentableTests {
 
         private var list: some View {
             ReaderList(
-                content: content, appearance: model.appearance, pendingJump: model.jump, startsAtTop: false,
+                content: model.content ?? content, appearance: model.appearance, pendingJump: model.jump,
+                startsAtTop: model.startsAtTop,
                 flushToken: model.flush,
                 onJumpConsumed: {
                     model.consumed += 1
@@ -128,5 +132,41 @@ struct ReaderListRepresentableTests {
 
         #expect(model.positions.count == reportedBefore + 1)
         #expect(model.positions.last == shown)
+    }
+
+    @Test("a book opened at its start: startAtTop from the first update (before the view loads) reports the start; another book starts at its top again")
+    func startsAtTop() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let content = await ReaderContent.make(book: generatedBook(files: files), showIllustrations: true, sizes: PictureSizes())
+        var other = makeBook([("Other", prose(40), [])])
+        other.filePath = "other-book"
+        let otherContent = await ReaderContent.make(book: other, showIllustrations: true, sizes: PictureSizes())
+        let model = Model()
+        model.startsAtTop = true
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
+        let host = UIHostingController(rootView: Host(model: model, content: content))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        func settle() async {
+            for _ in 0..<20 {
+                window.layoutIfNeeded()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        await settle()
+        model.flush += 1
+        await settle()
+        #expect(model.positions == [.START])
+
+        model.content = otherContent
+        await settle()
+        model.flush += 1
+        await settle()
+        #expect(model.positions == [.START, .START])
     }
 }

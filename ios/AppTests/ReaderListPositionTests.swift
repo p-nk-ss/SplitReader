@@ -67,6 +67,27 @@ struct ReaderListPositionTests {
         #expect(abs(controller.frame(of: row)!.minY + 37 - controller.collectionView.contentOffset.y) <= 1)
     }
 
+    @Test("startAtTop before the view exists does not trap; the first layout reports the start")
+    func startAtTopBeforeLoad() async {
+        let clock = ManualClock()
+        let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        let controller = ReaderListController(content: content, appearance: .defaults, clock: clock)
+        var reports: [ReadingPosition] = []
+        controller.onPositionChanged = { reports.append($0) }
+        controller.startAtTop()
+        controller.flushPosition()
+        #expect(!controller.isViewLoaded)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; files.close() }
+        window.layoutIfNeeded()
+        clock.advance(1)
+        #expect(reports == [.START])
+    }
+
     @Test("a scroll reports once, 300 ms after it stops")
     func scrollDebounced() async {
         let clock = ManualClock()
@@ -131,8 +152,10 @@ struct ReaderListPositionTests {
         #expect(!h.controller.isHolding)
         #expect(h.positions == [ReadingPosition(chapter: 25, paragraph: 60, offset: 37)])
         h.controller.startAtTop()
+        h.layout()
+        #expect(h.list.contentOffset.y == 0)
         h.controller.flushPosition()
-        #expect(h.positions.count == 2)
+        #expect(h.positions == [ReadingPosition(chapter: 25, paragraph: 60, offset: 37), .START])
     }
 
     @Test("a masthead or a picture on top reports the paragraph below with offset 0")

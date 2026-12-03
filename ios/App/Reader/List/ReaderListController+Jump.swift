@@ -16,10 +16,16 @@ protocol ReaderListTimer: AnyObject {
     func cancel()
 }
 
-/// The system's monotonic clock and main-actor tasks.
+/// The system's continuous clock and main-actor tasks: `now` and the timers' sleep read the same
+/// clock, so a timer never fires before `now` has reached its time.
 @MainActor
 final class SystemReaderListClock: ReaderListClock {
-    var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private let origin = ContinuousClock.now
+
+    var now: TimeInterval {
+        let elapsed = ContinuousClock.now - origin
+        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+    }
 
     func after(_ seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) -> any ReaderListTimer {
         TaskTimer(seconds, action)
@@ -40,6 +46,10 @@ final class SystemReaderListClock: ReaderListClock {
             task?.cancel()
             task = nil
         }
+
+        isolated deinit {
+            task?.cancel()
+        }
     }
 }
 
@@ -52,8 +62,6 @@ struct ReaderListPlace {
         let item: Int
         let offset: Int
         let deadline: TimeInterval
-        /// The position reported while the hold runs.
-        var position: ReadingPosition
     }
 
     /// `jump` or `startAtTop` was called: reports may begin.
@@ -69,9 +77,10 @@ struct ReaderListPlace {
     /// Hold corrections in this turn of the main run loop (capped: never a layout loop).
     var corrections = 0
     var correctionsReset = false
-    /// The top row and where it was on screen after the last pass or scroll: a later layout pass that
-    /// moves it (rows above it measured, replacing their estimate) is undone (`keepTextStill`).
-    var still: (item: Int, screenY: CGFloat)?
+    /// The cap stopped a correction: one more layout pass is asked for on the next turn.
+    var retryScheduled = false
+    /// Test hook: overrides the list's "a finger is on it" (`isTracking || isDragging`).
+    var trackingOverride: Bool?
     /// The position read on the last pass at the laid-out size: the place a size change keeps.
     var lastSeen: ReadingPosition?
     /// A changed position not yet reported, and the last one reported.
@@ -88,10 +97,9 @@ struct ReaderListPlace {
 /// target at the top in at most `jumpPasses` synchronous passes, then for `holdSeconds` every layout
 /// pass re-applies it while rows settle. Only a user drag, the deadline or another jump ends the
 /// hold — not an offset change made by someone else (UIKit moves the offset itself while cells size
-/// themselves). Outside a hold, the one other offset change is `keepTextStill`, which undoes the
-/// drift a layout pass causes and never chooses a place. The position at the top is reported 300 ms
-/// after it last changed; the end of the book is a state with an anchor (`bookEndAfter`), not the
-/// viewport.
+/// themselves). A jump that arrives while a finger is on the list moves it once and does not hold.
+/// Nothing else sets the offset. The position at the top is reported 300 ms after it last changed;
+/// the end of the book is a state with an anchor (`bookEndAfter`), not the viewport.
 extension ReaderListController {
     nonisolated static let jumpPasses = 6
     static let holdSeconds: TimeInterval = 10
@@ -104,7 +112,8 @@ extension ReaderListController {
     // MARK: Jump
 
     /// Moves the list to `jump` — its paragraph and offset, or its chapter's masthead — and holds it
-    /// there. An offset beyond the paragraph's height lands on the paragraph's last point.
+    /// there. An offset beyond the paragraph's height lands on the paragraph's last point; a
+    /// paragraph the chapter lacks lands on its chapter's masthead, shown from its top.
     func jump(_ jump: ReaderJump) {
         guard isViewLoaded, laidOutSize != .zero else {
             place.deferredJump = jump
@@ -117,9 +126,11 @@ extension ReaderListController {
         let rows = content.index.rows.count
         let target = content.index.scrollTargetOf(jump)
         let item = min(max(0, target.item), rows - 1)
+        // The offset belongs to the paragraph: on any other row (a missing paragraph's masthead) it is 0.
+        let isParagraph = if case .paragraph = content.index.rows[item] { true } else { false }
         place.hold = ReaderListPlace.Hold(
-            jump: jump, item: item, offset: max(0, target.offset), deadline: clock.now + Self.holdSeconds,
-            position: content.index.positionAt(itemIndex: item, itemOffset: 0))
+            jump: jump, item: item, offset: isParagraph ? max(0, target.offset) : 0,
+            deadline: clock.now + Self.holdSeconds)
         place.jumping = true
         // A far jump lands on estimated heights; the rows there size themselves on the first pass,
         // which moves the target. A few synchronous passes settle what is on screen now.
@@ -129,13 +140,22 @@ extension ReaderListController {
             setOffset(y)
         }
         place.jumping = false
-        if let row = frame(of: item) {
-            let position = content.index.positionAt(itemIndex: item, itemOffset: clampedOffset(in: row))
-            place.hold?.position = position
+        if fingerOnList {
+            endHold()  // the reader is scrolling: the jump is applied once, the place is theirs
+        } else {
+            armHoldTimer(Self.holdSeconds)
         }
-        place.holdTimer = clock.after(Self.holdSeconds) { [weak self] in self?.holdExpired() }
-        noteStill()
         readPlace()
+    }
+
+    private func armHoldTimer(_ seconds: TimeInterval) {
+        place.holdTimer?.cancel()
+        place.holdTimer = clock.after(seconds) { [weak self] in self?.holdExpired() }
+    }
+
+    /// A finger is on the list (touching or dragging it).
+    private var fingerOnList: Bool {
+        place.trackingOverride ?? (collectionView.isTracking || collectionView.isDragging)
     }
 
     /// Another book: nothing of the old book's place (hold, reports, end state) carries over; the
@@ -147,7 +167,13 @@ extension ReaderListController {
     }
 
     /// Starts the list at the top of the book (the saved place is the book's start): reports begin.
+    /// Safe before the view exists: the first layout pass reads the place. A list that is not at its
+    /// top (it showed another book) goes there through `jump`, to the first masthead.
     func startAtTop() {
+        if isViewLoaded, laidOutSize != .zero, collectionView.contentOffset.y != 0 {
+            jump(ReaderJump(position: .START, atChapterStart: true))
+            return
+        }
         place.placed = true
         readPlace()
     }
@@ -168,7 +194,8 @@ extension ReaderListController {
         guard place.placed else { return nil }
         if let jump = place.deferredJump { return jump }
         if isHolding, let hold = place.hold { return hold.jump }
-        return ReaderJump(position: place.lastSeen ?? currentPosition())
+        guard let position = place.lastSeen ?? readablePosition() else { return nil }
+        return ReaderJump(position: position)
     }
 
     /// The offset into a row the hold keeps: never past the row's last point.
@@ -191,7 +218,12 @@ extension ReaderListController {
     }
 
     private func holdExpired() {
-        guard let hold = place.hold, clock.now >= hold.deadline else { return }
+        guard let hold = place.hold else { return }
+        let left = hold.deadline - clock.now
+        guard left <= 0 else {
+            armHoldTimer(left)  // woke early: wait for the rest
+            return
+        }
         endHold()
         readPlace()
     }
@@ -209,56 +241,36 @@ extension ReaderListController {
         guard !place.jumping, !place.applying else { return }
         if place.hold != nil, !isHolding { endHold() }
         if isHolding, !collectionView.isDragging, !collectionView.isDecelerating,
-           place.corrections < Self.correctionsPerTurn,
            let y = holdY(), abs(collectionView.contentOffset.y - y) > Self.holdTolerance {
-            place.corrections += 1
-            if !place.correctionsReset {
-                place.correctionsReset = true
+            if place.corrections < Self.correctionsPerTurn {
+                place.corrections += 1
+                if !place.correctionsReset {
+                    place.correctionsReset = true
+                    RunLoop.main.perform { [weak self] in
+                        MainActor.assumeIsolated {
+                            self?.place.corrections = 0
+                            self?.place.correctionsReset = false
+                        }
+                    }
+                }
+                setOffset(y)  // marks the list for another pass in this cycle; its `didLayout` reads the place
+                return
+            }
+            // Capped in this turn: one more pass on the next turn, so the hold is not left off target.
+            if !place.retryScheduled {
+                place.retryScheduled = true
                 RunLoop.main.perform { [weak self] in
                     MainActor.assumeIsolated {
-                        self?.place.corrections = 0
-                        self?.place.correctionsReset = false
+                        guard let self else { return }
+                        self.place.retryScheduled = false
+                        self.place.corrections = 0
+                        self.place.correctionsReset = false
+                        self.collectionView.setNeedsLayout()
                     }
                 }
             }
-            setOffset(y)  // marks the list for another pass in this cycle; its `didLayout` reads the place
-            return
         }
-        if !isHolding { keepTextStill() }
-        noteStill()
         readPlace()
-    }
-
-    /// Rows that size themselves above the top row (they come into view at their 160 pt estimate
-    /// when the reader scrolls back after a far jump) move every row below them: the text under the
-    /// reader's eyes jumped by the difference. The offset follows the top row instead, so the text
-    /// moves only as the scroll moves it. Not a place of its own: no hold, no deadline, and a row
-    /// straddling the top that grows keeps its top edge here (the rest anchor is Phase 2's).
-    private func keepTextStill() {
-        guard place.placed, let still = place.still, collectionView.bounds.size == laidOutSize,
-              let row = frame(of: still.item) else { return }
-        let drift = (row.minY - collectionView.contentOffset.y) - still.screenY
-        guard abs(drift) > Self.holdTolerance else { return }
-        place.applying = true
-        // The property, not `setContentOffset(_:animated:)`: a drag or a fling goes on from here.
-        collectionView.contentOffset.y = max(0, collectionView.contentOffset.y + drift)
-        place.applying = false
-    }
-
-    func forgetStillRow() {
-        place.still = nil
-    }
-
-    /// Remembers where the top row is on screen now. After a scroll (`keepingRow`), the row of the
-    /// last layout pass is kept: the rows the scroll brings in above it are not laid out yet, and it
-    /// is their sizing that would move it.
-    private func noteStill(keepingRow: Bool = false) {
-        let item = keepingRow ? place.still?.item : topRow()?.item
-        guard collectionView.bounds.size == laidOutSize, let item, let row = frame(of: item) else {
-            place.still = nil
-            return
-        }
-        place.still = (item, row.minY - collectionView.contentOffset.y)
     }
 
     // MARK: Scrolling
@@ -268,9 +280,9 @@ extension ReaderListController {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard !place.jumping, !place.applying else { return }
-        // A scroll moves the text by itself; an offset UIKit sets inside its layout pass does not.
-        if !collectionView.isLayingOut { noteStill(keepingRow: true) }
+        // Inside UIKit's own layout pass the offset is UIKit's; `listDidLayout` reads the place after it.
+        guard !place.jumping, !place.applying, !collectionView.isLayingOut else { return }
+        if isHolding, fingerOnList { endHold() }  // a finger moved the list during a hold
         readPlace()
     }
 
@@ -288,19 +300,29 @@ extension ReaderListController {
     }
 
     /// The Reading position at the top edge of the list (`BookItemIndex.positionAt`); while a hold
-    /// runs, the hold's target.
+    /// runs, the hold's target (its offset clamped to the target row as it is now). When no row is
+    /// laid out at the top: the last position read, else the book's start (never reported).
     func currentPosition() -> ReadingPosition {
-        if isHolding, let hold = place.hold { return hold.position }
-        guard let top = topRow() else { return content.index.positionAt(itemIndex: 0, itemOffset: 0) }
+        readablePosition() ?? place.lastSeen ?? .START
+    }
+
+    /// The position at the top, or nil when no row is laid out there (nothing to read or report).
+    private func readablePosition() -> ReadingPosition? {
+        guard isViewLoaded else { return nil }
+        if isHolding, let hold = place.hold {
+            let offset = frame(of: hold.item).map { clampedOffset(in: $0) } ?? 0
+            return content.index.positionAt(itemIndex: hold.item, itemOffset: offset)
+        }
+        guard let top = topRow() else { return nil }
         return content.index.positionAt(itemIndex: top.item, itemOffset: Int(top.offset.rounded()))
     }
 
     /// Reads the position and the end of the book after a layout pass or a scroll, at the laid-out
     /// size only (a pass at a new size comes before the controller re-jumps to the place).
     private func readPlace() {
-        guard place.placed, !place.jumping, place.deferredJump == nil,
-              collectionView.bounds.size == laidOutSize, laidOutSize != .zero else { return }
-        let position = currentPosition()
+        guard place.placed, isViewLoaded, !place.jumping, place.deferredJump == nil,
+              collectionView.bounds.size == laidOutSize, laidOutSize != .zero,
+              let position = readablePosition() else { return }
         place.lastSeen = position
         positionSeen(position)
         // While the hold is still correcting, the list is not where it is going: no end state yet.
@@ -352,7 +374,9 @@ extension ReaderListController {
         let first = topRow()
         let view = BookEndView(
             lastRowBottom: lastRowBottom, totalItems: total, viewportEnd: Double(collectionView.bounds.height),
-            scrolledDown: top > 0, firstIndex: first?.item ?? 0, firstOffset: Int((first?.offset ?? 0).rounded()))
+            // Not a bottom bounce of a list that cannot scroll.
+            scrolledDown: top > 0 && collectionView.contentSize.height > collectionView.bounds.height,
+            firstIndex: first?.item ?? 0, firstOffset: Int((first?.offset ?? 0).rounded()))
         let wasAtEnd = place.bookEnd != .notAtEnd
         place.bookEnd = bookEndAfter(place.bookEnd, view)
         let atEnd = place.bookEnd != .notAtEnd

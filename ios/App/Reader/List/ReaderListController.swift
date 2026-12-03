@@ -158,10 +158,8 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         }
     }
 
-    /// Reloads every row; a placed list then jumps back to `before` with a fresh hold. The text-still
-    /// row of the last pass does not outlive the reload (its index may name another row now).
+    /// Reloads every row; a placed list then jumps back to `before` with a fresh hold.
     private func reloadKeepingPlace(_ before: ReaderJump?) {
-        forgetStillRow()
         collectionView.reloadData()
         if let before { jump(before) }
     }
