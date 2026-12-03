@@ -289,4 +289,73 @@ struct ReaderViewModelTests {
         #expect(h.parser.calls == 1)
         #expect(h.content != nil)
     }
+
+    @Test("a cancelled parse changes nothing, and a later open loads the book")
+    func cancelledParse() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let gate = Gate()
+        let h = try ReaderHarness(files: files, results: [.success(plainBook())], parseGate: gate)
+
+        let first = Task { await h.viewModel.load() }
+        await eventually { gate.reached }
+        first.cancel()
+        gate.open()
+        await first.value
+
+        guard case .loading = h.viewModel.state else {
+            Issue.record("the state changed: \(h.viewModel.state)")
+            return
+        }
+        #expect(h.viewModel.pendingJump == nil)
+        #expect(!h.viewModel.startsAtTop)
+
+        await h.viewModel.load()
+        #expect(h.content != nil)
+        #expect(h.parser.calls == 2)
+    }
+
+    // ── Leaving ─────────────────────────────────────────────────────────────
+
+    @Test("before the screen leaves, a position report does not call onLeft")
+    func noLeftBeforeLeaving() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let h = try await opened(plainBook(), files: files)
+        var calls = 0
+        h.viewModel.onLeft = { calls += 1 }
+
+        h.viewModel.onReadingPositionChanged(ReadingPosition(chapter: 1, paragraph: 2, offset: 0))
+        h.viewModel.bookEndChanged(true)
+
+        #expect(calls == 0)
+    }
+
+    @Test("leaving calls onLeft, and a position report after it calls it again, after the save")
+    func reportAfterLeaving() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let h = try await opened(plainBook(), files: files)
+        var seen: [ReadingPosition] = []
+        h.viewModel.onLeft = { seen.append(h.preferences.getReadingPosition(ReaderHarness.uri)) }
+
+        h.viewModel.didLeave()
+        h.viewModel.onReadingPositionChanged(ReadingPosition(chapter: 1, paragraph: 2, offset: 0))
+
+        #expect(seen == [.START, ReadingPosition(chapter: 1, paragraph: 2, offset: 0)])
+    }
+
+    @Test("leaving, then reaching the end, calls onLeft again after the book is marked finished")
+    func endAfterLeaving() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let h = try await opened(plainBook(), files: files)
+        var finishedSeen: [Bool] = []
+        h.viewModel.onLeft = { finishedSeen.append(h.preferences.isFinished(ReaderHarness.uri)) }
+
+        h.viewModel.didLeave()
+        h.viewModel.bookEndChanged(true)
+
+        #expect(finishedSeen == [false, true])
+    }
 }

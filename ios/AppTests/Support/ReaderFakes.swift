@@ -7,8 +7,13 @@ final class ScriptedBookParser: BookParser, @unchecked Sendable {
     private let lock = NSLock()
     private var remaining: [Result<Book, FakeFailure>]
     private var count = 0
+    /// With a gate, a parse waits for it, then stops if its task was cancelled meanwhile.
+    let gate: Gate?
 
-    init(_ results: [Result<Book, FakeFailure>]) { remaining = results }
+    init(_ results: [Result<Book, FakeFailure>], gate: Gate? = nil) {
+        remaining = results
+        self.gate = gate
+    }
 
     var calls: Int { lock.withLock { count } }
 
@@ -19,6 +24,10 @@ final class ScriptedBookParser: BookParser, @unchecked Sendable {
         let result = lock.withLock { () -> Result<Book, FakeFailure> in
             count += 1
             return remaining.count > 1 ? remaining.removeFirst() : remaining[0]
+        }
+        if let gate {
+            await gate.wait()
+            try Task.checkCancellation()
         }
         return try result.get()
     }
@@ -33,20 +42,24 @@ final class ReaderHarness {
 
     let files: ReaderTestFiles
     let bookFiles: FakeBookFiles
-    let preferences = FakeReadingPreferences()
+    let preferences: FakeReadingPreferences
     let parser: ScriptedBookParser
     let live: LiveAppearance
     let viewModel: ReaderViewModel
 
-    init(files: ReaderTestFiles, results: [Result<Book, FakeFailure>], fileExists: Bool = true) throws {
+    init(
+        files: ReaderTestFiles, results: [Result<Book, FakeFailure>], fileExists: Bool = true, parseGate: Gate? = nil,
+        preferences: FakeReadingPreferences = FakeReadingPreferences()
+    ) throws {
         self.files = files
+        self.preferences = preferences
         bookFiles = FakeBookFiles(root: files.root)
         if fileExists {
             let books = files.root.appendingPathComponent("books", isDirectory: true)
             try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
             try Data("a book".utf8).write(to: books.appendingPathComponent("\(Self.uri).epub"))
         }
-        parser = ScriptedBookParser(results)
+        parser = ScriptedBookParser(results, gate: parseGate)
         let environment = ParserEnvironment(
             filesDir: files.root.appendingPathComponent("files", isDirectory: true),
             cacheDir: files.root.appendingPathComponent("cache", isDirectory: true))

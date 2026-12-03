@@ -27,4 +27,28 @@ struct LibraryRefreshTests {
         #expect(card.excerpt == "Where the reader stopped")
         #expect(h.viewModel.continueReading?.uri == key(1))
     }
+
+    @Test("a place the reader reports after its screen has gone still reaches the Library card")
+    func lateReportReachesCard() async throws {
+        let library = FakeBookLibraryRepository()
+        library.put(ReaderHarness.uri, chapterCount: 3)
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let reader = try ReaderHarness(files: files, results: [.success(plainBook())], preferences: h.preferences)
+        reader.viewModel.onLeft = { h.viewModel.refreshReadingData() }
+        await reader.viewModel.load()
+        await eventually { h.viewModel.books.count == 1 }
+
+        // The screen goes first; the list's last report arrives afterwards.
+        reader.viewModel.didLeave()
+        #expect(h.viewModel.books.first?.progress == 0)
+        reader.viewModel.onReadingPositionChanged(ReadingPosition(chapter: 1, paragraph: 5, offset: 0))
+
+        let card = try #require(h.viewModel.books.first)
+        #expect(card.progress == 0.5)
+        #expect(card.lastChapterIndex == 1)
+        #expect(card.excerpt == "c1p5")
+    }
 }

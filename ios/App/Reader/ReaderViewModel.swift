@@ -45,6 +45,12 @@ final class ReaderViewModel {
     /// A load is running or the book is shown: `load` does nothing.
     @ObservationIgnored private var loadStarted = false
     @ObservationIgnored private var following: Task<Void, Never>?
+    /// The screen has gone (`didLeave`): from then on every save calls `onLeft` again.
+    @ObservationIgnored private(set) var hasLeft = false
+
+    /// Called when the screen leaves (`didLeave`) and after every save that arrives afterwards (the
+    /// list's last report may come after the screen has gone): the Library re-reads its cards.
+    @ObservationIgnored var onLeft: (() -> Void)?
 
     init(
         uri: String, files: any BookFiles, parse: ParseBookUseCase, preferences: any ReadingPreferences,
@@ -68,6 +74,18 @@ final class ReaderViewModel {
 
     /// The chapter of the paragraph at the top (Kotlin: `currentChapterIndex = position.chapter`).
     var currentChapterIndex: Int { position.chapter }
+
+    /// The reader's screen has gone. `onLeft` runs now and again after each later save, so the order
+    /// of the list's last report and the screen's going does not matter.
+    func didLeave() {
+        hasLeft = true
+        onLeft?()
+    }
+
+    /// After a save: the Library hears of it if the screen has already gone.
+    private func savedAfterLeaving() {
+        if hasLeft { onLeft?() }
+    }
 
     /// The footer's progress: 1 in the end-of-book state, else `Book.progressAt(position)`.
     var progress: Float {
@@ -135,6 +153,7 @@ final class ReaderViewModel {
                 preferences.saveExcerpt(uri, excerpt)
             }
         }
+        savedAfterLeaving()
     }
 
     /// The list entered (`true`) or left the end-of-book state. Entering it marks the book finished;
@@ -142,7 +161,10 @@ final class ReaderViewModel {
     func bookEndChanged(_ atEnd: Bool) {
         guard atEnd != bookEndVisible else { return }
         bookEndVisible = atEnd
-        if atEnd { preferences.markFinished(uri) }
+        if atEnd {
+            preferences.markFinished(uri)
+            savedAfterLeaving()
+        }
     }
 
     /// Jumps to chapter `index`'s masthead; out of range: ignored. Nothing is saved until the list

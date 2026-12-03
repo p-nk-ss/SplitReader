@@ -11,7 +11,8 @@ struct ReaderChromeTests {
     @Test("the bars hide 3.5 s after opening")
     func barsHideAfterDelay() {
         let clock = ManualClock()
-        let bars = ReaderBars(clock: clock)
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
+        bars.start()
         #expect(bars.visible)
 
         clock.advance(3.49)
@@ -23,7 +24,8 @@ struct ReaderChromeTests {
     @Test("a tap shows them and restarts the 3.5 s")
     func tapShowsAndRestarts() {
         let clock = ManualClock()
-        let bars = ReaderBars(clock: clock)
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
+        bars.start()
         clock.advance(2)
         bars.toggle()
         #expect(!bars.visible)  // a tap while shown hides them
@@ -41,7 +43,8 @@ struct ReaderChromeTests {
     @Test("an open sheet pauses the timer; closing restarts it in full")
     func sheetPausesTimer() {
         let clock = ManualClock()
-        let bars = ReaderBars(clock: clock)
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
+        bars.start()
         clock.advance(3)
         bars.sheetChanged(open: true)
         clock.advance(60)
@@ -51,6 +54,35 @@ struct ReaderChromeTests {
         clock.advance(3.4)
         #expect(bars.visible)
         clock.advance(0.1)
+        #expect(!bars.visible)
+    }
+
+    @Test("the bars wait for the book: no timer before start, one 3.5 s after it")
+    func barsWaitForStart() {
+        let clock = ManualClock()
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
+        clock.advance(10)
+        #expect(bars.visible)
+
+        bars.start()
+        bars.start()  // a second appearance does not restart the delay
+        clock.advance(3.5)
+        #expect(!bars.visible)
+    }
+
+    @Test("while VoiceOver runs the bars never hide by themselves")
+    func voiceOverKeepsBars() {
+        let clock = ManualClock()
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { true })
+        bars.start()
+        clock.advance(60)
+        #expect(bars.visible)
+
+        bars.sheetChanged(open: true)
+        bars.sheetChanged(open: false)
+        clock.advance(60)
+        #expect(bars.visible)
+        bars.toggle()  // a tap still hides them
         #expect(!bars.visible)
     }
 

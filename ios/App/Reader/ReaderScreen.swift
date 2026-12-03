@@ -5,15 +5,18 @@ import SwiftUI
 /// navigation bar, drawn in the reading palette. Loading shows a spinner, a failure its message and
 /// "Go back", a book the row list with the top bar and the footer laid over it (they never resize
 /// the list). Leaving the screen or the app going to the background makes the list report its
-/// place at once (`flushPosition`); `onLeave` runs afterwards (the Library re-reads its cards).
+/// place at once (`flushPosition`). `onLeave` runs when the screen goes and again after every save
+/// that arrives later (`ReaderViewModel.didLeave`): the Library re-reads its cards whatever the order.
+/// Another `uri` makes another view model; the old book's list goes, reporting its place to the old
+/// book.
 struct ReaderScreen: View {
     let uri: String
     let makeViewModel: (String) -> ReaderViewModel
     let appearance: LiveAppearance
     var onLeave: () -> Void = {}
 
-    /// Made once, when the screen first appears (the destination's builder runs on every update of
-    /// the Library).
+    /// Made when the screen first appears and again for another `uri` (the destination's builder
+    /// runs on every update of the Library, so not in `init`).
     @State private var viewModel: ReaderViewModel?
     @Environment(\.dismiss) private var dismiss
 
@@ -29,7 +32,8 @@ struct ReaderScreen: View {
                 ReaderFailure(message: message, palette: palette) { dismiss() }
             case .ready(let content):
                 if let viewModel {
-                    ReaderReady(viewModel: viewModel, content: content, onBack: { dismiss() }, onLeave: onLeave)
+                    ReaderReady(viewModel: viewModel, content: content, onBack: { dismiss() })
+                        .id(ObjectIdentifier(viewModel))  // another book: another list
                 }
             }
         }
@@ -38,7 +42,11 @@ struct ReaderScreen: View {
         .navigationBarBackButtonHidden(true)
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .task(id: uri) {
-            if viewModel == nil { viewModel = makeViewModel(uri) }
+            if viewModel?.uri != uri {
+                let model = makeViewModel(uri)
+                model.onLeft = onLeave
+                viewModel = model
+            }
             await viewModel?.load()
         }
     }
@@ -77,9 +85,8 @@ private struct ReaderReady: View {
     let viewModel: ReaderViewModel
     let content: ReaderContent
     let onBack: () -> Void
-    let onLeave: () -> Void
 
-    /// Made when the book is shown: the bars' 3.5 s start then, not while it loads.
+    /// Started when the book is shown (`onAppear`): the bars' 3.5 s start then, not while it loads.
     @State private var bars = ReaderBars()
     @State private var showDisplay = false
     @State private var showChapters = false
@@ -134,10 +141,10 @@ private struct ReaderReady: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushToken += 1 }
         }
+        .onAppear { bars.start() }
         .onDisappear {
             flushToken += 1
-            // After this update, in which the list (if it is going) has reported its place.
-            Task { @MainActor in onLeave() }
+            viewModel.didLeave()
         }
     }
 
@@ -164,7 +171,9 @@ private struct ReaderReady: View {
 /// The reader's bars: shown at open, hidden `autoHideSeconds` later; a tap on the list toggles
 /// them and a tap that shows them starts the full delay again; while a sheet is open the timer is
 /// paused, and closing it starts the full delay again. Scrolling does nothing to them
-/// (`ReaderScreen.kt:234-243`).
+/// (`ReaderScreen.kt:234-243`). While VoiceOver runs they never hide by themselves: Back, Display and
+/// Chapters would leave the accessibility tree. The timer starts with `start`, not at init (SwiftUI
+/// builds a `@State` default on every pass of the view that holds it).
 @MainActor
 @Observable
 final class ReaderBars {
@@ -177,10 +186,22 @@ final class ReaderBars {
     private(set) var sheetOpen = false
 
     @ObservationIgnored private let clock: any ReaderListClock
+    @ObservationIgnored private let voiceOverRunning: @MainActor () -> Bool
     @ObservationIgnored private var timer: (any ReaderListTimer)?
+    @ObservationIgnored private var started = false
 
-    init(clock: any ReaderListClock = SystemReaderListClock()) {
+    init(
+        clock: any ReaderListClock = SystemReaderListClock(),
+        voiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
+    ) {
         self.clock = clock
+        self.voiceOverRunning = voiceOverRunning
+    }
+
+    /// The book is on screen: the first 3.5 s begin. Once.
+    func start() {
+        guard !started else { return }
+        started = true
         restartTimer()
     }
 
@@ -201,7 +222,7 @@ final class ReaderBars {
     private func restartTimer() {
         timer?.cancel()
         timer = nil
-        guard visible, !sheetOpen else { return }
+        guard started, visible, !sheetOpen, !voiceOverRunning() else { return }
         timer = clock.after(Self.autoHideSeconds) { [weak self] in self?.visible = false }
     }
 }

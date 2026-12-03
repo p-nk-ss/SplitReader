@@ -71,11 +71,17 @@ final class LibrarySmokeUITests: XCTestCase {
         assertCards(app, [coverBook, mobiBook, fourthBook, fifthBook])
         XCTAssertFalse(app.alerts["Library is full"].exists)
 
-        // A card opens the reader; its top bar shows the book's title (before the bars hide).
+        // A card opens the reader; its top bar shows the book's title. The bars hide 3.5 s after the
+        // book shows: the query matches title and label in one step, and if the bars have gone a tap
+        // on the page brings them back.
         card(app, fourthBook).tap()
-        let title = app.descendants(matching: .any)["reader_title"]
-        XCTAssertTrue(title.waitForExistence(timeout: 30))
-        XCTAssertTrue(title.label.hasPrefix(fourthBook + " · "), "the reader's top bar shows the book's title")
+        XCTAssertTrue(app.descendants(matching: .any)["reader_position"].waitForExistence(timeout: 30), "the book opens")
+        let title = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'reader_title' AND label BEGINSWITH %@", fourthBook + " · ")).firstMatch
+        if !title.waitForExistence(timeout: 2) {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "the reader's top bar shows the book's title")
         screenshot(app, "reader")
     }
 
