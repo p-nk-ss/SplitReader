@@ -55,11 +55,14 @@ public final class AppPrivateBookFiles: BookFiles {
         }
         let output = try FileHandle(forWritingTo: target)
         defer { try? output.close() }
-        while true {
+        // One pool per buffer: `read(upToCount:)` hands back autoreleased storage, which would
+        // otherwise pile up until the whole file is copied.
+        while try autoreleasepool(invoking: { () throws -> Bool in
             try Task.checkCancellation()
-            guard let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty else { break }
+            guard let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty else { return false }
             try output.write(contentsOf: chunk)
-        }
+            return true
+        }) {}
         try output.close() // a write the system deferred fails here (a full disk), not silently
     }
 

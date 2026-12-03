@@ -347,10 +347,12 @@ final class FakeCrashReporter: CrashReporter, @unchecked Sendable {
 
 /// Parses every `.epub` into a two-chapter book titled "T" (keyed by the source's key), or throws
 /// `failure`. With `gate`, a parse waits until the gate opens or its task is cancelled (which opens
-/// it for every later parse too), then checks for cancellation, as a real parser does.
+/// it for every later parse too), then checks for cancellation, as a real parser does -- unless
+/// `checksCancellation` is off (a parse that fails on its own as it is cancelled).
 struct FakeBookParser: BookParser {
     var failure: FakeFailure?
     var gate: Gate?
+    var checksCancellation = true
 
     var supportedExtensions: [String] { ["epub"] }
     var priority: Int { 0 }
@@ -358,7 +360,7 @@ struct FakeBookParser: BookParser {
     func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
         if let gate {
             await withTaskCancellationHandler { await gate.wait() } onCancel: { gate.open() }
-            try Task.checkCancellation()
+            if checksCancellation { try Task.checkCancellation() }
         }
         if let failure { throw failure }
         return Book(

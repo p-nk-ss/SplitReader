@@ -85,8 +85,11 @@ public actor ImportBookUseCase {
         // A queued import cancelled while it waited for the lock starts nothing.
         try Task.checkCancellation()
         // A file no parser takes (a mis-picked video) is refused before it is copied and hashed,
-        // with the message its parse would give. A `.fb2.zip` is judged after it is unwrapped.
-        if !displayName.kotlinHasSuffixIgnoringCase(".fb2.zip"), !parse.canOpen(file: source, fileName: displayName) {
+        // with the message its parse would give. A `.fb2.zip` is judged after it is unwrapped. A
+        // file whose header cannot be read is not judged: the copy fails with the real error,
+        // before it creates anything.
+        if !displayName.kotlinHasSuffixIgnoringCase(".fb2.zip"),
+           parse.selection(file: source, fileName: displayName) == .unsupported {
             return .failed(message: parse.unsupportedFormatMessage(displayName))
         }
         var name = displayName

@@ -512,17 +512,45 @@ private struct Harness {
         }
     }
 
-    @Test("an unreadable source fails cleanly")
+    /// A file whose header cannot be read is not judged before the copy: the copy fails with the
+    /// real error, before it creates anything.
+    @Test("an unreadable source fails cleanly, with its own error")
     func unreadableSource() async throws {
         try await withTempDir { dir in
-            // The fake parser claims every file: only the unreadable header refuses this one.
             let h = try Harness(dir)
             let gone = dir.appendingPathComponent("incoming/gone.epub")
+            // What the copy reports for it (the fake copies with `copyItem`).
+            let expected: String
+            do {
+                try FileManager.default.copyItem(at: gone, to: dir.appendingPathComponent("probe"))
+                expected = "copied"
+            } catch {
+                expected = (error as NSError).localizedDescription
+            }
 
             let outcome = try await h.useCase(gone, displayName: "gone.epub")
 
-            #expect(outcome == .failed(message: "Unsupported format: gone.epub\nSupported: .epub"))
-            #expect(h.log.entries == [])
+            #expect(outcome == .failed(message: expected))
+            #expect(h.log.entries == ["copy"], "the copy is tried and fails")
+            #expect(h.keys.reads == [])
+            #expect(h.files.ownedFiles == [])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
+    @Test("an unreadable file named book.epub does not say Unsupported format")
+    func unreadableEpubIsNotUnsupported() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir, parsers: ParseBookUseCase.standardParsers(crashReporter: .none))
+            let gone = dir.appendingPathComponent("incoming/book.epub")
+
+            let outcome = try await h.useCase(gone, displayName: "book.epub")
+
+            guard case .failed(let message) = outcome else {
+                Issue.record("\(outcome)")
+                return
+            }
+            #expect(!message.hasPrefix("Unsupported format"), "\(message)")
             #expect(h.keys.reads == [])
             #expect(h.files.ownedFiles == [])
             #expect(h.files.tempFiles == [])

@@ -46,8 +46,9 @@ struct LibraryScreen: View {
                             .accessibilityIdentifier("library_loading")
                         // A mis-picked large file need not hold the Library: every import running
                         // or waiting ends, keeping nothing.
-                        Button("Cancel") { viewModel.cancelImports() }
+                        Button(viewModel.isCancelling ? "Cancelling…" : "Cancel") { viewModel.cancelImports() }
                             .buttonStyle(.bordered)
+                            .disabled(viewModel.isCancelling)
                             .accessibilityIdentifier("import_cancel_button")
                     }
                 }

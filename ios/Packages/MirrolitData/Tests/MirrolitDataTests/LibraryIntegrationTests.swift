@@ -261,7 +261,8 @@ struct LibraryIntegrationTests {
     @Test("a 5 MB file of random bytes named video.mp4 is refused and leaves nothing in books/")
     func videoIsRefused() async throws {
         try await withStack { s in
-            var random = SystemRandomNumberGenerator()
+            // Seeded: the same bytes every run (none of the parsers' magic in the first 256).
+            var random = SplitMix64(seed: 0x5EED_B00C)
             var bytes = Data(capacity: 5 * 1024 * 1024)
             for _ in 0..<(5 * 1024 * 1024 / 8) {
                 withUnsafeBytes(of: random.next() as UInt64) { bytes.append(contentsOf: $0) }
@@ -274,6 +275,22 @@ struct LibraryIntegrationTests {
             #expect(outcome == .failed(message: "Unsupported format: video.mp4\nSupported: .epub, .fb2, .fb2.xml, .mobi, .prc, .azw"))
             let books = s.paths.filesDir.appendingPathComponent("books", isDirectory: true)
             #expect(!FileManager.default.fileExists(atPath: books.path), "nothing was copied: the copy makes the folder")
+            #expect(s.names("books") == [])
+            #expect(try s.column("SELECT uri FROM books") == [])
+        }
+    }
+
+    /// A folder (a package) named like a book has no header to read: it is not called an
+    /// unsupported format; the copy refuses it with its own error and keeps nothing.
+    @Test("an unreadable file named book.epub fails with its own error, not Unsupported format")
+    func unreadableEpubIsNotUnsupported() async throws {
+        try await withStack { s in
+            let folder = s.paths.filesDir.deletingLastPathComponent().appendingPathComponent("book.epub", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+            let outcome = try await s.importBook(folder, displayName: "book.epub")
+
+            #expect(outcome == .failed(message: "Failed to open book"))
             #expect(s.names("books") == [])
             #expect(try s.column("SELECT uri FROM books") == [])
         }
@@ -585,6 +602,21 @@ struct LibraryStack {
     }
 
     struct ParseFailed: Error { let name: String }
+}
+
+/// SplitMix64: a small seeded generator, so "random" test bytes are the same on every run.
+struct SplitMix64: RandomNumberGenerator {
+    private var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
 }
 
 /// `inner`, holding each parsed book until the importing task is cancelled (at most 10 s):

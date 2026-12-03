@@ -37,6 +37,8 @@ final class LibraryViewModel {
     @ObservationIgnored private var lastImport: Task<Void, Never>?
     /// The imports running or waiting, by request number: `cancelImports` cancels them.
     @ObservationIgnored private var importTasks: [Int: Task<Void, Never>] = [:]
+    /// The cancelled imports that have not ended yet, by request number (observed: `isCancelling`).
+    private var cancelledImports: Set<Int> = []
 
     @ObservationIgnored private let library: any BookLibraryRepository
     @ObservationIgnored private let preferences: any ReadingPreferences
@@ -157,6 +159,7 @@ final class LibraryViewModel {
             defer {
                 runningImports -= 1
                 importTasks[request] = nil
+                cancelledImports.remove(request)
             }
             await previous?.value
             // The start's sweep must not judge the files of an import that has just begun.
@@ -191,8 +194,15 @@ final class LibraryViewModel {
     /// Cancels every running and queued import: each ends with nothing shown and nothing opened,
     /// and the import's own cleanup keeps none of its files or rows (a book whose add has already
     /// landed stays in the library). Imports asked for afterwards run normally.
+    /// A cancel was asked for and the imports it cancelled have not all ended yet (they clean up
+    /// first): the overlay says "Cancelling…" and its button is off.
+    var isCancelling: Bool { !cancelledImports.isEmpty }
+
     func cancelImports() {
-        for task in importTasks.values { task.cancel() }
+        for (request, task) in importTasks {
+            task.cancel()
+            cancelledImports.insert(request)
+        }
     }
 
     /// Waits (bounded by `libraryWait`) until the list shows `uri`; the bound keeps a lost update
