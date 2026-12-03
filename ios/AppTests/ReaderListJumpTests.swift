@@ -1,0 +1,362 @@
+import MirrolitCore
+import Testing
+import UIKit
+@testable import Mirrolit
+
+/// Positions compared as the place tests compare them: chapter and paragraph exact, offset ± 1.
+func samePlace(_ a: ReadingPosition, _ b: ReadingPosition) -> Bool {
+    a.chapter == b.chapter && a.paragraph == b.paragraph && abs(a.offset - b.offset) <= 1
+}
+
+/// The paragraph actually at the top of the list, read from the row frames (not through the
+/// controller's own position code): the first row whose bottom is below the top edge.
+@MainActor
+func topOnScreen(_ h: ReaderListHarness) -> ReadingPosition {
+    let top = h.list.contentOffset.y
+    let rows = h.controller.content.index.rows
+    for row in h.controller.visibleRows {
+        guard let frame = h.controller.frame(of: row), frame.maxY > top else { continue }
+        if case let .paragraph(c, p) = rows[row] {
+            return ReadingPosition(chapter: c, paragraph: p, offset: Int((top - frame.minY).rounded()))
+        }
+        // A masthead, picture or the end padding: the next paragraph row, offset 0.
+        for next in (row + 1)..<rows.count {
+            if case let .paragraph(c, p) = rows[next] { return ReadingPosition(chapter: c, paragraph: p) }
+        }
+    }
+    return .START
+}
+
+/// The reader list's place: one jump path, its hold, and the place kept across every reload.
+@MainActor
+struct ReaderListJumpTests {
+    private let files: ReaderTestFiles
+    private let book: Book
+
+    init() throws {
+        files = try ReaderTestFiles()
+        book = generatedBook(files: files)
+    }
+
+    private func content(_ book: Book? = nil, showIllustrations: Bool = true) async -> ReaderContent {
+        await ReaderContent.make(book: book ?? self.book, showIllustrations: showIllustrations, sizes: PictureSizes())
+    }
+
+    private func row(_ h: ReaderListHarness, _ c: Int, _ p: Int) -> Int {
+        h.controller.content.index.itemIndexOf(chapter: c, paragraph: p)
+    }
+
+    private static func appearance(_ change: (inout ReadingAppearance) -> Void = { _ in }) -> ReadingAppearance {
+        var a = ReadingAppearance.defaults
+        change(&a)
+        return a
+    }
+
+    /// Ends the hold as a finger landing on the list would, without moving it.
+    private func endHold(_ h: ReaderListHarness) {
+        h.controller.scrollViewWillBeginDragging(h.list)
+        h.layout()
+    }
+
+    // MARK: Jump
+
+    @Test("a far jump lands on its paragraph and offset (25:60:37 → 25:60:37)")
+    func farJump() async {
+        let h = ReaderListHarness(content: await content())
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
+        #expect(abs(h.screenTop(of: row(h, 25, 60))! + 37) <= 1)
+        #expect(h.controller.isHolding)
+        endHold(h)
+        #expect(samePlace(topOnScreen(h), ReadingPosition(chapter: 25, paragraph: 60, offset: 37)), "\(topOnScreen(h))")
+        #expect(samePlace(h.controller.currentPosition(), ReadingPosition(chapter: 25, paragraph: 60, offset: 37)))
+    }
+
+    @Test("a jump to the last paragraph of the book clamps at the end and currentPosition names the top paragraph there")
+    func lastParagraph() async {
+        let h = ReaderListHarness(content: await content())
+        defer { h.close(); files.close() }
+        let last = ReadingPosition(chapter: 39, paragraph: 124)
+        h.jump(last)
+        #expect(abs(h.list.contentOffset.y - h.maxOffset) <= 0.5)
+        #expect(h.controller.currentPosition() == last)  // while the hold runs: its target
+        endHold(h)
+        let top = topOnScreen(h)
+        #expect(top.chapter == 39 && top.paragraph < 124)
+        #expect(h.controller.currentPosition() == top)
+    }
+
+    @Test("a chapter jump shows the masthead on top and reports (c, 0, 0)")
+    func chapterJump() async {
+        let clock = ManualClock()
+        let h = ReaderListHarness(content: await content(), clock: clock)
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 12, paragraph: 40, offset: 99), atChapterStart: true)
+        let masthead = h.controller.content.index.chapterStartItem(12)
+        #expect(abs(h.screenTop(of: masthead)!) <= 0.5)
+        clock.advance(1)
+        #expect(h.positions == [ReadingPosition(chapter: 12, paragraph: 0)])
+        endHold(h)
+        #expect(h.controller.currentPosition() == ReadingPosition(chapter: 12, paragraph: 0))
+    }
+
+    @Test("an offset beyond the paragraph's height lands inside that paragraph")
+    func offsetBeyond() async {
+        let h = ReaderListHarness(content: await content())
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 5_000))
+        let frame = h.controller.frame(of: row(h, 25, 60))!
+        #expect(abs(h.screenTop(of: row(h, 25, 60))! + frame.height - 1) <= 1)
+        endHold(h)
+        let top = h.controller.currentPosition()
+        #expect(top.chapter == 25 && top.paragraph == 60 && top.offset > 0 && top.offset < Int(frame.height))
+    }
+
+    @Test("a jump to a position not in the book (chapter 99) goes to the nearest one")
+    func notInBook() async {
+        let clock = ManualClock()
+        let h = ReaderListHarness(content: await content(), clock: clock)
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 99, paragraph: 0))
+        #expect(abs(h.screenTop(of: h.controller.content.index.chapterStartItem(39))!) <= 0.5)
+        endHold(h)
+        #expect(h.controller.currentPosition() == ReadingPosition(chapter: 39, paragraph: 0))
+        // A paragraph the chapter lacks: its masthead, and the offset never carries past it.
+        h.jump(ReadingPosition(chapter: 25, paragraph: 9_999, offset: 500))
+        let masthead = h.controller.content.index.chapterStartItem(25)
+        let top = h.screenTop(of: masthead)!
+        #expect(top <= 0 && top > -h.controller.frame(of: masthead)!.height)
+        endHold(h)
+        #expect(h.controller.currentPosition() == ReadingPosition(chapter: 25, paragraph: 0))
+    }
+
+    @Test("after a far jump, scrolling up 3,000 pt in 300 pt steps never moves the text by more than the step ± 1 pt")
+    func scrollUpAfterFarJump() async {
+        let h = ReaderListHarness(content: await content())
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
+        endHold(h)
+        for step in 0..<10 {
+            // A row near the top that stays on screen after the step.
+            let top = h.list.contentOffset.y
+            let anchor = h.controller.visibleRows.first { h.controller.frame(of: $0)!.minY >= top }!
+            let before = h.screenTop(of: anchor)!
+            h.drag(by: -300)
+            let after = h.screenTop(of: anchor)!
+            #expect(abs(after - before - 300) <= 1, "step \(step): row \(anchor) moved \(after - before)")
+        }
+    }
+
+    // MARK: Hold
+
+    @Test("rows below settling after a jump do not move the target; a jump into badly estimated rows ends its layout")
+    func rowsSettle() async {
+        // Paragraphs of ~1,500 characters: several times the 160 pt estimate.
+        let long = (0..<6).map { c in
+            (title: "C\(c)", paragraphs: (0..<40).map { p in
+                "\(c):\(p) " + String(repeating: "The miller's daughter watched the water carry leaves toward the sea. ", count: 22)
+            }, images: [ChapterImage]())
+        }
+        let h = ReaderListHarness(content: await content(makeBook(long)))
+        defer { h.close(); files.close() }
+        h.controller.place.jumpPasses = 1  // one synchronous pass: the rest is the hold's
+        h.controller.jump(ReaderJump(position: ReadingPosition(chapter: 5, paragraph: 37, offset: 37)))
+        #expect(h.layout(), "layout still pending after 50 rounds")
+        #expect(h.controller.isHolding)
+        #expect(abs(h.screenTop(of: row(h, 5, 37))! + 37) <= 1)
+        endHold(h)
+        #expect(samePlace(topOnScreen(h), ReadingPosition(chapter: 5, paragraph: 37, offset: 37)), "\(topOnScreen(h))")
+    }
+
+    @Test("a drag ends the hold; an offset moved by code does not")
+    func dragEndsHold() async {
+        let h = ReaderListHarness(content: await content())
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
+        let held = h.list.contentOffset.y
+        h.list.contentOffset.y += 80  // UIKit moving the offset itself: the hold puts it back
+        h.layout()
+        #expect(h.controller.isHolding)
+        #expect(abs(h.list.contentOffset.y - held) <= 0.25)
+        h.drag(by: 100)
+        #expect(!h.controller.isHolding)
+        #expect(abs(h.list.contentOffset.y - (held + 100)) <= 0.25)
+    }
+
+    @Test("the hold ends after 10 s")
+    func holdDeadline() async {
+        let clock = ManualClock()
+        let h = ReaderListHarness(content: await content(), clock: clock)
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
+        clock.advance(9.9)
+        #expect(h.controller.isHolding)
+        clock.advance(0.2)
+        #expect(!h.controller.isHolding)
+        let at = h.list.contentOffset.y
+        h.list.contentOffset.y += 80
+        h.layout()
+        #expect(abs(h.list.contentOffset.y - (at + 80)) <= 0.25)
+    }
+
+    @Test("a second jump replaces the first")
+    func secondJump() async {
+        let clock = ManualClock()
+        let h = ReaderListHarness(content: await content(), clock: clock)
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
+        clock.advance(5)
+        h.jump(ReadingPosition(chapter: 10, paragraph: 5, offset: 12))
+        clock.advance(6)  // past the first jump's deadline
+        #expect(h.controller.isHolding)
+        h.layout()
+        #expect(abs(h.screenTop(of: row(h, 10, 5))! + 12) <= 1)
+        clock.advance(5)
+        #expect(!h.controller.isHolding)
+        #expect(samePlace(h.controller.currentPosition(), ReadingPosition(chapter: 10, paragraph: 5, offset: 12)))
+    }
+
+    // MARK: Place kept
+
+    /// Opens the generated book at its start and reads on by drags of 700 pt for 12 screens (so the
+    /// rows above the place have their real heights, not the estimate), then 20 pt more (no hold
+    /// running), with that place reported.
+    private func reading(
+        _ clock: ManualClock, appearance: ReadingAppearance = .defaults, size: CGSize = ReaderListHarness.phone
+    ) async -> (ReaderListHarness, ReadingPosition) {
+        let h = ReaderListHarness(content: await content(), appearance: appearance, size: size, clock: clock)
+        h.controller.startAtTop()
+        for _ in 0..<12 { h.drag(by: 700) }
+        h.drag(by: 20)
+        clock.advance(1)
+        let place = h.controller.currentPosition()
+        return (h, place)
+    }
+
+    /// After a change: the same paragraph is on top, at the same offset (± 1) or, when the paragraph
+    /// is now shorter than that, at its last point; nothing else was reported. Returns the place.
+    @discardableResult
+    private func expectKept(
+        _ h: ReaderListHarness, _ clock: ManualClock, _ place: ReadingPosition, _ what: String
+    ) -> ReadingPosition {
+        let reports = h.positions.count
+        clock.advance(1)
+        var kept = place
+        let height = Int(h.controller.frame(of: row(h, place.chapter, place.paragraph))!.height)
+        kept.offset = min(place.offset, height - 1)
+        #expect(h.positions.count == reports || (h.positions.count == reports + 1 && h.positions.last == kept),
+                "\(what): reported \(h.positions[reports...])")
+        endHold(h)
+        #expect(samePlace(topOnScreen(h), kept), "\(what): \(topOnScreen(h)) instead of \(kept)")
+        #expect(samePlace(h.controller.currentPosition(), kept), "\(what)")
+        return kept
+    }
+
+    @Test("text size 14 → 30 keeps the top paragraph")
+    func textSize() async {
+        let clock = ManualClock()
+        let (h, place) = await reading(clock, appearance: Self.appearance { $0.textSize = 14 })
+        defer { h.close(); files.close() }
+        h.update(appearance: Self.appearance { $0.textSize = 30 })
+        expectKept(h, clock, place, "text size")
+    }
+
+    @Test("margins 4 → 48")
+    func margins() async {
+        let clock = ManualClock()
+        let (h, place) = await reading(clock, appearance: Self.appearance { $0.horizontalMargin = 4 })
+        defer { h.close(); files.close() }
+        h.update(appearance: Self.appearance { $0.horizontalMargin = 48 })
+        expectKept(h, clock, place, "margins")
+    }
+
+    @Test("justify and hyphenation toggled")
+    func justifyHyphenation() async {
+        let clock = ManualClock()
+        let (h, place) = await reading(clock, appearance: Self.appearance { $0.justify = true; $0.hyphenate = true })
+        defer { h.close(); files.close() }
+        h.update(appearance: Self.appearance { $0.justify = false; $0.hyphenate = true })
+        expectKept(h, clock, place, "justify off")
+        h.update(appearance: Self.appearance { $0.justify = false; $0.hyphenate = false })
+        expectKept(h, clock, place, "hyphenation off")
+    }
+
+    @Test("illustrations off then on, the top row being a picture")
+    func illustrations() async {
+        let clock = ManualClock()
+        let h = ReaderListHarness(content: await content(), clock: clock)
+        defer { h.close(); files.close() }
+        let rows = h.controller.content.index.rows
+        // A picture deep in the book with a paragraph right after it.
+        let picture = rows.indices.first { i in
+            i > rows.count / 2 && { if case .image = rows[i] { true } else { false } }()
+                && { if case .paragraph = rows[i + 1] { true } else { false } }()
+        }!
+        guard case let .paragraph(c, p) = rows[picture + 1] else { return }
+        h.jump(ReadingPosition(chapter: c, paragraph: p))
+        h.drag(by: -10)  // the picture's last 10 pt on top
+        #expect(h.controller.visibleRows.first { h.controller.frame(of: $0)!.maxY > h.list.contentOffset.y } == picture)
+        clock.advance(1)
+        let place = ReadingPosition(chapter: c, paragraph: p)
+        #expect(h.controller.currentPosition() == place)
+        h.update(content: h.controller.content.with(showIllustrations: false), appearance: .defaults)
+        expectKept(h, clock, place, "illustrations off")
+        h.update(content: h.controller.content.with(showIllustrations: true), appearance: .defaults)
+        expectKept(h, clock, place, "illustrations on")
+    }
+
+    @Test("rotating 393×852 → 852×393 and back keeps the top paragraph")
+    func rotation() async {
+        let clock = ManualClock()
+        let (h, place) = await reading(clock)
+        defer { h.close(); files.close() }
+        h.resize(to: CGSize(width: 852, height: 393))
+        let landscape = expectKept(h, clock, place, "landscape")
+        h.resize(to: ReaderListHarness.phone)
+        expectKept(h, clock, landscape, "portrait")
+    }
+
+    @Test("iPad 1210 → 600 pt width keeps it")
+    func splitView() async {
+        let clock = ManualClock()
+        let (h, place) = await reading(clock, size: ReaderListHarness.tablet)
+        defer { h.close(); files.close() }
+        h.resize(to: CGSize(width: 600, height: ReaderListHarness.tablet.height))
+        expectKept(h, clock, place, "600 pt")
+    }
+
+    @Test("a theme change does not jump and reports nothing")
+    func theme() async {
+        let clock = ManualClock()
+        let (h, _) = await reading(clock)
+        defer { h.close(); files.close() }
+        let reports = h.positions.count
+        let offset = h.list.contentOffset.y
+        let measured = h.controller.heights.measurements
+        h.update(appearance: Self.appearance { $0.theme = .NIGHT })
+        clock.advance(1)
+        #expect(!h.controller.isHolding)
+        #expect(h.list.contentOffset.y == offset)
+        #expect(h.positions.count == reports)
+        #expect(h.controller.heights.measurements == measured)
+        for case let cell as ParagraphCell in h.list.visibleCells {
+            #expect(cell.textBlock.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
+                == ReaderPalette.of(.NIGHT).ink)
+        }
+    }
+
+    @Test("in a 50,000-character paragraph, position (0, 0, 9000) survives a rotation as paragraph 0 with an offset greater than 0")
+    func longParagraph() async {
+        let text = String(String(repeating: "Mississippi steamboats outmanoeuvred extraordinarily ", count: 1_000).prefix(50_000))
+        let clock = ManualClock()
+        let h = ReaderListHarness(content: await content(makeBook([("Long", [text], [])])), clock: clock)
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 0, paragraph: 0, offset: 9_000))
+        #expect(abs(h.screenTop(of: 1)! + 9_000) <= 1)
+        h.resize(to: CGSize(width: 852, height: 393))
+        endHold(h)
+        let top = topOnScreen(h)
+        #expect(top.chapter == 0 && top.paragraph == 0 && top.offset > 0, "\(top)")
+        #expect(abs(top.offset - 9_000) <= 1)
+    }
+}

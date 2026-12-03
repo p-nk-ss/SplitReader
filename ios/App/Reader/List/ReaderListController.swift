@@ -14,6 +14,10 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     private(set) var content: ReaderContent
     private(set) var appearance: ReadingAppearance
     var onTap: (() -> Void)?
+    /// The Reading position at the top, 300 ms after it last changed (`ReaderListController+Jump`).
+    var onPositionChanged: ((ReadingPosition) -> Void)?
+    /// True on entering the end-of-book state, false on leaving it.
+    var onBookEndChanged: ((Bool) -> Void)?
 
     private(set) var collectionView: ReaderCollectionView!
     /// The list's one tap recognizer: no row has its own, so a tap anywhere toggles once.
@@ -22,7 +26,12 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     /// Measured paragraph and masthead heights for the current layout style.
     let heights = RowHeights()
     private var heightStyle: HeightStyle
-    private var laidOutSize: CGSize = .zero
+    /// The list size the rows were last laid out for; a different one re-jumps to the place.
+    private(set) var laidOutSize: CGSize = .zero
+    /// The time source of the hold's deadline and of the position reports' debounce.
+    let clock: any ReaderListClock
+    /// Where the list is: the jump's hold, the reports, the end of book (`+Jump`).
+    var place = ReaderListPlace()
 
     /// Everything a cached height depends on besides the row and the width.
     private struct HeightStyle: Equatable {
@@ -42,10 +51,14 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         }
     }
 
-    init(content: ReaderContent, appearance: ReadingAppearance, pictures: PictureSizes = PictureSizes()) {
+    init(
+        content: ReaderContent, appearance: ReadingAppearance, pictures: PictureSizes = PictureSizes(),
+        clock: any ReaderListClock = SystemReaderListClock()
+    ) {
         self.content = content
         self.appearance = appearance
         self.pictures = pictures
+        self.clock = clock
         heightStyle = HeightStyle(content, appearance, nil)
         super.init(nibName: nil, bundle: nil)
     }
@@ -85,46 +98,88 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
             list.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
         ])
         // After every layout pass of the list — any change of its bounds, by a scroll or by code —
-        // the tall paragraphs on screen make their visible bands exist before the next display.
-        list.didLayout = { [unowned list] in
+        // the tall paragraphs on screen make their visible bands exist before the next display, then
+        // a running hold re-applies its target and the place is read.
+        list.didLayout = { [weak self, unowned list] in
             for case let cell as ParagraphCell in list.visibleCells { cell.textBlock.updateBands() }
+            self?.listDidLayout()
         }
         collectionView = list
         heightStyle = HeightStyle(content, appearance, traitCollection.preferredContentSizeCategory)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: Self, _) in
-            controller.restyle()
+            controller.restyle(before: controller.placeBeforeChange())
         }
         applyColors()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // A new reading height changes the picture cap: the rows are asked their heights again.
+        // A new size (rotation, split view, the safe area) changes the widths and the picture cap:
+        // the rows are asked their heights again, and the list goes back to the place it showed
+        // before — read from the last pass at the old size, while those frames were still there.
         let size = collectionView.bounds.size
-        if size != laidOutSize {
-            let resized = laidOutSize != .zero
-            laidOutSize = size
-            if resized { collectionView.reloadData() }
+        guard size != laidOutSize else { return }
+        let resized = laidOutSize != .zero
+        let before = resized ? placeBeforeChange() : nil
+        laidOutSize = size
+        if resized {
+            reloadKeepingPlace(before)
+        } else {
+            performDeferredJump()
         }
     }
 
-    /// Shows `content` in `appearance`: rows, heights and colours follow the new values.
+    /// Shows `content` in `appearance`: rows, heights and colours follow the new values. A change
+    /// of the rows or of any height keeps the place (a jump to the position shown before); a change
+    /// of colours only recolours the rows in place; another book starts unplaced.
     func update(content: ReaderContent, appearance: ReadingAppearance) {
+        let sameBook = content.book.filePath == self.content.book.filePath
+        if !sameBook { forgetPlace() }
+        let before = isViewLoaded ? placeBeforeChange() : nil
+        let sameRows = sameBook && content.index.rows == self.content.index.rows
         self.content = content
         self.appearance = appearance
         guard isViewLoaded else { return }
-        restyle()
+        restyle(rowsChanged: !sameRows, before: before)
     }
 
-    private func restyle() {
+    private func restyle(rowsChanged: Bool = false, before: ReaderJump?) {
         let style = HeightStyle(content, appearance, traitCollection.preferredContentSizeCategory)
-        if style != heightStyle {
+        let heightsChanged = style != heightStyle
+        if heightsChanged {
             heights.removeAll()
             heightStyle = style
         }
         applyColors()
-        collectionView.reloadData()
+        if rowsChanged || heightsChanged {
+            reloadKeepingPlace(before)
+        } else {
+            recolourRows()
+        }
     }
+
+    /// Reloads every row; a placed list then jumps back to `before` with a fresh hold. The text-still
+    /// row of the last pass does not outlive the reload (its index may name another row now).
+    private func reloadKeepingPlace(_ before: ReaderJump?) {
+        forgetStillRow()
+        collectionView.reloadData()
+        if let before { jump(before) }
+    }
+
+    /// The rows on screen and those prepared around them take the new colours in place: no row is
+    /// reloaded, so none returns to its estimate and no picture is decoded again.
+    private func recolourRows() {
+        let visible = collectionView.indexPathsForVisibleItems.map(\.item)
+        guard let first = visible.min(), let last = visible.max() else { return }
+        let count = content.index.rows.count
+        let around = max(0, first - Self.recolourMargin)...min(count - 1, last + Self.recolourMargin)
+        UIView.performWithoutAnimation {
+            collectionView.reconfigureItems(at: around.map { IndexPath(item: $0, section: 0) })
+        }
+    }
+
+    /// Rows on each side of the visible ones recoloured with them (cells prepared ahead of display).
+    private static let recolourMargin = 8
 
     private func applyColors() {
         view.backgroundColor = palette.bg
@@ -221,9 +276,13 @@ final class EndPaddingCell: ReaderRowCell {
 /// The reader's collection view: reports each layout pass, after the cells are placed.
 final class ReaderCollectionView: UICollectionView {
     var didLayout: (() -> Void)?
+    /// Inside UIKit's own layout pass (an offset change seen then is UIKit's, not a scroll).
+    private(set) var isLayingOut = false
 
     override func layoutSubviews() {
+        isLayingOut = true
         super.layoutSubviews()
+        isLayingOut = false
         didLayout?()
     }
 }

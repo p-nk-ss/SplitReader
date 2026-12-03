@@ -16,31 +16,67 @@ final class ReaderListHarness {
     let controller: ReaderListController
     private(set) var taps = 0
 
+    /// What the list reported, in order.
+    private(set) var positions: [ReadingPosition] = []
+    private(set) var bookEnds: [Bool] = []
+
     init(
         content: ReaderContent, appearance: ReadingAppearance = .defaults, size: CGSize = phone,
-        pictures: PictureSizes = PictureSizes()
+        pictures: PictureSizes = PictureSizes(), clock: any ReaderListClock = SystemReaderListClock()
     ) {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: size)
-        controller = ReaderListController(content: content, appearance: appearance, pictures: pictures)
+        controller = ReaderListController(content: content, appearance: appearance, pictures: pictures, clock: clock)
         window.rootViewController = controller
         window.makeKeyAndVisible()
         controller.onTap = { [unowned self] in taps += 1 }
+        controller.onPositionChanged = { [weak self] in self?.positions.append($0) }
+        controller.onBookEndChanged = { [weak self] in self?.bookEnds.append($0) }
         layout()
     }
+
+    /// Gives the window a new size (a rotation, split view) and lays out.
+    func resize(to size: CGSize) {
+        window.frame = CGRect(origin: .zero, size: size)
+        layout()
+    }
+
+    /// Jumps and lays out.
+    func jump(_ position: ReadingPosition, atChapterStart: Bool = false) {
+        controller.jump(ReaderJump(position: position, atChapterStart: atChapterStart))
+        layout()
+    }
+
+    /// Scrolls by `dy` as a finger would (the hold ends at the drag's start) and lays out.
+    func drag(by dy: CGFloat) {
+        controller.scrollViewWillBeginDragging(list)
+        list.contentOffset.y += dy
+        layout()
+    }
+
+    /// The top of row `row` on screen, relative to the list's top (nil when not laid out).
+    func screenTop(of row: Int) -> CGFloat? {
+        guard let frame = controller.frame(of: row) else { return nil }
+        return frame.minY - list.contentOffset.y
+    }
+
+    /// The bottom of the scrollable range.
+    var maxOffset: CGFloat { max(0, list.contentSize.height - list.bounds.height) }
 
     var list: UICollectionView { controller.collectionView }
 
     /// Lays out until nothing is pending: no layout needed after a Core Animation flush and one
-    /// run-loop turn (at most 50 rounds).
-    func layout() {
+    /// run-loop turn (at most 50 rounds). False when layout was still pending after them.
+    @discardableResult
+    func layout() -> Bool {
         for _ in 0..<50 {
             window.layoutIfNeeded()
             CATransaction.flush()
             RunLoop.main.run(until: Date())
-            if !needsLayout(window) { return }
+            if !needsLayout(window) { return true }
         }
+        return false
     }
 
     private func needsLayout(_ view: UIView) -> Bool {
@@ -83,6 +119,41 @@ final class ReaderListHarness {
     func close() {
         window.isHidden = true
         window.rootViewController = nil
+    }
+}
+
+/// A clock the test moves: timers fire, in order, when `advance` passes their time.
+@MainActor
+final class ManualClock: ReaderListClock {
+    private(set) var now: TimeInterval = 1_000
+    private var timers: [Timer] = []
+
+    final class Timer: ReaderListTimer {
+        let due: TimeInterval
+        let action: @MainActor () -> Void
+        var cancelled = false
+        init(due: TimeInterval, action: @escaping @MainActor () -> Void) {
+            self.due = due
+            self.action = action
+        }
+        func cancel() { cancelled = true }
+    }
+
+    func after(_ seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) -> any ReaderListTimer {
+        let timer = Timer(due: now + seconds, action: action)
+        timers.append(timer)
+        return timer
+    }
+
+    func advance(_ seconds: TimeInterval) {
+        let end = now + seconds
+        while let next = timers.filter({ !$0.cancelled && $0.due <= end }).min(by: { $0.due < $1.due }) {
+            now = next.due
+            next.cancelled = true
+            next.action()
+        }
+        timers.removeAll { $0.cancelled }
+        now = end
     }
 }
 
@@ -167,4 +238,27 @@ func prose(_ n: Int, chapter: Int = 0) -> [String] {
         "Paragraph \(chapter).\(i): the river ran slowly past the mill, and the miller's daughter watched "
             + "the water carry leaves toward the sea while the evening light turned the stones to gold."
     }
+}
+
+/// The generated book of the place tests: 40 chapters of 125 paragraphs (5,000), one to six
+/// sentences each by a seeded pattern (heights far from and around the 160 pt estimate), and 50
+/// pictures of different sizes written to `files`, at seeded anchors.
+func generatedBook(files: ReaderTestFiles) -> Book {
+    let sentence = "The river ran slowly past the mill while the miller's daughter watched the water carry leaves. "
+    var seed: UInt32 = 7
+    func next(_ n: UInt32) -> Int {
+        seed = seed &* 1_103_515_245 &+ 12_345
+        return Int((seed >> 16) % n)
+    }
+    var images: [[ChapterImage]] = Array(repeating: [], count: 40)
+    for i in 0..<50 {
+        let path = files.picture("g\(i).png", width: 200 + 7 * i, height: 120 + 11 * i)
+        images[(i * 4) % 40].append(ChapterImage(anchorParagraph: next(125), path: path))
+    }
+    return makeBook((0..<40).map { c in
+        let paragraphs = (0..<125).map { p in
+            "\(c):\(p) " + String(repeating: sentence, count: 1 + next(6))
+        }
+        return (title: "Chapter \(c + 1)", paragraphs: paragraphs, images: images[c])
+    })
 }
