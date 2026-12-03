@@ -261,6 +261,32 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
             finished.remove(bookUri)
         }
     }
+
+    // The appearance in memory: sanitized on update, published to every stream (current first).
+    private var _appearance = ReadingAppearance.defaults
+    private var subscribers: [UUID: AsyncStream<ReadingAppearance>.Continuation] = [:]
+
+    var appearance: ReadingAppearance { lock.withLock { _appearance } }
+
+    func appearanceUpdates() -> AsyncStream<ReadingAppearance> {
+        let (stream, continuation) = AsyncStream.makeStream(of: ReadingAppearance.self)
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
+        lock.withLock {
+            subscribers[id] = continuation
+            continuation.yield(_appearance)
+        }
+        return stream
+    }
+
+    func updateAppearance(_ transform: @Sendable (ReadingAppearance) -> ReadingAppearance) {
+        lock.withLock {
+            let next = transform(_appearance).sanitized()
+            if next == _appearance { return }
+            _appearance = next
+            for continuation in subscribers.values { continuation.yield(next) }
+        }
+    }
 }
 
 /// The entitlement as a value with its subscribers: `setPremium` reaches every `premiumUpdates`.

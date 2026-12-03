@@ -1,4 +1,5 @@
 import Foundation
+import MirrolitCore
 import Testing
 @testable import MirrolitData
 
@@ -79,6 +80,31 @@ struct KeyValueStoreTests {
             await changes.waitFor(count: 1)
             try await Task.sleep(for: .milliseconds(50))
             #expect(changes.values.count == 1)
+        }
+    }
+
+    /// The manager's typed reads of what the plist hands back (NSNumber), which the in-memory
+    /// store (the original Swift values) never exercises.
+    @Test("ReadingProgressManager round-trips through UserDefaults")
+    func readingProgressManagerRoundTrip() async throws {
+        try await withStore(.userDefaults) { store in
+            let manager = ReadingProgressManager(store: store)
+            manager.saveReadingPosition("/b/x", ReadingPosition(chapter: 3, paragraph: 7, offset: 42))
+            manager.saveProgress("/b/x", 0.25)
+            manager.updateAppearance { appearance in
+                var changed = appearance
+                changed.textSize = 22
+                changed.theme = .NIGHT
+                changed.hyphenate = false
+                return changed
+            }
+
+            let fresh = ReadingProgressManager(store: UserDefaultsStore(suiteName: Self.suiteName))
+            #expect(fresh.getReadingPosition("/b/x") == ReadingPosition(chapter: 3, paragraph: 7, offset: 42))
+            #expect(fresh.getProgress("/b/x") == 0.25)
+            #expect(fresh.appearance.textSize == 22)
+            #expect(fresh.appearance.theme == .NIGHT)
+            #expect(fresh.appearance.hyphenate == false)
         }
     }
 

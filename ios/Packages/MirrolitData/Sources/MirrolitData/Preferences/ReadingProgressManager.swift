@@ -1,10 +1,13 @@
 import Foundation
 import MirrolitCore
 
-/// The per-book reading data of `ReadingProgressManager.kt` in a key-value store (the app: the
-/// `UserDefaults` suite `suiteName`), under Android's key names minus the legacy ones
-/// (`position_v2_`, `last_scroll_*`, `last_book_uri`): iOS never had them.
-public final class ReadingProgressManager: ReadingPreferences {
+/// The per-book reading data and the global reading appearance of `ReadingProgressManager.kt` in a
+/// key-value store (the app: the `UserDefaults` suite `suiteName`), under Android's key names minus
+/// the legacy ones (`position_v2_`, `last_scroll_*`, `last_book_uri`): iOS never had them. The app
+/// builds one instance, so its `appearanceUpdates` streams reach every screen.
+///
+/// `@unchecked Sendable`: the store is Sendable; the appearance and its subscribers are behind `lock`.
+public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendable {
     public static let suiteName = "reading_progress"
 
     /// Every per-book key prefix this class (or Phase 2: `source_language_`) writes; `forgetBook`
@@ -15,10 +18,83 @@ public final class ReadingProgressManager: ReadingPreferences {
     ]
 
     private let store: any KeyValueStore
+    private let lock = NSLock()
+    /// The stored appearance, read once at init and kept in step by `updateAppearance`.
+    private var current: ReadingAppearance
+    private var subscribers: [UUID: AsyncStream<ReadingAppearance>.Continuation] = [:]
 
     public init(store: any KeyValueStore) {
         self.store = store
+        current = Self.readAppearance(store)
     }
+
+    // MARK: Appearance (global keys)
+
+    public var appearance: ReadingAppearance { lock.withLock { current } }
+
+    public func appearanceUpdates() -> AsyncStream<ReadingAppearance> {
+        let (stream, continuation) = AsyncStream.makeStream(of: ReadingAppearance.self)
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            lock.withLock { subscribers[id] = nil }
+        }
+        // Subscribed and given the current value under the lock, so no update falls between.
+        lock.withLock {
+            subscribers[id] = continuation
+            continuation.yield(current)
+        }
+        return stream
+    }
+
+    public func updateAppearance(_ transform: @Sendable (ReadingAppearance) -> ReadingAppearance) {
+        // Under the lock from read to publication: updates are serialized and every stream gets
+        // them in the order they were stored. `transform` runs under it too, so it must not call
+        // back into this manager (the lock is not reentrant, unlike Kotlin's `@Synchronized`).
+        lock.withLock {
+            let cur = current
+            let next = transform(cur).sanitized()
+            if next == cur { return }
+            if next.theme != cur.theme { store.set(next.theme.rawValue, forKey: "reader_theme") }
+            if next.font != cur.font { store.set(next.font.rawValue, forKey: "reading_font") }
+            if next.textSize != cur.textSize { store.set(next.textSize, forKey: "text_size") }
+            if next.lineHeight != cur.lineHeight { store.set(next.lineHeight, forKey: "line_height_multiplier") }
+            if next.letterSpacing != cur.letterSpacing { store.set(next.letterSpacing, forKey: "letter_spacing") }
+            if next.textIndent != cur.textIndent { store.set(next.textIndent, forKey: "text_indent") }
+            if next.paragraphSpacing != cur.paragraphSpacing { store.set(next.paragraphSpacing, forKey: "paragraph_spacing") }
+            if next.horizontalMargin != cur.horizontalMargin { store.set(next.horizontalMargin, forKey: "horizontal_margin") }
+            if next.justify != cur.justify { store.set(next.justify, forKey: "justify_text") }
+            if next.showIllustrations != cur.showIllustrations { store.set(next.showIllustrations, forKey: "show_illustrations") }
+            if next.hyphenate != cur.hyphenate { store.set(next.hyphenate, forKey: "hyphenate") }
+            current = next
+            for continuation in subscribers.values { continuation.yield(next) }
+        }
+    }
+
+    /// Every key, or its `ReadingDefaults` value when missing, then sanitized (Kotlin: `readAppearance`).
+    private static func readAppearance(_ store: any KeyValueStore) -> ReadingAppearance {
+        func float(_ key: String, _ fallback: Float) -> Float {
+            (store.object(forKey: key) as? NSNumber)?.floatValue ?? fallback
+        }
+        func bool(_ key: String, _ fallback: Bool) -> Bool {
+            (store.object(forKey: key) as? NSNumber)?.boolValue ?? fallback
+        }
+        return ReadingAppearance(
+            theme: ReadingAppearance.themeFromName(store.object(forKey: "reader_theme") as? String),
+            font: ReadingAppearance.fontFromName(store.object(forKey: "reading_font") as? String),
+            textSize: float("text_size", ReadingDefaults.TEXT_SIZE),
+            lineHeight: float("line_height_multiplier", ReadingDefaults.LINE_HEIGHT),
+            letterSpacing: float("letter_spacing", ReadingDefaults.LETTER_SPACING),
+            textIndent: float("text_indent", ReadingDefaults.TEXT_INDENT),
+            paragraphSpacing: float("paragraph_spacing", ReadingDefaults.PARAGRAPH_SPACING),
+            horizontalMargin: float("horizontal_margin", ReadingDefaults.HORIZONTAL_MARGIN),
+            justify: bool("justify_text", ReadingDefaults.JUSTIFY_TEXT),
+            hyphenate: bool("hyphenate", ReadingDefaults.HYPHENATE),
+            showIllustrations: bool("show_illustrations", ReadingDefaults.SHOW_ILLUSTRATIONS)
+        ).sanitized()
+    }
+
+    // MARK: Per-book data
 
     public func saveReadingPosition(_ bookUri: String, _ position: ReadingPosition) {
         store.set(position.chapter, forKey: "last_chapter_\(bookUri)")

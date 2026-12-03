@@ -1,8 +1,16 @@
 import Foundation
 
-/// The per-book part of `ReadingPreferences.kt`: the reader's place, progress, excerpt and
-/// "finished" mark for each book. Synchronous, as on Android.
+/// `ReadingPreferences.kt` without translation and TTS: the reader's place, progress, excerpt and
+/// "finished" mark for each book, and the global reading appearance. Synchronous, as on Android.
 public protocol ReadingPreferences: Sendable {
+    /// The reading appearance now (Kotlin: `appearance.value`), sanitized.
+    var appearance: ReadingAppearance { get }
+    /// The appearance now first, then each change once (Kotlin: collecting the `appearance` StateFlow).
+    func appearanceUpdates() -> AsyncStream<ReadingAppearance>
+    /// Stores `transform(appearance)`, sanitized, and publishes it to every `appearanceUpdates`
+    /// stream; nothing is written or published when it equals the current value. Serialized.
+    func updateAppearance(_ transform: @Sendable (ReadingAppearance) -> ReadingAppearance)
+
     /// Persists `position` as `bookUri`'s place.
     func saveReadingPosition(_ bookUri: String, _ position: ReadingPosition)
     /// `bookUri`'s saved Reading position; `ReadingPosition.START` if it was never read.
