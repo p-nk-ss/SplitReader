@@ -15,7 +15,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     private(set) var appearance: ReadingAppearance
     var onTap: (() -> Void)?
 
-    private(set) var collectionView: UICollectionView!
+    private(set) var collectionView: ReaderCollectionView!
     /// The list's one tap recognizer: no row has its own, so a tap anywhere toggles once.
     let tapRecognizer = UITapGestureRecognizer()
     let pictures: PictureSizes
@@ -61,7 +61,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
             widthDimension: .fractionalWidth(1), heightDimension: .estimated(Self.estimatedRowHeight))
         let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
         let layout = UICollectionViewCompositionalLayout(section: NSCollectionLayoutSection(group: group))
-        let list = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        let list = ReaderCollectionView(frame: .zero, collectionViewLayout: layout)
         list.contentInsetAdjustmentBehavior = .never
         list.showsVerticalScrollIndicator = false
         list.showsHorizontalScrollIndicator = false
@@ -84,6 +84,11 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
             list.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             list.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
         ])
+        // After every layout pass of the list — any change of its bounds, by a scroll or by code —
+        // the tall paragraphs on screen make their visible bands exist before the next display.
+        list.didLayout = { [unowned list] in
+            for case let cell as ParagraphCell in list.visibleCells { cell.textBlock.updateBands() }
+        }
         collectionView = list
         heightStyle = HeightStyle(content, appearance, traitCollection.preferredContentSizeCategory)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: Self, _) in
@@ -211,4 +216,14 @@ final class EndPaddingCell: ReaderRowCell {
     }
 
     override func measure(width: CGFloat) -> CGFloat { ReaderListController.endPadding }
+}
+
+/// The reader's collection view: reports each layout pass, after the cells are placed.
+final class ReaderCollectionView: UICollectionView {
+    var didLayout: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        didLayout?()
+    }
 }

@@ -205,6 +205,10 @@ struct ReaderListLayoutTests {
         #expect(!cell.isAccessibilityElement)
         #expect(!cell.textBlock.clipsToBounds && !cell.clipsToBounds && !cell.contentView.clipsToBounds)
         #expect(cell.backgroundColor == .clear && cell.contentView.backgroundColor == .clear)
+        // An ordinary paragraph is one drawing view over the whole text view.
+        #expect(!cell.textBlock.isBanded)
+        #expect(cell.textBlock.slices.count == 1)
+        #expect(cell.textBlock.slices[0]?.frame == cell.textBlock.bounds)
     }
 
     @Test("a paragraph row is exactly as wide as the list minus two margins, at margins 4, 32 and 48 (phone and tablet window)",
@@ -429,20 +433,101 @@ struct ReaderListLayoutTests {
         print("ReaderListLayoutTests.layoutBudget slowest row: \(slowest.0) \(slowest.1) s")
     }
 
-    @Test("a 50,000-character paragraph is drawn in the list: ink on screen at its start and deep inside it")
+    private static let longText = String(
+        String(repeating: "Mississippi steamboats outmanoeuvred extraordinarily ", count: 1_000).prefix(50_000))
+
+    @Test("a 50,000-character paragraph is drawn in bands: the visible ones exist after any move of the list, no drawn layer is taller than two lists, the first display of its visible bands takes under 0.1 s")
     func longParagraphDrawn() async {
-        let long = String(String(repeating: "Mississippi steamboats outmanoeuvred extraordinarily ", count: 1_000).prefix(50_000))
-        let content = await Self.content(makeBook([("Long", [long], [])]))
+        let content = await Self.content(makeBook([("Long", [Self.longText], [])]))
         let h = ReaderListHarness(content: content)
         defer { h.close() }
+        let list = h.list
         let frame = h.controller.frame(of: 1)!
-        #expect(frame.height > 10 * h.list.bounds.height)
-        for y in [frame.minY, frame.minY + frame.height / 2] {
-            h.list.contentOffset.y = y
+        #expect(frame.height > 10 * list.bounds.height)
+        var slowestDisplay = 0.0
+        for y in [frame.minY, frame.minY + frame.height / 2, frame.maxY - list.bounds.height] {
+            // The offset set by code and one layout pass of the list, no run-loop turn: the bands that
+            // meet the visible bounds exist before anything is displayed.
+            list.contentOffset.y = y
+            list.layoutIfNeeded()
+            let text = (list.cellForItem(at: IndexPath(item: 1, section: 0)) as! ParagraphCell).textBlock
+            #expect(text.isBanded)
+            let visible = list.convert(list.bounds, to: text).intersection(text.bounds)
+            let bands = text.slices.values.map(\.frame).sorted { $0.minY < $1.minY }
+            #expect(Self.covers(bands, from: visible.minY, to: visible.maxY), "bands \(bands) for \(visible)")
+            #expect(bands.count <= Int((list.bounds.height / TextBlockView.bandHeight).rounded(.up)) + 3)
+
+            let start = Date()
+            for slice in text.slices.values { slice.layer.displayIfNeeded() }
+            slowestDisplay = max(slowestDisplay, Date().timeIntervalSince(start))
+
             h.layout()
-            #expect(InkProbe.hasInk(h.window, in: h.list.convert(CGRect(x: 0, y: y, width: h.list.bounds.width, height: 200), to: h.window)),
+            Self.displayAll(list.layer)
+            #expect(text.layer.contents == nil)
+            let tallest = Self.tallestDrawnLayer(list.layer)
+            #expect(tallest > 0 && tallest <= 2 * list.bounds.height, "a drawn layer \(tallest) pt tall")
+            #expect(InkProbe.hasInk(h.window, in: list.convert(CGRect(x: 0, y: y, width: list.bounds.width, height: 200), to: h.window)),
                     "no ink at \(y)")
         }
+        #expect(slowestDisplay < 0.1)
+        print("ReaderListLayoutTests.longParagraphDrawn slowest first display of the visible bands: \(slowestDisplay) s")
+    }
+
+    /// Whether `frames`, sorted, cover `minY…maxY` without a gap.
+    private static func covers(_ frames: [CGRect], from minY: CGFloat, to maxY: CGFloat) -> Bool {
+        var reached = minY
+        for f in frames where f.minY <= reached { reached = max(reached, f.maxY) }
+        return reached >= maxY
+    }
+
+    private static func displayAll(_ layer: CALayer) {
+        layer.displayIfNeeded()
+        layer.sublayers?.forEach(displayAll)
+    }
+
+    /// The tallest layer under `layer` that holds drawn content (a backing store).
+    private static func tallestDrawnLayer(_ layer: CALayer) -> CGFloat {
+        let own = layer.contents != nil ? layer.bounds.height : 0
+        return (layer.sublayers ?? []).map(tallestDrawnLayer).reduce(own, max)
+    }
+
+    @Test("where two bands meet, the drawing is exactly the unbanded one: no line cut, none drawn twice")
+    func bandSeam() async throws {
+        let content = await Self.content(makeBook([("Long", [Self.longText], [])]))
+        let h = ReaderListHarness(content: content)
+        defer { h.close() }
+        let list = h.list
+        let cell = h.cell(1) as! ParagraphCell
+        let text = cell.textBlock
+        let o = TextBlockView.inkOutset
+        let strip: CGFloat = 40  // points above and below the seam
+        func unbanded(_ seam: CGFloat) -> [UInt8] {
+            InkProbe.render(size: CGSize(width: text.bounds.width, height: 2 * strip)) { _ in
+                text.drawText(
+                    in: CGRect(x: 0, y: 0, width: text.bounds.width, height: 2 * strip),
+                    at: CGPoint(x: o, y: o - (seam - strip)))
+            }
+        }
+        // A seam that cuts through a line of glyphs: ink on both pixel rows next to it.
+        let width = Int(text.bounds.width * InkProbe.scale)
+        let seamRow = Int(strip * InkProbe.scale)
+        let seam = try #require((1..<40).map { CGFloat($0) * TextBlockView.bandHeight }.first { seam in
+            let pixels = unbanded(seam)
+            return InkProbe.rowHasInk(pixels, row: seamRow - 1, width: width) && InkProbe.rowHasInk(pixels, row: seamRow, width: width)
+        })
+
+        list.contentOffset.y = frame(of: text, in: list).minY + seam - list.bounds.height / 2
+        list.layoutIfNeeded()
+        let index = Int(seam / TextBlockView.bandHeight)
+        #expect(text.slices[index - 1] != nil && text.slices[index] != nil)
+        let banded = InkProbe.render(size: CGSize(width: text.bounds.width, height: 2 * strip)) { context in
+            InkProbe.drawSlices(of: text, in: context, offset: CGPoint(x: 0, y: -(seam - strip)))
+        }
+        #expect(banded == unbanded(seam))
+    }
+
+    private func frame(of view: UIView, in list: UIScrollView) -> CGRect {
+        view.convert(view.bounds, to: list)
     }
 
     @Test("no ink is cut at the top or bottom of a paragraph: tall accents and deep descenders at ×1.2, Arabic in a Latin face")
@@ -463,7 +548,9 @@ struct ReaderListLayoutTests {
             view.frame = TextBlockView.frame(forText: CGRect(x: 0, y: 0, width: width, height: textHeight))
             view.layoutIfNeeded()
             // What the view draws into its own bounds (its backing store) …
-            let drawn = InkProbe.inkBounds(size: view.bounds.size) { _ in view.draw(view.bounds) }
+            let drawn = InkProbe.inkBounds(size: view.bounds.size) { context in
+                InkProbe.drawSlices(of: view, in: context, offset: .zero)
+            }
             // … against the same layout drawn into a canvas far larger than the text.
             let pad: CGFloat = 40
             let canvas = CGSize(width: width + 2 * pad, height: textHeight + 2 * pad)
@@ -520,10 +607,10 @@ final class GatedLoader {
 /// Where ink is in a drawing or on screen (alpha or colour different from the background).
 @MainActor
 enum InkProbe {
-    /// The bounding box, in points, of every pixel with ink in what `draw` draws into a clear
-    /// canvas of `size` at 2× (nil: none).
-    static func inkBounds(size: CGSize, draw: (CGContext) -> Void) -> CGRect? {
-        let scale: CGFloat = 2
+    static let scale: CGFloat = 2
+
+    /// The RGBA pixels of what `draw` draws into a clear canvas of `size` points at `scale`.
+    static func render(size: CGSize, draw: (CGContext) -> Void) -> [UInt8] {
         let w = Int((size.width * scale).rounded(.up)), h = Int((size.height * scale).rounded(.up))
         let context = CGContext(
             data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
@@ -533,7 +620,30 @@ enum InkProbe {
         UIGraphicsPushContext(context)
         draw(context)
         UIGraphicsPopContext()
-        let pixels = context.data!.bindMemory(to: UInt8.self, capacity: w * h * 4)
+        return Array(UnsafeBufferPointer(start: context.data!.bindMemory(to: UInt8.self, capacity: w * h * 4), count: w * h * 4))
+    }
+
+    /// Draws each slice of `view` as its own backing store would hold it: at its place (moved by
+    /// `offset`), clipped to its bounds.
+    static func drawSlices(of view: TextBlockView, in context: CGContext, offset: CGPoint) {
+        for slice in view.slices.values {
+            context.saveGState()
+            context.translateBy(x: slice.frame.minX + offset.x, y: slice.frame.minY + offset.y)
+            context.clip(to: slice.bounds)
+            slice.draw(slice.bounds)
+            context.restoreGState()
+        }
+    }
+
+    static func rowHasInk(_ pixels: [UInt8], row: Int, width: Int) -> Bool {
+        (0..<width).contains { pixels[(row * width + $0) * 4 + 3] > 0 }
+    }
+
+    /// The bounding box, in points, of every pixel with ink in what `draw` draws into a clear
+    /// canvas of `size` (nil: none).
+    static func inkBounds(size: CGSize, draw: (CGContext) -> Void) -> CGRect? {
+        let w = Int((size.width * scale).rounded(.up)), h = Int((size.height * scale).rounded(.up))
+        let pixels = render(size: size, draw: draw)
         var minX = w, minY = h, maxX = -1, maxY = -1
         for y in 0..<h {
             for x in 0..<w where pixels[(y * w + x) * 4 + 3] > 0 {

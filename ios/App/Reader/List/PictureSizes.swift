@@ -19,8 +19,11 @@ struct PictureSizes: Sendable {
         self.read = read
     }
 
-    /// The picture's upright size in pixels; nil when the file is missing or unreadable, an SVG
-    /// (ImageIO does not read it), cut short (ImageIO does not call it complete) or zero-sized.
+    /// The picture's upright size in pixels; nil when ImageIO cannot read one: a missing or empty
+    /// file, an SVG, a header cut short, a GIF cut before its first frame, no size, a zero size.
+    /// A picture has a row exactly when it can be shown: a PNG or JPEG cut in its pixel data keeps
+    /// its size, because ImageIO still decodes the part that is there (the rest stays blank), and
+    /// bytes after a JPEG's or GIF's end are ignored (PictureSizesTests pins each case).
     func size(of path: String) -> PixelSize? {
         read(path)
     }
@@ -51,8 +54,7 @@ struct PictureSizes: Sendable {
     }
 
     private static func headerSize(_ path: String) -> PixelSize? {
-        guard let source = source(path), endsWhole(path, type: CGImageSourceGetType(source) as String?),
-              CGImageSourceGetCount(source) > 0, CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+        guard let source = source(path), CGImageSourceGetCount(source) > 0,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
               let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
@@ -62,32 +64,5 @@ struct PictureSizes: Sendable {
         return (5...8).contains(orientation)
             ? PixelSize(width: height, height: width)
             : PixelSize(width: width, height: height)
-    }
-
-    /// How far from a file's end its end marker is looked for (bytes some writers append after it).
-    private static let trailerWindow = 1_024
-
-    /// Whether a PNG or JPEG file still has its end marker (PNG `IEND`, JPEG EOI `FF D9`) in its
-    /// last kilobyte, and a GIF ends with its trailer byte `3B` (a lone byte, so only the last one
-    /// counts). ImageIO calls a file cut in its pixel data complete as
-    /// long as the header is whole (it reports the size; the decode then fails): such a picture
-    /// would reserve an empty box, so it is treated as unreadable. Other types are not checked.
-    private static func endsWhole(_ path: String, type: String?) -> Bool {
-        let marker: [UInt8]
-        switch type {
-        case "public.png": marker = Array("IEND".utf8)
-        case "public.jpeg": marker = [0xFF, 0xD9]
-        case "com.compuserve.gif": marker = [0x3B]
-        default: return true
-        }
-        let window = marker == [0x3B] ? 1 : trailerWindow
-        guard let handle = FileHandle(forReadingAtPath: path) else { return false }
-        defer { try? handle.close() }
-        guard let end = try? handle.seekToEnd() else { return false }
-        let start = end > UInt64(window) ? end - UInt64(window) : 0
-        guard (try? handle.seek(toOffset: start)) != nil, let tail = try? handle.readToEnd() else { return false }
-        let bytes = [UInt8](tail)
-        guard bytes.count >= marker.count else { return false }
-        return (0...(bytes.count - marker.count)).contains { bytes[$0..<($0 + marker.count)].elementsEqual(marker) }
     }
 }

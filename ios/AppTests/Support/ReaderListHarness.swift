@@ -111,15 +111,26 @@ final class ReaderTestFiles {
         return book
     }
 
-    /// A solid grey picture of `width` × `height` pixels in `type`, written to this folder.
+    /// A picture of `width` × `height` pixels in `type`, written to this folder: solid grey, or
+    /// seeded noise (`noise`), whose pixel data does not compress away, so cutting the file cuts it.
     @discardableResult
-    func picture(_ name: String, width: Int, height: Int, type: UTType = .png, orientation: Int? = nil) -> String {
+    func picture(
+        _ name: String, width: Int, height: Int, type: UTType = .png, orientation: Int? = nil, noise: Bool = false
+    ) -> String {
         let url = root.appendingPathComponent(name)
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
         context.setFillColor(gray: 0.5, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        if noise {
+            let pixels = context.data!.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * height)
+            var seed: UInt32 = 12_345
+            for i in 0..<(context.bytesPerRow * height) {
+                seed = seed &* 1_103_515_245 &+ 12_345
+                pixels[i] = UInt8(truncatingIfNeeded: seed >> 16)
+            }
+        }
         let destination = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil)!
         var properties: [CFString: Any] = [:]
         if let orientation { properties[kCGImagePropertyOrientation] = orientation }
