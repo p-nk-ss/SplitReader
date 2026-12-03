@@ -176,32 +176,30 @@ struct LibraryIntegrationTests {
     func survivesMovedContainer() async throws {
         try await withTempDir { dir in
             let store = InMemoryKeyValueStore()
+            let first = dir.appendingPathComponent("first", isDirectory: true)
+            let key: String
             do {
-                let first = dir.appendingPathComponent("first", isDirectory: true)
-                let key: String
-                do {
-                    let s = try LibraryStack(root: first, store: store)
-                    key = try await s.importAndMark("cover-b.epub")
-                    _ = try await s.importFixture("full-features.fb2")
-                }
-                // Reinstall or restore: the same container content at another path.
-                let second = dir.appendingPathComponent("second", isDirectory: true)
-                try FileManager.default.moveItem(at: first, to: second)
-
-                let s = try LibraryStack(root: second, store: store)
-                let books = await s.books()
-                #expect(books.count == 2)
-                for book in books {
-                    let cover = try #require(book.coverPath)
-                    #expect(cover.hasPrefix(s.paths.filesDir.path), "\(cover)")
-                    #expect(FileManager.default.fileExists(atPath: cover), "\(cover)")
-                    #expect(await s.files.bookFile(for: book.uri) != nil)
-                }
-                #expect(try s.column("SELECT bookUri FROM bookmarks") == [key])
-                #expect(s.preferences.getReadingPosition(key) == ReadingPosition(chapter: 1, paragraph: 0, offset: 12))
-                // And it still opens.
-                #expect(try await s.importFixture("cover-b.epub") == .opened(uri: key))
+                let s = try LibraryStack(root: first, store: store)
+                key = try await s.importAndMark("cover-b.epub")
+                _ = try await s.importFixture("full-features.fb2")
             }
+            // Reinstall or restore: the same container content at another path.
+            let second = dir.appendingPathComponent("second", isDirectory: true)
+            try FileManager.default.moveItem(at: first, to: second)
+
+            let s = try LibraryStack(root: second, store: store)
+            let books = await s.books()
+            #expect(books.count == 2)
+            for book in books {
+                let cover = try #require(book.coverPath)
+                #expect(cover.hasPrefix(s.paths.filesDir.path), "\(cover)")
+                #expect(FileManager.default.fileExists(atPath: cover), "\(cover)")
+                #expect(await s.files.bookFile(for: book.uri) != nil)
+            }
+            #expect(try s.column("SELECT bookUri FROM bookmarks") == [key])
+            #expect(s.preferences.getReadingPosition(key) == ReadingPosition(chapter: 1, paragraph: 0, offset: 12))
+            // And it still opens.
+            #expect(try await s.importFixture("cover-b.epub") == .opened(uri: key))
         }
     }
 

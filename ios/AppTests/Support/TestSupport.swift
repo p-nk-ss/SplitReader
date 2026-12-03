@@ -1,5 +1,4 @@
 import Foundation
-import Testing
 
 /// The repository root: the first directory above this file that holds `golden/README.md` (the
 /// simulator reads the host's files).
