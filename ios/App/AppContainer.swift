@@ -27,18 +27,14 @@ final class AppContainer {
 
     /// The app's own container, with the `UserDefaults` suites of the reading data and entitlement.
     static func live() throws -> AppContainer {
-        try AppContainer(paths: AppPaths.container(), inbox: AppPaths.inbox()) { name in
-            // nil only for a reserved name (the app's own domain, NSGlobalDomain): never these.
-            guard let suite = UserDefaults(suiteName: name) else { preconditionFailure("no UserDefaults suite \(name)") }
-            return suite
-        }
+        try AppContainer(paths: AppPaths.container(), inbox: AppPaths.inbox()) { UserDefaultsStore(suiteName: $0) }
     }
 
-    /// `defaults` gives the `UserDefaults` for a suite name (`ReadingProgressManager.suiteName`,
-    /// `EntitlementRepositoryImpl.suiteName`); tests give suites of their own. `now`: the clock the
+    /// `stores` gives the key-value store for a suite name (`ReadingProgressManager.suiteName`,
+    /// `EntitlementRepositoryImpl.suiteName`); tests give in-memory stores. `now`: the clock the
     /// Inbox clean-up judges ages by.
     init(
-        paths: AppPaths, inbox: URL, defaults: (_ suiteName: String) -> UserDefaults,
+        paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         now: @escaping @Sendable () -> Date = { Date() }
     ) throws {
         self.paths = paths
@@ -47,8 +43,8 @@ final class AppContainer {
         let database = try AppDatabase(path: paths.databaseFile)
         let library = BookLibraryRepositoryImpl(database: database, filesDir: paths.filesDir, crashReporter: crashReporter)
         let files = AppPrivateBookFiles(filesDir: paths.filesDir)
-        let entitlement = EntitlementRepositoryImpl(defaults: defaults(EntitlementRepositoryImpl.suiteName))
-        let preferences = ReadingProgressManager(defaults: defaults(ReadingProgressManager.suiteName))
+        let entitlement = EntitlementRepositoryImpl(store: stores(EntitlementRepositoryImpl.suiteName))
+        let preferences = ReadingProgressManager(store: stores(ReadingProgressManager.suiteName))
         let environment = ParserEnvironment(filesDir: paths.filesDir, cacheDir: paths.cacheDir)
         let parse = ParseBookUseCase(
             parsers: ParseBookUseCase.standardParsers(crashReporter: crashReporter),

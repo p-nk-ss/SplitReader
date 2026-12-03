@@ -175,11 +175,12 @@ struct LibraryIntegrationTests {
     @Test("the library survives a re-created container at another path")
     func survivesMovedContainer() async throws {
         try await withTempDir { dir in
-            try await withDefaults { defaults, _ in
+            let store = InMemoryKeyValueStore()
+            do {
                 let first = dir.appendingPathComponent("first", isDirectory: true)
                 let key: String
                 do {
-                    let s = try LibraryStack(root: first, defaults: defaults)
+                    let s = try LibraryStack(root: first, store: store)
                     key = try await s.importAndMark("cover-b.epub")
                     _ = try await s.importFixture("full-features.fb2")
                 }
@@ -187,7 +188,7 @@ struct LibraryIntegrationTests {
                 let second = dir.appendingPathComponent("second", isDirectory: true)
                 try FileManager.default.moveItem(at: first, to: second)
 
-                let s = try LibraryStack(root: second, defaults: defaults)
+                let s = try LibraryStack(root: second, store: store)
                 let books = await s.books()
                 #expect(books.count == 2)
                 for book in books {
@@ -374,10 +375,8 @@ struct LibraryIntegrationTests {
 
     private func withStack(root: Root = .plain, _ body: (LibraryStack) async throws -> Void) async throws {
         try await withTempDir { dir in
-            try await withDefaults { defaults, _ in
-                let (stackRoot, parserRoot) = try root.make(in: dir)
-                try await body(LibraryStack(root: stackRoot, defaults: defaults, parserRoot: parserRoot))
-            }
+            let (stackRoot, parserRoot) = try root.make(in: dir)
+            try await body(LibraryStack(root: stackRoot, store: InMemoryKeyValueStore(), parserRoot: parserRoot))
         }
     }
 }
@@ -409,7 +408,7 @@ struct LibraryStack {
     let sweep: SweepOrphanBookFilesUseCase
 
     /// `parserRoot`: the same folder as `root` spelled otherwise, for the parsers' environment.
-    init(root: URL, defaults: UserDefaults, clock: MovableClock = MovableClock(), parserRoot: URL? = nil) throws {
+    init(root: URL, store: any KeyValueStore, clock: MovableClock = MovableClock(), parserRoot: URL? = nil) throws {
         paths = AppPaths(
             filesDir: root.appendingPathComponent("files", isDirectory: true),
             cacheDir: root.appendingPathComponent("cache", isDirectory: true))
@@ -419,8 +418,8 @@ struct LibraryStack {
         database = try AppDatabase(path: paths.databaseFile)
         library = BookLibraryRepositoryImpl(database: database, filesDir: paths.filesDir, crashReporter: .none)
         files = AppPrivateBookFiles(filesDir: paths.filesDir, now: { clock.now() })
-        preferences = ReadingProgressManager(defaults: defaults)
-        entitlement = EntitlementRepositoryImpl(defaults: defaults)
+        preferences = ReadingProgressManager(store: store)
+        entitlement = EntitlementRepositoryImpl(store: store)
         let parserPaths = parserRoot.map {
             AppPaths(
                 filesDir: $0.appendingPathComponent("files", isDirectory: true),

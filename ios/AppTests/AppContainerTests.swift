@@ -4,7 +4,7 @@ import MirrolitData
 import Testing
 @testable import Mirrolit
 
-/// The composition root with its real pieces over a temp folder and suites of the test's own:
+/// The composition root with its real pieces over a temp folder and in-memory preference stores:
 /// the wiring the app runs, not a re-typed copy of it.
 @MainActor
 struct AppContainerTests {
@@ -107,10 +107,9 @@ struct AppContainerTests {
         try FileManager.default.createDirectory(at: paths.filesDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: paths.cacheDir, withIntermediateDirectories: true)
         let planted = try plant(paths)
-        try await withTestSuites { suite in
-            let container = try AppContainer(
-                paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true), defaults: suite, now: now)
-            try await body(container, planted)
-        }
+        let container = try AppContainer(
+            paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
+            stores: { _ in InMemoryKeyValueStore() }, now: now)
+        try await body(container, planted)
     }
 }
