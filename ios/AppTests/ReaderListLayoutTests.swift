@@ -1,0 +1,567 @@
+import MirrolitCore
+import Testing
+import UIKit
+@testable import Mirrolit
+
+/// The reader list's rows, laid out in a window: one rule per test, values read back from the views.
+@MainActor
+struct ReaderListLayoutTests {
+    private static func content(_ book: Book, showIllustrations: Bool = true) async -> ReaderContent {
+        await ReaderContent.make(book: book, showIllustrations: showIllustrations, sizes: PictureSizes())
+    }
+
+    private static func appearance(_ change: (inout ReadingAppearance) -> Void = { _ in }) -> ReadingAppearance {
+        var a = ReadingAppearance.defaults
+        change(&a)
+        return a
+    }
+
+    private static let threeChapters = makeBook([
+        ("The Beginning", prose(3, chapter: 0), []),
+        ("  ", prose(3, chapter: 1), []),
+        ("A title long enough to wrap over more than one line between the page margins of a phone", prose(2, chapter: 2), []),
+    ])
+
+    /// The height TextKit gives `text` at `width` through ParagraphLayout, computed now (not a literal).
+    private static func textHeight(_ text: String, _ input: ParagraphStyleInput, width: CGFloat) -> CGFloat {
+        let view = TextBlockView()
+        view.set(ParagraphLayout.attributed(text, input))
+        return view.height(forWidth: width)
+    }
+
+    // MARK: The list
+
+    @Test("one section, one column, compositional, no inset adjustment, no indicator, no scroll-to-top, bg, fills the safe area")
+    func listConfiguration() async {
+        let h = ReaderListHarness(content: await Self.content(Self.threeChapters), appearance: Self.appearance { $0.theme = .SEPIA })
+        defer { h.close() }
+        let list = h.list
+        #expect(list.collectionViewLayout is UICollectionViewCompositionalLayout)
+        #expect(list.numberOfSections == 1)
+        #expect(list.contentInsetAdjustmentBehavior == .never)
+        #expect(!list.showsVerticalScrollIndicator)
+        #expect(!list.scrollsToTop)
+        #expect(list.backgroundColor == ReaderPalette.of(.SEPIA).bg)
+        #expect(list.frame == h.controller.view.safeAreaLayoutGuide.layoutFrame)
+        #expect(h.controller.readingHeight == h.controller.view.safeAreaLayoutGuide.layoutFrame.height)
+        #expect(!h.controller.visibleRows.isEmpty)
+        for row in h.controller.visibleRows {
+            let frame = h.controller.frame(of: row)!
+            #expect(frame.minX == 0 && frame.width == list.bounds.width, "row \(row)")
+        }
+    }
+
+    @Test("the row list of en-novel is the BookItemIndex's, row for row")
+    func enNovelRows() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let content = await Self.content(try await files.parse("en-novel.epub"))
+        let h = ReaderListHarness(content: content)
+        defer { h.close() }
+        let rows = content.index.rows
+        #expect(h.list.numberOfItems(inSection: 0) == rows.count)
+        var seen: [Int: String] = [:]
+        var y: CGFloat = 0
+        while true {
+            h.list.contentOffset.y = y
+            h.layout()
+            for case let cell as ReaderRowCell in h.list.visibleCells {
+                let item = h.list.indexPath(for: cell)!.item
+                seen[item] = Self.identifier(of: cell)
+                #expect(cell.row == rows[item], "row \(item)")
+            }
+            let end = h.list.contentSize.height - h.list.bounds.height
+            if y >= end { break }
+            y = min(end, y + h.list.bounds.height * 0.8)
+        }
+        #expect(seen.count == rows.count)
+        for (item, row) in rows.enumerated() {
+            #expect(seen[item] == Self.expectedIdentifier(row), "row \(item)")
+        }
+    }
+
+    private static func identifier(of cell: UICollectionViewCell) -> String? {
+        switch cell {
+        case let c as ParagraphCell: c.textBlock.accessibilityIdentifier
+        case let c as IllustrationCell: c.imageView.accessibilityIdentifier
+        default: cell.accessibilityIdentifier
+        }
+    }
+
+    private static func expectedIdentifier(_ row: ReaderRow) -> String {
+        switch row {
+        case let .masthead(c): "masthead_\(c)"
+        case let .paragraph(c, p): "original_\(c)_\(p)"
+        case .image: "illustration"
+        case .endPadding: "end_padding"
+        }
+    }
+
+    // MARK: Masthead
+
+    @Test("masthead: 56 pt on chapter 0, “— N —” mono 11 kern 0.6 ink4, 4 pt, italic title 14 ink2, 10 pt, 48×1 rule, 8 pt")
+    func masthead() async {
+        let h = ReaderListHarness(content: await Self.content(Self.threeChapters))
+        defer { h.close() }
+        let palette = ReaderPalette.of(.PAPER)
+        let cell = h.cell(0) as! MastheadCell
+        let width = cell.bounds.width
+        let number = cell.numberLabel.attributedText!
+        #expect(number.string == "— 1 —")
+        let font = number.attribute(.font, at: 0, effectiveRange: nil) as! UIFont
+        #expect(font.fontName.hasPrefix("JetBrainsMono"))
+        #expect(font.pointSize == 11)
+        #expect(number.attribute(.kern, at: 0, effectiveRange: nil) as? Double == 0.6)
+        #expect(number.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == palette.ink4)
+        #expect(cell.numberLabel.textAlignment == .center)
+        #expect(cell.numberLabel.frame.minY == 56)
+        #expect(cell.numberLabel.frame.minX == 32 && cell.numberLabel.frame.width == width - 64)
+
+        #expect(!cell.titleLabel.isHidden)
+        #expect(cell.titleLabel.text == "The Beginning")
+        #expect(cell.titleLabel.font.fontName == "Newsreader16pt-Italic")
+        #expect(cell.titleLabel.font.pointSize == 14)
+        #expect(cell.titleLabel.textColor == palette.ink2)
+        #expect(cell.titleLabel.textAlignment == .center)
+        #expect(cell.titleLabel.frame.minY == cell.numberLabel.frame.maxY + 4)
+
+        #expect(cell.rule.frame.size == CGSize(width: 48, height: 1))
+        #expect(cell.rule.frame.minY == cell.titleLabel.frame.maxY + 10)
+        #expect(cell.rule.frame.midX == width / 2)
+        #expect(cell.rule.backgroundColor == palette.rule)
+        #expect(h.controller.frame(of: 0)!.height == cell.rule.frame.maxY + 8)
+
+        #expect(cell.isAccessibilityElement)
+        #expect(cell.accessibilityTraits.contains(.header))
+        #expect(cell.accessibilityLabel == "Chapter 1, The Beginning")
+        #expect(cell.accessibilityIdentifier == "masthead_0")
+    }
+
+    @Test("masthead of a later chapter: 36 pt on top; a blank title is left out; a long title wraps between the margins")
+    func laterMastheads() async {
+        let h = ReaderListHarness(content: await Self.content(Self.threeChapters))
+        defer { h.close() }
+        let rows = h.controller.content.index.rows
+        let second = h.cell(rows.firstIndex(of: .masthead(chapter: 1))!) as! MastheadCell
+        #expect(second.numberLabel.attributedText?.string == "— 2 —")
+        #expect(second.numberLabel.frame.minY == 36)
+        #expect(second.titleLabel.isHidden)
+        #expect(second.rule.frame.minY == second.numberLabel.frame.maxY + 10)
+        #expect(second.accessibilityLabel == "Chapter 2")
+        #expect(second.accessibilityIdentifier == "masthead_1")
+
+        let third = h.cell(rows.firstIndex(of: .masthead(chapter: 2))!) as! MastheadCell
+        let oneLine = third.titleLabel.font.lineHeight
+        #expect(third.titleLabel.frame.height > 1.5 * oneLine)
+        #expect(third.titleLabel.numberOfLines == 0)
+        #expect(third.titleLabel.frame.minX == 32 && third.titleLabel.frame.width == third.bounds.width - 64)
+    }
+
+    @Test("the text size does not scale the masthead")
+    func mastheadNotScaled() async {
+        let h = ReaderListHarness(content: await Self.content(Self.threeChapters), appearance: Self.appearance { $0.textSize = 14 })
+        defer { h.close() }
+        let small = h.controller.frame(of: 0)!.height
+        h.update(appearance: Self.appearance { $0.textSize = 30 })
+        #expect(h.controller.frame(of: 0)!.height == small)
+        #expect((h.cell(0) as! MastheadCell).titleLabel.font.pointSize == 14)
+    }
+
+    @Test("the masthead follows Dynamic Type, and its cached height with it")
+    func mastheadDynamicType() async {
+        let h = ReaderListHarness(content: await Self.content(Self.threeChapters))
+        defer { h.close() }
+        let large = h.controller.frame(of: 0)!.height
+        h.controller.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+        h.layout()
+        let cell = h.cell(0) as! MastheadCell
+        #expect(cell.titleLabel.font.pointSize > 14)
+        #expect(h.controller.frame(of: 0)!.height > large)
+        #expect(h.controller.frame(of: 0)!.height == cell.rule.frame.maxY + 8)
+    }
+
+    // MARK: Paragraph
+
+    @Test("paragraph: TextKit text between the margins, then the paragraph spacing; one static-text element")
+    func paragraph() async {
+        let book = Self.threeChapters
+        let a = Self.appearance { $0.paragraphSpacing = 20; $0.textSize = 19 }
+        let content = await Self.content(book)
+        let h = ReaderListHarness(content: content, appearance: a)
+        defer { h.close() }
+        let row = content.index.itemIndexOf(chapter: 0, paragraph: 1)
+        let cell = h.cell(row) as! ParagraphCell
+        let text = book.chapters[0].paragraphs[1]
+        let input = ParagraphStyleInput(appearance: a, palette: a.theme, language: content.hyphenationLanguage)
+        let width = h.list.bounds.width - 64
+        let height = Self.textHeight(text, input, width: width)
+        #expect(cell.textBlock.textFrame == CGRect(x: 32, y: 0, width: width, height: height))
+        #expect(h.controller.frame(of: row)!.height == height + 20)
+        #expect(cell.textBlock.attributedText.isEqual(to: ParagraphLayout.attributed(text, input)))
+        #expect(cell.textBlock.accessibilityIdentifier == "original_0_1")
+        #expect(cell.textBlock.isAccessibilityElement)
+        #expect(cell.textBlock.accessibilityTraits == .staticText)
+        #expect(cell.textBlock.accessibilityLabel == text)
+        #expect(!cell.isAccessibilityElement)
+        #expect(!cell.textBlock.clipsToBounds && !cell.clipsToBounds && !cell.contentView.clipsToBounds)
+        #expect(cell.backgroundColor == .clear && cell.contentView.backgroundColor == .clear)
+    }
+
+    @Test("a paragraph row is exactly as wide as the list minus two margins, at margins 4, 32 and 48 (phone and tablet window)",
+          arguments: [4, 32, 48], [ReaderListHarness.phone, ReaderListHarness.tablet])
+    func paragraphMargins(margin: Int, window: CGSize) async {
+        let h = ReaderListHarness(
+            content: await Self.content(Self.threeChapters), appearance: Self.appearance { $0.horizontalMargin = Float(margin) },
+            size: window)
+        defer { h.close() }
+        let cell = h.cell(1) as! ParagraphCell
+        #expect(cell.textBlock.textFrame.minX == CGFloat(margin))
+        #expect(cell.textBlock.textFrame.width == h.list.bounds.width - 2 * CGFloat(margin))
+        let masthead = h.cell(0) as! MastheadCell
+        #expect(masthead.numberLabel.frame.minX == CGFloat(margin))
+    }
+
+    @Test("changing the text size changes a paragraph's height; changing the theme does not, and the colours follow it")
+    func textSizeAndTheme() async {
+        let h = ReaderListHarness(content: await Self.content(Self.threeChapters), appearance: Self.appearance { $0.textSize = 16 })
+        defer { h.close() }
+        let before = h.controller.frame(of: 1)!.height
+        h.update(appearance: Self.appearance { $0.textSize = 16; $0.theme = .NIGHT })
+        #expect(h.controller.frame(of: 1)!.height == before)
+        #expect(h.list.backgroundColor == ReaderPalette.of(.NIGHT).bg)
+        let cell = h.cell(1) as! ParagraphCell
+        #expect(cell.textBlock.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
+            == ReaderPalette.of(.NIGHT).ink)
+        h.update(appearance: Self.appearance { $0.textSize = 24; $0.theme = .NIGHT })
+        #expect(h.controller.frame(of: 1)!.height > before)
+    }
+
+    @Test("a re-layout at the same width does not measure a paragraph again")
+    func heightsCached() async {
+        let h = ReaderListHarness(content: await Self.content(Self.threeChapters))
+        defer { h.close() }
+        let measured = h.controller.heights.measurements
+        #expect(measured > 0)
+        h.update(appearance: Self.appearance { $0.theme = .SEPIA })
+        h.list.collectionViewLayout.invalidateLayout()
+        h.layout()
+        #expect(h.controller.heights.measurements == measured)
+        h.update(appearance: Self.appearance { $0.letterSpacing = 1 })
+        #expect(h.controller.heights.measurements > measured)
+    }
+
+    // MARK: Picture
+
+    @Test("a 2000×1000 picture in a 393 pt list with 32 pt margins is 329×164.5, padded 16 pt, centred, rounded, never taller than the cap")
+    func picture() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let path = files.picture("wide.png", width: 2000, height: 1000)
+        let book = makeBook([("One", prose(2), [ChapterImage(anchorParagraph: 1, path: path)])])
+        let content = await Self.content(book)
+        let h = ReaderListHarness(content: content)
+        defer { h.close() }
+        #expect(h.list.bounds.width == 393)
+        let row = content.index.rows.firstIndex(of: .image(chapter: 0, image: 0))!
+        let cell = h.cell(row) as! IllustrationCell
+        #expect(cell.imageView.frame == CGRect(x: 32, y: 16, width: 329, height: 164.5))
+        // The list rounds a row's height to whole pixels.
+        #expect(abs(h.controller.frame(of: row)!.height - (164.5 + 32)) <= 1 / h.list.traitCollection.displayScale)
+        #expect(cell.imageView.frame.height <= illustrationMaxHeight(readingHeight: h.controller.readingHeight))
+        #expect(cell.imageView.layer.cornerRadius == 4)
+        #expect(cell.imageView.clipsToBounds)
+        #expect(cell.imageView.contentMode == .scaleAspectFit)
+        #expect(cell.imageView.accessibilityIdentifier == "illustration")
+        #expect(cell.accessibilityElementsHidden)
+        #expect(!cell.imageView.isAccessibilityElement)
+    }
+
+    @Test("a 300×8000 picture is capped by the reader height")
+    func tallPicture() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let path = files.picture("tall.png", width: 300, height: 8000)
+        let content = await Self.content(makeBook([("One", prose(1), [ChapterImage(anchorParagraph: 0, path: path)])]))
+        let h = ReaderListHarness(content: content)
+        defer { h.close() }
+        let cap = CGFloat(illustrationMaxHeight(readingHeight: Double(h.controller.view.safeAreaLayoutGuide.layoutFrame.height)))
+        let cell = h.cell(1) as! IllustrationCell
+        #expect(cell.imageView.frame.height == cap)
+        #expect(abs(cell.imageView.frame.width - 300 * cap / 8000) < 0.001)
+        #expect(cell.imageView.frame.midX == h.list.bounds.width / 2)
+
+        // A shorter reader lowers the cap.
+        h.window.frame.size.height = 700
+        h.layout()
+        let lower = CGFloat(illustrationMaxHeight(readingHeight: Double(h.controller.view.safeAreaLayoutGuide.layoutFrame.height)))
+        #expect(lower < cap)
+        #expect((h.cell(1) as! IllustrationCell).imageView.frame.height == lower)
+    }
+
+    @Test("a picture's height is final at its first layout; the bitmap arrives later, no larger than its box × scale")
+    func pictureBitmap() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let path = files.picture("huge.png", width: 8000, height: 8000)
+        let content = await Self.content(makeBook([("One", prose(1), [ChapterImage(anchorParagraph: 1, path: path)])]))
+        let h = ReaderListHarness(content: content)
+        defer { h.close() }
+        let row = content.index.rows.firstIndex(of: .image(chapter: 0, image: 0))!
+        let cell = h.cell(row) as! IllustrationCell
+        let first = h.controller.frame(of: row)!
+        let box = cell.imageView.frame.size
+        #expect(box == CGSize(width: 329, height: 329))
+        #expect(await h.wait { cell.imageView.image != nil })
+        #expect(h.controller.frame(of: row) == first)
+        let scale = cell.traitCollection.displayScale
+        let bitmap = try #require(cell.imageView.image?.cgImage)
+        #expect(CGFloat(bitmap.width) <= (box.width * scale).rounded(.up))
+        #expect(CGFloat(bitmap.height) <= (box.height * scale).rounded(.up))
+    }
+
+    @Test("a cell reused for another picture drops the bitmap that arrives late for the first")
+    func lateBitmapDropped() async {
+        let loader = GatedLoader()
+        let cell = IllustrationCell(frame: CGRect(x: 0, y: 0, width: 393, height: 300))
+        let pixels = PixelSize(width: 100, height: 50)
+        cell.configure(path: "/a.png", pixels: pixels, margin: 32, maxHeight: 800, load: loader.load)
+        cell.layoutIfNeeded()
+        #expect(await loader.waitForRequests(1))
+        cell.prepareForReuse()
+        cell.configure(path: "/b.png", pixels: pixels, margin: 32, maxHeight: 800, load: loader.load)
+        cell.setNeedsLayout()
+        cell.layoutIfNeeded()
+        #expect(await loader.waitForRequests(2))
+        // Two distinct images (`UIImage()` is one shared empty image).
+        let a = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+        let b = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 1)).image { _ in }
+        #expect(a !== b)
+        loader.finish("/b.png", b)
+        await loader.settle()
+        loader.finish("/a.png", a)
+        await loader.settle()
+        #expect(cell.imageView.image === b)
+    }
+
+    // MARK: End padding and taps
+
+    @Test("the end padding is 48 pt")
+    func endPadding() async {
+        let content = await Self.content(Self.threeChapters)
+        let h = ReaderListHarness(content: content)
+        defer { h.close() }
+        let last = content.index.rows.count - 1
+        _ = h.cell(last)
+        #expect(h.controller.frame(of: last)!.height == 48)
+    }
+
+    @Test("one tap on a paragraph, on a masthead, on a margin and on the end padding each call onTap once")
+    func taps() async {
+        let content = await Self.content(Self.threeChapters)
+        let h = ReaderListHarness(content: content)
+        defer { h.close() }
+        let paragraph = h.windowFrame(of: 1)!
+        let masthead = h.windowFrame(of: 0)!
+        let points = [
+            ("paragraph", CGPoint(x: paragraph.midX, y: paragraph.minY + 10)),
+            ("masthead", CGPoint(x: masthead.midX, y: masthead.maxY - 12)),
+            ("margin", CGPoint(x: 10, y: paragraph.midY)),
+        ]
+        for (name, point) in points {
+            tap(h, at: point, name)
+        }
+        let end = h.windowFrame(of: content.index.rows.count - 1)!
+        tap(h, at: CGPoint(x: end.midX, y: end.midY), "end padding")
+    }
+
+    /// Exactly one tap recognizer between the touched view and the reader — the list's — sees a touch
+    /// at `point`, no control takes it, and the recognizer's action calls onTap once.
+    private func tap(_ h: ReaderListHarness, at point: CGPoint, _ name: String) {
+        let before = h.taps
+        guard let hit = h.window.hitTest(point, with: nil) else {
+            Issue.record("nothing at the \(name)")
+            return
+        }
+        #expect(hit.isDescendant(of: h.list), "\(name): the touch lands on \(type(of: hit))")
+        var recognizers: [UIGestureRecognizer] = []
+        var view: UIView? = hit
+        while let v = view, v !== h.controller.view.superview {
+            #expect(!(v is UIControl), "\(name): a control takes the touch")
+            recognizers += (v.gestureRecognizers ?? []).filter { $0 is UITapGestureRecognizer && $0.isEnabled }
+            view = v.superview
+        }
+        #expect(recognizers.count == 1, "\(name): \(recognizers.map { "\(type(of: $0)) on \(type(of: $0.view!))" })")
+        guard let recognizer = recognizers.first else { return }
+        #expect(recognizer === h.controller.tapRecognizer, "\(name)")
+        h.controller.tapped(h.controller.tapRecognizer)
+        #expect(h.taps == before + 1, "\(name)")
+    }
+
+    // MARK: Hard scripts and long paragraphs
+
+    @Test("every paragraph of ja-novel, zh-novel, ru-book and a 50,000-character paragraph lays out in under 0.5 s per row")
+    func layoutBudget() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        var books: [(String, Book)] = []
+        for name in ["ja-novel.epub", "zh-novel.epub", "ru-book.epub"] {
+            books.append((name, try await files.parse(name)))
+        }
+        let long = String(repeating: "Mississippi steamboats outmanoeuvred extraordinarily ", count: 1_000).prefix(50_000)
+        books.append(("long", makeBook([("Long", [String(long)], [])])))
+        let a = Self.appearance { $0.justify = true; $0.hyphenate = true }
+        var slowest: (String, Double) = ("", 0)
+        for (name, book) in books {
+            let language = ReaderContent.dominantLanguage(of: book)
+            let input = ParagraphStyleInput(appearance: a, palette: a.theme, language: language)
+            for (c, chapter) in book.chapters.enumerated() {
+                for (p, text) in chapter.paragraphs.enumerated() {
+                    let view = TextBlockView()
+                    let start = Date()
+                    view.set(ParagraphLayout.attributed(text, input))
+                    _ = view.height(forWidth: 329)
+                    let seconds = Date().timeIntervalSince(start)
+                    if seconds > slowest.1 { slowest = ("\(name) \(c):\(p)", seconds) }
+                    #expect(seconds < 0.5, "\(name) \(c):\(p) took \(seconds) s")
+                }
+            }
+        }
+        print("ReaderListLayoutTests.layoutBudget slowest row: \(slowest.0) \(slowest.1) s")
+    }
+
+    @Test("a 50,000-character paragraph is drawn in the list: ink on screen at its start and deep inside it")
+    func longParagraphDrawn() async {
+        let long = String(String(repeating: "Mississippi steamboats outmanoeuvred extraordinarily ", count: 1_000).prefix(50_000))
+        let content = await Self.content(makeBook([("Long", [long], [])]))
+        let h = ReaderListHarness(content: content)
+        defer { h.close() }
+        let frame = h.controller.frame(of: 1)!
+        #expect(frame.height > 10 * h.list.bounds.height)
+        for y in [frame.minY, frame.minY + frame.height / 2] {
+            h.list.contentOffset.y = y
+            h.layout()
+            #expect(InkProbe.hasInk(h.window, in: h.list.convert(CGRect(x: 0, y: y, width: h.list.bounds.width, height: 200), to: h.window)),
+                    "no ink at \(y)")
+        }
+    }
+
+    @Test("no ink is cut at the top or bottom of a paragraph: tall accents and deep descenders at ×1.2, Arabic in a Latin face")
+    func inkNotCut() {
+        var cases: [(String, ReadingFont, Float)] = []
+        for font in [ReadingFont.MERRIWEATHER, .LITERATA, .FIRA_CODE] {
+            for size: Float in [16, 30] { cases.append(("ЙЁÉÅ gjpqy", font, size)) }
+        }
+        cases.append(("مرحبا بالعالم، كيف حالك اليوم؟", .LORA, 30))
+        var overhangs: [String] = []
+        for (text, font, size) in cases {
+            var a = ReadingAppearance.defaults
+            a.font = font; a.textSize = size; a.lineHeight = 1.2
+            let view = TextBlockView()
+            view.set(ParagraphLayout.attributed(text, ParagraphStyleInput(appearance: a, palette: .PAPER, language: nil)))
+            let width: CGFloat = 329
+            let textHeight = view.height(forWidth: width)
+            view.frame = TextBlockView.frame(forText: CGRect(x: 0, y: 0, width: width, height: textHeight))
+            view.layoutIfNeeded()
+            // What the view draws into its own bounds (its backing store) …
+            let drawn = InkProbe.inkBounds(size: view.bounds.size) { _ in view.draw(view.bounds) }
+            // … against the same layout drawn into a canvas far larger than the text.
+            let pad: CGFloat = 40
+            let canvas = CGSize(width: width + 2 * pad, height: textHeight + 2 * pad)
+            let full = InkProbe.inkBounds(size: canvas) { _ in
+                view.drawText(in: CGRect(origin: .zero, size: canvas), at: CGPoint(x: pad, y: pad))
+            }
+            let label = "\(font) \(size)"
+            guard let drawn, let full else {
+                Issue.record("no ink: \(label)")
+                continue
+            }
+            let o = TextBlockView.inkOutset
+            // Both relative to the text box's top-left corner.
+            let drawnInText = drawn.offsetBy(dx: -o, dy: -o)
+            let fullInText = full.offsetBy(dx: -pad, dy: -pad)
+            #expect(drawnInText == fullInText, "\(label): drawn \(drawnInText), whole \(fullInText)")
+            if fullInText.minY < 0 || fullInText.maxY > textHeight { overhangs.append(label) }
+        }
+        // The cases are hard enough: some ink does reach outside the laid-out text.
+        #expect(!overhangs.isEmpty)
+        print("ReaderListLayoutTests.inkNotCut ink outside the text box: \(overhangs)")
+    }
+}
+
+/// A picture loader whose answers the test releases one at a time.
+@MainActor
+final class GatedLoader {
+    private var pending: [String: CheckedContinuation<UIImage?, Never>] = [:]
+    private var requests = 0
+
+    var load: IllustrationCell.Loader {
+        { [unowned self] path, _, _ in
+            requests += 1
+            return await withCheckedContinuation { pending[path] = $0 }
+        }
+    }
+
+    /// Whether `n` pictures were asked for within a bounded number of turns of the main actor.
+    func waitForRequests(_ n: Int) async -> Bool {
+        for _ in 0..<1_000 where requests < n { await Task.yield() }
+        return requests >= n
+    }
+
+    func finish(_ path: String, _ image: UIImage) {
+        pending.removeValue(forKey: path)?.resume(returning: image)
+    }
+
+    /// Lets the tasks resumed by `finish` run to their end.
+    func settle() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+}
+
+/// Where ink is in a drawing or on screen (alpha or colour different from the background).
+@MainActor
+enum InkProbe {
+    /// The bounding box, in points, of every pixel with ink in what `draw` draws into a clear
+    /// canvas of `size` at 2× (nil: none).
+    static func inkBounds(size: CGSize, draw: (CGContext) -> Void) -> CGRect? {
+        let scale: CGFloat = 2
+        let w = Int((size.width * scale).rounded(.up)), h = Int((size.height * scale).rounded(.up))
+        let context = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.translateBy(x: 0, y: CGFloat(h))
+        context.scaleBy(x: scale, y: -scale)
+        UIGraphicsPushContext(context)
+        draw(context)
+        UIGraphicsPopContext()
+        let pixels = context.data!.bindMemory(to: UInt8.self, capacity: w * h * 4)
+        var minX = w, minY = h, maxX = -1, maxY = -1
+        for y in 0..<h {
+            for x in 0..<w where pixels[(y * w + x) * 4 + 3] > 0 {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= 0 else { return nil }
+        return CGRect(
+            x: CGFloat(minX) / scale, y: CGFloat(minY) / scale,
+            width: CGFloat(maxX - minX + 1) / scale, height: CGFloat(maxY - minY + 1) / scale)
+    }
+
+    /// Whether `rect` of the window, rendered as on screen, holds a pixel of another colour than its first.
+    static func hasInk(_ window: UIWindow, in rect: CGRect) -> Bool {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
+            window.drawHierarchy(in: CGRect(origin: CGPoint(x: -rect.minX, y: -rect.minY), size: window.bounds.size), afterScreenUpdates: true)
+        }
+        guard let cg = image.cgImage, let data = cg.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return false }
+        let bpp = cg.bitsPerPixel / 8
+        let first = Array(UnsafeBufferPointer(start: bytes, count: bpp))
+        for y in 0..<cg.height {
+            for x in 0..<cg.width {
+                let o = y * cg.bytesPerRow + x * bpp
+                for i in 0..<bpp where bytes[o + i] != first[i] { return true }
+            }
+        }
+        return false
+    }
+}
