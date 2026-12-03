@@ -73,7 +73,13 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         let size = NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1), heightDimension: .estimated(Self.estimatedRowHeight))
         let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
-        let layout = UICollectionViewCompositionalLayout(section: NSCollectionLayoutSection(group: group))
+        let layout = ReaderListLayout(section: NSCollectionLayoutSection(group: group))
+        // A row measured above or across the top edge keeps the text below it still — except while
+        // a jump places the list (the hold corrects that itself).
+        layout.compensates = { [weak self] in
+            guard let self else { return false }
+            return !place.jumping && !isHolding
+        }
         let list = ReaderCollectionView(frame: .zero, collectionViewLayout: layout)
         list.contentInsetAdjustmentBehavior = .never
         list.showsVerticalScrollIndicator = false

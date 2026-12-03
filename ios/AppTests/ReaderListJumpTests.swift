@@ -135,12 +135,20 @@ struct ReaderListJumpTests {
         (title: "C\(c)", paragraphs: (0..<125).map { "\(c):\($0) The river ran past the mill." }, images: [ChapterImage]())
     })
 
+    /// Window, one-sentence rows, prefetching (off: a row is more often first measured as it
+    /// straddles the top edge, as in a fast fling).
+    nonisolated private static let scrollUpCases: [(String, Bool, Bool)] = [
+        ("phone", false, true), ("tablet", false, true), ("phone", true, true),
+        ("phone", false, false), ("tablet", false, false), ("phone", true, false),
+    ]
+
     @Test("after a far jump, scrolling up 3,000 pt in drag-sized 20 pt steps never moves the text by more than the step ± 1 pt",
-          arguments: [("phone", false), ("tablet", false), ("phone", true)])
-    func scrollUpAfterFarJump(window: String, shortRows: Bool) async {
+          arguments: scrollUpCases)
+    func scrollUpAfterFarJump(window: String, shortRows: Bool, prefetch: Bool) async {
         let size = window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone
         let h = ReaderListHarness(content: await content(shortRows ? Self.shortBook : nil), size: size)
         defer { h.close(); files.close() }
+        h.list.isPrefetchingEnabled = prefetch
         h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
         endHold(h)
         var worst: CGFloat = 0
@@ -152,10 +160,74 @@ struct ReaderListJumpTests {
             h.drag(by: -20)
             let after = h.screenTop(of: anchor)!
             worst = max(worst, abs(after - before - 20))
-            #expect(abs(after - before - 20) <= 1, "\(window) short \(shortRows) step \(step): row \(anchor) moved \(after - before)")
+            #expect(abs(after - before - 20) <= 1,
+                    "\(window) short \(shortRows) prefetch \(prefetch) step \(step): row \(anchor) moved \(after - before)")
             if h.list.contentOffset.y <= 0 { break }
         }
-        print("ReaderListJumpTests.scrollUpAfterFarJump \(window) short \(shortRows): worst drift \(worst) pt")
+        print("ReaderListJumpTests.scrollUpAfterFarJump \(window) short \(shortRows) prefetch \(prefetch): worst drift \(worst) pt")
+    }
+
+    /// A row's self-sizing as UIKit reports it to the layout: `original` at `minY`, 160 pt tall
+    /// (the estimate), measured at 42 pt. Returns the adjustment on the context it invalidates with.
+    private func measure(
+        _ layout: ReaderListLayout, item: Int, minY: CGFloat, width: CGFloat, uikitAdjustment: CGFloat = 0
+    ) -> CGFloat {
+        let original = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: item, section: 0))
+        original.frame = CGRect(x: 0, y: minY, width: width, height: ReaderListController.estimatedRowHeight)
+        let preferred = original.copy() as! UICollectionViewLayoutAttributes
+        preferred.frame.size.height = 42
+        guard layout.shouldInvalidateLayout(forPreferredLayoutAttributes: preferred, withOriginalAttributes: original)
+        else { return .nan }
+        let context = layout.invalidationContext(forPreferredLayoutAttributes: preferred, withOriginalAttributes: original)
+        context.contentOffsetAdjustment.y = uikitAdjustment
+        layout.invalidateLayout(with: context)
+        return context.contentOffsetAdjustment.y
+    }
+
+    @Test("a row measured above or across the top edge moves the offset by its change of height, unless UIKit did or a hold runs; one below does not")
+    func layoutCompensation() async {
+        let h = ReaderListHarness(content: await content(Self.shortBook))
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60))
+        let layout = h.list.collectionViewLayout as! ReaderListLayout
+        let width = h.list.bounds.width
+        let top = h.list.contentOffset.y
+        let item = h.controller.visibleRows.min()! - 3
+        // While the jump's hold runs: nothing.
+        #expect(h.controller.isHolding)
+        #expect(measure(layout, item: item, minY: top - 100, width: width) == 0)
+        endHold(h)
+        let free = h.list.contentOffset.y
+        // Straddling the top edge, and wholly above it: the change of height (160 → 42).
+        #expect(measure(layout, item: item, minY: free - 100, width: width) == -118)
+        h.layout()
+        #expect(measure(layout, item: item, minY: h.list.contentOffset.y - 300, width: width) == -118)
+        h.layout()
+        // UIKit's own adjustment is kept, not added to.
+        #expect(measure(layout, item: item, minY: h.list.contentOffset.y - 300, width: width, uikitAdjustment: -50) == -50)
+        h.layout()
+        // Below the top edge: nothing.
+        #expect(measure(layout, item: item + 10, minY: h.list.contentOffset.y + 10, width: width) == 0)
+        h.layout()
+        // Never past the content's top.
+        h.list.contentOffset.y = 30
+        h.layout()
+        #expect(measure(layout, item: 1, minY: 0, width: width) == -30)
+    }
+
+    @Test("the layout adjusts nothing while a jump places the list or its hold runs")
+    func noCompensationDuringHold() async {
+        let h = ReaderListHarness(content: await content(Self.shortBook))
+        defer { h.close(); files.close() }
+        h.list.isPrefetchingEnabled = false
+        let layout = h.list.collectionViewLayout as! ReaderListLayout
+        let compensations = layout.compensations
+        h.controller.place.jumpPasses = 1  // the rest of the settling happens under the hold
+        h.controller.jump(ReaderJump(position: ReadingPosition(chapter: 30, paragraph: 70, offset: 20)))
+        h.layout()
+        #expect(h.controller.isHolding)
+        #expect(layout.compensations == compensations)
+        #expect(abs(h.screenTop(of: row(h, 30, 70))! + 20) <= 1)
     }
 
     // MARK: Hold
