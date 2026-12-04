@@ -88,6 +88,8 @@ macOS (`#if canImport(BergamotKit)`).
 | Replay one MOBI fuzz case (named in `$TMPDIR/mirrolit-mobi-fuzz-last-case-*.txt` after a crash) | `MOBI_FUZZ_CASE='<seed>#<iteration>' swift test --package-path ios/Packages/MirrolitCore --filter MobiParserTests/fuzz` |
 | MirrolitData tests (macOS, without the Bergamot tests; the xcframework must be built: SwiftPM checks the local binary target even where it is not linked) | `swift test --package-path ios/Packages/MirrolitData` |
 | MirrolitData tests (simulator, with packs) | `cd ios/Packages/MirrolitData && TEST_RUNNER_BERGAMOT_PACKS=$PWD/../../tools/bergamot/packs xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
+| Offline HQ end to end only (simulator, with packs; about a minute with the build) | `cd ios/Packages/MirrolitData && TEST_RUNNER_BERGAMOT_PACKS=$PWD/../../tools/bergamot/packs xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:MirrolitDataTests/OfflineHQEndToEndTests` |
+| Offline HQ network test (opt-in, simulator: downloads the real en→de pack, about 25 MB) | `cd ios/Packages/MirrolitData && TEST_RUNNER_MIRROLIT_NETWORK=1 xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:MirrolitDataTests/OfflineHQNetworkTests` |
 | MirrolitData tests (simulator, without packs: the pack tests are skipped) | `cd ios/Packages/MirrolitData && xcodebuild test -scheme MirrolitData -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | BergamotKit tests | see `ios/tools/bergamot/README.md` |
 | App build | `xcodebuild -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build build` |
@@ -154,6 +156,41 @@ private `XCUIApplicationProcess` methods `waitForQuiescenceIncludingAnimationsId
 after them and at teardown). If an Xcode release renames them, nothing is swapped and the
 fling-stopping-tap step fails ("the tap landed while the list still moved"); find the new names in
 the runner's `XCTest` framework and update the two selectors.
+
+## Translation core
+
+Everything translation needs below the screen (Plan 2A); nothing is wired into the app yet (Plan 2B
+does it with the reader's panes).
+
+- **MirrolitCore** holds the rules, tested on macOS: `Language`, `TranslationProvider` (Offline HQ,
+  Quick Translate, Google Cloud, DeepL, Azure), `TranslationRepositoryImpl` (cache, usage counters,
+  sentence splitting, `resolve()`: the fallback engine is Offline HQ), `TranslateTextUseCase` (the
+  states a reader shows, the error wording), `Sentences` and `Abbreviations`, `ParagraphLanguage`,
+  `DetectBookLanguageUseCase`, `TranslatorSettingsImpl`, the cache key.
+- **MirrolitData** implements the ports: `TranslationCacheStore` (GRDB), `TranslationUsageTracker`,
+  `NLLanguageDetector`, and Offline HQ — `BergamotManifest` (Android's
+  `app/src/main/assets/bergamot/manifest.json`, read as it is), `BergamotModelStore` (packs in
+  `AppPaths.bergamotDir/<src>-<tgt>/`, downloaded resumably, every file hash-checked into
+  `hashes.v1`, installed when the marker `installed.v1` is written last), `BergamotEngine` (the
+  library on one thread of its own, two models resident), `SplitPrefixes` (Moses' prefix lists,
+  read in place from a folder: Android's `app/src/main/assets/bergamot/ssplit`) and
+  `BergamotTranslationProvider` (a pair through English when neither side is English).
+
+**Composition.** `OfflineHQ.make(rootDir:manifest:fetcher:prefixDirectory:bridge:crashReporter:)` is
+the one place the store, engine, prefix lists and provider are wired: the engine verifies a pack
+through the store before its first load; a pack it finds damaged is deleted only if it is still the
+install the provider saw (`markCorrupt(_:observed:)`), and the provider downloads it again once in
+the same call. Give `OfflineHQ.provider` to `TranslationRepositoryImpl` under `.bergamot` and
+`OfflineHQ.prefixes` as its `AbbreviationSource`, so both sentence splitters read the same lists.
+
+**Tests.** The simulator run of MirrolitData (commands above) includes `OfflineHQEndToEndTests`:
+`TranslateTextUseCase` over the first chapter of `e2e/books/en-novel.epub`, en→de, with the real
+store, engine and GRDB cache, the pack served gzip-compressed from `ios/tools/bergamot/packs/ende`
+(`LocalPackFetcher`); then the same chapter from the cache, then a restart over a pack with a deleted
+shortlist (deleted, downloaded again, translated). `OfflineHQNetworkTests` is the only test that
+touches the network and runs only with `TEST_RUNNER_MIRROLIT_NETWORK=1`: it downloads the en→de pack
+named in the shipped manifest from its `baseUrl` (the request carries nothing but the URL), verifies
+it and translates one sentence.
 
 ## Open in Mirrolit
 

@@ -142,7 +142,9 @@ What is not caught:
 - An `ABORT` or throw inside a destructor or `noexcept` code still terminates the process.
 
 So verify packs by checksum before loading, as Android does for the model. Phase 2 should also
-store and verify vocab and shortlist hashes.
+store and verify vocab and shortlist hashes. *Handled (Plan 2A):* the pack store writes the sha256
+of every pack file to `hashes.v1` at install, and the engine verifies a pack against it before its
+first load in a process (`BergamotModelStore.verify`).
 
 ### Notes for Phase 2 (the Swift engine)
 
@@ -163,7 +165,8 @@ store and verify vocab and shortlist hashes.
 ## Open items for Phase 2
 
 Known hazards of this build and wrapper that the Swift engine (or a later rebuild) must deal with.
-None of them breaks the Phase 0 tests.
+None of them breaks the Phase 0 tests. Items marked *Handled (Plan 2A)* are dealt with by the
+translation core (`MirrolitData/Bergamot`); the rest are still open.
 
 - **The static library exports marian, protobuf-lite, pcre2, zlib and yaml-cpp symbols.** A later
   SDK or dependency that links its own copy may give duplicate symbols. Hiding them needs a
@@ -173,7 +176,9 @@ None of them breaks the Phase 0 tests.
   subdirectory if that happens.
 - **Any engine exception retires the handle**, even a transient one (for example out of memory).
   The engine must unload and load the pack again, and delete the pack only if a fresh load (and
-  its first translate) fails again.
+  its first translate) fails again. *Handled (Plan 2A):* `BergamotEngine` retires the model on a
+  failed translate; the first translate after a fresh load failing twice in a row condemns the pack
+  (at most once per key per process), and the provider downloads it again.
 - **`bergamot_load` holds the global mutex while it reads vocab and shortlist files**, so a load
   blocks every translate on other handles for that time.
 - **Size:** `libsentencepiece_train.a` and ruy's avx stub archives are merged into
@@ -181,9 +186,14 @@ None of them breaks the Phase 0 tests.
   app is dead-stripped, so the gain is in download and build size).
 - **Vocab and shortlist have no hash in the manifest.** A damaged shortlist gives garbage output
   silently (see "What is not caught"). The engine should hash-check every pack file, not only
-  `model.bin`, which needs the hashes added to the manifest.
+  `model.bin`, which needs the hashes added to the manifest. *Handled (Plan 2A), without changing
+  the manifest:* every file is hashed at install into `hashes.v1` and verified before the first load;
+  a file damaged before or during the download (with a valid gzip stream) is still recorded as it
+  arrived — only the model is checked against the manifest.
 - **Call the bridge from one dedicated serial executor**, not the cooperative thread pool: every
   call blocks for the whole load or translate, and `bergamot_last_error()` is per thread.
+  *Handled (Plan 2A):* `BergamotEngine` is an actor whose executor is one thread of its own
+  (`BergamotThread`), and it calls only `loadOrThrow` / `translateOrThrow`.
 - **A pin bump needs `work/` deleted** (`ios/tools/bergamot/work`): `build.sh` skips patches it
   already applied and configures incrementally.
 - **A fresh clone must run `build.sh` before any package resolves**: the xcframework is
