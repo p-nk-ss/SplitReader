@@ -17,6 +17,12 @@ public struct AppPaths: Sendable {
         filesDir.appendingPathComponent("database", isDirectory: true).appendingPathComponent("mirrolit.sqlite")
     }
 
+    /// Offline HQ packs: `filesDir/bergamot/<src>-<tgt>/`. Not created here: `BergamotModelStore`
+    /// creates it at the first download and excludes it from backup (packs are downloaded again).
+    public var bergamotDir: URL {
+        filesDir.appendingPathComponent("bergamot", isDirectory: true)
+    }
+
     /// The system's `Documents/Inbox` of the app's container, where "Open in" files arrive (not
     /// created: the system makes it).
     public static func inbox() throws -> URL {

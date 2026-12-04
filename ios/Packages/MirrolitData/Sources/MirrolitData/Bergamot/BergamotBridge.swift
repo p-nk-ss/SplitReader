@@ -1,6 +1,10 @@
 #if canImport(BergamotKit)
 import BergamotKit
+#endif
 import Foundation
+
+// `NativeBridge` is compiled on every platform, so `BergamotEngine` and its fake-bridge tests also
+// build and run on macOS; only `BergamotBridge` needs the iOS-only library.
 
 /// The engine's face of bergamot-translator (the port of Android's `NativeBridge`), fakeable in tests.
 ///
@@ -54,6 +58,7 @@ extension NativeBridge {
     }
 }
 
+#if canImport(BergamotKit)
 /// `NativeBridge` over BergamotKit's C API. Returned strings are copied and freed at once;
 /// `lastError()` copies the C library's per-thread error for the calling thread.
 public struct BergamotBridge: NativeBridge {

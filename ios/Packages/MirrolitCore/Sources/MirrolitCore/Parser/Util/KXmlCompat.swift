@@ -16,7 +16,8 @@ import Foundation
 //   declaration naming another charset. The bytes it reads before it knows the charset (up to the
 //   declaration's `>`, or the first four) are taken one byte per char. `KXmlInput` reproduces this
 //   for every input KXmlParser reads as UTF-8 or windows-1251 (Java's own table, `javaWindows1251`;
-//   Java's names for it only -- another spelling libxml2 knows, such as `x-cp1251`, fails as in Java)
+//   Java's names for it only -- another spelling libxml2 knows, such as `x-cp1251`, fails as in Java,
+//   decided by a fixed list rather than the platform's charset table)
 //   and hands `XMLParser` UTF-8 with the declaration's encoding rewritten to "UTF-8"; any other
 //   charset is left to libxml2 (see KXmlCompat+Markup.swift for what each charset gets).
 // - End of input: KXmlParser ends the document without an error when the input stops inside text or
@@ -392,8 +393,7 @@ final class KXmlInput: InputStream {
             // windows-1251, the common legacy FB2 charset: decoded here with Java's own table, so it
             // gets everything a UTF-8 book gets (the declaration's encoding is rewritten to UTF-8).
             windows1251 = true
-        } else if let name, !Self.isJavaUTF8(name),
-                  CFStringConvertIANACharSetNameToEncoding(name as CFString) == CFStringEncoding(CFStringEncodings.windowsCyrillic.rawValue) {
+        } else if let name, !Self.isJavaUTF8(name), Self.isOtherWindows1251Spelling(name) {
             // Another spelling of windows-1251 (x-cp1251, …) that Java does not know: KXmlParser's
             // InputStreamReader throws, where libxml2 would read the book.
             fail(XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: \(name)"))
@@ -423,6 +423,21 @@ final class KXmlInput: InputStream {
         i0 += 1
         guard let i1 = decl[i0...].firstIndex(of: deli) else { return .failure(invalid) }
         return .success(latin1String(Data(decl[i0..<i1])))
+    }
+
+    /// Spellings of windows-1251 that Java does not know (checked after Java's own names,
+    /// `isJavaWindows1251`) but a charset table on an Apple platform reads as windows-1251
+    /// (CoreFoundation's, iconv's or ICU's, which libxml2 uses): a fixed list, compared on the name's
+    /// ASCII letters and digits lower-cased, so "x-cp1251", "CP_1251" or "windows1251" are refused
+    /// the same way on iOS and macOS, whatever each platform's tables say.
+    private static func isOtherWindows1251Spelling(_ name: String) -> Bool {
+        let key = String(String.UnicodeScalarView(name.unicodeScalars.filter { scalar in
+            ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar)
+        })).asciiLowercased()
+        return [
+            "cp1251", "windows1251", "ansi1251", "cp5347", "xcp1251", "xwindows1251", "xansi1251",
+            "mscp1251", "mscyrl", "ibm5347", "ibm5347p1001998",
+        ].contains { scalarsEqual(key, $0) }
     }
 
     /// Java's names for UTF-8 (`Charset.forName`, case-insensitive): "UTF-8", "UTF8", "unicode-1-1-utf-8".

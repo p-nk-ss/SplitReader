@@ -138,6 +138,20 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
         for prefix in Self.perBookKeyPrefixes { store.set(nil, forKey: prefix + bookUri) }
     }
 
+    // MARK: Chosen translator (global key; Android's name as the value)
+
+    public func getTranslatorProvider() -> TranslationProvider? {
+        (store.object(forKey: "translator_provider") as? String).flatMap(TranslationProvider.init(rawValue:))
+    }
+
+    public func setTranslatorProvider(_ provider: TranslationProvider) {
+        store.set(provider.rawValue, forKey: "translator_provider")
+    }
+
+    public func clearTranslatorProvider() {
+        store.set(nil, forKey: "translator_provider")
+    }
+
     // Typed reads: an absent key (or one that holds no number) reads 0 / nil, as
     // `UserDefaults.integer(forKey:)` / `object(forKey:)` did.
 

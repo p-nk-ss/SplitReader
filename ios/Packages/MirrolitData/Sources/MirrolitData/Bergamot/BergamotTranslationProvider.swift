@@ -1,0 +1,120 @@
+import Foundation
+import MirrolitCore
+import Synchronization
+
+/// "Offline HQ" (`data/translator/BergamotTranslationProvider.kt`): Mozilla Firefox-Translations
+/// models run by bergamot-translator. Pairs touching English use one model; anything else pivots
+/// through English (two models, two packs). Build it through `OfflineHQ.make`.
+///
+/// Rules (Android's, plus the iOS repair):
+/// - `translate` runs each leg in order: `ensure` (downloads silently when `prepare` was skipped),
+///   `willTranslate(leg)` (the composition reads the pack's install generation there), then the
+///   engine, with the prefix list of the language the leg reads. Leg 1's output is leg 2's input.
+/// - A leg the engine finds corrupt (the pack was deleted) is downloaded again with `ensure` and
+///   translated once more; a second corrupt, or any other error, ends the call (ruling P2: once
+///   per call, no loop).
+/// - Only a terminal failure retires the provider for the process: `OfflineEngineUnavailableError`
+///   when the library is missing or the engine is already `degraded`. A failure on a healthy
+///   engine, and a corrupt pack, cost only that call.
+public final class BergamotTranslationProvider: TranslationProviderApi {
+    public let id: TranslationProvider = .bergamot
+
+    private let store: any OfflineModelStore
+    private let engine: BergamotEngine
+    private let manifest: BergamotManifest
+    private let prefixFor: @Sendable (Language) -> URL?
+    private let packDir: @Sendable (ModelPair) -> URL
+    private let willTranslate: @Sendable (ModelPair) -> Void
+    /// Set once by a terminal failure; never cleared in this process.
+    private let sessionBroken = Atomic<Bool>(false)
+
+    /// - Parameter willTranslate: called for each leg after its `ensure` and before the engine runs.
+    public init(
+        store: any OfflineModelStore,
+        engine: BergamotEngine,
+        manifest: BergamotManifest,
+        prefixFor: @escaping @Sendable (Language) -> URL? = { _ in nil },
+        packDir: @escaping @Sendable (ModelPair) -> URL,
+        willTranslate: @escaping @Sendable (ModelPair) -> Void = { _ in }
+    ) {
+        self.store = store
+        self.engine = engine
+        self.manifest = manifest
+        self.prefixFor = prefixFor
+        self.packDir = packDir
+        self.willTranslate = willTranslate
+    }
+
+    private var isBroken: Bool { sessionBroken.load(ordering: .relaxed) }
+
+    public func isConfigured() -> Bool { engine.available && !isBroken }
+
+    /// Both legs of a pivot must be in the manifest, or the reader is sent into a download that
+    /// ends in "not in manifest".
+    public func supports(_ source: Language, _ target: Language) -> Bool {
+        engine.available && !isBroken && routeFor(source, target).allSatisfy { manifest.find($0) != nil }
+    }
+
+    /// Leg `i` of `n` reports `(i + p) / n`.
+    public func prepare(_ source: Language, _ target: Language) -> AsyncThrowingStream<Float, any Error> {
+        let route = routeFor(source, target)
+        let store = self.store
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for (i, pair) in route.enumerated() {
+                        for try await p in store.ensure(pair) {
+                            continuation.yield((Float(i) + p) / Float(route.count))
+                        }
+                        try Task.checkCancellation()
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Never downloads.
+    public func isReady(_ source: Language, _ target: Language) async -> Bool {
+        routeFor(source, target).allSatisfy { store.isInstalled($0) }
+    }
+
+    public func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {
+        var current = text
+        for pair in routeFor(source, target) {
+            current = try await translateLeg(pair, current)
+        }
+        return current
+    }
+
+    private func translateLeg(_ pair: ModelPair, _ text: String) async throws -> String {
+        try await ensure(pair)
+        do {
+            return try await runEngine(pair, text)
+        } catch is OfflinePackCorruptError {
+            // The engine deleted the pack: download it again and try once more.
+            try await ensure(pair)
+            return try await runEngine(pair, text)
+        }
+    }
+
+    /// No-op when installed. The store's stream ends quietly when this task is cancelled.
+    private func ensure(_ pair: ModelPair) async throws {
+        for try await _ in store.ensure(pair) {}
+        try Task.checkCancellation()
+    }
+
+    private func runEngine(_ pair: ModelPair, _ text: String) async throws -> String {
+        willTranslate(pair)
+        do {
+            return try await engine.translate(packDir: packDir(pair), key: pair.id, text: text, prefixFile: prefixFor(pair.source))
+        } catch let error as OfflineEngineUnavailableError {
+            let degraded = await engine.degraded
+            if !engine.available || degraded { sessionBroken.store(true, ordering: .relaxed) }
+            throw error
+        }
+    }
+}

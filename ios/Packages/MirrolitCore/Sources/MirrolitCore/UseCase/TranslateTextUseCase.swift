@@ -1,0 +1,283 @@
+import Foundation
+
+/// An error from the network itself (no connection, a timeout, an unknown host): an online engine's
+/// "No internet" row. `URLError` is one; the Data layer marks its own transport errors with it (a
+/// Swift type, not an `NSError` subclass: a bridged error loses the conformance).
+public protocol TranslationNetworkFailure: Error {}
+
+extension URLError: TranslationNetworkFailure {}
+
+/// `domain/usecase/TranslateTextUseCase.kt`: translates a range of paragraphs through
+/// `TranslationRepository`, emitting `TranslationState` updates (model download, per-paragraph
+/// partials, a fallback notice, or a friendly error).
+///
+/// The `provider` argument is the reader's explicit choice, resolved once per segment: a provider
+/// missing its API key emits an error and translates nothing; one that can't serve the pair or the
+/// device emits a single `fallbackNotice` and the segment is translated by Offline HQ. The engine
+/// that serves decides whether an on-device pack is prepared first, which provider translates, and
+/// how errors are worded.
+///
+/// A cancelled segment ends its stream without an `.error`. `sleep` is the only clock (the 429
+/// backoff), injected so tests never wait.
+public struct TranslateTextUseCase: Sendable {
+    public static let MAX_CONSECUTIVE_FAILURES = 3
+
+    /// Waits before re-trying a 429-rejected request; the list's length caps the retries.
+    public static let RATE_LIMIT_BACKOFF: [Duration] = [.seconds(1), .seconds(3)]
+
+    private let repository: any TranslationRepository
+    private let paragraphLanguage: ParagraphLanguage
+    private let sleep: @Sendable (Duration) async throws -> Void
+
+    public init(
+        repository: any TranslationRepository,
+        paragraphLanguage: ParagraphLanguage,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.repository = repository
+        self.paragraphLanguage = paragraphLanguage
+        self.sleep = sleep
+    }
+
+    /// Downloads what `provider` needs for `language` → `target` (the reader asked to translate a
+    /// paragraph in another language). Progress 0…1; empty when nothing needs downloading.
+    public func download(_ language: Language, target: Language, provider: TranslationProvider) -> AsyncThrowingStream<Float, any Error> {
+        repository.prepare(language, target, provider)
+    }
+
+    /// Whether `p` can translate `s` → `t` now without downloading anything.
+    public func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool {
+        await repository.isReady(s, t, p)
+    }
+
+    /// Translates the paragraphs in the given index range. When `endIndex < 0` the whole list is
+    /// translated, `startIndex` first, then wrapping around.
+    ///
+    /// `detectParagraphs`: tell each paragraph's own language (`ParagraphLanguage`); off for a
+    /// selection in the word popup. `bookDetectedAs`: see `ParagraphLanguage.decide`.
+    /// Ending the iteration (or cancelling the task that iterates) cancels the work.
+    public func callAsFunction(
+        paragraphs: [String],
+        sourceLanguage: Language,
+        targetLanguage: Language,
+        provider: TranslationProvider,
+        startIndex: Int = 0,
+        endIndex: Int = -1,
+        detectParagraphs: Bool = true,
+        bookDetectedAs: String? = nil
+    ) -> AsyncStream<TranslationState> {
+        AsyncStream { continuation in
+            let work = Task {
+                await run(
+                    paragraphs: paragraphs, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
+                    provider: provider, startIndex: startIndex, endIndex: endIndex,
+                    detectParagraphs: detectParagraphs, bookDetectedAs: bookDetectedAs
+                ) { continuation.yield($0) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in work.cancel() }
+        }
+    }
+
+    /// The segment's work, emitting through `emit`; returns when it is done or cancelled.
+    func run(
+        paragraphs: [String],
+        sourceLanguage: Language,
+        targetLanguage: Language,
+        provider: TranslationProvider,
+        startIndex: Int,
+        endIndex: Int,
+        detectParagraphs: Bool,
+        bookDetectedAs: String?,
+        emit: (TranslationState) -> Void
+    ) async {
+        // Resolved once per segment: the engine that serves every paragraph below.
+        let served: TranslationProvider
+        switch repository.resolve(provider, sourceLanguage, targetLanguage) {
+        case .notConfigured(let p):
+            emit(.error(
+                message: "\(p.displayName) API key isn't set — tap Switch translator to add it",
+                persistent: true,
+                short: "\(p.displayName) API key isn't set"
+            ))
+            return
+        case .fallback(let requested, let servedBy, let reason):
+            emit(.fallbackNotice(requested: requested, servedBy: servedBy, reason: reason))
+            served = servedBy
+        case .ready(let p):
+            served = p
+        }
+
+        // An on-device engine may have to fetch its pack first; the banner shows that wait, and a
+        // failure here is the reader's to see (an unreported pack download looks like a hang).
+        if !served.requiresNetwork {
+            emit(.downloadingModel(nil))
+            do {
+                for try await progress in repository.prepare(sourceLanguage, targetLanguage, served) {
+                    emit(.downloadingModel(progress))
+                }
+            } catch {
+                if Self.isCancellation(error) { return }
+                emit(Self.friendlyError(error, served))
+                return
+            }
+        }
+
+        // One flaky request must not strand the rest of the window untranslated, so failures skip
+        // the paragraph and keep going (the planner re-issues unmarked paragraphs later). A run of
+        // consecutive failures means the provider is down: give up rather than serially time out.
+        var firstError: (any Error)?
+        var consecutiveFailures = 0
+        for index in Self.order(count: paragraphs.count, startIndex: startIndex, endIndex: endIndex) {
+            if Task.isCancelled { return }
+            do {
+                emit(try await translateParagraph(
+                    index, paragraphs[index], sourceLanguage, targetLanguage, served, detectParagraphs, bookDetectedAs
+                ))
+                consecutiveFailures = 0
+            } catch {
+                if Self.isCancellation(error) { return }
+                if firstError == nil { firstError = error }
+                consecutiveFailures += 1
+                if consecutiveFailures >= Self.MAX_CONSECUTIVE_FAILURES { break }
+            }
+        }
+        // A segment cancelled during its last paragraph reports nothing.
+        if Task.isCancelled { return }
+        if let firstError { emit(Self.friendlyError(firstError, served)) }
+    }
+
+    /// The indices to translate: `start…end` (clamped) when `endIndex >= 0`, else `start` to the
+    /// last, then from the first up to `start`. Empty for no paragraphs (Android would index into
+    /// the empty list when `endIndex >= 0`).
+    static func order(count: Int, startIndex: Int, endIndex: Int) -> [Int] {
+        guard count > 0 else { return [] }
+        let start = min(max(startIndex, 0), count - 1)
+        if endIndex >= 0 { return Array(start...min(max(endIndex, start), count - 1)) }
+        return Array(start..<count) + Array(0..<start)
+    }
+
+    /// One paragraph, in whatever language it is in: the book's (translated as usual), another
+    /// supported one (translated from it — unless that needs an on-device model that isn't here:
+    /// then shown as it is and flagged, never downloaded behind the reader's back), or the target's
+    /// or an untranslatable one (shown as it is).
+    private func translateParagraph(
+        _ index: Int,
+        _ paragraph: String,
+        _ source: Language,
+        _ target: Language,
+        _ served: TranslationProvider,
+        _ detect: Bool,
+        _ bookDetectedAs: String?
+    ) async throws -> TranslationState {
+        let decision: ParagraphLanguage.Decision = detect
+            ? await paragraphLanguage.decide(paragraph, book: source, target: target, bookDetectedAs: bookDetectedAs)
+            : .book
+        switch decision {
+        case .book:
+            return .partial(index: index, text: try await translateWithRateLimitRetry(paragraph, source, target, served), note: nil)
+        case .keep(let code):
+            return .partial(index: index, text: paragraph, note: .original(code))
+        case .other(let language):
+            if case .ready = repository.resolve(served, language, target) {} else {
+                return .partial(index: index, text: paragraph, note: .original(language.code))
+            }
+            if !served.requiresNetwork, await !repository.isReady(language, target, served) {
+                return .partial(index: index, text: paragraph, note: .needsModel(language, served))
+            }
+            return .partial(
+                index: index,
+                text: try await translateWithRateLimitRetry(paragraph, language, target, served),
+                note: .translatedFrom(language)
+            )
+        }
+    }
+
+    /// A 429 is a *temporary* per-IP rate limit (the unofficial Quick Translate endpoint trips it on
+    /// bursts, shared carrier IPs, or VPNs), so the request is retried after a short wait before the
+    /// paragraph counts as failed. Other errors are not retried: quota and key problems won't
+    /// self-heal, and a dead network is better surfaced fast than serially timed out per retry.
+    private func translateWithRateLimitRetry(
+        _ text: String, _ source: Language, _ target: Language, _ provider: TranslationProvider
+    ) async throws -> String {
+        var attempt = 0
+        while true {
+            do {
+                return try await repository.translate(text, source, target, provider)
+            } catch let e as TranslationHTTPError where e.status == 429 && attempt < Self.RATE_LIMIT_BACKOFF.count {
+                try await sleep(Self.RATE_LIMIT_BACKOFF[attempt])
+                attempt += 1
+            }
+        }
+    }
+
+    /// A `CancellationError`, or any error thrown once the task was cancelled (a cancelled request
+    /// fails with its own error type).
+    private static func isCancellation(_ error: any Error) -> Bool {
+        error is CancellationError || Task.isCancelled
+    }
+
+    /// The error state for `error`, naming `provider`, the engine that served. Rows are matched in
+    /// Android's order; the Core error types share no supertype, so each is matched by name before
+    /// the network row (on Android they are `IOException`s).
+    static func friendlyError(_ error: any Error, _ provider: TranslationProvider) -> TranslationState {
+        let name = provider.displayName
+        // A bad or expired key won't self-heal on retry or on scrolling past it: persistent, and the
+        // popup's short text names no button (the popup has none). A keyless provider has no key to
+        // blame: its 401/403 falls through to the generic, transient HTTP error.
+        if provider.requiresApiKey, let http = error as? TranslationHTTPError, http.status == 401 || http.status == 403 {
+            return .error(
+                message: "Invalid \(name) API key — tap Switch translator to update it",
+                persistent: true,
+                short: "Invalid \(name) API key"
+            )
+        }
+        let text: String
+        switch error {
+        case let e as OfflinePackDownloadError:
+            text = "Couldn't download the Offline HQ language pack (\(e.pair.source.code)→\(e.pair.target.code), "
+                + "\(e.bytes / 1_000_000) MB). Check your internet and retry."
+        case is OfflinePackCorruptError:
+            text = "The Offline HQ pack was corrupted and could not be re-downloaded."
+        case let e as InsufficientStorageError:
+            text = "Not enough storage for the Offline HQ pack (needs \(e.neededBytes / 1_000_000) MB free)."
+        case is OfflineEngineUnavailableError:
+            text = "Offline HQ isn't available on this device."
+        case let e as TranslationHTTPError:
+            if e.status == 429 {
+                // Quick Translate has no quota to exhaust: its 429 is the free endpoint asking for a
+                // pause, and "quota exceeded" sends readers hunting for a limit that doesn't exist.
+                text = provider == .quickTranslate
+                    ? "\(name) is temporarily rate-limited — wait a minute or switch to Offline HQ"
+                    : "\(name) quota exceeded — try a different provider"
+            } else {
+                text = "\(name) error (\(e.status)): \(e.reason)"
+            }
+        // A thrown `URLError` travels as its bridged `NSError`, which does not carry the marker's
+        // conformance: it is matched by type too.
+        case is URLError, is any TranslationNetworkFailure:
+            // Offline HQ's own downloads fail as `OfflinePackDownloadError`; a bare network error
+            // while it serves still names its pack, never "switch to Offline HQ".
+            text = provider.requiresNetwork
+                ? "No internet — switch to Offline HQ for offline translation"
+                : "Couldn't download the Offline HQ language pack. Check your internet and retry."
+        default:
+            text = message(of: error)
+        }
+        return .transientError(text)
+    }
+
+    /// Android's `e.message ?: "Translation failed"`: never `localizedDescription` ("The operation
+    /// couldn't be completed…"). The Core error types say it with their `description`; others with
+    /// a `LocalizedError.errorDescription` when they have one.
+    static func message(of error: any Error) -> String {
+        switch error {
+        case let e as OfflinePackDownloadError: e.description
+        case let e as OfflinePackCorruptError: e.description
+        case let e as InsufficientStorageError: e.description
+        case let e as OfflineEngineUnavailableError: e.description
+        case let e as TranslationHTTPError: e.description
+        default: (error as? any LocalizedError)?.errorDescription ?? "Translation failed"
+        }
+    }
+}

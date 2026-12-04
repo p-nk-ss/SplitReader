@@ -26,16 +26,34 @@ using namespace marian::bergamot;
 namespace {
 
 // BlockingService and TranslationModel are both documented not thread-safe, so every call that
-// touches them (and the handle table) runs under this one lock, as in the JNI wrapper.
-std::mutex gMutex;
+// touches them (and the handle table) runs under this one lock, as in the JNI wrapper. Built on
+// first use and never destroyed, like the service and the tables: no exit-time destructor, so a
+// thread still inside an engine call at exit never meets a destroyed mutex.
+std::mutex &engineMutex() {
+  static std::mutex *const m = new std::mutex();  // a function-local static: initialised once, thread-safe
+  return *m;
+}
 // A raw pointer on purpose: the service is replaced at run time (resetService) but never destroyed
 // at exit. As a static unique_ptr it was destroyed after spdlog's registry, and ~Logger's
 // spdlog::drop then threw from a destructor -> std::terminate on every process exit.
 BlockingService *gService = nullptr;
-// Handles are table keys, never pointers: an unknown or stale handle is just a missing key.
-std::map<int64_t, std::shared_ptr<TranslationModel>> gModels;
-// Handles whose translate threw, with the reason. They stay failed until unloaded.
-std::map<int64_t, std::string> gRetired;
+// The handle tables. Handles are table keys, never pointers: an unknown or stale handle is just a
+// missing key.
+struct Tables {
+  std::map<int64_t, std::shared_ptr<TranslationModel>> models;
+  // Handles whose translate threw, with the reason. They stay failed until unloaded.
+  std::map<int64_t, std::string> retired;
+};
+
+// Built on first use and never destroyed, like the service. As a static std::map the model table
+// was destroyed at process exit, and with it every model still loaded, after marian's and spdlog's
+// own statics may already be gone (the same hazard class as the service-at-exit crash). A leaked
+// heap object has no destructor path at exit; the OS reclaims its memory.
+Tables &tables() {
+  static Tables *const t = new Tables();  // a function-local static: initialised once, thread-safe
+  return *t;
+}
+
 int64_t gNextHandle = 1;
 
 thread_local std::string tLastError;
@@ -69,14 +87,14 @@ void resetService() noexcept {
 }
 
 // Retires a model whose translate threw (its own batching pool may still hold sentences) and
-// discards the service's queued state. Caller holds gMutex.
+// discards the service's queued state. Caller holds engineMutex().
 void retire(std::map<int64_t, std::shared_ptr<TranslationModel>>::iterator it, const char *why) noexcept {
   const int64_t handle = it->first;
   try {
-    gRetired[handle] = why;
+    tables().retired[handle] = why;
   } catch (...) {
   }
-  gModels.erase(it);  // the model dies when the old service's queue lets go of it below
+  tables().models.erase(it);  // the model dies when the old service's queue lets go of it below
   resetService();
 }
 
@@ -99,7 +117,7 @@ int64_t bergamot_load(const char *config_yaml) {
       setError("load with a NULL config");
       return 0;
     }
-    std::lock_guard<std::mutex> lock(gMutex);
+    std::lock_guard<std::mutex> lock(engineMutex());
     // Marian reports a missing or corrupt model/vocab/shortlist through ABORT, which calls
     // std::abort() unless this is set; with it, ABORT throws MarianRuntimeException, caught below.
     // Every engine call follows a load, so setting it here covers translate too.
@@ -113,7 +131,7 @@ int64_t bergamot_load(const char *config_yaml) {
     // Empty MemoryBundle => parameters, vocabs and shortlist are read from the paths in the config.
     auto model = std::make_shared<TranslationModel>(options, MemoryBundle{}, /*replicas=*/1);
     const int64_t handle = gNextHandle++;
-    gModels.emplace(handle, std::move(model));
+    tables().models.emplace(handle, std::move(model));
     return handle;
   } catch (const std::exception &e) {
     setError(e.what());
@@ -131,14 +149,15 @@ char *bergamot_translate(int64_t handle, const char *text) {
       setError("translate with NULL text");
       return nullptr;
     }
-    std::lock_guard<std::mutex> lock(gMutex);
-    auto retired = gRetired.find(handle);
-    if (retired != gRetired.end()) {
+    std::lock_guard<std::mutex> lock(engineMutex());
+    Tables &t = tables();
+    auto retired = t.retired.find(handle);
+    if (retired != t.retired.end()) {
       setError(("this model failed earlier and must be loaded again: " + retired->second).c_str());
       return nullptr;
     }
-    auto it = gModels.find(handle);
-    if (it == gModels.end()) {
+    auto it = t.models.find(handle);
+    if (it == t.models.end()) {
       setError("translate on an unknown handle");
       return nullptr;
     }
@@ -183,12 +202,13 @@ void bergamot_unload(int64_t handle) {
     tLastError.clear();
     std::shared_ptr<TranslationModel> released;
     {
-      std::lock_guard<std::mutex> lock(gMutex);
-      gRetired.erase(handle);
-      auto it = gModels.find(handle);
-      if (it == gModels.end()) return;
+      std::lock_guard<std::mutex> lock(engineMutex());
+      Tables &t = tables();
+      t.retired.erase(handle);
+      auto it = t.models.find(handle);
+      if (it == t.models.end()) return;
       released = std::move(it->second);
-      gModels.erase(it);
+      t.models.erase(it);
       // The service's queue is empty between calls (a call drains it, or the service is reset
       // when one throws), so this is the last reference: the model is destroyed here, still
       // under the lock, never mid-translation.
