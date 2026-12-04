@@ -1,0 +1,76 @@
+import UIKit
+
+/// Work that should survive a short trip to the background ("Differs from Android" 5): an Offline
+/// HQ pack download. `body` runs once; its result or error is the caller's. When the system's time
+/// runs out the body's task is cancelled (a pack download keeps its `.part` and resumes when it is
+/// asked again).
+protocol BackgroundWork: Sendable {
+    func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T
+}
+
+/// The app's side of a background task (`UIApplication`), so tests can play the system.
+@MainActor
+protocol BackgroundTaskHost: AnyObject {
+    func beginBackgroundTask(
+        withName taskName: String?, expirationHandler handler: (@MainActor @Sendable () -> Void)?
+    ) -> UIBackgroundTaskIdentifier
+    func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier)
+}
+
+extension UIApplication: BackgroundTaskHost {}
+
+/// `BackgroundWork` over `beginBackgroundTask` / `endBackgroundTask`. The background task is ended
+/// exactly once on every path: the body succeeding, throwing, being cancelled by its caller, or
+/// the system's expiration (which cancels the body and ends the task before the handler returns,
+/// as the system requires). When the system grants no background task the body still runs.
+struct ApplicationBackgroundWork: BackgroundWork {
+    private let host: @MainActor @Sendable () -> any BackgroundTaskHost
+
+    init(host: @escaping @MainActor @Sendable () -> any BackgroundTaskHost = { UIApplication.shared }) {
+        self.host = host
+    }
+
+    func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        let work = Task { try await body() }
+        let task = await BackgroundTask.begin(name, host: host, onExpiry: { work.cancel() })
+        do {
+            let value = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+            await task.end()
+            return value
+        } catch {
+            await task.end()
+            throw error
+        }
+    }
+}
+
+/// One background task, ended at most once.
+@MainActor
+private final class BackgroundTask {
+    private let host: any BackgroundTaskHost
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    private init(host: any BackgroundTaskHost) {
+        self.host = host
+    }
+
+    static func begin(
+        _ name: String, host: @MainActor () -> any BackgroundTaskHost, onExpiry: @escaping @Sendable () -> Void
+    ) -> BackgroundTask {
+        let host = host()
+        let task = BackgroundTask(host: host)
+        task.identifier = host.beginBackgroundTask(withName: name) { [weak task] in
+            onExpiry()
+            task?.end()
+        }
+        return task
+    }
+
+    /// Ends the task; later calls do nothing.
+    func end() {
+        guard identifier != .invalid else { return }
+        let ending = identifier
+        identifier = .invalid
+        host.endBackgroundTask(ending)
+    }
+}

@@ -163,8 +163,13 @@ the runner's `XCTest` framework and update the two selectors.
 
 ## Translation core
 
-Everything translation needs below the screen (Plan 2A); nothing is wired into the app yet (Plan 2B
-does it with the reader's panes).
+Everything translation needs below the screen (Plan 2A). The app builds it once:
+`TranslationComposition` (`App/Translation/`), held by `AppContainer.translation`, calls
+`OfflineHQ.make` over `AppPaths.bergamotDir` with the bundled `manifest.json` and `ssplit/` (both by
+reference from the Android assets; a missing or unreadable one is a launch failure), and hands out
+one `ReaderTranslationEngine` per reader (`makeEngine()`, each with its own `ParagraphLanguage`),
+pack downloads inside a background task (`download`), and the settings (built off the main actor;
+no keys until 2C). A memory warning unloads every model.
 
 - **MirrolitCore** holds the rules, tested on macOS: `Language`, `TranslationProvider` (Offline HQ,
   Quick Translate, Google Cloud, DeepL, Azure), `TranslationRepositoryImpl` (cache, usage counters,
@@ -215,6 +220,8 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 |----------|--------|
 | `-debugFreshData` | Deletes `Application Support/Mirrolit`, `Caches/Mirrolit` and the two suites before the library opens: a run that depends on nothing left by an earlier one. A relaunch without it keeps the data. **It erases the app's whole library on whatever simulator (or device) the build runs on**; the smoke test passes it on every launch that starts a test. |
 | `-debugImport <path>[,<path>…]` | Imports those files at start through the Library's own import, in order, without opening any of them (the Library stays on screen). The simulator reads the host's paths, e.g. the fixtures in `e2e/books`. |
+| `-debugPacks <folder>` | Offline HQ downloads come from that host folder instead of the network (`DebugPackFetcher`): `<folder>/<src><tgt>/` with `model.bin`, `vocab.spm` (`vocab.trg.spm`) and `lex.s2t.bin` — the layout of `ios/tools/bergamot/packs` (`fetch-pack.sh en de`). A pair without a folder fails as a download without network does. |
+| `-debugTarget <language code>` | Stores that target language at launch (`de`, `fr`, …); an unknown code is ignored. |
 
 Pass them in Xcode (scheme → Run → Arguments) or with
 `xcrun simctl launch <device> io.mirrolit.app.dev -debugFreshData -debugImport /path/a.epub,/path/b.fb2`.

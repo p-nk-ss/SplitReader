@@ -19,6 +19,11 @@ targets:
       # The Offline HQ manifest, bundled by reference from the Android app (one source of truth).
       - path: ../app/src/main/assets/bergamot/manifest.json
         buildPhase: resources
+      # The Offline HQ prefix lists (nonbreaking_prefix.<code>), by reference as a folder: they land
+      # in one bundle directory, `ssplit/`, read in place by SplitPrefixes.
+      - path: ../app/src/main/assets/bergamot/ssplit
+        type: folder
+        buildPhase: resources
       # The reading and chrome fonts, bundled by reference from the Android app (OFL 1.1; the
       # licence is App/Resources/OFL.txt and THIRD_PARTY_LICENSES.md "Fonts"). Registered by
       # UIAppFonts below.

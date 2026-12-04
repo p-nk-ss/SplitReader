@@ -24,7 +24,8 @@ struct MirrolitApp: App {
         #if DEBUG
         let launch = DebugLaunch.current
         try launch.eraseDataIfAsked()
-        let container = try AppContainer.live()
+        let container = try AppContainer.live(fetcher: launch.packFetcher())
+        launch.applyTarget(to: container.preferences)
         launch.startImports(into: container.libraryViewModel)
         return container
         #else

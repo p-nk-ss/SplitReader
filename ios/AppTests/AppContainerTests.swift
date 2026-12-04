@@ -103,6 +103,19 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the container holds one translation composition, over its own packs folder and database")
+    func oneTranslationComposition() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let translation = container.translation
+            #expect(container.translation === translation)
+            let pair = ModelPair(source: .english, target: .german)!
+            #expect(translation.offlineHQ.store.packDir(pair).deletingLastPathComponent().standardizedFileURL
+                    == container.paths.bergamotDir.standardizedFileURL)
+            #expect(translation.offlineHQ.prefixes.fileFor(.english) != nil)
+            #expect(await translation.settings.config.current == .bergamot)
+        }
+    }
+
     /// A container over a fresh temp folder (its Inbox is `Documents/Inbox` beside `files`); `plant` runs on its paths before the container is
     /// built (the startup sweep runs at once).
     private func withContainer<P: Sendable>(
