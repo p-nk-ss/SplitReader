@@ -20,17 +20,27 @@ final class FakePackFetcher: PackFetcher {
         var offsets: [Int64] = []
         var pauses: [(suffix: String, chunk: Int, gate: Gate)] = []
         var hooks: [(suffix: String, chunk: Int, action: @Sendable () -> Void)] = []
+        /// Thrown, one per call and in order, by the next fetches of a URL ending with the key.
+        var failures: [String: [any Error]] = [:]
     }
 
     private let state: Mutex<State>
     private let ignoresRange: Bool
     private let reportsLength: Bool
+    /// Reported to `onStart` instead of the real remaining length, when set.
+    private let reportedLength: Int64?
 
     init(bodies: [String: Data], cutAfter: Int64 = -1, modelOnce: Data? = nil,
-         ignoresRange: Bool = false, reportsLength: Bool = false) {
+         ignoresRange: Bool = false, reportsLength: Bool = false, reportedLength: Int64? = nil) {
         state = Mutex(State(bodies: bodies, cutAfter: cutAfter, modelOnce: modelOnce))
         self.ignoresRange = ignoresRange
         self.reportsLength = reportsLength
+        self.reportedLength = reportedLength
+    }
+
+    /// The next fetches of a URL ending with `suffix` throw `errors`, one per call, before any byte.
+    func fail(_ suffix: String, with errors: [any Error]) {
+        state.withLock { $0.failures[suffix, default: []] += errors }
     }
 
     var urls: [String] { state.withLock { $0.urls } }
@@ -57,6 +67,9 @@ final class FakePackFetcher: PackFetcher {
         let body: Data = try state.withLock { state in
             state.urls.append(key)
             state.offsets.append(offset)
+            if let suffix = state.failures.keys.first(where: { key.hasSuffix($0) && !state.failures[$0]!.isEmpty }) {
+                throw state.failures[suffix]!.removeFirst()
+            }
             guard var body = state.bodies[key] else { throw PackHTTPError(status: 404, url: url) }
             if key.hasSuffix("m.gz"), let once = state.modelOnce {
                 state.modelOnce = nil
@@ -66,7 +79,7 @@ final class FakePackFetcher: PackFetcher {
         }
         if offset > 0 && ignoresRange { throw RangeNotSupported() }
         if offset > 0 && offset >= Int64(body.count) { throw PackHTTPError(status: 416, url: url) }
-        onStart(reportsLength ? Int64(body.count) - offset : nil)
+        onStart(reportedLength ?? (reportsLength ? Int64(body.count) - offset : nil))
         var sent: Int64 = 0
         var index = Int(offset)
         var chunk = 0

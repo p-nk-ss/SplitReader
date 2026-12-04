@@ -53,6 +53,18 @@ public final class BergamotModelStore: OfflineModelStore {
     private let state = Mutex(State())
     /// How many times the root was scanned (tests: the constructor never scans).
     private let scans = Atomic<Int>(0)
+    /// Every scan of the root and the publishing of its result run in this one serial section, so
+    /// an older scan never overwrites a newer one's list.
+    private let publishLock = PackLock()
+    /// Test seams.
+    let hooks = Mutex(TestHooks())
+
+    struct TestHooks: Sendable {
+        /// Runs after a scan, before its result is published.
+        var afterScan: (@Sendable () async -> Void)?
+        /// Removes a pack directory (`delete`, `markCorrupt`).
+        var removeDirectory: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
+    }
 
     public init(rootDir: URL, manifest: BergamotManifest, fetcher: any PackFetcher,
                 stallTimeout: Duration = .seconds(90),
@@ -99,6 +111,8 @@ public final class BergamotModelStore: OfflineModelStore {
         /// Attempts ended so far, and the last one that failed for good.
         var attemptsEnded = 0
         var finalFailure: (attempt: Int, error: any Error)?
+        /// Bumped each time this store writes the pair's marker.
+        var generation = 0
     }
 
     private struct State {
@@ -135,6 +149,17 @@ public final class BergamotModelStore: OfflineModelStore {
             return fresh.lock
         }
     }
+
+    /// How many times this store has installed the pair (0 for a pack installed by an earlier
+    /// process). A caller that finds a pack damaged reads this before it reports the damage, so
+    /// `markCorrupt` never deletes a pack installed again in between.
+    public func installGeneration(_ pair: ModelPair) -> Int {
+        _ = pairLock(pair)
+        return state.withLock { $0.pairs[pair.id]!.generation }
+    }
+
+    /// Callers waiting to publish the installed list (tests).
+    var publishQueued: Int { publishLock.waiting }
 
     /// Waiters on the pair's lock (tests use it to know a caller is queued).
     func queuedCount(_ pair: ModelPair) -> Int { pairLock(pair).waiting }
@@ -220,22 +245,37 @@ public final class BergamotModelStore: OfflineModelStore {
     }
 
     public func delete(_ pair: ModelPair) async {
-        await removeUnderLock(pair)
+        await removeUnderLock(pair, observed: nil)
     }
 
-    /// Deletes a pack found damaged (the engine, "Differs from Android" 6): under the pair's lock,
-    /// so it waits for a running download of that pair; then the installed list is refreshed.
+    /// Deletes a pack found damaged (the engine, "Differs from Android" 6) under the pair's lock, so
+    /// it waits for a running download of that pair; then the installed list is refreshed.
+    /// `observed` is the `installGeneration` the caller read before it found the damage: when the
+    /// pack was installed again since, the fresh pack is left in place.
+    public func markCorrupt(_ pair: ModelPair, observed: Int) async {
+        await removeUnderLock(pair, observed: observed)
+    }
+
+    /// `markCorrupt(pair, observed:)` with the generation read now, before waiting for the lock.
     public func markCorrupt(_ pair: ModelPair) async {
-        await removeUnderLock(pair)
+        await markCorrupt(pair, observed: installGeneration(pair))
     }
 
-    private func removeUnderLock(_ pair: ModelPair) async {
+    private func removeUnderLock(_ pair: ModelPair, observed: Int?) async {
         let lock = pairLock(pair)
         // Never thrown: a started delete finishes even if its caller is cancelled.
         try? await lock.lock(cancellable: false)
-        try? FileManager.default.removeItem(at: packDir(pair))
+        let current = state.withLock { $0.pairs[pair.id]!.generation }
+        if observed == nil || observed == current {
+            let dir = packDir(pair)
+            // The marker first: a failed or killed delete never leaves a marker over missing files,
+            // and the lock-free fast path of `ensure` stops answering 1 at once.
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.marker))
+            let remove = hooks.withLock { $0.removeDirectory }
+            try? remove(dir)
+        }
         lock.unlock()
-        setInstalled(scanInstalled())
+        await refreshInstalled()
     }
 
     public func installed() -> AsyncStream<[InstalledPack]> {
@@ -250,16 +290,19 @@ public final class BergamotModelStore: OfflineModelStore {
                 _ = self.state.withLock { $0.subscribers.removeValue(forKey: id) }
             }
             guard !known else { return }
-            Task.detached {
-                let scanned = self.scanInstalled()
-                self.state.withLock { state in
-                    // Only if nothing set it meanwhile: an ensure that finished first is not undone.
-                    guard state.installed == nil else { return }
-                    state.installed = scanned
-                    for subscriber in state.subscribers.values { subscriber.yield(scanned) }
-                }
-            }
+            // Only if nothing set it meanwhile: an ensure that finished first is not undone.
+            Task.detached { await self.refreshInstalled(onlyIfUnknown: true) }
         }
+    }
+
+    /// Scans the root and publishes the result, in the store-wide serial section.
+    private func refreshInstalled(onlyIfUnknown: Bool = false) async {
+        try? await publishLock.lock(cancellable: false)
+        defer { publishLock.unlock() }
+        if onlyIfUnknown && state.withLock({ $0.installed != nil }) { return }
+        let packs = scanInstalled()
+        if let pause = hooks.withLock({ $0.afterScan }) { await pause() }
+        setInstalled(packs)
     }
 
     private func setInstalled(_ packs: [InstalledPack]) {
@@ -286,12 +329,18 @@ public final class BergamotModelStore: OfflineModelStore {
     }
 
     /// Android walks up to a directory that exists: a path that does not exist yet reports no space.
-    private func nearestExisting(_ dir: URL) -> URL {
+    /// Nil for a root that is not an absolute file path or never reaches an existing directory
+    /// (then there is no room to report); at most one step per path component.
+    private func nearestExisting(_ dir: URL) -> URL? {
+        guard dir.isFileURL, dir.path.hasPrefix("/") else { return nil }
         var url = dir
-        while !FileManager.default.fileExists(atPath: url.path) && url.path != "/" {
-            url.deleteLastPathComponent()
+        for _ in 0...dir.pathComponents.count {
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+            let parent = url.deletingLastPathComponent()
+            if parent.path == url.path { return nil }
+            url = parent
         }
-        return url
+        return nil
     }
 
     private func download(_ pair: ModelPair, emit: @escaping @Sendable (Float) -> Void) async throws {
@@ -300,7 +349,8 @@ public final class BergamotModelStore: OfflineModelStore {
         }
         let needed = (entry.model.size ?? 0) * 2
         // Checked before anything is created, so a refused download leaves nothing behind.
-        if usableSpace(nearestExisting(rootDir)) < needed { throw InsufficientStorageError(neededBytes: needed) }
+        let free = nearestExisting(rootDir).map(usableSpace) ?? 0
+        if free < needed { throw InsufficientStorageError(neededBytes: needed) }
 
         let fileManager = FileManager.default
         let dir = packDir(pair)
@@ -309,7 +359,9 @@ public final class BergamotModelStore: OfflineModelStore {
                 try fileManager.removeItem(at: dir)   // leftovers from another manifest version
             }
             try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
-            try excludeFromBackup(rootDir)   // and with it every pack in it
+            // Each folder itself: iOS does not report a child of an excluded folder as excluded.
+            try excludeFromBackup(rootDir)
+            try excludeFromBackup(dir)
             try Data(version.utf8).write(to: dir.appendingPathComponent(Self.stamp), options: .atomic)
         } catch {
             throw OfflinePackDownloadError(pair: pair, bytes: 0, cause: error)
@@ -353,8 +405,9 @@ public final class BergamotModelStore: OfflineModelStore {
         } catch {
             throw OfflinePackDownloadError(pair: pair, bytes: 0, cause: error)
         }
+        state.withLock { $0.pairs[pair.id]!.generation += 1 }
         // Before the terminal value: a caller that stops at 1 cancels this producer.
-        setInstalled(scanInstalled())
+        await refreshInstalled()
         emit(1)
     }
 
@@ -368,13 +421,20 @@ public final class BergamotModelStore: OfflineModelStore {
         let bytes = file.size ?? 0
         // Only a file this manifest version put there is reused (download() wiped any other).
         if fileManager.fileExists(atPath: final.path) && stampMatches(dir) {
+            let hash: String
             do {
-                let hash = try Self.sha256(final)
-                progress(1)
-                return hash
+                hash = try Self.sha256(final)
             } catch {
                 throw OfflinePackDownloadError(pair: pair, bytes: bytes, cause: error)
             }
+            // A reused model is trusted only if it is the manifest's model.
+            if let expected = file.sha256, hash != expected {
+                try? fileManager.removeItem(at: final)
+                try? fileManager.removeItem(at: part)
+                throw OfflinePackCorruptError(pair: pair)
+            }
+            progress(1)
+            return hash
         }
         guard let url = manifest.url(file) else {
             throw OfflinePackDownloadError(pair: pair, bytes: bytes, cause: URLError(.badURL))

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import MirrolitCore
+import Synchronization
 import Testing
 @testable import MirrolitData
 
@@ -162,21 +163,24 @@ struct BergamotModelStoreTests {
         }
     }
 
+    /// A corrupt failure is shared (no takeover), so the takeover here follows a cut; the server then
+    /// ignores Range, so the waiter's own attempt starts over from 0 after mirroring the leader.
     @Test("a waiter's progress never goes backwards when it takes over after a failure")
     func waiterMonotonicAfterFailure() async throws {
         try await withTempDir { root in
-            let fetcher = Self.fetcher()
-            let gate = fetcher.pause("m.gz", atChunk: 2)
-            let s = Self.store(root, fetcher, manifest: Self.manifest(sha: Self.badHash))
+            let fetcher = Self.fetcher(cutAfter: 5000, ignoresRange: true)
+            let gate = fetcher.pause("m.gz", atChunk: 4)
+            let s = Self.store(root, fetcher)
             let a = Task { await Self.collect(s.ensure(Self.enRu)) }
             await gate.reached()
             let b = Task { await Self.collect(s.ensure(Self.enRu)) }
             await Self.until { s.queuedCount(Self.enRu) == 1 }
             gate.open()
-            _ = await Self.value(a)
-            let seen = await Self.value(b)
-            #expect(!seen.values.isEmpty, "waiter mirrored some progress: \(seen.values)")
-            #expect(seen.isMonotonic, "monotonic: \(seen.values)")
+            #expect(await Self.value(a).error is OfflinePackDownloadError)
+            let waited = await Self.value(b)
+            #expect(waited.values.last == 1)
+            #expect(fetcher.offsets.prefix(3) == [0, 4096, 0], "the waiter took over: \(fetcher.offsets)")
+            #expect(waited.isMonotonic, "the takeover never goes backwards: \(waited.values)")
         }
     }
 
@@ -219,27 +223,6 @@ struct BergamotModelStoreTests {
             #expect(waited.values.last == 1)
             #expect(s.isInstalled(Self.enRu))
             #expect(Self.modelOnDisk(s) == Self.modelBytes)
-        }
-    }
-
-    /// Ruling: progress never goes down for a caller, even when its own attempt starts over from 0
-    /// (here the server ignores Range on the resume) after mirroring the failed download.
-    @Test("a waiter that takes over and restarts from 0 never goes backwards")
-    func takeoverRestartMonotonic() async throws {
-        try await withTempDir { root in
-            let fetcher = Self.fetcher(cutAfter: 5000, ignoresRange: true)
-            let gate = fetcher.pause("m.gz", atChunk: 4)
-            let s = Self.store(root, fetcher)
-            let a = Task { await Self.collect(s.ensure(Self.enRu)) }
-            await gate.reached()
-            let b = Task { await Self.collect(s.ensure(Self.enRu)) }
-            await Self.until { s.queuedCount(Self.enRu) == 1 }
-            gate.open()
-            #expect(await Self.value(a).error is OfflinePackDownloadError)
-            let waited = await Self.value(b)
-            #expect(waited.values.last == 1)
-            #expect(fetcher.offsets.prefix(3) == [0, 4096, 0], "\(fetcher.offsets)")
-            #expect(waited.isMonotonic, "the takeover never goes backwards: \(waited.values)")
         }
     }
 
@@ -584,23 +567,142 @@ struct BergamotModelStoreTests {
         }
     }
 
-    @Test("markCorrupt during a running ensure of the same pair waits for it")
-    func markCorruptWaits() async throws {
+    /// The engine saw the pack damaged (generation `observed`); before its report got the lock the
+    /// pack was deleted and downloaded again. The report waits for that download and leaves the
+    /// fresh pack in place.
+    @Test("markCorrupt queued behind a re-download of the same pair leaves the fresh pack in place")
+    func markCorruptKeepsReinstalledPack() async throws {
         try await withTempDir { root in
             let fetcher = Self.fetcher()
-            let gate = fetcher.pause("m.gz", atChunk: 2)
             let s = Self.store(root, fetcher)
+            _ = await Self.collect(s.ensure(Self.enRu))
+            let observed = s.installGeneration(Self.enRu)
+            await s.delete(Self.enRu)
+            let gate = fetcher.pause("m.gz", atChunk: 2)
             let download = Task { await Self.collect(s.ensure(Self.enRu)) }
             await gate.reached()
-            let removal = Task { await s.markCorrupt(Self.enRu) }
+            let removal = Task { await s.markCorrupt(Self.enRu, observed: observed) }
             await Self.until { s.queuedCount(Self.enRu) == 1 }
             gate.open()
             let outcome = await Self.value(download)
             #expect(outcome.error == nil, "the download was not pulled from under: \(String(describing: outcome.error))")
             #expect(outcome.values.last == 1)
             await Self.value(removal)
+            #expect(s.isInstalled(Self.enRu), "the fresh pack stays")
+            #expect(Self.modelOnDisk(s) == Self.modelBytes)
+            #expect(await Self.firstInstalled(s) == [Self.enRu])
+        }
+    }
+
+    @Test("markCorrupt with no reinstall since the damage was seen deletes the pack")
+    func markCorruptDeletesSamePack() async throws {
+        try await withTempDir { root in
+            let s = Self.store(root, Self.fetcher())
+            _ = await Self.collect(s.ensure(Self.enRu))
+            let observed = s.installGeneration(Self.enRu)
+            #expect(observed == 1)
+            await s.markCorrupt(Self.enRu, observed: observed)
             #expect(!FileManager.default.fileExists(atPath: s.packDir(Self.enRu).path))
             #expect(await Self.firstInstalled(s) == [])
+        }
+    }
+
+    /// Review minor 1: the marker goes first, so a delete whose directory removal fails (or is killed)
+    /// leaves no marker over missing files.
+    @Test("a delete whose directory removal fails leaves the pack not installed")
+    func deleteRemovesMarkerFirst() async throws {
+        try await withTempDir { root in
+            let s = Self.store(root, Self.fetcher())
+            _ = await Self.collect(s.ensure(Self.enRu))
+            s.hooks.withLock { $0.removeDirectory = { _ in throw CocoaError(.fileWriteNoPermission) } }
+            await s.delete(Self.enRu)
+            #expect(FileManager.default.fileExists(atPath: s.packDir(Self.enRu).path), "the removal failed")
+            #expect(!s.isInstalled(Self.enRu))
+            #expect(await Self.firstInstalled(s) == [])
+        }
+    }
+
+    // MARK: The installed list is published in one serial section (review Important 1)
+
+    static let enDe = ModelPair(source: .english, target: .german)!
+
+    /// en-ru and en-de with the same files (a manifest with two packs, built from JSON).
+    static func twoPackManifest() -> BergamotManifest {
+        let pack = { (target: String) in
+            """
+            {"source":"en","target":"\(target)","architecture":"base-memory",
+            "model":{"path":"models/m.gz","size":\(modelBytes.count),"sha256":"\(sha256(modelBytes))"},
+            "vocab":{"path":"models/v.gz"},"shortlist":{"path":"models/l.gz"}}
+            """
+        }
+        let json = #"{"version":1,"baseUrl":"https://bucket","packs":["# + pack("ru") + "," + pack("de") + "]}"
+        return try! BergamotManifest.parse(Data(json.utf8))
+    }
+
+    /// Pauses the first scan that runs after this call, after it scanned and before it publishes.
+    static func pauseFirstScan(_ s: BergamotModelStore) -> Gate {
+        let gate = Gate()
+        let first = Mutex(true)
+        s.hooks.withLock {
+            $0.afterScan = {
+                let isFirst = first.withLock { value -> Bool in
+                    defer { value = false }
+                    return value
+                }
+                if isFirst { await gate.reach() }
+            }
+        }
+        return gate
+    }
+
+    @Test("a delete's stale scan never publishes a pack another delete removed")
+    func staleScanAfterOtherDelete() async throws {
+        try await withTempDir { root in
+            let s = Self.store(root, Self.fetcher(), manifest: Self.twoPackManifest())
+            _ = await Self.collect(s.ensure(Self.enRu))
+            _ = await Self.collect(s.ensure(Self.enDe))
+            #expect(await Self.firstInstalled(s) == [Self.enDe, Self.enRu])
+            let gate = Self.pauseFirstScan(s)
+            let first = Task { await s.delete(Self.enRu) }   // scans [en-de], then pauses
+            await gate.reached()
+            let done = Mutex(false)
+            let second = Task {
+                await s.delete(Self.enDe)
+                done.withLock { $0 = true }
+            }
+            await Self.until { done.withLock { $0 } || s.publishQueued == 1 }
+            gate.open()
+            await Self.value(first)
+            await Self.value(second)
+            #expect(await Self.firstInstalled(s) == [], "the list equals the disk")
+        }
+    }
+
+    @Test("a delete's scan taken before another pack's marker never hides that pack")
+    func staleScanBeforeOtherInstall() async throws {
+        try await withTempDir { root in
+            let fetcher = Self.fetcher()
+            let s = Self.store(root, fetcher, manifest: Self.twoPackManifest())
+            _ = await Self.collect(s.ensure(Self.enRu))
+            #expect(await Self.firstInstalled(s) == [Self.enRu])
+            let download = fetcher.pause("m.gz", atChunk: 1)
+            let install = Task { await Self.collect(s.ensure(Self.enDe)) }
+            await download.reached()
+            let scan = Self.pauseFirstScan(s)
+            let removal = Task { await s.delete(Self.enRu) }   // scans [] (no en-de marker yet), pauses
+            await scan.reached()
+            let done = Mutex(false)
+            let installed = Task {
+                let outcome = await Self.value(install)
+                done.withLock { $0 = true }
+                return outcome
+            }
+            download.open()
+            await Self.until { done.withLock { $0 } || s.publishQueued == 1 }
+            scan.open()
+            await Self.value(removal)
+            #expect(await Self.value(installed).values.last == 1)
+            #expect(await Self.firstInstalled(s) == [Self.enDe], "the list equals the disk")
         }
     }
 
@@ -702,6 +804,122 @@ struct BergamotModelStoreTests {
             fetcher.before("m.gz", chunk: 2) { clock.advance(by: .seconds(90)) }
             let s = Self.store(root, fetcher, clock: clock)
             #expect(await Self.collect(s.ensure(Self.enRu)).error == nil)
+        }
+    }
+
+    // MARK: Review round 1 minors
+
+    @Test("a reused model that is not the manifest's model is discarded and downloaded again")
+    func reusedModelCheckedAgainstManifest() async throws {
+        try await withTempDir { root in
+            let fetcher = Self.fetcher()
+            let s = Self.store(root, fetcher)
+            let dir = s.packDir(Self.enRu)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("1".utf8).write(to: dir.appendingPathComponent(BergamotModelStore.stamp))
+            try Data("not the model".utf8).write(to: dir.appendingPathComponent(BergamotModelStore.model))
+            #expect(await Self.collect(s.ensure(Self.enRu)).error == nil)
+            #expect(fetcher.fetches(endingWith: "m.gz") == 1)
+            #expect(Self.modelOnDisk(s) == Self.modelBytes)
+            try s.verify(Self.enRu)
+        }
+    }
+
+    @Test("a root that is not an absolute file path has no room and is never probed")
+    func relativeRootHasNoRoom() async throws {
+        let probed = Mutex<[String]>([])
+        let s = BergamotModelStore(rootDir: URL(string: "relative/packs")!, manifest: Self.manifest(),
+                                   fetcher: Self.fetcher(), usableSpace: { url in
+                                       probed.withLock { $0.append(url.path) }
+                                       return 0
+                                   })
+        let error = await Self.collect(s.ensure(Self.enRu)).error
+        #expect(error as? InsufficientStorageError == InsufficientStorageError(neededBytes: 20_000))
+        #expect(probed.withLock { $0 } == [], "no relative path is walked or probed")
+    }
+
+    @Test("a fetcher's CancellationError while the caller is alive is a download error")
+    func foreignCancellationIsWrapped() async throws {
+        try await withTempDir { root in
+            let fetcher = Self.fetcher()
+            fetcher.fail("m.gz", with: [CancellationError()])
+            let s = Self.store(root, fetcher)
+            let error = await Self.collect(s.ensure(Self.enRu)).error
+            let download = try #require(error as? OfflinePackDownloadError, "\(String(describing: error))")
+            #expect(download.cause is CancellationError)
+        }
+    }
+
+    @Test("a second refusal after the restart from 0 is a download error, not a loop",
+          arguments: ["range", "416"])
+    func secondRefusalEnds(_ kind: String) async throws {
+        try await withTempDir { root in
+            let fetcher = Self.fetcher()
+            let refusal: any Error = kind == "range"
+                ? RangeNotSupported() : PackHTTPError(status: 416, url: URL(string: "https://bucket/models/m.gz")!)
+            fetcher.fail("m.gz", with: [refusal, refusal])
+            let s = Self.store(root, fetcher)
+            let dir = s.packDir(Self.enRu)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("1".utf8).write(to: dir.appendingPathComponent(BergamotModelStore.stamp))
+            try Self.gz(Self.modelBytes).prefix(2048).write(to: dir.appendingPathComponent(BergamotModelStore.model + ".gz.part"))
+            let error = await Self.collect(s.ensure(Self.enRu)).error
+            #expect(error is OfflinePackDownloadError, "\(String(describing: error))")
+            #expect(fetcher.offsets == [2048, 0], "one restart only")
+        }
+    }
+
+    @Test("an expected length of 0 falls back to the model size")
+    func zeroExpectedLength() async throws {
+        try await withTempDir { root in
+            let s = Self.store(root, FakePackFetcher(bodies: Self.bodies(), reportedLength: 0))
+            let outcome = await Self.collect(s.ensure(Self.enRu))
+            #expect(outcome.values.last == 1)
+            #expect(outcome.values.allSatisfy { $0 > 0 && $0 <= 1 })
+            #expect((outcome.values.first ?? 1) < 0.2, "proportional to the size, not a jump: \(outcome.values)")
+        }
+    }
+
+    @Test("an expected length smaller than the bytes received keeps the model's share")
+    func shortExpectedLength() async throws {
+        try await withTempDir { root in
+            let s = Self.store(root, FakePackFetcher(bodies: Self.bodies(), reportedLength: 100))
+            let outcome = await Self.collect(s.ensure(Self.enRu))
+            #expect(outcome.values.last == 1)
+            #expect(outcome.isMonotonic)
+            // Below 0.9 = the model's in-flight values; its fraction is capped, so it never spills over.
+            let beforeModelEnd = outcome.values.prefix { $0 < 0.9 }
+            #expect(!beforeModelEnd.isEmpty && beforeModelEnd.allSatisfy { $0 > 0 && $0 <= 0.9 * 0.99 + 0.0001 },
+                    "\(outcome.values)")
+            #expect(outcome.values.contains(0.9), "the model's completion is its own value: \(outcome.values)")
+        }
+    }
+
+    @Test("an empty 200 body is corrupt after the retry")
+    func emptyBodyIsCorrupt() async throws {
+        try await withTempDir { root in
+            var bodies = Self.bodies()
+            bodies["https://bucket/models/m.gz"] = Data()
+            let fetcher = FakePackFetcher(bodies: bodies)
+            let s = Self.store(root, fetcher)
+            let error = await Self.collect(s.ensure(Self.enRu)).error
+            #expect(error as? OfflinePackCorruptError == OfflinePackCorruptError(pair: Self.enRu))
+            #expect(fetcher.fetches(endingWith: "m.gz") == 2)
+        }
+    }
+
+    @Test("files and hashes without a marker are reused with no fetch")
+    func reinstallReusesFiles() async throws {
+        try await withTempDir { root in
+            let fetcher = Self.fetcher()
+            let s = Self.store(root, fetcher)
+            _ = await Self.collect(s.ensure(Self.enRu))
+            try FileManager.default.removeItem(at: s.packDir(Self.enRu).appendingPathComponent(BergamotModelStore.marker))
+            let before = fetcher.urls.count
+            #expect(await Self.collect(s.ensure(Self.enRu)).values.last == 1)
+            #expect(fetcher.urls.count == before, "no fetch: \(fetcher.urls)")
+            #expect(s.isInstalled(Self.enRu))
+            try s.verify(Self.enRu)
         }
     }
 }
