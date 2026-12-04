@@ -105,11 +105,15 @@ private struct ReaderReady: View {
 
     var body: some View {
         ReaderList(
-            content: content, appearance: appearance, pendingJump: viewModel.pendingJump,
+            content: content, appearance: appearance,
+            // Nothing produces a translation yet (Task 7): one column, no hyphenation language.
+            translation: .off, sourceLanguage: nil,
+            pendingJump: viewModel.pendingJump,
             startsAtTop: viewModel.startsAtTop, flushToken: flushToken,
             onJumpConsumed: { viewModel.consumePendingJump() },
             onPositionChanged: { viewModel.onReadingPositionChanged($0) },
             onBookEndChanged: { viewModel.bookEndChanged($0) },
+            onVisibleRange: { _, _ in }, onDownload: { _ in },
             onTap: { bars.toggle() })
         .overlay {
             if let notice = EmptyBookNotice.of(content.book, showIllustrations: appearance.showIllustrations) {

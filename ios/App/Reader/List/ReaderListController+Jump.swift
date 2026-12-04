@@ -103,6 +103,12 @@ struct ReaderListPlace {
     var reported: ReadingPosition?
     var reportTimer: (any ReaderListTimer)?
     var bookEnd: BookEnd = .notAtEnd
+    /// The visible range (`+VisibleRange`): waiting for its delay, last reported, and whether the
+    /// next one read is reported at once (a jump was just applied).
+    var rangeWaiting: VisibleRange?
+    var rangeReported: VisibleRange?
+    var rangeTimer: (any ReaderListTimer)?
+    var rangeDue = false
     /// Synchronous layout + set-offset passes a jump makes (tests lower it to leave the rest to the hold).
     var jumpPasses = ReaderListController.jumpPasses
 }
@@ -173,6 +179,7 @@ extension ReaderListController {
         } else {
             armHoldTimer(Self.holdSeconds)
         }
+        place.rangeDue = true  // the engine hears of the new place at once
         readPlace()
     }
 
@@ -192,6 +199,7 @@ extension ReaderListController {
         place.holdTimer?.cancel()
         place.reportTimer?.cancel()
         place.queueRetry?.cancel()
+        place.rangeTimer?.cancel()
         place = ReaderListPlace(jumpPasses: place.jumpPasses)
     }
 
@@ -204,6 +212,7 @@ extension ReaderListController {
             return
         }
         place.placed = true
+        place.rangeDue = true
         readPlace()
     }
 
@@ -241,7 +250,13 @@ extension ReaderListController {
     /// The offset into a row the hold keeps: never past the row's last point.
     private func clampedOffset(in row: CGRect) -> Int {
         guard let hold = place.hold else { return 0 }
-        return min(hold.offset, max(0, Int(row.height) - 1))
+        return min(hold.offset, Self.lastPoint(of: row))
+    }
+
+    /// The largest whole-point offset into a row that still shows some of it (ruling R2): one rule
+    /// for the hold and for the anchor at rest, so a fractional height gives both the same place.
+    static func lastPoint(of row: CGRect) -> Int {
+        max(0, Int(row.height) - 1)
     }
 
     /// The offset into its row the running hold keeps (clamped to the row as it is now); nil without
@@ -377,7 +392,10 @@ extension ReaderListController {
 
     /// Re-configures the rows that waited. From a scroll's end callback the scroll is over whatever
     /// the flags still say; otherwise only when no finger is on the list and it does not decelerate.
+    /// Whenever it returns with rows still waiting (it could not run, or rows changed while it ran),
+    /// the retry is armed: no row waits without a way out.
     func flushQueuedRows(scrollEnded: Bool = false) {
+        defer { if !place.queued.isEmpty { armQueueRetry() } }
         guard !place.queued.isEmpty, isViewLoaded, !place.anchoring, !place.jumping,
               !collectionView.isLayingOut, scrollEnded || !scrolling else { return }
         let queued = place.queued
@@ -400,8 +418,11 @@ extension ReaderListController {
     var waitingRows: Set<Int> { place.queued }
 
     /// Forgets the waiting rows (the rows changed: their indices name other rows; a reload
-    /// configures every cell from the current data).
+    /// configures every cell from the current data), and the heights their cells cached for their
+    /// old content while they waited. Called while `content` still has the old rows.
     func dropWaitingRows() {
+        let rows = content.index.rows
+        heights.remove(Set(place.queued.filter { rows.indices.contains($0) }.map { rows[$0] }))
         place.queued = []
         place.queueRetry?.cancel()
         place.queueRetry = nil
@@ -458,7 +479,7 @@ extension ReaderListController {
             } else {
                 guard let anchor, let row = frame(of: anchor.item) else { break }
                 let maxY = max(0, collectionView.contentSize.height - collectionView.bounds.height)
-                wanted = min(row.minY + min(max(0, anchor.into), max(0, row.height - 1)), maxY)
+                wanted = min(row.minY + min(max(0, anchor.into), CGFloat(Self.lastPoint(of: row))), maxY)
             }
             guard abs(collectionView.contentOffset.y - wanted) > Self.holdTolerance else { break }
             setOffset(wanted)
@@ -549,6 +570,7 @@ extension ReaderListController {
         place.lastSeen = top.position
         place.lastSeenMasthead = top.masthead
         positionSeen(top.position)
+        visibleRangeSeen()
         // While the hold is still correcting, the list is not where it is going: no end state yet.
         if isHolding, let y = holdY(), abs(collectionView.contentOffset.y - y) > Self.holdTolerance { return }
         checkBookEnd()

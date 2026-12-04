@@ -19,22 +19,38 @@ final class ReaderListHarness {
     /// What the list reported, in order.
     private(set) var positions: [ReadingPosition] = []
     private(set) var bookEnds: [Bool] = []
+    /// The visible ranges reported, in order, with the clock's time of each.
+    private(set) var ranges: [(first: ReadingPosition, last: ReadingPosition, at: TimeInterval)] = []
+    /// The languages "Download and translate" asked for, in order.
+    private(set) var downloads: [Language] = []
 
     init(
         content: ReaderContent, appearance: ReadingAppearance = .defaults, size: CGSize = phone,
+        translation: TranslationSnapshot = .off, sourceLanguage: Language? = nil, reduceMotion: Bool? = nil,
         pictures: PictureSizes = PictureSizes(), clock: any ReaderListClock = SystemReaderListClock(),
         rowHeight: ((Int) -> CGFloat)? = nil
     ) {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: size)
-        controller = ReaderListController(content: content, appearance: appearance, pictures: pictures, clock: clock)
+        controller = ReaderListController(
+            content: content, appearance: appearance, translation: translation, sourceLanguage: sourceLanguage,
+            pictures: pictures, clock: clock)
+        controller.reduceMotionOverride = reduceMotion
         if let rowHeight { storeHeights(rowHeight) }
         window.rootViewController = controller
         window.makeKeyAndVisible()
         controller.onTap = { [unowned self] in taps += 1 }
         controller.onPositionChanged = { [weak self] in self?.positions.append($0) }
         controller.onBookEndChanged = { [weak self] in self?.bookEnds.append($0) }
+        controller.onVisibleRange = { [weak self, unowned clock] in self?.ranges.append(($0, $1, clock.now)) }
+        controller.onDownload = { [weak self] in self?.downloads.append($0) }
+        layout()
+    }
+
+    /// Shows `translation` the way the reader will (Task 7) and lays out.
+    func show(_ translation: TranslationSnapshot) {
+        controller.update(translation: translation)
         layout()
     }
 

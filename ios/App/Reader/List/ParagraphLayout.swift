@@ -1,8 +1,9 @@
 import MirrolitCore
 import UIKit
 
-/// What a paragraph's look depends on: the appearance, the palette it is drawn in, and the book's
-/// hyphenation language (nil: none known, no language attribute).
+/// What a paragraph's look depends on: the appearance, the palette it is drawn in, and the
+/// hyphenation language of its column — the book's for an original, the target for a translation
+/// (nil: none known, no language attribute).
 struct ParagraphStyleInput: Equatable {
     var appearance: ReadingAppearance
     var palette: ReaderThemeKey
@@ -14,9 +15,15 @@ struct ParagraphStyleInput: Equatable {
 /// spacing as kern in points (none at 0), the first-line indent on every paragraph, justify or the natural
 /// alignment, the writing direction of the paragraph's own script, and — iOS only — hyphenation.
 /// Paragraph spacing is not in the string: it is the gap under each paragraph's cell
-/// (`bottomSpacing`), as Android's spacer after each paragraph.
+/// (`bottomSpacing`), as Android's spacer after each paragraph. A translation has the original's
+/// style in `ink2` (Android ReaderPane.kt:438-466, §3.3.4).
 enum ParagraphLayout {
-    static func attributed(_ text: String, _ input: ParagraphStyleInput) -> NSAttributedString {
+    /// Which column the text is drawn in: its colour.
+    enum Ink {
+        case original, translation
+    }
+
+    static func attributed(_ text: String, _ input: ParagraphStyleInput, ink: Ink = .original) -> NSAttributedString {
         let a = input.appearance
         let size = CGFloat(a.textSize)
         let font = a.font.uiFont(size: size)
@@ -43,7 +50,7 @@ enum ParagraphLayout {
             .font: font,
             .paragraphStyle: style.copy(),
             .baselineOffset: max(0, (lineHeight - font.lineHeight) / 2),
-            .foregroundColor: ReaderPalette.of(input.palette).ink,
+            .foregroundColor: ink == .original ? ReaderPalette.of(input.palette).ink : ReaderPalette.of(input.palette).ink2,
         ]
         // Only a non-zero letter spacing is a kern: an explicit 0 turns the font's pair kerning
         // off (Core Text: "no kerning will be done at all"), 2–9 % wider text on the bundled faces.

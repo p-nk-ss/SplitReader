@@ -2,8 +2,9 @@ import MirrolitCore
 import UIKit
 
 /// The reader's list (FINDINGS "Decision"): one `UICollectionView` of the book's rows — chapter
-/// mastheads, TextKit paragraphs, pictures and the end padding — in one column, each row sizing
-/// itself for the width offered, drawn in the appearance's palette. The list fills the reader's
+/// mastheads, TextKit paragraphs (one column, or two with the translation beside the original),
+/// pictures and the end padding — each row sizing itself for the width offered, drawn in the
+/// appearance's palette. The list fills the reader's
 /// safe area, so the viewport's top is the content offset. A tap anywhere on it calls `onTap` once.
 /// Where the list is (jumps, holding a place, the end of the book) is `ReaderListController+Jump`.
 @MainActor
@@ -13,7 +14,19 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     private(set) var content: ReaderContent
     private(set) var appearance: ReadingAppearance
+    /// What the translation column draws (`.off`: one column).
+    private(set) var translation: TranslationSnapshot
+    /// The book's language: the originals' hyphenation language and the side of the original
+    /// column (a right-to-left book puts it on the right). nil: none known.
+    private(set) var sourceLanguage: Language?
     var onTap: (() -> Void)?
+    /// The first and last paragraph at least partly on screen, 120 ms after they last changed and
+    /// once after each jump (`ReaderListController+VisibleRange`).
+    var onVisibleRange: ((ReadingPosition, ReadingPosition) -> Void)?
+    /// "Download and translate" was tapped for a paragraph in this language.
+    var onDownload: ((Language) -> Void)?
+    /// Test hook: Reduce Motion as the list reads it (nil: the system's setting).
+    var reduceMotionOverride: Bool?
     /// The Reading position at the top, 300 ms after it last changed (`ReaderListController+Jump`).
     var onPositionChanged: ((ReadingPosition) -> Void)?
     /// True on entering the end-of-book state, false on leaving it.
@@ -33,33 +46,50 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     /// Where the list is: the jump's hold, the reports, the end of book (`+Jump`).
     var place = ReaderListPlace()
 
-    /// Everything a cached height depends on besides the row and the width.
+    /// Everything a cached height depends on besides the row, the width and what the row's own
+    /// translation column draws (the cells' `heightVariant`).
     private struct HeightStyle: Equatable {
         var appearance: ReadingAppearance
-        var language: String?
+        var sourceLanguage: Language?
         var book: String
         var contentSize: UIContentSizeCategory?
+        /// The columns' layout: shown, their ratio, the translation's language.
+        var shown: Bool
+        var splitRatio: Float
+        var target: Language?
 
-        init(_ content: ReaderContent, _ appearance: ReadingAppearance, _ contentSize: UIContentSizeCategory?) {
+        init(
+            _ content: ReaderContent, _ appearance: ReadingAppearance, _ translation: TranslationSnapshot,
+            _ sourceLanguage: Language?, _ contentSize: UIContentSizeCategory?
+        ) {
             var a = appearance
             a.theme = .PAPER  // colours never change a height
             a.showIllustrations = false  // rows are keyed by what they show, not by their index
+            // The list draws the columns the snapshot says (`shown`, `splitRatio` below).
+            a.showTranslation = ReadingDefaults.SHOW_TRANSLATION
+            a.splitRatio = ReadingDefaults.SPLIT_RATIO
             self.appearance = a
-            language = content.hyphenationLanguage
+            self.sourceLanguage = sourceLanguage
             book = content.book.filePath
             self.contentSize = contentSize
+            shown = translation.shown
+            splitRatio = translation.shown ? translation.splitRatio : ReadingDefaults.SPLIT_RATIO
+            target = translation.shown ? translation.target : nil
         }
     }
 
     init(
-        content: ReaderContent, appearance: ReadingAppearance, pictures: PictureSizes = PictureSizes(),
+        content: ReaderContent, appearance: ReadingAppearance, translation: TranslationSnapshot = .off,
+        sourceLanguage: Language? = nil, pictures: PictureSizes = PictureSizes(),
         clock: any ReaderListClock = SystemReaderListClock()
     ) {
         self.content = content
         self.appearance = appearance
+        self.translation = translation
+        self.sourceLanguage = sourceLanguage
         self.pictures = pictures
         self.clock = clock
-        heightStyle = HeightStyle(content, appearance, nil)
+        heightStyle = HeightStyle(content, appearance, translation, sourceLanguage, nil)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -109,11 +139,11 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         // a running hold re-applies its target and the place is read.
         list.touchesFinished = { [weak self] in self?.touchesEnded() }
         list.didLayout = { [weak self, unowned list] in
-            for case let cell as ParagraphCell in list.visibleCells { cell.textBlock.updateBands() }
+            for case let cell as ParagraphCell in list.visibleCells { cell.updateBands() }
             self?.listDidLayout()
         }
         collectionView = list
-        heightStyle = HeightStyle(content, appearance, traitCollection.preferredContentSizeCategory)
+        heightStyle = currentHeightStyle()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: Self, _) in
             controller.restyle(before: controller.placeBeforeChange())
         }
@@ -152,8 +182,56 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         restyle(rowsChanged: !sameRows, before: before)
     }
 
+    /// Shows `translation`. A change of the columns' layout (shown, their ratio, the translation's
+    /// language) re-lays every row out and keeps the place, as an appearance change does. Otherwise
+    /// only the rows whose translation column draws something else are configured again, through
+    /// `rowsChanged`: the text on top stays where it is, nothing jumps.
+    func update(translation: TranslationSnapshot) {
+        let old = self.translation
+        guard translation != old else { return }
+        let layoutChanged = translation.shown != old.shown
+            || (translation.shown && (translation.splitRatio != old.splitRatio || translation.target != old.target))
+        guard isViewLoaded, !layoutChanged else {
+            let before = isViewLoaded ? placeBeforeChange() : nil
+            self.translation = translation
+            if isViewLoaded { restyle(before: before) }
+            return
+        }
+        guard translation.shown else {
+            self.translation = translation  // nothing of it is drawn
+            return
+        }
+        let book = content.book
+        let changed = translation.changedParagraphs(from: old) { chapter, paragraph in
+            guard book.chapters.indices.contains(chapter),
+                  book.chapters[chapter].paragraphs.indices.contains(paragraph) else { return nil }
+            return book.chapters[chapter].paragraphs[paragraph]
+        }
+        self.translation = translation  // the data first: `rowsChanged` configures from it
+        let index = content.index
+        rowsChanged(changed.compactMap { chapter, paragraph -> Int? in
+            let item = index.itemIndexOf(chapter: chapter, paragraph: paragraph)
+            guard index.rows.indices.contains(item),
+                  index.rows[item] == .paragraph(chapter: chapter, paragraph: paragraph) else { return nil }
+            return item
+        })
+    }
+
+    /// The book's language changed (detected or corrected): the originals' hyphenation and the
+    /// columns' sides follow, the place kept.
+    func update(sourceLanguage: Language?) {
+        guard sourceLanguage != self.sourceLanguage else { return }
+        let before = isViewLoaded ? placeBeforeChange() : nil
+        self.sourceLanguage = sourceLanguage
+        if isViewLoaded { restyle(before: before) }
+    }
+
+    private func currentHeightStyle() -> HeightStyle {
+        HeightStyle(content, appearance, translation, sourceLanguage, traitCollection.preferredContentSizeCategory)
+    }
+
     private func restyle(rowsChanged: Bool = false, before: ReaderJump?) {
-        let style = HeightStyle(content, appearance, traitCollection.preferredContentSizeCategory)
+        let style = currentHeightStyle()
         let heightsChanged = style != heightStyle
         if heightsChanged {
             heights.removeAll()
@@ -249,12 +327,15 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         case let .paragraph(chapter, paragraph):
             let cell = dequeue(ParagraphCell.self, ParagraphCell.reuseIdentifier, indexPath)
             cell.bind(row, heights: heights)
+            let original = content.book.chapters[chapter].paragraphs[paragraph]
             let input = ParagraphStyleInput(
-                appearance: appearance, palette: appearance.theme, language: content.hyphenationLanguage)
+                appearance: appearance, palette: appearance.theme, language: sourceLanguage?.code)
+            cell.onDownload = { [weak self] language in self?.onDownload?(language) }
             cell.configure(
-                text: ParagraphLayout.attributed(content.book.chapters[chapter].paragraphs[paragraph], input),
+                text: ParagraphLayout.attributed(original, input),
                 margin: margin, spacing: ParagraphLayout.bottomSpacing(appearance),
-                chapter: chapter, paragraph: paragraph)
+                chapter: chapter, paragraph: paragraph,
+                translation: translationDrawing(chapter, paragraph, original: original))
             return cell
         case let .image(chapter, image):
             let cell = dequeue(IllustrationCell.self, IllustrationCell.reuseIdentifier, indexPath)
@@ -271,6 +352,47 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
             cell.bind(row, heights: nil)
             return cell
         }
+    }
+
+    /// What paragraph `paragraph` of `chapter`'s translation column draws now; nil for one column.
+    private func translationDrawing(_ chapter: Int, _ paragraph: Int, original: String) -> TranslationDrawing? {
+        guard let column = translation.column(chapter, paragraph, original: original) else { return nil }
+        let target = translation.target
+        let content: TranslationDrawing.Content
+        var language = target?.code
+        switch column {
+        case .placeholder:
+            content = .placeholder(TranslationPlaceholderView.Metrics(appearance))
+        case let .text(text, note, download):
+            // A paragraph shown as it is (`original`, `needsModel`) is in its own language.
+            switch note {
+            case let .original(code)?: language = code
+            case let .needsModel(own, _)?: language = own.code
+            case .translatedFrom?, nil: break
+            }
+            let input = ParagraphStyleInput(appearance: appearance, palette: appearance.theme, language: language)
+            content = .text(
+                ParagraphLayout.attributed(text, input, ink: .translation),
+                note: note.map {
+                    ParagraphNoteView.Drawing(
+                        note: $0, target: target, download: download, palette: palette, traits: traitCollection,
+                        rightToLeft: ParagraphLayout.writingDirection(of: text) == .rightToLeft)
+                })
+        }
+        return TranslationDrawing(
+            ratio: CGFloat(translation.splitRatio), originalOnRight: Self.isRightToLeft(sourceLanguage),
+            content: content, language: language, palette: palette, reduceMotion: reduceMotion)
+    }
+
+    /// Whether the system's Reduce Motion is on (or the test hook's value).
+    var reduceMotion: Bool {
+        reduceMotionOverride ?? UIAccessibility.isReduceMotionEnabled
+    }
+
+    /// A language written right to left: the book's original column is then on the right.
+    static func isRightToLeft(_ language: Language?) -> Bool {
+        guard let language else { return false }
+        return Locale.Language(identifier: language.code).characterDirection == .rightToLeft
     }
 
     private func dequeue<Cell: UICollectionViewCell>(_: Cell.Type, _ id: String, _ indexPath: IndexPath) -> Cell {

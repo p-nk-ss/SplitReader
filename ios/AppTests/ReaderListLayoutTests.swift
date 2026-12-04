@@ -192,7 +192,8 @@ struct ReaderListLayoutTests {
         let row = content.index.itemIndexOf(chapter: 0, paragraph: 1)
         let cell = h.cell(row) as! ParagraphCell
         let text = book.chapters[0].paragraphs[1]
-        let input = ParagraphStyleInput(appearance: a, palette: a.theme, language: content.hyphenationLanguage)
+        // No book language given to the list (Task 7 supplies the detected one): no language attribute.
+        let input = ParagraphStyleInput(appearance: a, palette: a.theme, language: nil)
         let width = h.list.bounds.width - 64
         let height = Self.textHeight(text, input, width: width)
         #expect(cell.textBlock.textFrame == CGRect(x: 32, y: 0, width: width, height: height))
@@ -408,6 +409,7 @@ struct ReaderListLayoutTests {
         let files = try ReaderTestFiles()
         defer { files.close() }
         var books: [(String, Book)] = []
+        let languages = ["ja-novel.epub": "ja", "zh-novel.epub": "zh", "ru-book.epub": "ru", "long": "en"]
         for name in ["ja-novel.epub", "zh-novel.epub", "ru-book.epub"] {
             books.append((name, try await files.parse(name)))
         }
@@ -416,7 +418,7 @@ struct ReaderListLayoutTests {
         let a = Self.appearance { $0.justify = true; $0.hyphenate = true }
         var slowest: (String, Double) = ("", 0)
         for (name, book) in books {
-            let language = ReaderContent.dominantLanguage(of: book)
+            let language = languages[name]
             let input = ParagraphStyleInput(appearance: a, palette: a.theme, language: language)
             for (c, chapter) in book.chapters.enumerated() {
                 for (p, text) in chapter.paragraphs.enumerated() {
@@ -1129,5 +1131,79 @@ extension ReaderListLayoutTests {
         h.update(content: await Self.content(longer, showIllustrations: false), appearance: h.controller.appearance)
         #expect(h.controller.waitingRows.isEmpty, "\(window): \(h.controller.waitingRows)")
         h.controller.place.trackingOverride = nil
+    }
+
+    @Test("rows that changed inside a layout pass while a finger rests on the list are not left waiting: the next-turn flush that cannot run arms the 250 ms retry",
+          arguments: windows)
+    func aFlushThatCannotRunArmsTheRetry(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 60, visible: 15)
+        let top = h.screenTop(of: row)!
+        let configured = h.configurations[row, default: 0]
+        h.controller.place.trackingOverride = true
+        let list = h.controller.collectionView!
+        list.insideLayoutPass = { [unowned list] in
+            list.insideLayoutPass = nil
+            h.setHeight(ofRow: row, to: h.storedHeight(ofRow: row) + 86)
+        }
+        list.setNeedsLayout()
+        h.layout()  // the next turn's flush finds the finger on the list
+        #expect(h.controller.waitingRows == [row], "\(window)")
+        h.controller.place.trackingOverride = nil  // it lifts without any callback
+        clock.advance(ReaderListController.queueRetrySeconds)
+        h.layout()
+        #expect(h.configurations[row, default: 0] == configured + 1, "\(window): re-configured by the retry")
+        #expect(h.controller.frame(of: row)!.height == h.storedHeight(ofRow: row))
+        #expect(abs(h.screenTop(of: row)! - top) <= 0.5)
+    }
+
+    @Test("waiting rows forgotten with the rows lose their cached heights: a height a waiting cell cached for its old content is not used after the reload",
+          arguments: windows)
+    func waitingRowsLoseTheirCachedHeights(window: String) async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let picture = files.picture("late.png", width: 300, height: 200)
+        let book = makeBook((0..<10).map { c in
+            (title: "C\(c)", paragraphs: prose(60, chapter: c), images: c == 9 ? [ChapterImage(anchorParagraph: 5, path: picture)] : [])
+        })
+        let content = await Self.content(book, showIllustrations: true)
+        let h = ReaderListHarness(
+            content: content, size: window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone, clock: ManualClock(),
+            rowHeight: { _ in 120 })
+        defer { h.close() }
+        let row = 2
+        h.controller.place.trackingOverride = true
+        h.setHeight(ofRow: row, to: 206)
+        #expect(h.controller.waitingRows == [row])
+        // The waiting cell on screen measures again and caches its old content's height.
+        _ = h.controller.heights.height(content.index.rows[row], width: h.list.bounds.width) { 120 }
+        h.update(content: content.with(showIllustrations: false), appearance: h.controller.appearance)
+        h.controller.place.trackingOverride = nil
+        h.layout()
+        #expect(h.controller.waitingRows.isEmpty)
+        #expect(h.controller.frame(of: row)!.height == 206, "\(window): \(h.controller.frame(of: row)!.height)")
+    }
+
+    @Test("one clamp for a row shorter than the part scrolled past, at rest and in a hold: a fractional height gives the same whole-point offset into the row",
+          arguments: windows)
+    func oneClampAtRestAndInAHold(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 60, visible: 15)
+        let place = h.controller.currentPosition()
+        h.setHeight(ofRow: row, to: 35.6)
+        h.layout()
+        let height = h.controller.frame(of: row)!.height
+        #expect(height != height.rounded(), "\(window): a fractional height (\(height))")
+        let expected = CGFloat(Int(height) - 1)
+        let atRest = h.list.contentOffset.y - h.controller.frame(of: row)!.minY
+        #expect(atRest == expected, "\(window): at rest \(atRest)")
+        h.jump(ReadingPosition(chapter: place.chapter, paragraph: place.paragraph, offset: 60))
+        #expect(h.controller.isHolding)
+        let held = h.list.contentOffset.y - h.controller.frame(of: row)!.minY
+        #expect(held == expected, "\(window): in the hold \(held)")
     }
 }
