@@ -419,11 +419,36 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
         }
     }
 
-    private var translatorProvider: TranslationProvider?
+    // The chosen translator as the stored name, so a name this app does not have can be stored.
+    // With `translatorLog`, every write appends `"select <NAME>"` or `"clear provider"` to it.
+    private var _translatorName: String?
+    private let translatorLog: WriteLog?
 
-    func getTranslatorProvider() -> TranslationProvider? { lock.withLock { translatorProvider } }
-    func setTranslatorProvider(_ provider: TranslationProvider) { lock.withLock { translatorProvider = provider } }
-    func clearTranslatorProvider() { lock.withLock { translatorProvider = nil } }
+    init(translatorName: String? = nil, translatorLog: WriteLog? = nil) {
+        _translatorName = translatorName
+        self.translatorLog = translatorLog
+    }
+
+    /// The stored name as written (nil when none is stored).
+    var translatorName: String? { lock.withLock { _translatorName } }
+
+    func getTranslatorProvider() -> TranslationProvider? {
+        lock.withLock { _translatorName.flatMap(TranslationProvider.init(rawValue:)) }
+    }
+
+    func setTranslatorProvider(_ provider: TranslationProvider) {
+        lock.withLock {
+            translatorLog?.append("select \(provider.rawValue)")
+            _translatorName = provider.rawValue
+        }
+    }
+
+    func clearTranslatorProvider() {
+        lock.withLock {
+            translatorLog?.append("clear provider")
+            _translatorName = nil
+        }
+    }
 
     // The appearance in memory: sanitized on update, published to every stream (current first).
     private var _appearance = ReadingAppearance.defaults

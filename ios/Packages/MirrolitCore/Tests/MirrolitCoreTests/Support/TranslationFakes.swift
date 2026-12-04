@@ -274,3 +274,92 @@ extension TranslationState {
         return nil
     }
 }
+
+// Fakes for the translator settings (`TranslatorSettingsImplTest.kt`'s private fakes).
+
+/// One write order shared by several fakes.
+final class WriteLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _entries: [String] = []
+
+    var entries: [String] { lock.withLock { _entries } }
+
+    func append(_ entry: String) { lock.withLock { _entries.append(entry) } }
+}
+
+/// Keys in memory; every `setKey` appends `"setKey <NAME>"` to `log`.
+final class FakeKeyStore: TranslatorKeyStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys: [TranslationProvider: String] = [:]
+    private let log: WriteLog?
+
+    init(log: WriteLog? = nil) { self.log = log }
+
+    /// Reads or stores a key without logging: a write behind the settings' back.
+    subscript(p: TranslationProvider) -> String? {
+        get { lock.withLock { keys[p] } }
+        set { lock.withLock { keys[p] = newValue } }
+    }
+
+    func getKey(_ p: TranslationProvider) -> String? { self[p] }
+
+    func setKey(_ p: TranslationProvider, _ value: String?) {
+        log?.append("setKey \(p.rawValue)")
+        self[p] = value
+    }
+}
+
+/// Azure's region in memory, "global" when unset (as `TranslatorEndpoints`); every `setSecondary`
+/// appends `"setSecondary <NAME>"` to `log`.
+final class FakeEndpointStore: TranslatorEndpointStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [TranslationProvider: String] = [:]
+    private let log: WriteLog?
+
+    init(log: WriteLog? = nil) { self.log = log }
+
+    subscript(p: TranslationProvider) -> String? {
+        get { lock.withLock { values[p] } }
+        set { lock.withLock { values[p] = newValue } }
+    }
+
+    func getSecondary(_ p: TranslationProvider) -> String { self[p] ?? (p == .azure ? "global" : "") }
+
+    func setSecondary(_ p: TranslationProvider, _ value: String?) {
+        log?.append("setSecondary \(p.rawValue)")
+        self[p] = value
+    }
+}
+
+/// This month's characters per provider; every `reset` appends `"reset <NAME>"` to `log`.
+final class FakeUsageStats: TranslationUsageStats, @unchecked Sendable {
+    private let lock = NSLock()
+    private var chars: [TranslationProvider: Int64] = [:]
+    private let log: WriteLog?
+
+    init(log: WriteLog? = nil) { self.log = log }
+
+    subscript(p: TranslationProvider) -> Int64? {
+        get { lock.withLock { chars[p] } }
+        set { lock.withLock { chars[p] = newValue } }
+    }
+
+    func usage(_ p: TranslationProvider) -> TranslationUsage {
+        TranslationUsage(charactersThisMonth: self[p] ?? 0, monthlyLimit: nil)
+    }
+
+    func reset(_ p: TranslationProvider) {
+        log?.append("reset \(p.rawValue)")
+        self[p] = nil
+    }
+}
+
+/// Configured iff it needs no key or the key store holds one (`TranslatorSettingsImplTest.FakeProvider`).
+struct KeyedProviderApi: TranslationProviderApi {
+    let id: TranslationProvider
+    let keys: FakeKeyStore
+
+    func isConfigured() -> Bool { !id.requiresApiKey || keys.getKey(id) != nil }
+
+    func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String { text }
+}
