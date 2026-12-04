@@ -99,11 +99,13 @@ struct TranslationCacheStoreTests {
     @Test("the production clock writes milliseconds")
     func productionClockIsMilliseconds() async throws {
         let database = try AppDatabase.inMemory()
+        let before = Date().timeIntervalSince1970 * 1000
         await TranslationCacheStore(database: database).insert(
             id: "a", original: "x", translated: "y", target: "ru")
+        let after = Date().timeIntervalSince1970 * 1000
         let stamp = try await database.writer.read { try Int64.fetchOne($0, sql: "SELECT timestamp FROM translation_cache") }
-        let nowMillis = Date().timeIntervalSince1970 * 1000
-        #expect(abs(Double(stamp ?? 0) - nowMillis) < 1_000)
+        let written = try #require(stamp)
+        #expect(Double(written) >= before.rounded(.down) && Double(written) <= after.rounded(.up))
     }
 
     @Test("a broken database: cached is nil, insert and clearAll do not trap, each failure is reported once")
