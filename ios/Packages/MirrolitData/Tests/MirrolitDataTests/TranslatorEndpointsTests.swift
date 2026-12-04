@@ -39,4 +39,13 @@ struct TranslatorEndpointsTests {
         }
         #expect(store.storedKeys.isEmpty)
     }
+
+    @Test("a stored blank region reads as global")
+    func storedBlankReadsAsGlobal() {
+        let store = InMemoryKeyValueStore()
+        store.set("  ", forKey: "azure_region")
+        #expect(TranslatorEndpoints(store: store).getSecondary(.azure) == "global")
+        store.set("", forKey: "azure_region")
+        #expect(TranslatorEndpoints(store: store).getSecondary(.azure) == "global")
+    }
 }

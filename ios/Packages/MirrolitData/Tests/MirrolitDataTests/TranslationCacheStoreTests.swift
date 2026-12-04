@@ -85,4 +85,69 @@ struct TranslationCacheStoreTests {
             #expect(hit.map { Array($0.translated.unicodeScalars) } == Array((text + "!").unicodeScalars))
         }
     }
+
+    @Test("a text with a NUL in the middle round-trips exactly")
+    func nulRoundTrip() async throws {
+        let (store, _) = try makeStore()
+        let text = "before\u{0}after"
+        await store.insert(id: "n", original: text, translated: "до\u{0}после", target: "ru")
+        let hit = await store.cached("n")
+        #expect(hit.map { Array($0.original.unicodeScalars) } == Array(text.unicodeScalars))
+        #expect(hit.map { Array($0.translated.unicodeScalars) } == Array("до\u{0}после".unicodeScalars))
+    }
+
+    @Test("the production clock writes milliseconds")
+    func productionClockIsMilliseconds() async throws {
+        let database = try AppDatabase.inMemory()
+        await TranslationCacheStore(database: database).insert(
+            id: "a", original: "x", translated: "y", target: "ru")
+        let stamp = try await database.writer.read { try Int64.fetchOne($0, sql: "SELECT timestamp FROM translation_cache") }
+        let nowMillis = Date().timeIntervalSince1970 * 1000
+        #expect(abs(Double(stamp ?? 0) - nowMillis) < 1_000)
+    }
+
+    @Test("a broken database: cached is nil, insert and clearAll do not trap, each failure is reported once")
+    func brokenDatabaseIsReported() async throws {
+        let database = try AppDatabase.inMemory()
+        let crashes = FakeCrashReporter()
+        let store = TranslationCacheStore(database: database, crashReporter: crashes)
+        try await database.writer.write { try $0.execute(sql: "DROP TABLE translation_cache") }
+
+        #expect(await store.cached("a") == nil)
+        await store.insert(id: "a", original: "x", translated: "y", target: "ru")
+        await store.clearAll()
+
+        #expect(crashes.calls.map(\.message) == [
+            "Translation cache read failed", "Translation cache write failed", "Translation cache clear failed",
+        ])
+        #expect(crashes.calls.allSatisfy { $0.error is DatabaseError })
+    }
+
+    @Test("a failed count read is reported and ends the stream")
+    func failedCountIsReported() async throws {
+        let database = try AppDatabase.inMemory()
+        let crashes = FakeCrashReporter()
+        let store = TranslationCacheStore(database: database, crashReporter: crashes)
+        // The count's very first read cannot run: the table is not there.
+        try await database.writer.write { try $0.execute(sql: "DROP TABLE translation_cache") }
+        let collector = StreamCollector(store.count())
+        defer { collector.stop() }
+        await collector.waitForEnd()
+        #expect(collector.values.isEmpty)
+        #expect(crashes.calls.map(\.message) == ["Translation cache count failed"])
+    }
+
+    @Test("a write that leaves the count unchanged is not emitted again")
+    func unchangedCountIsNotRepeated() async throws {
+        let (store, _) = try makeStore()
+        let collector = StreamCollector(store.count())
+        defer { collector.stop() }
+        await collector.waitFor(count: 1)
+        await store.insert(id: "a", original: "x", translated: "1", target: "ru")
+        await collector.waitFor(count: 2)
+        await store.insert(id: "a", original: "x", translated: "2", target: "ru") // replace: still 1 row
+        await store.insert(id: "b", original: "x", translated: "2", target: "ru")
+        await collector.waitFor(count: 3)
+        #expect(collector.values == [0, 1, 2])
+    }
 }

@@ -11,7 +11,10 @@ public final class TranslatorEndpoints: TranslatorEndpointStore, @unchecked Send
 
     public func getSecondary(_ p: TranslationProvider) -> String {
         guard p == .azure else { return "" }
-        return (store.object(forKey: Self.azureRegionKey) as? String) ?? "global"
+        let stored = store.object(forKey: Self.azureRegionKey) as? String
+        // A stored blank is no region (Android: `ifBlank`).
+        guard let stored, !stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "global" }
+        return stored
     }
 
     /// Trimmed and lower-cased; nil or blank removes the stored region.
