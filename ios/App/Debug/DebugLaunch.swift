@@ -17,6 +17,7 @@ import MirrolitData
 struct DebugLaunch {
     let freshData: Bool
     let imports: [URL]
+    /// `-debugPacks`: an absolute folder, or nil (no flag, no value, a relative path).
     let packs: URL?
     let target: Language?
 
@@ -27,8 +28,29 @@ struct DebugLaunch {
         } else {
             imports = []
         }
-        packs = Self.value(of: "-debugPacks", in: arguments).map { URL(fileURLWithPath: $0, isDirectory: true) }
+        (packs, packsProblem) = Self.packs(arguments)
         target = Self.value(of: "-debugTarget", in: arguments).flatMap { Language.fromCodeOrNull($0) }
+    }
+
+    /// Why `-debugPacks` will not do what was asked, logged at launch: no folder given or a relative
+    /// one (the network is used), or a folder that does not exist (kept: every download fails as
+    /// without network). Nil when all is well or the flag is absent.
+    let packsProblem: String?
+
+    private static func packs(_ arguments: [String]) -> (URL?, String?) {
+        guard arguments.contains("-debugPacks") else { return (nil, nil) }
+        guard let path = value(of: "-debugPacks", in: arguments) else {
+            return (nil, "-debugPacks needs a folder; packs come from the network")
+        }
+        guard path.hasPrefix("/") else {
+            return (nil, "-debugPacks needs an absolute folder, not \"\(path)\"; packs come from the network")
+        }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return (folder, "-debugPacks folder \(path) does not exist; every pack download fails")
+        }
+        return (folder, nil)
     }
 
     /// The non-empty argument after `flag`.

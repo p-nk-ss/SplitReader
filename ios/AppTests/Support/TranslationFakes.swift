@@ -92,42 +92,127 @@ struct RecordingBackgroundWork: BackgroundWork {
     }
 }
 
-/// Logs "fetch <file name>" for every fetch, then asks the wrapped fetcher.
+/// Logs "fetch <file name>" for every fetch and "chunk <file name>" after each chunk handed over,
+/// then asks the wrapped fetcher. `beforeModel`: a model fetch waits there before it starts;
+/// `afterModelChunk`: a model fetch waits there after each chunk (both end early on cancellation).
 struct RecordingFetcher: PackFetcher {
     let wrapped: any PackFetcher
     let log: EventLog
+    var beforeModel: AsyncGate?
+    var afterModelChunk: AsyncGate?
 
     func fetch(_ url: URL, offset: Int64, onStart: @Sendable (_ expectedLength: Int64?) -> Void,
                onChunk: @Sendable (Data) async throws -> Void) async throws -> Int64 {
-        log.add("fetch \(url.lastPathComponent)")
-        return try await wrapped.fetch(url, offset: offset, onStart: onStart, onChunk: onChunk)
+        let name = url.lastPathComponent
+        let isModel = name.hasPrefix("model.")
+        log.add("fetch \(name)")
+        if isModel, let beforeModel { await beforeModel.wait() }
+        let after = isModel ? afterModelChunk : nil
+        let log = log
+        return try await wrapped.fetch(url, offset: offset, onStart: onStart) { chunk in
+            try await onChunk(chunk)
+            log.add("chunk \(name)")
+            if let after { await after.wait() }
+        }
     }
 }
 
-/// A local pack folder (`<root>/packs/ende/…`, the `-debugPacks` layout) and a manifest naming en→de
-/// and en→fr (en→fr has no folder: its download fails) under bucket-like paths.
+/// A gate: `wait()` suspends until `open()` (or until the waiting task is cancelled).
+final class AsyncGate: Sendable {
+    private struct State {
+        var isOpen = false
+        var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    func wait() async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let goOn = state.withLock { state -> Bool in
+                    if state.isOpen || Task.isCancelled { return true }
+                    state.waiting[id] = continuation
+                    return false
+                }
+                if goOn { continuation.resume() }
+            }
+        } onCancel: {
+            state.withLock { $0.waiting.removeValue(forKey: id) }?.resume()
+        }
+    }
+
+    func open() {
+        let waiting = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            state.isOpen = true
+            let waiting = Array(state.waiting.values)
+            state.waiting = [:]
+            return waiting
+        }
+        waiting.forEach { $0.resume() }
+    }
+}
+
+/// Plays `UIApplication`'s background tasks: grants ids 1, 2, …, keeps each expiration handler so
+/// the test can fire it, records every end, and logs "begin <name>" to `log`.
+@MainActor
+final class FakeHost: BackgroundTaskHost {
+    var granted = true
+    var begun: [(name: String?, id: UIBackgroundTaskIdentifier)] = []
+    var ended: [UIBackgroundTaskIdentifier] = []
+    var expirations: [@MainActor @Sendable () -> Void] = []
+    nonisolated let log: EventLog
+
+    init(log: EventLog = EventLog()) {
+        self.log = log
+    }
+
+    func beginBackgroundTask(
+        withName taskName: String?, expirationHandler handler: (@MainActor @Sendable () -> Void)?
+    ) -> UIBackgroundTaskIdentifier {
+        guard granted else { return .invalid }
+        let id = UIBackgroundTaskIdentifier(rawValue: begun.count + 1)
+        begun.append((taskName, id))
+        log.add("begin \(taskName ?? "")")
+        if let handler { expirations.append(handler) }
+        return id
+    }
+
+    func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
+        ended.append(identifier)
+    }
+}
+
+/// A local pack folder (the `-debugPacks` layout: `<root>/packs/ende/…`, `deen/`, `enfr/`) and a
+/// manifest naming en→de, de→en, en→fr and en→it under bucket-like paths. en→it has no folder: its
+/// download fails as without network.
 enum TestPacks {
     static let model = Data((0..<5000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
     static let enDe = ModelPair(source: .english, target: .german)!
+    static let deEn = ModelPair(source: .german, target: .english)!
+    static let enFr = ModelPair(source: .english, target: .french)!
 
     static func write(in root: URL) throws -> (folder: URL, manifest: BergamotManifest) {
         let folder = root.appendingPathComponent("packs", isDirectory: true)
-        let ende = folder.appendingPathComponent("ende", isDirectory: true)
-        try FileManager.default.createDirectory(at: ende, withIntermediateDirectories: true)
-        try model.write(to: ende.appendingPathComponent("model.bin"))
-        try Data("vocab".utf8).write(to: ende.appendingPathComponent("vocab.spm"))
-        try Data("lex".utf8).write(to: ende.appendingPathComponent("lex.s2t.bin"))
+        for pair in ["ende", "deen", "enfr"] {
+            let dir = folder.appendingPathComponent(pair, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try model.write(to: dir.appendingPathComponent("model.bin"))
+            try Data("vocab".utf8).write(to: dir.appendingPathComponent("vocab.spm"))
+            try Data("lex".utf8).write(to: dir.appendingPathComponent("lex.s2t.bin"))
+        }
         let sha = SHA256.hash(data: model).map { String(format: "%02x", $0) }.joined()
-        func pack(_ target: String) -> String {
-            let dir = "models/en-\(target)/run_x/exported"
+        func pack(_ source: String, _ target: String) -> String {
+            let dir = "models/\(source)-\(target)/run_x/exported"
             return """
-            {"source":"en","target":"\(target)","architecture":"base-memory",
-             "model":{"path":"\(dir)/model.en\(target).intgemm.alphas.bin.gz","size":\(model.count),"sha256":"\(sha)"},
-             "vocab":{"path":"\(dir)/vocab.en\(target).spm.gz"},
-             "shortlist":{"path":"\(dir)/lex.50.50.en\(target).s2t.bin.gz"}}
+            {"source":"\(source)","target":"\(target)","architecture":"base-memory",
+             "model":{"path":"\(dir)/model.\(source)\(target).intgemm.alphas.bin.gz","size":\(model.count),"sha256":"\(sha)"},
+             "vocab":{"path":"\(dir)/vocab.\(source)\(target).spm.gz"},
+             "shortlist":{"path":"\(dir)/lex.50.50.\(source)\(target).s2t.bin.gz"}}
             """
         }
-        let json = #"{"version":1,"baseUrl":"https://packs.test/bucket","packs":["# + pack("de") + "," + pack("fr") + "]}"
+        let packs = [pack("en", "de"), pack("de", "en"), pack("en", "fr"), pack("en", "it")].joined(separator: ",")
+        let json = #"{"version":1,"baseUrl":"https://packs.test/bucket","packs":["# + packs + "]}"
         return (folder, try BergamotManifest.parse(Data(json.utf8)))
     }
 }

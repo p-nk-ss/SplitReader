@@ -9,28 +9,6 @@ import UIKit
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct BackgroundWorkTests {
-    /// Grants task ids 1, 2, …; keeps each expiration handler so the test can fire it.
-    final class FakeHost: BackgroundTaskHost {
-        var granted = true
-        var begun: [(name: String?, id: UIBackgroundTaskIdentifier)] = []
-        var ended: [UIBackgroundTaskIdentifier] = []
-        var expirations: [@MainActor @Sendable () -> Void] = []
-
-        func beginBackgroundTask(
-            withName taskName: String?, expirationHandler handler: (@MainActor @Sendable () -> Void)?
-        ) -> UIBackgroundTaskIdentifier {
-            guard granted else { return .invalid }
-            let id = UIBackgroundTaskIdentifier(rawValue: begun.count + 1)
-            begun.append((taskName, id))
-            if let handler { expirations.append(handler) }
-            return id
-        }
-
-        func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
-            ended.append(identifier)
-        }
-    }
-
     /// A body that waits until it is cancelled, then throws `CancellationError`.
     final class Waiter: Sendable {
         private let started = Mutex(false)
@@ -43,6 +21,19 @@ struct BackgroundWorkTests {
                 try await Task.sleep(for: .milliseconds(5))
             }
         }
+    }
+
+    @Test("the background task is begun before the body starts")
+    func beginsBeforeTheBody() async throws {
+        let log = EventLog()
+        let host = FakeHost(log: log)
+        let work = ApplicationBackgroundWork(host: { host })
+        let run = Task.detached { try await work.run("pack") { log.add("body"); return 1 } }
+        // Holds the main actor, where the task is begun: a body started before the begin would run
+        // (and log) meanwhile.
+        usleep(300_000)
+        #expect(try await run.value == 1)
+        #expect(log.all == ["begin pack", "body"])
     }
 
     @Test("success: the body's value, one task begun under the name and ended once")

@@ -68,12 +68,53 @@ struct DebugPacksTests {
         }
     }
 
+    @Test("two fetches of one file at once compress it once and serve the same bytes")
+    func compressesOnce() async throws {
+        try await withTempRoot { root in
+            let (folder, _) = try TestPacks.write(in: root)
+            let compressions = EventLog()
+            let fetcher = DebugPackFetcher(folder: folder) { data in
+                compressions.add("compress")
+                usleep(100_000)   // a second fetch arrives while the first compresses
+                return try DebugPackFetcher.gzip(data)
+            }
+            let model = url("model.ende.intgemm.alphas.bin.gz")
+            async let first = fetch(fetcher, model)
+            async let second = fetch(fetcher, model)
+            let (a, b) = try await (first, second)
+            #expect(a.body == b.body)
+            #expect(compressions.all.count == 1)
+            #expect(try gunzip(a.body, in: root) == TestPacks.model)
+        }
+    }
+
+    @Test("a missing or relative -debugPacks folder, or none given, is a problem logged at launch")
+    func packsProblems() async throws {
+        try await withTempRoot { root in
+            let launch = { (arguments: [String]) in DebugLaunch(arguments: ["/path/Mirrolit"] + arguments) }
+            #expect(launch([]).packsProblem == nil)
+            #expect(launch(["-debugPacks", root.path]).packsProblem == nil)
+            #expect(launch(["-debugPacks", root.path]).packs?.path == root.path)
+
+            let none = launch(["-debugPacks"])
+            #expect(none.packs == nil)
+            #expect(none.packsProblem == "-debugPacks needs a folder; packs come from the network")
+            let relative = launch(["-debugPacks", "tools/packs"])
+            #expect(relative.packs == nil)
+            #expect(relative.packsProblem == "-debugPacks needs an absolute folder, not \"tools/packs\"; packs come from the network")
+            let absent = root.appendingPathComponent("absent").path
+            let missing = launch(["-debugPacks", absent])
+            #expect(missing.packs?.path == absent)
+            #expect(missing.packsProblem == "-debugPacks folder \(absent) does not exist; every pack download fails")
+        }
+    }
+
     @Test("a pair without a local folder, or a name it cannot map, fails as the network does")
     func missing() async throws {
         try await withTempRoot { root in
             let (folder, _) = try TestPacks.write(in: root)
             let fetcher = DebugPackFetcher(folder: folder)
-            await #expect(throws: URLError.self) { _ = try await fetch(fetcher, url("model.enfr.bin.gz", pair: "en-fr")) }
+            await #expect(throws: URLError.self) { _ = try await fetch(fetcher, url("model.enit.bin.gz", pair: "en-it")) }
             await #expect(throws: URLError.self) { _ = try await fetch(fetcher, url("readme.txt")) }
         }
     }

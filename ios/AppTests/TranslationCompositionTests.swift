@@ -7,8 +7,8 @@ import UIKit
 @testable import Mirrolit
 
 /// The app's translation wiring over a temp folder: the real store, engine, repository and GRDB
-/// cache, packs served by `DebugPackFetcher` from a local folder, a fake library and detector. No
-/// network.
+/// cache, packs served by `DebugPackFetcher` from a local folder, a fake library and detector, a
+/// private notification center. No network.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct TranslationCompositionTests {
@@ -16,11 +16,24 @@ struct TranslationCompositionTests {
         let composition: TranslationComposition
         let bridge: EchoBridge
         let detector: CountingDetector
+        /// Background work ("begin …" / "end …" / "threw …", or the host's "begin …") and fetches,
+        /// in order.
         let log: EventLog
+        /// The fake system, when the rig runs the app's own `ApplicationBackgroundWork`.
+        let host: FakeHost?
+        let bergamotDir: URL
     }
 
-    /// `library: false`: no Bergamot library (as on macOS), so Offline HQ is not configured.
-    private func withRig(library: Bool = true, _ body: (Rig) async throws -> Void) async throws {
+    struct Options {
+        /// false: no Bergamot library (as on macOS), so Offline HQ is not configured.
+        var library = true
+        /// true: `ApplicationBackgroundWork` over a `FakeHost`; false: `RecordingBackgroundWork`.
+        var appBackground = false
+        var beforeModel: AsyncGate?
+        var afterModelChunk: AsyncGate?
+    }
+
+    private func withRig(_ options: Options = Options(), _ body: (Rig) async throws -> Void) async throws {
         try await withTempRoot { root in
             let (folder, manifest) = try TestPacks.write(in: root)
             let paths = AppPaths(
@@ -31,18 +44,26 @@ struct TranslationCompositionTests {
             let log = EventLog()
             let bridge = EchoBridge()
             let detector = CountingDetector()
+            let host = options.appBackground ? FakeHost(log: log) : nil
+            let background: any BackgroundWork = host.map { host in ApplicationBackgroundWork(host: { host }) }
+                ?? RecordingBackgroundWork(log: log)
+            let fetcher = RecordingFetcher(
+                wrapped: DebugPackFetcher(folder: folder), log: log,
+                beforeModel: options.beforeModel, afterModelChunk: options.afterModelChunk)
             let composition = TranslationComposition(
                 paths: paths, database: database,
                 preferences: ReadingProgressManager(store: InMemoryKeyValueStore()),
                 stores: { _ in InMemoryKeyValueStore() }, crashReporter: FakeCrashReporter(),
                 manifest: manifest, prefixDirectory: try TranslationAssets.bundled().prefixDirectory,
-                fetcher: RecordingFetcher(wrapped: DebugPackFetcher(folder: folder), log: log),
-                background: RecordingBackgroundWork(log: log), bridge: library ? bridge : nil, detector: detector)
-            try await body(Rig(composition: composition, bridge: bridge, detector: detector, log: log))
+                fetcher: fetcher, background: background, bridge: options.library ? bridge : nil,
+                detector: detector, notifications: NotificationCenter())
+            try await body(Rig(
+                composition: composition, bridge: bridge, detector: detector, log: log, host: host,
+                bergamotDir: paths.bergamotDir))
         }
     }
 
-    /// The paragraphs a use case translated, by index.
+    /// The paragraphs a use case translated en→de, by index.
     private func translate(_ useCase: TranslateTextUseCase, _ paragraphs: [String]) async -> [Int: String] {
         var texts: [Int: String] = [:]
         for await state in useCase(paragraphs: paragraphs, sourceLanguage: .english, targetLanguage: .german, provider: .bergamot) {
@@ -50,6 +71,11 @@ struct TranslationCompositionTests {
             if case .error(let message, _, _) = state { Issue.record("error: \(message)") }
         }
         return texts
+    }
+
+    /// The log's background-work entries (begin, end, threw).
+    private func work(_ log: EventLog) -> [String] {
+        log.all.filter { $0.hasPrefix("begin ") || $0.hasPrefix("end ") || $0.hasPrefix("threw ") }
     }
 
     @Test("a reader's engine translates a paragraph en→de: the pack downloaded from the local folder, no network")
@@ -106,7 +132,24 @@ struct TranslationCompositionTests {
         }
     }
 
-    @Test("a download runs inside background work; its progress reaches 1")
+    @Test("a reader's first segment downloads its pack inside background work; an installed pair begins none")
+    func segmentDownloadsInsideBackgroundWork() async throws {
+        try await withRig { rig in
+            let useCase = rig.composition.makeEngine().useCase
+            #expect(await translate(useCase, ["Hello."]) == [0: "[en-de]Hello."])
+            let log = rig.log.all
+            #expect(work(rig.log) == ["begin Offline HQ en→de", "end Offline HQ en→de"])
+            let begin = try #require(log.firstIndex(of: "begin Offline HQ en→de"))
+            let end = try #require(log.firstIndex(of: "end Offline HQ en→de"))
+            let fetches = log.indices.filter { log[$0].hasPrefix("fetch ") }
+            #expect(!fetches.isEmpty && fetches.allSatisfy { $0 > begin && $0 < end }, "\(log)")
+
+            #expect(await translate(useCase, ["Good night."]) == [0: "[en-de]Good night."])
+            #expect(work(rig.log) == ["begin Offline HQ en→de", "end Offline HQ en→de"], "no background work for an installed pack")
+        }
+    }
+
+    @Test("download runs inside background work; its progress reaches 1")
     func downloadInsideBackgroundWork() async throws {
         try await withRig { rig in
             var progress: [Float] = []
@@ -116,7 +159,70 @@ struct TranslationCompositionTests {
             let log = rig.log.all
             #expect(log.first == "begin Offline HQ en→de")
             #expect(log.last == "end Offline HQ en→de")
-            #expect(log.dropFirst().dropLast().allSatisfy { $0.hasPrefix("fetch ") } && log.count > 2, "\(log)")
+            #expect(log.dropFirst().dropLast().allSatisfy { $0.hasPrefix("fetch ") || $0.hasPrefix("chunk ") } && log.count > 2, "\(log)")
+            #expect(rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
+        }
+    }
+
+    @Test("a pivot downloads both legs inside one piece of background work")
+    func pivotInOneBackgroundWork() async throws {
+        try await withRig { rig in
+            for try await _ in rig.composition.download(.german, .french) {}
+            #expect(work(rig.log) == ["begin Offline HQ de→fr", "end Offline HQ de→fr"])
+            #expect(rig.log.all.contains("fetch model.deen.intgemm.alphas.bin.gz"))
+            #expect(rig.log.all.contains("fetch model.enfr.intgemm.alphas.bin.gz"))
+            #expect(rig.composition.offlineHQ.store.isInstalled(TestPacks.deEn))
+            #expect(rig.composition.offlineHQ.store.isInstalled(TestPacks.enFr))
+        }
+    }
+
+    @Test("download and a segment asking for one pair at once each begin background work; the pack downloads once")
+    func concurrentAsksDownloadOnce() async throws {
+        let gate = AsyncGate()
+        try await withRig(Options(beforeModel: gate)) { rig in
+            let download = Task { for try await _ in rig.composition.download(.english, .german) {} }
+            let useCase = rig.composition.makeEngine().useCase
+            let segment = Task { await translate(useCase, ["Hello."]) }
+            await eventually { work(rig.log).filter { $0 == "begin Offline HQ en→de" }.count == 2 }
+            gate.open()
+
+            try await download.value
+            #expect(await segment.value == [0: "[en-de]Hello."])
+            #expect(rig.log.all.filter { $0.hasPrefix("fetch model.") }.count == 1)
+            #expect(work(rig.log).filter { $0 == "end Offline HQ en→de" }.count == 2)
+        }
+    }
+
+    @Test("the system's time running out ends a download as a cancellation; the .part stays and resumes")
+    func expiryIsACancellation() async throws {
+        let gate = AsyncGate()
+        try await withRig(Options(appBackground: true, afterModelChunk: gate)) { rig in
+            let host = try #require(rig.host)
+            let consumer = Task { () -> (any Error)? in
+                do {
+                    for try await _ in rig.composition.download(.english, .german) {}
+                    return nil
+                } catch {
+                    return error
+                }
+            }
+            await eventually { rig.log.all.contains { $0.hasPrefix("chunk model.") } && host.expirations.count == 1 }
+            guard let expire = host.expirations.first else {
+                consumer.cancel()
+                gate.open()
+                Issue.record("the download began no background task")
+                return
+            }
+            expire()
+
+            let error = await consumer.value
+            #expect(error is CancellationError, "\(String(describing: error))")
+            #expect(host.ended == [UIBackgroundTaskIdentifier(rawValue: 1)])
+            #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
+            #expect(!partFiles(in: rig.bergamotDir).isEmpty, "the .part stays for the resume")
+
+            gate.open()
+            for try await _ in rig.composition.download(.english, .german) {}
             #expect(rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
         }
     }
@@ -126,17 +232,16 @@ struct TranslationCompositionTests {
         try await withRig { rig in
             var failure: (any Error)?
             do {
-                for try await _ in rig.composition.download(.english, .french) {}
+                for try await _ in rig.composition.download(.english, .italian) {}
             } catch {
                 failure = error
             }
             #expect(failure is OfflinePackDownloadError, "\(String(describing: failure))")
-            #expect(rig.log.all.first == "begin Offline HQ en→fr")
-            #expect(rig.log.all.last == "threw Offline HQ en→fr")
+            #expect(work(rig.log) == ["begin Offline HQ en→it", "threw Offline HQ en→it"])
         }
     }
 
-    @Test("a memory warning unloads every model; once the composition is gone it no longer listens")
+    @Test("a memory warning on the composition's center unloads every model; once the composition is gone it no longer listens")
     func memoryWarning() async throws {
         try await withTempRoot { root in
             let (folder, manifest) = try TestPacks.write(in: root)
@@ -144,26 +249,28 @@ struct TranslationCompositionTests {
                 filesDir: root.appendingPathComponent("files", isDirectory: true),
                 cacheDir: root.appendingPathComponent("cache", isDirectory: true))
             try FileManager.default.createDirectory(at: paths.filesDir, withIntermediateDirectories: true)
+            // A private center: a warning posted here reaches no other composition (nor the host app's).
+            let center = NotificationCenter()
             var composition: TranslationComposition? = TranslationComposition(
                 paths: paths, database: try AppDatabase(path: paths.databaseFile),
                 preferences: ReadingProgressManager(store: InMemoryKeyValueStore()),
                 stores: { _ in InMemoryKeyValueStore() }, crashReporter: FakeCrashReporter(),
                 manifest: manifest, prefixDirectory: try TranslationAssets.bundled().prefixDirectory,
                 fetcher: DebugPackFetcher(folder: folder), background: RecordingBackgroundWork(log: EventLog()),
-                bridge: EchoBridge(), detector: CountingDetector())
+                bridge: EchoBridge(), detector: CountingDetector(), notifications: center)
             let engine = composition!.offlineHQ.engine
             let provider = composition!.offlineHQ.provider
             weak let released = composition
 
             _ = try await provider.translate("Hello.", .english, .german)
             #expect(await engine.loadedKeys == ["en-de"])
-            NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+            center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
             #expect(await waitFor { await engine.loadedKeys.isEmpty })
 
             _ = try await provider.translate("Hello.", .english, .german)
             composition = nil
             #expect(released == nil)
-            NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+            center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
             await settle()
             #expect(await engine.loadedKeys == ["en-de"])
         }
@@ -176,7 +283,7 @@ struct TranslationCompositionTests {
             #expect(settings.config.current == .bergamot)
             #expect(settings.config.configs[.bergamot]?.configured == true)
         }
-        try await withRig(library: false) { rig in
+        try await withRig(Options(library: false)) { rig in
             #expect(await rig.composition.settings.config.configs[.bergamot]?.configured == false)
         }
     }
@@ -186,6 +293,15 @@ struct TranslationCompositionTests {
         let keys = NoKeys()
         keys.setKey(.deepl, "secret")
         #expect(keys.getKey(.deepl) == nil)
+    }
+
+    /// Non-empty `*.part` files anywhere under `folder`.
+    private func partFiles(in folder: URL) -> [URL] {
+        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey])?
+            .compactMap { $0 as? URL } ?? []
+        return files.filter {
+            $0.lastPathComponent.hasSuffix(".part") && ((try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0
+        }
     }
 
     /// Polls `condition` (about 5 s) until it holds.
@@ -206,35 +322,57 @@ struct TranslationAssetsTests {
         #expect(assets.manifest.find(ModelPair(source: .english, target: .german)!) != nil)
         let names = try FileManager.default.contentsOfDirectory(atPath: assets.prefixDirectory.path).sorted()
         #expect(names == ["cs", "de", "en", "es", "fr", "it", "nl", "pl", "pt", "ru", "sv", "zh"].map { "nonbreaking_prefix.\($0)" })
+        #expect(TranslationAssets.prefixLanguages.map(\.code).sorted() == ["cs", "de", "en", "es", "fr", "it", "nl", "pl", "pt", "ru", "sv", "zh"])
     }
 
-    @Test("a missing or broken manifest, or a missing prefix folder, is a launch error with a message")
-    func launchErrors() async throws {
+    @Test("a missing or broken manifest is a launch error with a plain sentence; the cause stays in its detail")
+    func manifestErrors() async throws {
         try await withTempRoot { root in
             let prefixes = try TranslationAssets.bundled().prefixDirectory
             let broken = root.appendingPathComponent("manifest.json")
             try Data(#"{"version":1,"packs":"#.utf8).write(to: broken)
-            let good = try #require(Bundle.main.url(forResource: "manifest", withExtension: "json"))
 
-            #expect(throws: TranslationLaunchError("Offline HQ's language list is missing from the app.")) {
+            #expect(throws: TranslationLaunchError(TranslationAssets.manifestMissing)) {
                 try TranslationAssets.load(manifestFile: nil, prefixDirectory: prefixes)
             }
-            #expect(throws: TranslationLaunchError.self) {
+            let absent = #expect(throws: TranslationLaunchError.self) {
                 try TranslationAssets.load(manifestFile: root.appendingPathComponent("absent.json"), prefixDirectory: prefixes)
             }
+            #expect(absent?.localizedDescription == "Offline HQ's language list can't be read.")
             let error = #expect(throws: TranslationLaunchError.self) {
                 try TranslationAssets.load(manifestFile: broken, prefixDirectory: prefixes)
             }
-            #expect(error?.localizedDescription.hasPrefix("Offline HQ's language list can't be read") == true)
-            #expect(throws: TranslationLaunchError("Offline HQ's sentence lists are missing from the app.")) {
+            #expect(error?.localizedDescription == "Offline HQ's language list can't be read.")
+            #expect(error?.detail?.isEmpty == false)
+        }
+    }
+
+    @Test("every one of the twelve prefix lists must be there and readable, or it is a launch error")
+    func prefixListErrors() async throws {
+        try await withTempRoot { root in
+            let good = try #require(Bundle.main.url(forResource: "manifest", withExtension: "json"))
+            let bundled = try TranslationAssets.bundled().prefixDirectory
+            let missing = TranslationLaunchError.self
+
+            let noFolder = #expect(throws: missing) {
                 try TranslationAssets.load(manifestFile: good, prefixDirectory: root.appendingPathComponent("ssplit"))
             }
-            #expect(throws: TranslationLaunchError("Offline HQ's sentence lists are missing from the app.")) {
-                try TranslationAssets.load(manifestFile: good, prefixDirectory: root)   // a folder without lists
-            }
-            #expect(throws: TranslationLaunchError("Offline HQ's sentence lists are missing from the app.")) {
-                try TranslationAssets.load(manifestFile: good, prefixDirectory: nil)
-            }
+            #expect(noFolder?.message == TranslationAssets.listsMissing)
+            #expect(#expect(throws: missing) { try TranslationAssets.load(manifestFile: good, prefixDirectory: nil) }?
+                .message == TranslationAssets.listsMissing)
+
+            // Eleven lists: Chinese's is gone.
+            let eleven = root.appendingPathComponent("eleven", isDirectory: true)
+            try FileManager.default.copyItem(at: bundled, to: eleven)
+            try FileManager.default.removeItem(at: eleven.appendingPathComponent("nonbreaking_prefix.zh"))
+            let short = #expect(throws: missing) { try TranslationAssets.load(manifestFile: good, prefixDirectory: eleven) }
+            #expect(short?.message == TranslationAssets.listsMissing)
+            #expect(short?.detail == "missing: zh")
+
+            // An empty list counts as missing.
+            try Data().write(to: eleven.appendingPathComponent("nonbreaking_prefix.zh"))
+            #expect(#expect(throws: missing) { try TranslationAssets.load(manifestFile: good, prefixDirectory: eleven) }?
+                .detail == "missing: zh")
         }
     }
 }

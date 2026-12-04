@@ -12,6 +12,8 @@ import UIKit
 ///   (`makeEngine`).
 /// - `settings` is built off the main actor (`TranslatorSettingsImpl` reads its stores in `init`;
 ///   Keychain reads come in 2C) and handed out once it exists.
+/// - Every pack download, whoever asks for it, runs inside background work: the repository's
+///   Offline HQ is `BackgroundPreparedProvider` over `offlineHQ.provider`.
 /// - A memory warning unloads every model; the observation ends with this object.
 @MainActor
 final class TranslationComposition {
@@ -25,13 +27,14 @@ final class TranslationComposition {
     let detector: any LanguageDetector
     let cache: any TranslationCache
     private let settingsBuild: Task<TranslatorSettingsImpl, Never>
-    private let background: any BackgroundWork
+    private let notifications: NotificationCenter
     nonisolated(unsafe) private let memoryWarnings: any NSObjectProtocol
 
     /// - Parameters:
     ///   - stores: the key-value store of a suite name (`usageSuiteName`, `endpointsSuiteName`).
     ///   - fetcher: the network (`URLSessionPackFetcher`), or the Debug `-debugPacks` folder.
-    ///   - bridge, detector: tests pass fakes; the app passes neither.
+    ///   - background: where pack downloads run (`ApplicationBackgroundWork` in the app).
+    ///   - bridge, detector, notifications: tests pass their own; the app passes none.
     init(
         paths: AppPaths,
         database: AppDatabase,
@@ -43,7 +46,8 @@ final class TranslationComposition {
         fetcher: any PackFetcher,
         background: any BackgroundWork,
         bridge: (any NativeBridge)? = BergamotEngine.linkedBridge,
-        detector: any LanguageDetector = NLLanguageDetector()
+        detector: any LanguageDetector = NLLanguageDetector(),
+        notifications: NotificationCenter = .default
     ) {
         let offlineHQ = OfflineHQ.make(
             rootDir: paths.bergamotDir, manifest: manifest, fetcher: fetcher, prefixDirectory: prefixDirectory,
@@ -51,12 +55,14 @@ final class TranslationComposition {
         // One tracker per store: the repository counts, the settings read the counts.
         let usage = TranslationUsageTracker(store: stores(Self.usageSuiteName))
         let endpoints = TranslatorEndpoints(store: stores(Self.endpointsSuiteName))
-        let providers: [TranslationProvider: any TranslationProviderApi] = [.bergamot: offlineHQ.provider]
+        let providers: [TranslationProvider: any TranslationProviderApi] = [
+            .bergamot: BackgroundPreparedProvider(inner: offlineHQ.provider, background: background),
+        ]
         let cache = TranslationCacheStore(database: database, crashReporter: crashReporter)
         self.offlineHQ = offlineHQ
         self.cache = cache
         self.detector = detector
-        self.background = background
+        self.notifications = notifications
         repository = TranslationRepositoryImpl(
             providers: providers, cache: cache, usage: usage, abbreviations: offlineHQ.prefixes)
         settingsBuild = Task.detached(priority: .userInitiated) {
@@ -64,7 +70,7 @@ final class TranslationComposition {
                 keys: NoKeys(), endpoints: endpoints, usage: usage, prefs: preferences, providers: providers)
         }
         let engine = offlineHQ.engine
-        memoryWarnings = NotificationCenter.default.addObserver(
+        memoryWarnings = notifications.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
         ) { _ in
             Task { await engine.unloadAll() }
@@ -72,7 +78,7 @@ final class TranslationComposition {
     }
 
     deinit {
-        NotificationCenter.default.removeObserver(memoryWarnings)
+        notifications.removeObserver(memoryWarnings)
     }
 
     /// The translator choice, keys and usage: the one `TranslatorSettingsImpl`, once built.
@@ -88,30 +94,12 @@ final class TranslationComposition {
         return (ReaderTranslationEngine(translateText: useCase), useCase)
     }
 
-    /// Downloads Offline HQ's packs for `source` → `target` (both legs of a pivot) inside background
-    /// work, so a short trip to the background does not cut it. Progress 0…1; finishes when the packs
-    /// are installed (at once when they are). Ending the iteration cancels the download; a download
-    /// cut by the system ends with an error, keeps its `.part`, and resumes when asked again.
+    /// Downloads Offline HQ's packs for `source` → `target` (both legs of a pivot): the repository's
+    /// own `prepare`, the path every download takes, inside background work unless the packs are
+    /// installed. Progress 0…1. Ending the iteration cancels the download; one the system cut ends
+    /// with `CancellationError`, keeps its `.part`, and resumes when asked again.
     func download(_ source: Language, _ target: Language) -> AsyncThrowingStream<Float, any Error> {
-        let repository = repository
-        let background = background
-        let name = "Offline HQ \(source.code)→\(target.code)"
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    try await background.run(name) {
-                        for try await progress in repository.prepare(source, target, .bergamot) {
-                            continuation.yield(progress)
-                        }
-                        try Task.checkCancellation()
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        repository.prepare(source, target, .bergamot)
     }
 }
 
@@ -124,6 +112,16 @@ struct NoKeys: TranslatorKeyStore {
 /// What Offline HQ reads from the app bundle: Android's `assets/bergamot/manifest.json` and the
 /// `ssplit` folder of prefix lists, both bundled by reference (`project.yml`).
 struct TranslationAssets: Sendable {
+    /// The languages whose prefix list (`nonbreaking_prefix.<code>`) Android ships: all must be there.
+    static let prefixLanguages: [Language] = [
+        .czech, .german, .english, .spanish, .french, .italian, .dutch, .polish, .portuguese, .russian,
+        .swedish, .chinese,
+    ]
+
+    static let manifestMissing = "Offline HQ's language list is missing from the app."
+    static let manifestUnreadable = "Offline HQ's language list can't be read."
+    static let listsMissing = "Offline HQ's sentence lists are missing from the app."
+
     let manifest: BergamotManifest
     let prefixDirectory: URL
 
@@ -134,33 +132,42 @@ struct TranslationAssets: Sendable {
             prefixDirectory: bundle.url(forResource: "ssplit", withExtension: nil))
     }
 
-    /// Reads and parses the manifest and checks the prefix folder lists at least one
-    /// `nonbreaking_prefix.*` file; anything else is a `TranslationLaunchError` (never a trap).
+    /// Reads and parses the manifest and checks that the list of every `prefixLanguages` language
+    /// is a readable, non-empty file in the prefix folder; anything else is a
+    /// `TranslationLaunchError` (never a trap). The user reads a plain sentence; the cause is kept
+    /// in `detail`.
     static func load(manifestFile: URL?, prefixDirectory: URL?) throws -> TranslationAssets {
-        guard let manifestFile else { throw TranslationLaunchError("Offline HQ's language list is missing from the app.") }
+        guard let manifestFile else { throw TranslationLaunchError(manifestMissing) }
         let manifest: BergamotManifest
         do {
             manifest = try BergamotManifest.parse(Data(contentsOf: manifestFile))
         } catch {
-            throw TranslationLaunchError("Offline HQ's language list can't be read (\(error)).")
+            throw TranslationLaunchError(manifestUnreadable, detail: String(describing: error))
         }
-        guard let prefixDirectory,
-              let names = try? FileManager.default.contentsOfDirectory(atPath: prefixDirectory.path),
-              names.contains(where: { $0.hasPrefix("nonbreaking_prefix.") })
-        else {
-            throw TranslationLaunchError("Offline HQ's sentence lists are missing from the app.")
+        guard let prefixDirectory else { throw TranslationLaunchError(listsMissing, detail: "no ssplit folder") }
+        let prefixes = SplitPrefixes(directory: prefixDirectory)
+        let missing = prefixLanguages.filter { language in
+            guard let file = prefixes.fileFor(language) else { return true }
+            return !FileManager.default.isReadableFile(atPath: file.path)
+        }
+        guard missing.isEmpty else {
+            throw TranslationLaunchError(listsMissing, detail: "missing: " + missing.map(\.code).joined(separator: ", "))
         }
         return TranslationAssets(manifest: manifest, prefixDirectory: prefixDirectory)
     }
 }
 
-/// The app cannot start translation: shown as the launch failure (`MirrolitApp`).
-struct TranslationLaunchError: LocalizedError, Equatable {
+/// The app cannot start translation: shown as the launch failure (`MirrolitApp`). `message` is
+/// what the user reads; `detail` (the underlying error, the missing files) is for logs only.
+struct TranslationLaunchError: LocalizedError, Equatable, CustomDebugStringConvertible {
     let message: String
+    let detail: String?
 
-    init(_ message: String) {
+    init(_ message: String, detail: String? = nil) {
         self.message = message
+        self.detail = detail
     }
 
     var errorDescription: String? { message }
+    var debugDescription: String { detail.map { message + " (" + $0 + ")" } ?? message }
 }

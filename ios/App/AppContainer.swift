@@ -41,15 +41,15 @@ final class AppContainer {
 
     /// `stores` gives the key-value store for a suite name (`ReadingProgressManager.suiteName`,
     /// `EntitlementRepositoryImpl.suiteName`, `TranslationComposition`'s two); tests give in-memory
-    /// stores. `now`: the clock the Inbox clean-up judges ages by. `translationAssets`: nil reads the
-    /// bundle's (a missing or unreadable one throws `TranslationLaunchError`). `fetcher`: nil is the
-    /// network.
+    /// stores. `now`: the clock the Inbox clean-up judges ages by. `resources`: the bundle Offline
+    /// HQ's manifest and prefix lists are read from (a missing or unreadable one throws
+    /// `TranslationLaunchError`). `fetcher`: nil is the network.
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         now: @escaping @Sendable () -> Date = { Date() },
-        translationAssets: TranslationAssets? = nil, fetcher: (any PackFetcher)? = nil
+        resources: Bundle = .main, fetcher: (any PackFetcher)? = nil
     ) throws {
-        let assets = try translationAssets ?? TranslationAssets.bundled()
+        let assets = try TranslationAssets.bundled(resources)
         self.paths = paths
         self.inbox = inbox
         let crashReporter = crashReporter

@@ -1,3 +1,4 @@
+import Synchronization
 import UIKit
 
 /// Work that should survive a short trip to the background ("Differs from Android" 5): an Offline
@@ -22,7 +23,8 @@ extension UIApplication: BackgroundTaskHost {}
 /// `BackgroundWork` over `beginBackgroundTask` / `endBackgroundTask`. The background task is ended
 /// exactly once on every path: the body succeeding, throwing, being cancelled by its caller, or
 /// the system's expiration (which cancels the body and ends the task before the handler returns,
-/// as the system requires). When the system grants no background task the body still runs.
+/// as the system requires). The task is begun before the body starts. When the system grants no
+/// background task the body still runs.
 struct ApplicationBackgroundWork: BackgroundWork {
     private let host: @MainActor @Sendable () -> any BackgroundTaskHost
 
@@ -31,8 +33,10 @@ struct ApplicationBackgroundWork: BackgroundWork {
     }
 
     func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        let expiry = Expiry()
+        let task = await BackgroundTask.begin(name, host: host, onExpiry: { expiry.fire() })
         let work = Task { try await body() }
-        let task = await BackgroundTask.begin(name, host: host, onExpiry: { work.cancel() })
+        expiry.link { work.cancel() }
         do {
             let value = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
             await task.end()
@@ -41,6 +45,33 @@ struct ApplicationBackgroundWork: BackgroundWork {
             await task.end()
             throw error
         }
+    }
+}
+
+/// The expiration handler's way to the body's task, which starts after the background task is
+/// begun: an expiry before the link cancels the task as soon as it is linked.
+private final class Expiry: Sendable {
+    private struct State {
+        var fired = false
+        var cancel: (@Sendable () -> Void)?
+    }
+
+    private let state = Mutex(State())
+
+    func fire() {
+        let cancel = state.withLock { state -> (@Sendable () -> Void)? in
+            state.fired = true
+            return state.cancel
+        }
+        cancel?()
+    }
+
+    func link(_ cancel: @escaping @Sendable () -> Void) {
+        let fired = state.withLock { state -> Bool in
+            state.cancel = cancel
+            return state.fired
+        }
+        if fired { cancel() }
     }
 }
 
