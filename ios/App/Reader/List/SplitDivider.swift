@@ -16,19 +16,25 @@ enum DividerDragMath {
     }
 }
 
+
 /// The divider grip over the two columns (Android `DividerHandle`, ReaderPane.kt:548-652): a 24 pt
 /// wide, full-height strip centred on the rows' rule, with a 4 × 32 pt grip (radius 2, `ink3`) in
-/// its middle. The overlay takes no touch itself:
-/// - its `dragRecognizer` is added to the list and begins only for a movement that starts on the
-///   strip and is more horizontal than vertical; the list's own pan yields to exactly that movement
-///   (`ReaderCollectionView.panYields`), so a vertical movement on the strip scrolls the list as
-///   anywhere else (the content offset keeps its one writer);
+/// its middle. The overlay takes no touch itself; a movement is decided once, by the grip's
+/// `dragRecognizer` (added to the list):
+/// - it follows only touches that start on the strip (`receives(at:)`), so a touch elsewhere never
+///   involves it;
+/// - it begins only for a horizontal movement (`gestureRecognizerShouldBegin`) and otherwise fails
+///   at once;
+/// - the list's own pan waits for it to fail (`shouldBeRequiredToFailBy`), so a vertical movement on
+///   the strip scrolls the list as anywhere else (the content offset keeps its one writer);
 /// - a tap on the strip reaches the list, whose one tap recognizer toggles the bars once.
 ///
 /// While the grip is dragged only a preview moves (controller ruling R5): a 1 pt line on a device
-/// pixel where the rule will be, and the grip with it; the rows stay as they are. On release the
-/// ratio is committed once (`onCommit`); the grip stays there until the list's ratio changes. A
-/// cancelled drag commits nothing. VoiceOver: an adjustable "Split position", steps of 0.05.
+/// pixel where the rule will be, and the grip with it; the rows stay as they are. On release a new
+/// ratio is committed once (`onCommit`); an unchanged one commits nothing. The grip waits at the
+/// committed ratio until the list's next translation update, or `previewSeconds` at most. A cancelled
+/// drag commits nothing; hiding the columns cancels a drag. VoiceOver: an adjustable "Split
+/// position", steps of 0.05.
 @MainActor
 final class SplitDivider: UIView, UIGestureRecognizerDelegate {
     /// `DividerHandle`'s strip width, grip size and corner.
@@ -43,6 +49,18 @@ final class SplitDivider: UIView, UIGestureRecognizerDelegate {
     /// One VoiceOver step.
     static let accessibilityStep: Float = 0.05
     static let alphaSeconds: TimeInterval = 0.2
+    /// The longest the grip waits at a committed ratio for the rows to follow.
+    static let previewSeconds: TimeInterval = 1
+
+    /// What the divider draws from; equal inputs draw nothing again.
+    struct Inputs: Equatable {
+        var shown: Bool
+        var ratio: Float
+        var originalOnRight: Bool
+        var theme: ReaderThemeKey
+        var scale: CGFloat
+        var reduceMotion: Bool
+    }
 
     /// The strip: the accessibility element and where a drag must start.
     let strip = Strip()
@@ -50,15 +68,21 @@ final class SplitDivider: UIView, UIGestureRecognizerDelegate {
     /// Where the rule will be while the grip is dragged (or until the rows follow a release).
     let previewLine = UIView()
     let dragRecognizer = UIPanGestureRecognizer()
+    /// The list's own pan: it waits for the grip's recognizer to fail.
+    weak var listPan: UIPanGestureRecognizer?
+    /// The clock of the wait at a committed ratio.
+    var clock: any ReaderListClock = SystemReaderListClock()
 
-    /// Called once per release of a drag and once per VoiceOver step, with the new ratio.
+    /// Called once per release that changed the ratio and once per VoiceOver step, with the new ratio.
     var onCommit: ((Float) -> Void)?
 
-    /// What the rows draw now.
-    private(set) var shown = false
-    private(set) var ratio: Float = ReadingDefaults.SPLIT_RATIO
-    private(set) var originalOnRight = false
-    private var scale: CGFloat = 1
+    private(set) var inputs = Inputs(
+        shown: false, ratio: ReadingDefaults.SPLIT_RATIO, originalOnRight: false, theme: .PAPER, scale: 1,
+        reduceMotion: false)
+    private var shown: Bool { inputs.shown }
+    private var ratio: Float { inputs.ratio }
+    private var originalOnRight: Bool { inputs.originalOnRight }
+    private var scale: CGFloat { inputs.scale > 0 ? inputs.scale : 1 }
     var barsVisible = false { didSet { if barsVisible != oldValue { updateAlpha() } } }
     /// A full-width row crosses mid-height ± `coverBand`.
     private(set) var covered = false
@@ -66,9 +90,9 @@ final class SplitDivider: UIView, UIGestureRecognizerDelegate {
     private var dragRatio: Float?
     /// The ratio last committed, shown until the rows follow it.
     private var committedRatio: Float?
-    var reduceMotion = false
-    /// The decision for the movement under way: where it started and whether it is the grip's.
-    private var decision: (start: CGPoint, claims: Bool)?
+    private var previewTimer: (any ReaderListTimer)?
+    /// How many times the strip, grip and preview were placed (tests: nothing is redone per frame).
+    private(set) var placements = 0
 
     var isDragging: Bool { dragRatio != nil }
 
@@ -100,21 +124,32 @@ final class SplitDivider: UIView, UIGestureRecognizerDelegate {
 
     // MARK: What the list shows
 
-    /// The list's columns now. A new ratio, or the columns hidden, ends the wait for a commit.
-    func show(shown: Bool, ratio: Float, originalOnRight: Bool, palette: ReaderPalette, scale: CGFloat) {
-        if ratio != self.ratio || shown != self.shown || originalOnRight != self.originalOnRight {
-            committedRatio = nil
+    /// The list's columns now; nothing is redone when they are what they were. Hiding the columns
+    /// cancels a drag under way.
+    func show(_ inputs: Inputs) {
+        guard inputs != self.inputs else { return }
+        let old = self.inputs
+        self.inputs = inputs
+        if inputs.ratio != old.ratio || inputs.shown != old.shown || inputs.originalOnRight != old.originalOnRight {
+            endPreview()
         }
-        if !shown { dragRatio = nil }
-        self.shown = shown
-        self.ratio = ratio
-        self.originalOnRight = originalOnRight
-        self.scale = scale > 0 ? scale : 1
-        isHidden = !shown
+        if !inputs.shown, dragRatio != nil {
+            dragRatio = nil
+            // Cancels the gesture: its later moves and its release arrive as `.cancelled`.
+            dragRecognizer.isEnabled = false
+            dragRecognizer.isEnabled = true
+        }
+        isHidden = !inputs.shown
+        let palette = ReaderPalette.of(inputs.theme)
         grip.backgroundColor = palette.ink3
         previewLine.backgroundColor = palette.rule
         place()
         updateAlpha()
+    }
+
+    /// The list's translation was updated: a committed ratio has had its chance to reach the rows.
+    func translationUpdated() {
+        endPreview()
     }
 
     /// Whether a full-width row is under the grip's band.
@@ -124,8 +159,11 @@ final class SplitDivider: UIView, UIGestureRecognizerDelegate {
         updateAlpha()
     }
 
+    private var placedSize: CGSize = .zero
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard bounds.size != placedSize else { return }
         place()
     }
 
@@ -139,6 +177,8 @@ final class SplitDivider: UIView, UIGestureRecognizerDelegate {
     }
 
     private func place() {
+        placements += 1
+        placedSize = bounds.size
         let rule = ruleFrame(shownRatio)
         strip.frame = CGRect(x: rule.midX - Self.stripWidth / 2, y: 0, width: Self.stripWidth, height: bounds.height)
         let s = scale
@@ -164,13 +204,32 @@ final class SplitDivider: UIView, UIGestureRecognizerDelegate {
     private func updateAlpha() {
         let alpha = targetAlpha
         guard grip.alpha != alpha else { return }
-        if reduceMotion || window == nil {
+        if inputs.reduceMotion || window == nil {
             grip.alpha = alpha
         } else {
             UIView.animate(withDuration: Self.alphaSeconds, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.grip.alpha = alpha
             }
         }
+    }
+
+    // MARK: The wait at a committed ratio
+
+    private func startPreview(_ ratio: Float) {
+        committedRatio = ratio
+        previewTimer?.cancel()
+        previewTimer = clock.after(Self.previewSeconds) { [weak self] in
+            self?.previewTimer = nil
+            self?.endPreview()
+        }
+    }
+
+    private func endPreview() {
+        previewTimer?.cancel()
+        previewTimer = nil
+        guard committedRatio != nil else { return }
+        committedRatio = nil
+        place()
     }
 
     // MARK: The drag
@@ -184,51 +243,53 @@ final class SplitDivider: UIView, UIGestureRecognizerDelegate {
     @objc func dragged(_ pan: UIPanGestureRecognizer) {
         switch pan.state {
         case .began, .changed:
+            // A move with no drag under way (it was cancelled by hiding the columns) is ignored.
+            guard pan.state == .began || dragRatio != nil else { return }
+            if pan.state == .began { endPreview() }
             let start = dragRatio ?? shownRatio
             dragRatio = Self.ratio(after: start, dx: pan.translation(in: self).x, width: bounds.width, originalOnRight: originalOnRight)
             pan.setTranslation(.zero, in: self)
-            committedRatio = nil
         case .ended:
-            if let ratio = dragRatio {
-                dragRatio = nil
-                committedRatio = ratio == self.ratio ? nil : ratio
+            guard let ratio = dragRatio else { return }
+            dragRatio = nil
+            if ratio != self.ratio {
+                startPreview(ratio)
                 onCommit?(ratio)
             }
-            decision = nil
         default:  // cancelled, failed: nothing is committed
             dragRatio = nil
-            decision = nil
         }
         place()
         updateAlpha()
     }
 
-    /// Whether `pan`'s movement is the grip's: the columns are shown, it started on the strip, and
-    /// it is more horizontal than vertical. Decided once per movement, so the grip and the list's
-    /// pan never both refuse or both take it.
-    func claims(_ pan: UIPanGestureRecognizer) -> Bool {
-        let location = pan.location(in: self)
-        let moved = pan.translation(in: self)
-        let start = CGPoint(x: location.x - moved.x, y: location.y - moved.y)
-        if let decision, abs(decision.start.x - start.x) < 1, abs(decision.start.y - start.y) < 1 {
-            return decision.claims
-        }
-        let claims = shown && !isHidden && strip.frame.contains(start) && abs(moved.x) > abs(moved.y)
-        decision = (start, claims)
-        return claims
+    /// Whether a touch at `point` (in this view) is followed by the grip: on the strip of shown columns.
+    func receives(at point: CGPoint) -> Bool {
+        shown && !isHidden && strip.frame.contains(point)
     }
 
+    /// The one decision: a movement on the strip is the grip's when it is horizontal — its
+    /// translation, or its velocity when a recognizer reports no translation yet. Otherwise the grip
+    /// fails at once and the list's pan, waiting for that, scrolls.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
-        return claims(pan)
+        guard shown, !isHidden else { return false }
+        var moved = pan.translation(in: self)
+        if moved == .zero { moved = pan.velocity(in: self) }
+        return abs(moved.x) > abs(moved.y)
     }
 
-    /// A new touch: a new movement to decide. Touches off the strip are not followed at all.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        decision = nil
-        return shown && !isHidden && strip.frame.contains(touch.location(in: self))
+        receives(at: touch.location(in: self))
+    }
+
+    /// The list's pan waits for the grip's recognizer to fail (only for touches the grip follows).
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
+    ) -> Bool {
+        gestureRecognizer === dragRecognizer && listPan != nil && other === listPan
     }
 
     // MARK: VoiceOver
@@ -237,8 +298,12 @@ final class SplitDivider: UIView, UIGestureRecognizerDelegate {
         let range = ReadingDefaults.SPLIT_RATIO_RANGE
         let next = min(max(shownRatio + direction * Self.accessibilityStep, range.lowerBound), range.upperBound)
         guard next != shownRatio else { return }
-        committedRatio = next == ratio ? nil : next
-        place()
+        if next == ratio {
+            endPreview()
+        } else {
+            startPreview(next)
+            place()
+        }
         onCommit?(next)
     }
 
@@ -252,21 +317,22 @@ final class SplitDivider: UIView, UIGestureRecognizerDelegate {
 
 extension ReaderListController {
     /// The divider follows what the rows draw: shown, the ratio, the original's side, the palette;
-    /// and whether a full-width row is under its band. Called after each layout pass of the list
-    /// and after a translation update; nothing runs while the list is idle.
+    /// and, while shown, whether a full-width row is under its band. Called after each layout pass
+    /// of the list and after a translation update; with one column it does nothing after the first.
     func dividerFollow() {
         guard let divider else { return }
-        divider.reduceMotion = reduceMotion
-        divider.show(
+        divider.show(SplitDivider.Inputs(
             shown: translation.shown, ratio: translation.splitRatio,
-            originalOnRight: Self.isRightToLeft(sourceLanguage), palette: ReaderPalette.of(appearance.theme),
-            scale: traitCollection.displayScale)
-        divider.setCovered(translation.shown && fullWidthRowUnderGrip())
+            originalOnRight: Self.isRightToLeft(sourceLanguage), theme: appearance.theme,
+            scale: traitCollection.displayScale, reduceMotion: reduceMotion))
+        guard translation.shown else { return }
+        divider.setCovered(fullWidthRowUnderGrip())
     }
 
     /// Android `isFullWidthItemUnder`: a masthead, a picture or the end padding, taller than 0,
     /// crossing the list's mid-height ± `SplitDivider.coverBand`.
     private func fullWidthRowUnderGrip() -> Bool {
+        coverChecks += 1
         let bounds = collectionView.bounds
         let band = CGRect(
             x: bounds.minX, y: bounds.midY - SplitDivider.coverBand, width: bounds.width, height: 2 * SplitDivider.coverBand)

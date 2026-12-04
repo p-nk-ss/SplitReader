@@ -15,6 +15,8 @@ struct AppearanceControls: View {
     let onChange: (@Sendable (ReadingAppearance) -> ReadingAppearance) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicType
+    /// The split slider's value while it is dragged (stored once, on release).
+    @State private var splitDraft = SplitSliderDraft()
 
     private var palette: ReaderPalette { ReaderPalette.of(appearance.theme) }
 
@@ -43,8 +45,7 @@ struct AppearanceControls: View {
                 toggle("Hyphenation", "Break long words at line ends", \.hyphenate, id: "hyphenation_switch")
                 // Settings: "Split ratio", then "Page margins". Display: "Split position" while shown.
                 if let label = Self.splitSliderLabel(place, showTranslation: appearance.showTranslation) {
-                    slider(label, \.splitRatio, Self.splitLabel(appearance.splitRatio), ReadingDefaults.SPLIT_RATIO_RANGE,
-                           id: place == .settings ? "split_ratio_slider" : "split_position_slider")
+                    splitSlider(label, id: place == .settings ? "split_ratio_slider" : "split_position_slider")
                 }
                 if place.showsMargins {
                     slider("Page margins", \.horizontalMargin, Self.wholeLabel(appearance.horizontalMargin, unit: "dp"),
@@ -209,6 +210,28 @@ struct AppearanceControls: View {
         _ label: String, _ field: WritableKeyPath<ReadingAppearance, Float> & Sendable, _ value: String,
         _ range: ClosedRange<Float>, id: String
     ) -> some View {
+        sliderRow(
+            label,
+            Binding(get: { appearance[keyPath: field] }, set: { v in onChange(Self.set(field, v)) }),
+            value, range, id: id)
+    }
+
+    /// The split slider: the thumb and its label follow the finger; the appearance is written once,
+    /// on release, like the divider's grip (each write re-lays the list behind the sheet out).
+    private func splitSlider(_ label: String, id: String) -> some View {
+        let store: (Float) -> Void = { v in onChange(Self.set(\.splitRatio, v)) }
+        let shown = splitDraft.value ?? appearance.splitRatio
+        return sliderRow(
+            label,
+            Binding(get: { splitDraft.value ?? appearance.splitRatio }, set: { v in splitDraft.moved(to: v, store: store) }),
+            Self.splitLabel(shown), ReadingDefaults.SPLIT_RATIO_RANGE, id: id,
+            onEditingChanged: { editing in splitDraft.editingChanged(editing, store: store) })
+    }
+
+    private func sliderRow(
+        _ label: String, _ binding: Binding<Float>, _ value: String, _ range: ClosedRange<Float>, id: String,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }
+    ) -> some View {
         VStack(spacing: 2) {
             HStack {
                 Text(label)
@@ -220,12 +243,7 @@ struct AppearanceControls: View {
                     .tracking(0.3)
                     .foregroundStyle(Color(palette.ink3))
             }
-            Slider(
-                value: Binding(
-                    get: { appearance[keyPath: field] },
-                    set: { v in onChange(Self.set(field, v)) }),
-                in: range
-            ) {
+            Slider(value: binding, in: range, onEditingChanged: onEditingChanged) {
                 Text(label)
             }
             .accessibilityValue(value)
@@ -251,5 +269,27 @@ struct AppearanceControls: View {
             }
         }
         .accessibilityIdentifier(id)
+    }
+}
+
+/// The split slider's value between a press and its release: moves are kept and shown, the last one
+/// is stored once when editing ends. A move outside an edit (a VoiceOver adjustment) is stored at once.
+struct SplitSliderDraft {
+    private(set) var value: Float?
+    private var editing = false
+
+    mutating func moved(to value: Float, store: (Float) -> Void) {
+        if editing {
+            self.value = value
+        } else {
+            store(value)
+        }
+    }
+
+    mutating func editingChanged(_ editing: Bool, store: (Float) -> Void) {
+        self.editing = editing
+        guard !editing, let value else { return }
+        self.value = nil
+        store(value)
     }
 }

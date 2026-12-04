@@ -76,4 +76,25 @@ struct AppearanceControlsTests {
         #expect(AppearanceControls.Place.display.showsMargins == false)
         #expect(AppearanceControls.Place.settings.showsMargins == true)
     }
+
+    @Test("the split slider stores once per release: three moves and a release write once, the last value; the thumb shows the draft meanwhile; a move outside an edit (VoiceOver) is stored at once")
+    func splitSliderStoresOnRelease() {
+        var draft = SplitSliderDraft()
+        var stored: [Float] = []
+        draft.editingChanged(true, store: { stored.append($0) })
+        for v: Float in [0.55, 0.6, 0.62] { draft.moved(to: v, store: { stored.append($0) }) }
+        #expect(stored.isEmpty)
+        #expect(draft.value == 0.62)
+        draft.editingChanged(false, store: { stored.append($0) })
+        #expect(stored == [0.62])
+        #expect(draft.value == nil)
+        draft.editingChanged(false, store: { stored.append($0) })
+        #expect(stored == [0.62], "a second end stores nothing")
+        draft.editingChanged(true, store: { stored.append($0) })
+        draft.editingChanged(false, store: { stored.append($0) })
+        #expect(stored == [0.62], "a press without a move stores nothing")
+        draft.moved(to: 0.45, store: { stored.append($0) })
+        #expect(stored == [0.62, 0.45])
+        #expect(draft.value == nil)
+    }
 }

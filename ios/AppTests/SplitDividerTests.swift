@@ -15,6 +15,7 @@ struct SplitDividerTests {
         var fakeState: UIGestureRecognizer.State = .possible
         var fakeLocation: CGPoint = .zero
         var fakeTranslation: CGPoint = .zero
+        var fakeVelocity: CGPoint = .zero
 
         override var state: UIGestureRecognizer.State {
             get { fakeState }
@@ -24,6 +25,7 @@ struct SplitDividerTests {
         override func location(in view: UIView?) -> CGPoint { fakeLocation }
         override func translation(in view: UIView?) -> CGPoint { fakeTranslation }
         override func setTranslation(_ translation: CGPoint, in view: UIView?) { fakeTranslation = translation }
+        override func velocity(in view: UIView?) -> CGPoint { fakeVelocity }
 
         /// A gesture that started at `start` and has moved by `by`.
         static func at(_ start: CGPoint, moved by: CGPoint) -> FakePan {
@@ -62,19 +64,38 @@ struct SplitDividerTests {
         let preferences = FakeReadingPreferences()
         let live: LiveAppearance
         let content: ReaderContent
+        let clock = ManualClock()
         var commits: [Float] = []
 
-        init(ratio: Float = 0.5, sourceLanguage: Language? = nil, size: CGSize = CGSize(width: 400, height: 852)) async {
-            content = await ReaderContent.make(book: SplitDividerTests.book, showIllustrations: false, sizes: PictureSizes())
+        init(
+            ratio: Float = 0.5, sourceLanguage: Language? = nil, size: CGSize = CGSize(width: 400, height: 852),
+            content: ReaderContent? = nil, snapshot: TranslationSnapshot? = nil
+        ) async {
+            if let content {
+                self.content = content
+            } else {
+                self.content = await ReaderContent.make(book: SplitDividerTests.book, showIllustrations: false, sizes: PictureSizes())
+            }
             live = LiveAppearance(preferences: preferences)
             h = ReaderListHarness(
-                content: content, size: size, translation: SplitDividerTests.snapshot(ratio: ratio),
-                sourceLanguage: sourceLanguage)
+                content: self.content, size: size, translation: snapshot ?? SplitDividerTests.snapshot(ratio: ratio),
+                sourceLanguage: sourceLanguage, clock: clock)
             h.controller.onSplitRatio = { [unowned self] ratio in
                 commits.append(ratio)
                 live.update(AppearanceControls.set(\.splitRatio, ratio))
             }
             h.jump(ReadingPosition(chapter: 1, paragraph: 10, offset: 0))
+            clock.advance(11)  // the jump's hold over
+        }
+
+        /// Drags the grip by `dx` from the strip and lets go.
+        func drag(by dx: CGFloat, release: Bool = true) {
+            let pan = FakePan.at(onStrip, moved: CGPoint(x: dx, y: 0))
+            pan.state = .began
+            divider.dragged(pan)
+            guard release else { return }
+            pan.state = .ended
+            divider.dragged(pan)
         }
 
         var divider: SplitDivider { h.controller.divider }
@@ -197,42 +218,187 @@ struct SplitDividerTests {
         #expect(r.commits.count == 1 && abs(r.commits[0] - 0.475) < 1e-6, "\(r.commits)")
     }
 
-    @Test("the gestures are told apart: a horizontal drag starting on the strip is the grip's and the list's pan yields; a vertical one, or one starting off the strip, is the list's and the grip writes nothing")
+    @Test("one decision per movement, the grip's: a horizontal movement on the strip begins the grip — also when its recognizer reports no translation yet (by its velocity); a vertical or diagonal-vertical one fails it at once; the list's pan waits for that failure, and only that recognizer's; a touch off the strip never reaches the grip")
     func gestureArbitration() async {
         let r = await Reading()
         defer { r.close() }
         let list = r.h.controller.collectionView!
         let offset = list.contentOffset.y
-        let horizontal = FakePan.at(r.onStrip, moved: CGPoint(x: 20, y: 8))
-        #expect(r.divider.gestureRecognizerShouldBegin(horizontal))
-        #expect(list.panYields?(horizontal) == true)
-        let vertical = FakePan.at(CGPoint(x: r.onStrip.x, y: r.onStrip.y + 1), moved: CGPoint(x: 4, y: -30))
-        #expect(!r.divider.gestureRecognizerShouldBegin(vertical))
-        #expect(list.panYields?(vertical) == false)
-        let offStrip = FakePan.at(CGPoint(x: 40, y: 300), moved: CGPoint(x: 30, y: 0))
-        #expect(!r.divider.gestureRecognizerShouldBegin(offStrip))
-        #expect(list.panYields?(offStrip) == false)
-        // The list's pan really asks: it does not begin while the grip claims the movement.
-        list.panYields = { _ in true }
-        #expect(!list.gestureRecognizerShouldBegin(list.panGestureRecognizer))
-        list.panYields = { _ in false }
-        let free = list.gestureRecognizerShouldBegin(list.panGestureRecognizer)
-        #expect(free)
-        // The grip's recognizer is the list's (so the list's own pan scrolls a vertical movement on the
-        // strip); the overlay takes no touch, so a tap on the strip is the list's one tap.
-        #expect(list.gestureRecognizers?.contains { $0 === r.divider.dragRecognizer } == true)
-        #expect(!r.divider.isUserInteractionEnabled)
-        let hit = r.h.controller.view.hitTest(r.divider.convert(r.onStrip, to: r.h.controller.view), with: nil)
+        let d = r.divider
+        // The grip's own recognizer is the one that decides; another pan reporting a zero translation
+        // at that moment (scenario A) decides by its velocity.
+        #expect(d.gestureRecognizerShouldBegin(FakePan.at(r.onStrip, moved: CGPoint(x: 20, y: 8))))
+        let still = FakePan.at(r.onStrip, moved: .zero)
+        still.fakeVelocity = CGPoint(x: 300, y: -40)
+        #expect(d.gestureRecognizerShouldBegin(still), "no translation yet: horizontal by its velocity")
+        still.fakeVelocity = CGPoint(x: 40, y: -300)
+        #expect(!d.gestureRecognizerShouldBegin(still), "no translation yet: vertical by its velocity")
+        // Scenario B: a diagonal start is decided once, by the grip; mostly vertical → the grip fails and
+        // the list scrolls (it was waiting for exactly that failure).
+        #expect(!d.gestureRecognizerShouldBegin(FakePan.at(r.onStrip, moved: CGPoint(x: 14, y: 15))))
+        #expect(d.gestureRecognizerShouldBegin(FakePan.at(r.onStrip, moved: CGPoint(x: 15, y: 14))))
+        #expect(!d.gestureRecognizerShouldBegin(FakePan.at(r.onStrip, moved: CGPoint(x: 4, y: -30))))
+        // The list's pan must wait for the grip's recognizer; nothing else waits, and the list's pan
+        // itself is not asked anything by the divider.
+        #expect(d.listPan === list.panGestureRecognizer)
+        #expect(d.gestureRecognizer(d.dragRecognizer, shouldBeRequiredToFailBy: list.panGestureRecognizer))
+        #expect(!d.gestureRecognizer(d.dragRecognizer, shouldBeRequiredToFailBy: r.h.controller.tapRecognizer))
+        #expect(!d.gestureRecognizer(list.panGestureRecognizer, shouldBeRequiredToFailBy: d.dragRecognizer))
+        // Only touches that start on the strip reach the grip.
+        #expect(d.receives(at: r.onStrip))
+        #expect(d.receives(at: CGPoint(x: d.strip.frame.minX + 1, y: 5)))
+        #expect(!d.receives(at: CGPoint(x: d.strip.frame.minX - 1, y: r.onStrip.y)))
+        #expect(!d.receives(at: CGPoint(x: 40, y: 300)))
+        // The grip's recognizer is the list's; the overlay takes no touch, so a tap on the strip is the
+        // list's one tap.
+        #expect(list.gestureRecognizers?.contains { $0 === d.dragRecognizer } == true)
+        #expect(d.dragRecognizer.delegate === d)
+        #expect(!d.isUserInteractionEnabled)
+        let hit = r.h.controller.view.hitTest(d.convert(r.onStrip, to: r.h.controller.view), with: nil)
         #expect(hit.map { $0.isDescendant(of: list) } == true)
         #expect(list.gestureRecognizers?.contains { $0 === r.h.controller.tapRecognizer } == true)
-        #expect((r.divider.gestureRecognizers ?? []).isEmpty && (r.divider.strip.gestureRecognizers ?? []).isEmpty)
+        #expect((d.gestureRecognizers ?? []).isEmpty && (d.strip.gestureRecognizers ?? []).isEmpty)
         #expect(r.commits.isEmpty && list.contentOffset.y == offset)
-        // Hidden translation: the strip claims nothing.
+        // Hidden translation: no touch reaches the grip and nothing begins it.
         var hidden = r.h.controller.translation
         hidden.shown = false
         r.h.show(hidden)
-        #expect(r.divider.isHidden)
-        #expect(!r.divider.gestureRecognizerShouldBegin(FakePan.at(r.onStrip, moved: CGPoint(x: 20, y: 0))))
+        #expect(d.isHidden)
+        #expect(!d.receives(at: r.onStrip))
+        #expect(!d.gestureRecognizerShouldBegin(FakePan.at(r.onStrip, moved: CGPoint(x: 20, y: 0))))
+    }
+
+    @Test("a drag let go at the ratio it started from (against the clamp, or out and back) writes nothing")
+    func unchangedReleaseCommitsNothing() async {
+        let r = await Reading(ratio: 0.7)
+        defer { r.close() }
+        r.drag(by: 80)  // against the clamp: still 0.7
+        // Out and back: −40 pt (0.6), then +80 pt (back to 0.7, held there by the clamp).
+        let pan = FakePan.at(r.onStrip, moved: CGPoint(x: -40, y: 0))
+        pan.state = .began
+        r.divider.dragged(pan)
+        #expect(abs(r.divider.shownRatio - 0.6) < 1e-6)
+        pan.fakeTranslation = CGPoint(x: 80, y: 0)
+        pan.state = .changed
+        r.divider.dragged(pan)
+        pan.state = .ended
+        r.divider.dragged(pan)
+        #expect(r.commits.isEmpty)
+        #expect(r.preferences.updateAppearanceCalls == 0)
+        #expect(r.divider.previewLine.isHidden)
+        #expect(r.divider.shownRatio == 0.7)
+    }
+
+    @Test("the grip waits at a committed ratio only until the list's next translation update, even one with the same ratio")
+    func previewEndsAtTheNextUpdate() async {
+        let r = await Reading()
+        defer { r.close() }
+        r.drag(by: 40)
+        #expect(!r.divider.previewLine.isHidden)
+        r.clock.advance(0.5)
+        #expect(!r.divider.previewLine.isHidden)
+        r.h.show(r.h.controller.translation)  // the same snapshot
+        #expect(r.divider.previewLine.isHidden)
+        #expect(r.divider.shownRatio == 0.5)
+        #expect(abs(r.divider.strip.frame.midX - (r.ruleX(0.5) + 0.5)) < 0.001)
+        #expect(r.commits.count == 1)
+    }
+
+    @Test("with no update at all the grip waits at a committed ratio 1 s on the list's clock, then goes back")
+    func previewEndsAfterOneSecond() async {
+        let r = await Reading()
+        defer { r.close() }
+        r.drag(by: 40)
+        r.clock.advance(0.99)
+        #expect(!r.divider.previewLine.isHidden)
+        #expect(r.divider.shownRatio != 0.5)
+        r.clock.advance(0.02)
+        #expect(r.divider.previewLine.isHidden)
+        #expect(r.divider.shownRatio == 0.5)
+        #expect(abs(r.divider.strip.frame.midX - (r.ruleX(0.5) + 0.5)) < 0.001)
+        // A new drag restarts the wait; the old timer does not end the new one.
+        r.drag(by: 40)
+        r.clock.advance(0.5)
+        r.drag(by: -80)
+        r.clock.advance(0.6)
+        #expect(!r.divider.previewLine.isHidden, "the second commit's wait is its own")
+    }
+
+    @Test("hiding the columns in the middle of a drag cancels it: the recognizer is cancelled, the moves and the release that follow write nothing")
+    func hidingMidDragCancels() async {
+        let r = await Reading()
+        defer { r.close() }
+        let pan = FakePan.at(r.onStrip, moved: CGPoint(x: 40, y: 0))
+        pan.state = .began
+        r.divider.dragged(pan)
+        var cycles = 0
+        let observation = r.divider.dragRecognizer.observe(\.isEnabled) { _, _ in
+            MainActor.assumeIsolated { cycles += 1 }
+        }
+        defer { observation.invalidate() }
+        var hidden = r.h.controller.translation
+        hidden.shown = false
+        r.h.show(hidden)
+        #expect(cycles == 2, "disabled and enabled again")
+        #expect(r.divider.dragRecognizer.isEnabled)
+        #expect(!r.divider.isDragging)
+        pan.fakeTranslation = CGPoint(x: 30, y: 0)
+        pan.state = .changed
+        r.divider.dragged(pan)
+        #expect(!r.divider.isDragging)
+        pan.state = .ended
+        r.divider.dragged(pan)
+        #expect(r.commits.isEmpty)
+        #expect(r.preferences.updateAppearanceCalls == 0)
+        var shown = hidden
+        shown.shown = true
+        r.h.show(shown)
+        #expect(r.divider.previewLine.isHidden && r.divider.shownRatio == 0.5)
+    }
+
+    @Test("scrolling redoes nothing of the divider: no placement while it is shown (only the band is asked), nothing at all in one column")
+    func noWorkPerFrame() async {
+        let r = await Reading()
+        defer { r.close() }
+        let h = r.h
+        let placed = r.divider.placements
+        let checks = h.controller.coverChecks
+        for _ in 0..<5 { h.drag(by: 40) }
+        #expect(r.divider.placements == placed)
+        #expect(h.controller.coverChecks > checks)
+        var hidden = h.controller.translation
+        hidden.shown = false
+        h.show(hidden)
+        let placedHidden = r.divider.placements
+        let checksHidden = h.controller.coverChecks
+        for _ in 0..<5 { h.drag(by: 40) }
+        #expect(r.divider.placements == placedHidden)
+        #expect(h.controller.coverChecks == checksHidden)
+    }
+
+    @Test("a picture across the grip's band hides it")
+    func pictureCovers() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let path = files.picture("wide.png", width: 800, height: 400)
+        let book = makeBook([("One", prose(12), [ChapterImage(anchorParagraph: 6, path: path)])])
+        let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        var snapshot = TranslationSnapshot.off
+        snapshot.shown = true
+        snapshot.translations[0] = prose(12).map { _ in "Перевод." }
+        let r = await Reading(content: content, snapshot: snapshot)
+        defer { r.close() }
+        let h = r.h
+        let picture = try #require(content.index.rows.firstIndex(of: .image(chapter: 0, image: 0)))
+        for _ in 0..<3 {
+            let frame = try #require(h.controller.frame(of: picture))
+            h.drag(by: frame.midY - h.list.bounds.height / 2 - h.list.contentOffset.y)
+        }
+        let frame = try #require(h.controller.frame(of: picture))
+        #expect(frame.minY < h.list.bounds.midY + 24 && frame.maxY > h.list.bounds.midY - 24, "the picture is at mid-height: \(frame)")
+        #expect(r.divider.covered)
+        h.controller.barsVisible = false
+        #expect(Self.alpha(r) == 0)
     }
 
     @Test("the grip's alpha: 0.9 with the bars up or while dragging, 0.25 otherwise; 0 over a masthead across mid-height ± 24 pt, unless the bars are up or it is dragged")

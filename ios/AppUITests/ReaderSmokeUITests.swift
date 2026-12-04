@@ -171,7 +171,7 @@ final class ReaderSmokeUITests: XCTestCase {
         screenshot(app, "display")
         night.tap()
         let size = app.sliders["font_size_slider"]
-        for _ in 0..<4 where !(size.exists && size.isHittable) { app.sheets.firstMatch.exists ? app.sheets.firstMatch.swipeUp() : night.swipeUp() }
+        scrollDisplaySheet(app, until: size)
         XCTAssertTrue(size.waitForExistence(timeout: 5))
         // A continuous slider: adjust(1) stops a hair short (29.9…); the thumb, now at the end, is
         // then dragged past it (the thumb's centre sits a little inside the track's end, so the
@@ -445,16 +445,24 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(waitForAbsence(app.buttons["theme_NIGHT"], timeout: 5), "the sheet closed")
     }
 
+    /// Scrolls the Display sheet by its own scroll view (never by a control, which scrolls away) until
+    /// `control` is hittable and well clear of the screen's bottom edge. The first swipe may lift the
+    /// sheet to its large detent; a swipe at the end of the content moves nothing.
+    private func scrollDisplaySheet(_ app: XCUIApplication, until control: XCUIElement) {
+        let sheet = app.scrollViews.containing(.button, identifier: "theme_NIGHT").firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5), "the Display sheet's scroll view")
+        let screen = app.windows.firstMatch.frame
+        for _ in 0..<8 where !(control.exists && control.isHittable) || control.frame.maxY > screen.maxY - 120 {
+            sheet.swipeUp(velocity: .slow)
+        }
+    }
+
     private func setIllustrations(_ app: XCUIApplication, on: Bool) {
         showBars(app)
         app.buttons["reader:displaySettingsButton"].tap()
         let toggle = app.switches["show_illustrations_switch"]
         XCTAssertTrue(app.buttons["theme_NIGHT"].waitForExistence(timeout: 5))
-        // Up the sheet until the switch is well clear of the screen's bottom edge.
-        let screen = app.windows.firstMatch.frame
-        for _ in 0..<6 where !(toggle.exists && toggle.isHittable) || toggle.frame.maxY > screen.maxY - 120 {
-            app.buttons["theme_NIGHT"].swipeUp()
-        }
+        scrollDisplaySheet(app, until: toggle)
         XCTAssertTrue(toggle.isHittable)
         if (toggle.value as? String == "1") != on {
             // The switch sits at the row's trailing edge.

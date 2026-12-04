@@ -31,6 +31,8 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     var barsVisible = true { didSet { divider?.barsVisible = barsVisible } }
     /// Test hook: Reduce Motion as the list reads it (nil: the system's setting).
     var reduceMotionOverride: Bool?
+    /// How many times the divider asked which rows are under its band (tests).
+    var coverChecks = 0
     /// How many times every row was reloaded to keep the place (tests).
     private(set) var reloads = 0
     /// The Reading position at the top, 300 ms after it last changed (`ReaderListController+Jump`).
@@ -167,8 +169,9 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
             divider.leadingAnchor.constraint(equalTo: list.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: list.trailingAnchor),
         ])
+        divider.listPan = list.panGestureRecognizer
+        divider.clock = clock
         list.addGestureRecognizer(divider.dragRecognizer)
-        list.panYields = { [weak divider] pan in divider?.claims(pan) ?? false }
         self.divider = divider
         heightStyle = currentHeightStyle()
         // Dynamic Type changes the chrome fonts; another display scale moves the columns to its pixels.
@@ -225,7 +228,12 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     /// `update(translation:)` and `update(sourceLanguage:)` at once: when both change the layout,
     /// one re-layout and one re-jump.
     func update(translation: TranslationSnapshot, sourceLanguage: Language?) {
-        defer { if isViewLoaded { dividerFollow() } }
+        defer {
+            if isViewLoaded {
+                divider.translationUpdated()
+                dividerFollow()
+            }
+        }
         let old = self.translation
         let layoutChanged = translation.shown != old.shown
             || (translation.shown && (translation.splitRatio != old.splitRatio || translation.target != old.target))
@@ -486,15 +494,6 @@ final class ReaderCollectionView: UICollectionView {
         isLayingOut = true
         body()
         isLayingOut = was
-    }
-
-    /// Whether the list's own pan must leave a movement to another recognizer (the divider's grip
-    /// claims a horizontal movement that starts on it). Asked when the pan would begin.
-    var panYields: ((UIPanGestureRecognizer) -> Bool)?
-
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGestureRecognizer, panYields?(panGestureRecognizer) == true { return false }
-        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     /// Test hook: runs inside the layout pass, where UIKit makes its own offset moves.
