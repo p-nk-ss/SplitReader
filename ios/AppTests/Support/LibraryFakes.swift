@@ -268,8 +268,17 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
             progress[bookUri] = nil
             excerpts[bookUri] = nil
             finished.remove(bookUri)
+            sourceLanguages[bookUri] = nil
         }
     }
+
+    private var targetLanguage = Language.english
+    private var sourceLanguages: [String: Language] = [:]
+
+    func getTargetLanguage() -> Language { lock.withLock { targetLanguage } }
+    func setTargetLanguage(_ language: Language) { lock.withLock { targetLanguage = language } }
+    func getSourceLanguage(_ bookUri: String) -> Language? { lock.withLock { sourceLanguages[bookUri] } }
+    func setSourceLanguage(_ bookUri: String, _ language: Language?) { lock.withLock { sourceLanguages[bookUri] = language } }
 
     private var translatorProvider: TranslationProvider?
 
