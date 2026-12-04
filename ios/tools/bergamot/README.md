@@ -116,6 +116,9 @@ stack frame. Models keep no reference to the service, so other live handles keep
 old service's loggers are dropped with it, so the new service registers them again without the
 "already exists" error. The service is also never destroyed at exit: as a static `unique_ptr` it
 outlived spdlog's registry, and its destructor called `std::terminate` on every process exit.
+The handle tables (loaded models and retired handles) are likewise one heap object built on first
+use and never destroyed, so no model still loaded at exit is torn down after marian's and spdlog's
+statics (until Phase 2 they were static `std::map`s with exit-time destructors).
 
 What comes back as 0 / NULL plus an error, each pinned by a test:
 - malformed YAML;
@@ -161,9 +164,6 @@ store and verify vocab and shortlist hashes.
 Known hazards of this build and wrapper that the Swift engine (or a later rebuild) must deal with.
 None of them breaks the Phase 0 tests.
 
-- **`gModels` is destroyed at process exit.** It is a static `std::map` of models; its destructor
-  runs at exit, the same hazard class as the service-at-exit crash already fixed (see
-  "C API contract"). Unload every model before exit, or make the table immortal like the service.
 - **The static library exports marian, protobuf-lite, pcre2, zlib and yaml-cpp symbols.** A later
   SDK or dependency that links its own copy may give duplicate symbols. Hiding them needs a
   prelinked object (`ld -r`) with an exported-symbols list of the five `bergamot_*` functions.
