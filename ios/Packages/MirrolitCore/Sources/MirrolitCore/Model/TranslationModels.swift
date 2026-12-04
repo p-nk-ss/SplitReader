@@ -40,9 +40,14 @@ public enum TranslationState: Equatable, Sendable {
     /// A failure: `message` for the banner (may name its buttons); `persistent` when retrying will
     /// not help (no or invalid key) so scrolling does not clear it; `short` without button
     /// references, for the popup (Kotlin defaults it to `message`).
-    case error(message: String, persistent: Bool, short: String)
+    case error(message: String, persistent: Bool = false, short: String)
     /// The chosen provider cannot serve this segment; `servedBy` translated it instead.
     case fallbackNotice(requested: TranslationProvider, servedBy: TranslationProvider, reason: FallbackReason)
+
+    /// A transient error whose popup text is the banner's (Kotlin's `Error(message)` defaults).
+    public static func transientError(_ message: String) -> TranslationState {
+        .error(message: message, persistent: false, short: message)
+    }
 }
 
 /// Characters sent to a key provider this month (UTC) and its free monthly allowance
