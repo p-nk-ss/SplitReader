@@ -126,6 +126,32 @@ struct GunzipTests {
         }
     }
 
+    @Test("a stream inflating past maxBytes throws and leaves no output")
+    func pastMaxBytes() throws {
+        let original = Data(count: 300_000)   // zeros: a tiny gz that inflates far
+        try withTempDir { dir in
+            let source = dir.appendingPathComponent("in.gz")
+            try Self.gzip(original).write(to: source)
+            #expect(throws: GunzipError.outputTooLarge(299_999)) {
+                try Gunzip.inflate(from: source, to: dir.appendingPathComponent("out.bin"), maxBytes: 299_999,
+                                   isCancelled: { false })
+            }
+            try expectOnlyInput(dir)
+        }
+    }
+
+    @Test("an output of exactly maxBytes inflates")
+    func exactlyMaxBytes() throws {
+        let original = Self.random(300_000)
+        try withTempDir { dir in
+            let source = dir.appendingPathComponent("in.gz")
+            let destination = dir.appendingPathComponent("out.bin")
+            try Self.gzip(original).write(to: source)
+            try Gunzip.inflate(from: source, to: destination, maxBytes: 300_000, isCancelled: { false })
+            #expect(try Data(contentsOf: destination) == original)
+        }
+    }
+
     @Test("a missing source throws")
     func missingSource() throws {
         try withTempDir { (dir: URL) throws in

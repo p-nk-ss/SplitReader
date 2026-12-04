@@ -622,6 +622,108 @@ struct BergamotModelStoreTests {
         }
     }
 
+    /// Final review Important 1: the stamp goes with the marker, so a delete whose directory removal
+    /// fails (or is killed) leaves files the next download never reuses, a damaged one included.
+    @Test("after a delete whose directory removal fails, the next ensure fetches every file again")
+    func deleteRemovesStampToo() async throws {
+        try await withTempDir { root in
+            let fetcher = Self.fetcher()
+            let s = Self.store(root, fetcher)
+            _ = await Self.collect(s.ensure(Self.enRu))
+            s.hooks.withLock { $0.removeDirectory = { _ in throw CocoaError(.fileWriteNoPermission) } }
+            await s.delete(Self.enRu)
+            let dir = s.packDir(Self.enRu)
+            let fm = FileManager.default
+            #expect(!fm.fileExists(atPath: dir.appendingPathComponent(BergamotModelStore.marker).path))
+            #expect(!fm.fileExists(atPath: dir.appendingPathComponent(BergamotModelStore.stamp).path))
+            // What the interrupted delete left behind is damaged (only the model has a manifest hash).
+            try Data("damaged".utf8).write(to: dir.appendingPathComponent(BergamotModelStore.vocab))
+            let before = fetcher.offsets.count
+            #expect(await Self.collect(s.ensure(Self.enRu)).error == nil)
+            #expect(Array(fetcher.offsets.dropFirst(before)) == [0, 0, 0], "every file fetched from 0: \(fetcher.offsets)")
+            try s.verify(Self.enRu)
+            #expect(try Data(contentsOf: dir.appendingPathComponent(BergamotModelStore.vocab)) == Self.vocabBytes)
+        }
+    }
+
+    // MARK: Inflate caps and running out of space (final review, small items 1 and 2)
+
+    @Test("a model inflating past its manifest size is corrupt after the retry, even without a sha256")
+    func modelPastSizeIsCorrupt() async throws {
+        try await withTempDir { root in
+            let json = """
+            {"version":1,"baseUrl":"https://bucket","packs":[{"source":"en","target":"ru","architecture":"base-memory",
+            "model":{"path":"models/m.gz","size":\(Self.modelBytes.count)},
+            "vocab":{"path":"models/v.gz"},"shortlist":{"path":"models/l.gz"}}]}
+            """
+            let manifest = try BergamotManifest.parse(Data(json.utf8))
+            let fetcher = Self.fetcher(model: Self.modelBytes + Data([0]))
+            let s = Self.store(root, fetcher, manifest: manifest)
+            let error = await Self.collect(s.ensure(Self.enRu)).error
+            #expect(error as? OfflinePackCorruptError == OfflinePackCorruptError(pair: Self.enRu), "\(String(describing: error))")
+            #expect(fetcher.fetches(endingWith: "m.gz") == 2)
+            #expect(!s.isInstalled(Self.enRu))
+            let names = try FileManager.default.contentsOfDirectory(atPath: s.packDir(Self.enRu).path)
+            #expect(names == [BergamotModelStore.stamp], "nothing inflated is left: \(names)")
+        }
+    }
+
+    @Test("the small files' cap is 64 MB")
+    func smallFileCapIs64MB() {
+        #expect(BergamotModelStore.smallFileCap == 64 * 1024 * 1024)
+        #expect(BergamotModelStore.TestHooks().smallFileCap == BergamotModelStore.smallFileCap, "the store uses it")
+    }
+
+    /// The cap is lowered for the test: inflating 64 MB twice slows the parallel suites enough to
+    /// break a timing test elsewhere in the simulator.
+    @Test("a vocab inflating past the small files' cap is corrupt after the retry and leaves nothing")
+    func vocabPastCapIsCorrupt() async throws {
+        try await withTempDir { root in
+            var bodies = Self.bodies()
+            bodies["https://bucket/models/v.gz"] = Self.gz(Data(count: 1_001))
+            let fetcher = FakePackFetcher(bodies: bodies)
+            let s = Self.store(root, fetcher)
+            s.hooks.withLock { $0.smallFileCap = 1_000 }
+            let error = await Self.collect(s.ensure(Self.enRu)).error
+            #expect(error as? OfflinePackCorruptError == OfflinePackCorruptError(pair: Self.enRu), "\(String(describing: error))")
+            #expect(fetcher.fetches(endingWith: "v.gz") == 2)
+            #expect(!s.isInstalled(Self.enRu))
+            let names = try FileManager.default.contentsOfDirectory(atPath: s.packDir(Self.enRu).path).sorted()
+            #expect(names == [BergamotModelStore.stamp, BergamotModelStore.model].sorted(), "\(names)")
+        }
+    }
+
+    enum OutOfSpace: String, CaseIterable, Sendable {
+        /// Appending a chunk to the `.part` (the error travels out through the fetcher).
+        case chunkWrite
+        /// Writing gunzip's output, as POSIX `ENOSPC` wrapped in a Cocoa error.
+        case inflateWrite
+    }
+
+    @Test("a write that runs out of space is insufficient storage, not a download error", arguments: OutOfSpace.allCases)
+    func outOfSpace(_ where_: OutOfSpace) async throws {
+        try await withTempDir { root in
+            let fetcher = Self.fetcher()
+            let s = Self.store(root, fetcher)
+            switch where_ {
+            case .chunkWrite:
+                fetcher.fail("m.gz", with: [CocoaError(.fileWriteOutOfSpace)])
+            case .inflateWrite:
+                s.hooks.withLock {
+                    $0.beforeInflate = { name in
+                        guard name == BergamotModelStore.model else { return }
+                        throw NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteUnknown.rawValue,
+                                      userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC)])
+                    }
+                }
+            }
+            let error = await Self.collect(s.ensure(Self.enRu)).error
+            #expect(error as? InsufficientStorageError == InsufficientStorageError(neededBytes: 20_000),
+                    "\(String(describing: error))")
+            #expect(!s.isInstalled(Self.enRu))
+        }
+    }
+
     // MARK: The installed list is published in one serial section (review Important 1)
 
     static let enDe = ModelPair(source: .english, target: .german)!

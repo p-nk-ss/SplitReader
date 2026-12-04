@@ -142,6 +142,8 @@ public struct TranslateTextUseCase: Sendable {
                 if consecutiveFailures >= Self.MAX_CONSECUTIVE_FAILURES { break }
             }
         }
+        // A segment cancelled during its last paragraph reports nothing.
+        if Task.isCancelled { return }
         if let firstError { emit(Self.friendlyError(firstError, served)) }
     }
 

@@ -6,7 +6,7 @@ import MirrolitCore
 ///
 /// Differs from Android: `record` is atomic (a lock around read-add-write), so parallel translates
 /// lose no count.
-public final class TranslationUsageTracker: TranslationUsageStats, TranslationUsageRecorder, @unchecked Sendable {
+public final class TranslationUsageTracker: TranslationUsageStats, TranslationUsageRecorder {
     private let store: any KeyValueStore
     private let now: @Sendable () -> Date
     private let lock = NSLock()

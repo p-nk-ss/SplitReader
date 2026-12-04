@@ -68,7 +68,7 @@ struct OfflineHQCompositionTests {
     }
 
     /// The engine condemns a key long after the provider read the pack's generation; the pack was
-    /// meanwhile installed again (another caller's repair): the fresh pack stays.
+    /// meanwhile installed again (another caller's repair): that pack stays, even found damaged.
     @Test("a pack installed again after the provider read its generation is not deleted")
     func reinstalledPackKept() async throws {
         try await withTempDir { root in
@@ -81,6 +81,8 @@ struct OfflineHQCompositionTests {
             #expect(fetcher.fetches(endingWith: "m.gz") == 2)
             await hq.engine.unloadAll()
             let dir = hq.store.packDir(Self.enRu)
+            // Damaged on disk, so the engine's re-check after two fresh failures condemns it (ruling R6).
+            try Data("damaged".utf8).write(to: dir.appendingPathComponent(BergamotModelStore.shortlist))
             await #expect(throws: OfflineEngineUnavailableError.self) {
                 try await hq.engine.translate(packDir: dir, key: "en-ru", text: "FAIL")
             }

@@ -437,6 +437,55 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         #expect(!Task.isCancelled, "the cancel never reached the work: the time limit ended the test")
         #expect(repo.calls == ["a", "b"])
     }
+
+    /// A cancelled iteration of the prepare stream ends without an error, so the paragraph loop's own
+    /// check is what keeps the cancelled segment from translating.
+    @Test("a segment cancelled while its pack is prepared translates nothing", .timeLimit(.minutes(1)))
+    func cancelDuringPrepare() async {
+        let preparing = Gate()
+        let repo = ScriptedTranslationRepository(prepareProgress: [0.5], prepareNeverEnds: true)
+        let log = StateLog()
+        let work = Task {
+            await useCase(repo).run(
+                paragraphs: ["a", "b"], sourceLanguage: .english, targetLanguage: .russian, provider: .bergamot,
+                startIndex: 0, endIndex: -1, detectParagraphs: true, bookDetectedAs: nil
+            ) { state in
+                log.add(state)
+                if state == .downloadingModel(0.5) { preparing.open() }
+            }
+        }
+        await waitUnlessTimedOut(preparing)
+        work.cancel()
+        await work.value
+
+        #expect(repo.calls.isEmpty, "\(repo.calls)")
+        #expect(log.states == [.downloadingModel(nil), .downloadingModel(0.5)])
+    }
+
+    @Test("a segment cancelled during its last paragraph reports no error", .timeLimit(.minutes(1)))
+    func cancelBeforeFinalError() async {
+        let inLast = Gate()
+        let release = Gate()
+        let repo = ScriptedTranslationRepository(failOn: ["a"], error: { _ in http(500) }, onTranslate: { text in
+            guard text == "b" else { return }
+            inLast.open()
+            await release.wait()   // ignores the cancel: the request finishes anyway
+        })
+        let log = StateLog()
+        let work = Task {
+            await useCase(repo).run(
+                paragraphs: ["a", "b"], sourceLanguage: .english, targetLanguage: .russian, provider: .quickTranslate,
+                startIndex: 0, endIndex: -1, detectParagraphs: true, bookDetectedAs: nil
+            ) { log.add($0) }
+        }
+        await waitUnlessTimedOut(inLast)
+        work.cancel()
+        release.open()
+        await work.value
+
+        #expect(repo.calls == ["a", "b"])
+        #expect(!log.states.contains { $0.isError }, "\(log.states)")
+    }
 }
 
 /// Waits for `gate`; the test's time limit (which cancels the test) ends the wait too.

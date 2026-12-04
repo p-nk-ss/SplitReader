@@ -3,7 +3,7 @@ import MirrolitCore
 
 /// Azure's region (`TranslatorEndpoints.kt` without the LibreTranslate cleanup): `azure_region`,
 /// "global" when none is stored; every other provider has no secondary value.
-public final class TranslatorEndpoints: TranslatorEndpointStore, @unchecked Sendable {
+public final class TranslatorEndpoints: TranslatorEndpointStore {
     private static let azureRegionKey = "azure_region"
     private let store: any KeyValueStore
 

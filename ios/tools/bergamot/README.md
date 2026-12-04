@@ -177,8 +177,9 @@ translation core (`MirrolitData/Bergamot`); the rest are still open.
 - **Any engine exception retires the handle**, even a transient one (for example out of memory).
   The engine must unload and load the pack again, and delete the pack only if a fresh load (and
   its first translate) fails again. *Handled (Plan 2A):* `BergamotEngine` retires the model on a
-  failed translate; the first translate after a fresh load failing twice in a row condemns the pack
-  (at most once per key per process), and the provider downloads it again.
+  failed translate; when the first translate after a fresh load fails twice in a row, the pack is
+  hash-checked again and condemned only if the check fails (the provider then downloads it again);
+  a hash-intact pack is never deleted (it would download byte-identical).
 - **`bergamot_load` holds the global mutex while it reads vocab and shortlist files**, so a load
   blocks every translate on other handles for that time.
 - **Size:** `libsentencepiece_train.a` and ruy's avx stub archives are merged into

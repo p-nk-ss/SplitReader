@@ -186,21 +186,31 @@ struct BergamotEngineTests {
         #expect(await e.loadedKeys == ["en-ru"])
     }
 
-    @Test("two failures after fresh loads call onCorrupt once and throw corrupt")
+    /// A verify that fails its call number `failing` (1-based), recording every call.
+    private func verifyFailing(_ verifies: Recorder<String>, on failing: Int) -> @Sendable (URL, String) throws -> Void {
+        { _, key in
+            verifies.add(key)
+            if verifies.all.count == failing { throw OfflinePackCorruptError(pair: BergamotEngine.pair(key)!) }
+        }
+    }
+
+    @Test("two failures after fresh loads over a pack that fails its hash check call onCorrupt once and throw corrupt")
     func twoFreshFailuresAreCorrupt() async throws {
         let b = FakeBridge(failTranslateOf: ["bad"])
         let verifies = Recorder<String>()
         let corrupt = Recorder<String>()
-        let e = BergamotEngine(bridge: b, verify: { _, key in verifies.add(key) },
+        let e = BergamotEngine(bridge: b, verify: verifyFailing(verifies, on: 2),
                                onCorrupt: { key in corrupt.add(key) })
         await #expect(throws: OfflineEngineUnavailableError.self) {
             try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")
         }
         #expect(corrupt.all == [])
+        #expect(verifies.all == ["en-ru"])
         await #expect(throws: OfflinePackCorruptError(pair: Self.enRu)) {
             try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")
         }
         #expect(corrupt.all == ["en-ru"])
+        #expect(verifies.all == ["en-ru", "en-ru"], "the second fresh failure verifies the pack again")
         #expect(b.loads == ["en-ru", "en-ru"])
         #expect(b.unloads == [1, 2])
         // The replacement pack is verified again, and the count starts over.
@@ -208,7 +218,28 @@ struct BergamotEngineTests {
             try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")
         }
         #expect(corrupt.all == ["en-ru"])
-        #expect(verifies.all == ["en-ru", "en-ru"])
+        #expect(verifies.all == ["en-ru", "en-ru", "en-ru"])
+    }
+
+    /// Ruling R6: a hash-intact pack would download byte-identical; deleting it cannot help.
+    @Test("two failures after fresh loads over a hash-intact pack delete nothing and throw unavailable, every time")
+    func intactPackNeverCondemned() async throws {
+        let b = FakeBridge(failTranslateOf: ["bad"])
+        let verifies = Recorder<String>()
+        let corrupt = Recorder<String>()
+        let e = BergamotEngine(bridge: b, verify: { _, key in verifies.add(key) },
+                               onCorrupt: { key in corrupt.add(key) })
+        for call in 1...4 {
+            let error = await #expect(throws: OfflineEngineUnavailableError.self, "call \(call)") {
+                try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")
+            }
+            #expect(error?.detail == "translate en-ru: fake error", "call \(call)")
+        }
+        #expect(corrupt.all == [], "a pack that passes its hash check is never deleted")
+        // The first load, then the second and the fourth failure (the count starts over after each).
+        #expect(verifies.all == ["en-ru", "en-ru", "en-ru"])
+        #expect(b.loads.count == 4)
+        #expect(await e.degraded == false)
     }
 
     @Test("a success between two failures after fresh loads resets the count")
@@ -250,7 +281,7 @@ struct BergamotEngineTests {
         let corrupt = Recorder<String>()
         let (entered, enteredSignal) = AsyncStream<Void>.makeStream()
         let (gate, gateOpen) = AsyncStream<Void>.makeStream()
-        let e = BergamotEngine(bridge: b, verify: { _, key in verifies.add(key) }, onCorrupt: { key in
+        let e = BergamotEngine(bridge: b, verify: verifyFailing(verifies, on: 2), onCorrupt: { key in
             corrupt.add(key)
             enteredSignal.yield()
             for await _ in gate { break }
@@ -265,49 +296,26 @@ struct BergamotEngineTests {
             }
         }
         #expect(b.events == eventsBefore, "no bridge call for a condemned key")
-        #expect(verifies.all == ["en-ru"], "no verify for a condemned key")
+        #expect(verifies.all == ["en-ru", "en-ru"], "no verify for a condemned key (only P1's own re-check)")
         #expect(corrupt.all == ["en-ru"])
         #expect(await e.degraded == false)
         gateOpen.yield()
         await #expect(throws: OfflinePackCorruptError(pair: Self.enRu)) { try await p1.value }
         #expect(try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "ok") == "en-ru:ok")
-        #expect(verifies.all == ["en-ru", "en-ru"], "the replacement is verified again")
+        #expect(verifies.all == ["en-ru", "en-ru", "en-ru"], "the replacement is verified again")
         #expect(corrupt.all == ["en-ru"])
-    }
-
-    @Test("the failed-twice rule condemns a key at most once per engine")
-    func condemnedOncePerKey() async throws {
-        let b = FakeBridge(failTranslateOf: ["bad"])
-        let corrupt = Recorder<String>()
-        let e = BergamotEngine(bridge: b, onCorrupt: { key in corrupt.add(key) })
-        func fail(_ key: String) async -> any Error {
-            do {
-                _ = try await e.translate(packDir: dir(key), key: key, text: "bad")
-            } catch {
-                return error
-            }
-            Issue.record("the translation did not fail")
-            return CancellationError()
-        }
-        _ = await fail("en-ru")
-        #expect(await fail("en-ru") as? OfflinePackCorruptError == OfflinePackCorruptError(pair: Self.enRu))
-        #expect(await fail("en-ru") is OfflineEngineUnavailableError)
-        let second = await fail("en-ru")
-        #expect((second as? OfflineEngineUnavailableError)?.detail == "translate en-ru: fake error",
-                "a second occurrence deletes nothing")
-        #expect(corrupt.all == ["en-ru"])
-        _ = await fail("en-de")
-        #expect(await fail("en-de") as? OfflinePackCorruptError
-            == OfflinePackCorruptError(pair: ModelPair(source: .english, target: .german)!),
-            "another key still gets its one")
-        #expect(corrupt.all == ["en-ru", "en-de"])
     }
 
     @Test("a failed load between two failures after fresh loads resets the count")
     func failedLoadResetsCount() async throws {
         let b = FakeBridge(failTranslateOf: ["bad"], failLoadNumbers: [2])  // the second load fails once
         let corrupt = Recorder<String>()
-        let e = BergamotEngine(bridge: b, onCorrupt: { key in corrupt.add(key) })
+        let verifies = Recorder<String>()
+        // Every check after the first fails: only the count decides whether the pack is checked again.
+        let e = BergamotEngine(bridge: b, verify: { _, key in
+            verifies.add(key)
+            if verifies.all.count > 1 { throw OfflinePackCorruptError(pair: Self.enRu) }
+        }, onCorrupt: { key in corrupt.add(key) })
         _ = try? await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")  // fresh load, fails
         await #expect(throws: OfflineEngineUnavailableError.self) {  // load fails, retry loads, translate fails
             try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")
@@ -539,16 +547,26 @@ struct BergamotEngineBridgeTests {
         #expect(out.contains("Morgen"), "got: \(out)")
     }
 
-    @Test("a truncated model.bin: unavailable, then corrupt with onCorrupt run; a good pack still translates")
+    /// The pack passed its check at the first load and was damaged on disk afterwards: the second
+    /// fresh failure checks it again (ruling R6), finds the damage and condemns it.
+    @Test("a model.bin truncated after its check: unavailable, then corrupt with onCorrupt run; a good pack still translates")
     func truncatedModel() async throws {
         try await withTempDir { root in
             let bad = root.appendingPathComponent("en-de")
             try FileManager.default.copyItem(at: enDeDir, to: bad)  // never touch the shared test pack
+            let goodHash = try BergamotModelStore.sha256(enDeDir.appendingPathComponent("model.bin"))
+            let corrupt = Recorder<String>()
+            let e = BergamotEngine(verify: { packDir, key in
+                guard try BergamotModelStore.sha256(packDir.appendingPathComponent("model.bin")) == goodHash else {
+                    throw OfflinePackCorruptError(pair: BergamotEngine.pair(key)!)
+                }
+            }, onCorrupt: { key in corrupt.add(key) })
+            let first = try await e.translate(packDir: bad, key: "en-de", text: "Good morning, my friend.")
+            #expect(first.contains("Morgen"), "got: \(first)")
+            await e.unloadAll()
             let model = try FileHandle(forWritingTo: bad.appendingPathComponent("model.bin"))
             try model.truncate(atOffset: 4096)
             try model.close()
-            let corrupt = Recorder<String>()
-            let e = BergamotEngine(onCorrupt: { key in corrupt.add(key) })
 
             await #expect(throws: OfflineEngineUnavailableError.self) {
                 try await e.translate(packDir: bad, key: "en-de", text: "Good morning, my friend.")

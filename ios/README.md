@@ -70,7 +70,11 @@ macOS (`#if canImport(BergamotKit)`).
    `ios/Packages/BergamotKit/BergamotKit.xcframework` (about 2 minutes plus the clone). The
    xcframework is about 70 MB and gitignored, so **a fresh clone has none, and neither
    BergamotKit nor MirrolitData (nor the app) resolves until this has run.** After a change of the
-   pinned commit, delete `ios/tools/bergamot/work` first.
+   pinned commit, delete `ios/tools/bergamot/work` first. After any rebuild of the xcframework,
+   remove the stale BergamotKit precompiled module from `ios/build` before building the app
+   (`ios/build/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules` and
+   `ios/build/Build/Products/Debug-iphonesimulator/include`), or the build stops with
+   "bergamot_c.h has been modified since the module file … was built".
 2. `ios/tools/bergamot/fetch-pack.sh en de` — optional: downloads the en→de model pack into
    `ios/tools/bergamot/packs` (gitignored) for the tests that need a real model.
 3. `ios/tools/gen.sh` — generates `ios/Mirrolit.xcodeproj`. Run it again after adding a target,
@@ -189,8 +193,9 @@ store, engine and GRDB cache, the pack served gzip-compressed from `ios/tools/be
 (`LocalPackFetcher`); then the same chapter from the cache, then a restart over a pack with a deleted
 shortlist (deleted, downloaded again, translated). `OfflineHQNetworkTests` is the only test that
 touches the network and runs only with `TEST_RUNNER_MIRROLIT_NETWORK=1`: it downloads the en→de pack
-named in the shipped manifest from its `baseUrl` (the request carries nothing but the URL), verifies
-it and translates one sentence.
+named in the shipped manifest from its `baseUrl` (each request carries the URL,
+`Accept-Encoding: identity` and, when it resumes a cut transfer, `Range: bytes=<offset>-`; nothing
+else), verifies it and translates one sentence.
 
 ## Open in Mirrolit
 

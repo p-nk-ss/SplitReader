@@ -1,11 +1,16 @@
 import Foundation
 import zlib
 
-/// A gzip file that does not inflate: not gzip, damaged, cut short, or followed by bytes that are
-/// not another gzip member.
+/// A gzip file that does not inflate: not gzip, damaged, cut short, followed by bytes that are not
+/// another gzip member, or inflating to more than the caller allows (`outputTooLarge`).
 public struct GunzipError: Error, Equatable, Sendable, CustomStringConvertible {
     public let message: String
     public var description: String { "gunzip: \(message)" }
+
+    /// The output would pass `maxBytes`.
+    public static func outputTooLarge(_ maxBytes: Int64) -> GunzipError {
+        GunzipError(message: "output exceeds \(maxBytes) bytes")
+    }
 }
 
 /// Streams a gzip file into its uncompressed form (the pack store's `GZIPInputStream` copy).
@@ -17,7 +22,10 @@ public enum Gunzip {
     /// inflated; on any failure the destination does not exist afterwards (a file already there is
     /// removed first). Concatenated gzip members are inflated in full; anything else after the last
     /// member throws. `isCancelled` is asked before each input chunk; true throws `CancellationError`.
-    public static func inflate(from source: URL, to destination: URL, isCancelled: () -> Bool) throws {
+    /// `maxBytes`: an output that would pass it throws `GunzipError.outputTooLarge` (a gzip bomb, or
+    /// a file longer than its manifest says).
+    public static func inflate(from source: URL, to destination: URL, maxBytes: Int64? = nil,
+                               isCancelled: () -> Bool) throws {
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: destination.path) { try fileManager.removeItem(at: destination) }
         let temporary = destination.deletingLastPathComponent()
@@ -31,7 +39,7 @@ public enum Gunzip {
             }
             let output = try FileHandle(forWritingTo: temporary)
             defer { try? output.close() }
-            try inflate(input, into: output, isCancelled: isCancelled)
+            try inflate(input, into: output, maxBytes: maxBytes, isCancelled: isCancelled)
             try output.synchronize()
             try fileManager.moveItem(at: temporary, to: destination)
         } catch {
@@ -40,7 +48,8 @@ public enum Gunzip {
         }
     }
 
-    private static func inflate(_ input: FileHandle, into output: FileHandle, isCancelled: () -> Bool) throws {
+    private static func inflate(_ input: FileHandle, into output: FileHandle, maxBytes: Int64?,
+                                isCancelled: () -> Bool) throws {
         // zlib keeps a pointer back to its stream, so the stream must not move: allocated, not a local.
         let stream = UnsafeMutablePointer<z_stream>.allocate(capacity: 1)
         stream.initialize(to: z_stream())
@@ -57,6 +66,7 @@ public enum Gunzip {
         defer { outBuffer.deallocate() }
 
         var memberEnded = false
+        var written: Int64 = 0
         while true {
             if stream.pointee.avail_in == 0 {
                 if isCancelled() { throw CancellationError() }
@@ -82,6 +92,8 @@ public enum Gunzip {
                     throw GunzipError(message: reason)
                 }
                 let produced = bufferSize - Int(stream.pointee.avail_out)
+                written += Int64(produced)
+                if let maxBytes, written > maxBytes { throw GunzipError.outputTooLarge(maxBytes) }
                 if produced > 0 { try output.write(contentsOf: Data(bytes: outBuffer, count: produced)) }
             } while stream.pointee.avail_out == 0 && status != Z_STREAM_END
             if status == Z_STREAM_END { memberEnded = true }

@@ -20,8 +20,9 @@ import Synchronization
 /// attempt (resuming the `.part` a cut or cancelled download left).
 ///
 /// Errors out of `ensure`: `OfflinePackDownloadError` (network and file-system failures, with the
-/// cause), `OfflinePackCorruptError`, `InsufficientStorageError`. A caller's own cancellation ends
-/// its stream without an error; nothing else does.
+/// cause), `OfflinePackCorruptError` (also a file that inflates past its cap: the model's manifest
+/// `size`, 64 MB for the others), `InsufficientStorageError` (also a write that ran out of space on
+/// the way). A caller's own cancellation ends its stream without an error; nothing else does.
 ///
 /// The stall ceiling (`stallTimeout`, 90 s) is checked when a chunk arrives, measured from the
 /// previous one: it bounds a trickling source, not a silent socket (the fetcher's request timeout
@@ -40,6 +41,8 @@ public final class BergamotModelStore: OfflineModelStore {
     public static let hashes = "hashes.v1"
     /// Ceiling for in-flight progress; an exact 1 is sent only once the pack is installed.
     static let almostDone: Float = 0.99
+    /// The most a vocab, target vocab or shortlist may inflate to (they have no size in the manifest).
+    static let smallFileCap: Int64 = 64 << 20
 
     private let rootDir: URL
     private let manifest: BergamotManifest
@@ -64,6 +67,10 @@ public final class BergamotModelStore: OfflineModelStore {
         var afterScan: (@Sendable () async -> Void)?
         /// Removes a pack directory (`delete`, `markCorrupt`).
         var removeDirectory: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
+        /// Runs before a file (`model.bin`, …) is inflated; what it throws is read as gunzip's error.
+        var beforeInflate: (@Sendable (String) throws -> Void)?
+        /// The cap for the small files (a test lowers it rather than inflate 64 MB).
+        var smallFileCap: Int64 = BergamotModelStore.smallFileCap
     }
 
     public init(rootDir: URL, manifest: BergamotManifest, fetcher: any PackFetcher,
@@ -269,8 +276,11 @@ public final class BergamotModelStore: OfflineModelStore {
         if observed == nil || observed == current {
             let dir = packDir(pair)
             // The marker first: a failed or killed delete never leaves a marker over missing files,
-            // and the lock-free fast path of `ensure` stops answering 1 at once.
+            // and the lock-free fast path of `ensure` stops answering 1 at once. Then the stamp: a
+            // directory left without it is wiped by the next download, never reused file by file
+            // (only the model has a manifest hash to catch a damaged leftover).
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.marker))
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.stamp))
             let remove = hooks.withLock { $0.removeDirectory }
             try? remove(dir)
         }
@@ -380,7 +390,7 @@ public final class BergamotModelStore: OfflineModelStore {
             var attempt = 0
             while true {
                 do {
-                    let hash = try await downloadOne(pair, dir: dir, file: file, name: name) { fraction in
+                    let hash = try await downloadOne(pair, dir: dir, file: file, name: name, needed: needed) { fraction in
                         let value = progress.withLock { p -> Float in
                             p.maxEmitted = min(max(p.maxEmitted, p.done + fraction * weights[index]), Self.almostDone)
                             return p.maxEmitted
@@ -411,8 +421,9 @@ public final class BergamotModelStore: OfflineModelStore {
         emit(1)
     }
 
-    /// One file into place; returns the sha256 hex of the installed file.
-    private func downloadOne(_ pair: ModelPair, dir: URL, file: ManifestFile, name: String,
+    /// One file into place; returns the sha256 hex of the installed file. `needed`: the room the
+    /// pack asks for, reported when a write runs out of space.
+    private func downloadOne(_ pair: ModelPair, dir: URL, file: ManifestFile, name: String, needed: Int64,
                              progress: @escaping @Sendable (Float) -> Void) async throws -> String {
         let fileManager = FileManager.default
         let part = dir.appendingPathComponent(name + ".gz.part")
@@ -459,12 +470,18 @@ public final class BergamotModelStore: OfflineModelStore {
             }
         } catch is CancellationError where Task.isCancelled {
             throw CancellationError()   // the .part stays for resume
+        } catch where Self.isOutOfSpace(error) {
+            throw InsufficientStorageError(neededBytes: needed)   // the .part stays
         } catch {
             throw OfflinePackDownloadError(pair: pair, bytes: bytes, cause: error)   // the .part stays
         }
 
         do {
-            try Gunzip.inflate(from: part, to: tmp, isCancelled: { Task.isCancelled })
+            let (before, smallFileCap) = hooks.withLock { ($0.beforeInflate, $0.smallFileCap) }
+            if let before { try before(name) }
+            // The model is exactly its manifest size; the small files have a fixed cap.
+            let cap = name == Self.model ? file.size : smallFileCap
+            try Gunzip.inflate(from: part, to: tmp, maxBytes: cap, isCancelled: { Task.isCancelled })
         } catch is CancellationError {
             throw CancellationError()
         } catch is GunzipError {
@@ -472,8 +489,9 @@ public final class BergamotModelStore: OfflineModelStore {
             try? fileManager.removeItem(at: tmp)
             throw OfflinePackCorruptError(pair: pair)
         } catch {
-            // Reading the part or writing the output failed (no room): not the file's fault.
+            // Reading the part or writing the output failed: not the file's fault.
             try? fileManager.removeItem(at: tmp)
+            if Self.isOutOfSpace(error) { throw InsufficientStorageError(neededBytes: needed) }
             throw OfflinePackDownloadError(pair: pair, bytes: bytes, cause: error)
         }
         let hash: String
@@ -499,6 +517,16 @@ public final class BergamotModelStore: OfflineModelStore {
         try? fileManager.removeItem(at: part)
         progress(1)
         return hash
+    }
+
+    /// "No space left on device", however it is reported: `CocoaError.fileWriteOutOfSpace`, POSIX
+    /// `ENOSPC` (a `POSIXError` or a bridged `NSError`), or either as the underlying error.
+    static func isOutOfSpace(_ error: any Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.fileWriteOutOfSpace.rawValue { return true }
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC) { return true }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError { return isOutOfSpace(underlying) }
+        return false
     }
 
     private static func mustRestart(_ error: any Error, offset: Int64) -> Bool {

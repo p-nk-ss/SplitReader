@@ -23,11 +23,11 @@ import MirrolitCore
 /// - A failed translate retires the model (the iOS bridge's contract): it is unloaded and dropped
 ///   from the LRU, so the next call loads it again, and the call throws
 ///   `OfflineEngineUnavailableError("translate <key>: …")`. When the first translate after a fresh
-///   load fails for the second call in a row for one key, the pack is read as damaged:
-///   `onCorrupt(key)` is awaited and the call throws `OfflinePackCorruptError`. That rule condemns a
-///   key at most once per engine (ruling R5): a pack that passed its hash check and fails again is
-///   not deleted again (the failure is the engine's, not the files'); the call throws unavailable.
-///   A success, or a failed load of that key, resets the count.
+///   load fails for the second call in a row for one key, the pack is verified again (ruling R6): if
+///   `verify` throws, `onCorrupt(key)` is awaited and the call throws `OfflinePackCorruptError`; if
+///   it passes, nothing is deleted (a hash-intact pack would download byte-identical) and the call
+///   throws unavailable. Either way the count starts over; a success, or a failed load of that key,
+///   resets it too.
 /// - `unloadAll()` is an ordinary actor call: asked during a translation, it runs when that ends.
 public actor BergamotEngine {
     /// The thread every call of this actor runs on.
@@ -48,8 +48,6 @@ public actor BergamotEngine {
     private var failedAfterFreshLoad: Set<String> = []
     /// Keys whose `onCorrupt` is being awaited.
     private var condemned: Set<String> = []
-    /// Keys the "failed twice after fresh loads" rule has already condemned in this engine.
-    private var condemnedByFailures: Set<String> = []
 
     /// True once a load has failed and the ceiling dropped to one model.
     public private(set) var degraded = false
@@ -133,9 +131,12 @@ public actor BergamotEngine {
         loaded.removeAll { $0.handle == handle }
         bridge.unload(handle: handle)
         if fresh {
-            // The second fresh failure in a row condemns the pack, once per engine (ruling R5).
+            // The second fresh failure in a row: the pack is condemned only if its files fail the
+            // hash check (ruling R6); the count starts over either way.
             if failedAfterFreshLoad.remove(key) != nil {
-                if condemnedByFailures.insert(key).inserted {
+                do {
+                    try verify(packDir, key)
+                } catch {
                     await condemn(key)
                     throw OfflinePackCorruptError(pair: pair)
                 }

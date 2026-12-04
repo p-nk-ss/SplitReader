@@ -145,6 +145,8 @@ struct ByPrefixDetector: LanguageDetector {
 /// A scripted repository for the translate flow (`TranslateTextUseCaseTest.FakeTranslationRepository`
 /// and `TranslateMixedParagraphsTest.Repo` in one). Translates by `"t:<text>"`; throws `error(text)`
 /// for every call of a text in `failOn` and for the first N calls of a text in `transientFailures`.
+/// Ignores cancellation: `onTranslate` runs inside each call (after it is recorded), and with
+/// `prepareNeverEnds` the prepare stream yields its progress and never finishes.
 final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sendable {
     private let lock = NSLock()
     private let failOn: Set<String>
@@ -154,6 +156,8 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
     private let prepareError: (any Error)?
     private let resolution: @Sendable (TranslationProvider, Language) -> Resolution
     private let ready: @Sendable (Language) -> Bool
+    private let prepareNeverEnds: Bool
+    private let onTranslate: @Sendable (String) async -> Void
     private var _calls: [String] = []
     private var _served: [TranslationProvider] = []
     private var _sources: [Language] = []
@@ -167,7 +171,9 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
         prepareProgress: [Float] = [],
         prepareError: (any Error)? = nil,
         resolution: @escaping @Sendable (TranslationProvider, Language) -> Resolution = { p, _ in .ready(p) },
-        ready: @escaping @Sendable (Language) -> Bool = { _ in true }
+        ready: @escaping @Sendable (Language) -> Bool = { _ in true },
+        prepareNeverEnds: Bool = false,
+        onTranslate: @escaping @Sendable (String) async -> Void = { _ in }
     ) {
         self.failOn = failOn
         self.transientFailures = transientFailures
@@ -176,6 +182,8 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
         self.prepareError = prepareError
         self.resolution = resolution
         self.ready = ready
+        self.prepareNeverEnds = prepareNeverEnds
+        self.onTranslate = onTranslate
     }
 
     /// Every text `translate` was called with, in order.
@@ -203,6 +211,7 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
             }
             return failOn.contains(text)
         }
+        await onTranslate(text)
         if fails { throw error(text) }
         return "t:\(text)"
     }
@@ -214,9 +223,10 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
         }
         let progress = prepareProgress
         let failure = prepareError
+        let neverEnds = prepareNeverEnds
         return AsyncThrowingStream { continuation in
             progress.forEach { continuation.yield($0) }
-            continuation.finish(throwing: failure)
+            if !neverEnds { continuation.finish(throwing: failure) }
         }
     }
 
