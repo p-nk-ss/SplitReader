@@ -675,3 +675,293 @@ enum InkProbe {
         return false
     }
 }
+
+
+// MARK: - Rows that change height by themselves
+
+/// A row whose height changes while the reader reads (a translation arriving, Task 4) keeps the
+/// text on top where it is: the paragraph across the top edge keeps its top, rows above and below
+/// move nothing on screen (plan 2B "Differs from Android" 7). Rows are `StoredHeightCell`s whose
+/// heights change through `ReaderListController.rowsChanged` (`ReaderListHarness.setHeight`).
+extension ReaderListLayoutTests {
+    nonisolated static let windows = ["phone", "tablet"]
+
+    /// 10 chapters of 60 paragraphs, each row `60 + (row × 37) mod 120` pt tall, opened at 5:20 and
+    /// read on by 40 drags of 30 pt (the rows above the place measured); the place reported.
+    private static func reading(_ window: String, clock: ManualClock) async -> ReaderListHarness {
+        let book = makeBook((0..<10).map { c in (title: "C\(c)", paragraphs: prose(60, chapter: c), images: [ChapterImage]()) })
+        let h = ReaderListHarness(
+            content: await content(book, showIllustrations: false),
+            size: window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone, clock: clock,
+            rowHeight: { 60 + CGFloat(($0 * 37) % 120) })
+        h.jump(ReadingPosition(chapter: 5, paragraph: 20, offset: 20))
+        for _ in 0..<40 { h.drag(by: 30) }  // the first drag ends the hold
+        clock.advance(1)
+        return h
+    }
+
+    /// Makes the row on top `into + visible` tall with `into` of it scrolled past (at rest), and
+    /// returns it, the place reported.
+    @discardableResult
+    private static func top(_ h: ReaderListHarness, _ clock: ManualClock, into: CGFloat, visible: CGFloat) -> Int {
+        let row = topRow(h)
+        h.setHeight(ofRow: row, to: into + visible)
+        h.layout()
+        h.drag(by: h.controller.frame(of: row)!.minY + into - h.list.contentOffset.y)
+        clock.advance(1)
+        return row
+    }
+
+    /// The row across the top edge (its top above it or on it, its bottom below).
+    private static func topRow(_ h: ReaderListHarness) -> Int {
+        let top = h.list.contentOffset.y
+        return h.controller.visibleRows.first { h.controller.frame(of: $0)!.maxY > top }!
+    }
+
+    /// Scrolled-past part / visible part of the row on top, as measured (UIKit keeps the row's top
+    /// itself only when visible ≥ scrolled past).
+    nonisolated static let straddles: [(CGFloat, CGFloat)] = [
+        (20, 3), (20, 15), (60, 15), (60, 59), (300, 100), (300, 299),
+        (60, 60), (60, 80), (300, 301), (300, 400), (20, 20), (20, 200),
+    ]
+
+    @Test("the paragraph across the top edge grows by 55 and 86 pt and shrinks by 40 pt at rest: its top stays within 0.5 pt, the reported position does not change, no hold starts, at most one offset write per change and none when UIKit kept the top",
+          arguments: windows, straddles)
+    func straddlingRowKeepsItsTop(window: String, straddle: (CGFloat, CGFloat)) async {
+        let (into, visible) = straddle
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: into, visible: visible)
+        let top = h.screenTop(of: row)!
+        let place = h.controller.currentPosition()
+        let reports = h.positions.count
+        #expect(top == -into)
+        #expect(h.positions.last == place)
+        for delta in [55.0, 86.0, -40.0] {
+            let label = "\(window) \(into)/\(visible) \(delta)"
+            let shown = h.controller.frame(of: row)!.maxY - h.list.contentOffset.y
+            let writes = h.controller.place.offsetWrites
+            let configured = h.configurations[row, default: 0]
+            h.setHeight(ofRow: row, to: h.storedHeight(ofRow: row) + delta)
+            #expect(h.configurations[row, default: 0] == configured + 1, "\(label): configured once")
+            #expect(h.controller.frame(of: row)!.height == h.storedHeight(ofRow: row), "\(label): measured")
+            #expect(abs(h.screenTop(of: row)! - top) <= 0.5, "\(label): \(top) → \(h.screenTop(of: row)!)")
+            let written = h.controller.place.offsetWrites - writes
+            #expect(written <= 1, "\(label): \(written) writes")
+            if shown >= into { #expect(written == 0, "\(label): UIKit kept the top, yet \(written) writes") }
+            h.layout()
+            #expect(abs(h.screenTop(of: row)! - top) <= 0.5, "\(label) after layout: \(h.screenTop(of: row)!)")
+            #expect(!h.controller.isHolding, "\(label)")
+            clock.advance(1)
+            #expect(h.controller.currentPosition() == place, "\(label)")
+            #expect(h.positions.count == reports, "\(label): reported \(h.positions[reports...])")
+        }
+    }
+
+    @Test("three rows around the top edge changed in one call (above, on top with 15 pt shown, below): the top stays within 0.5 pt",
+          arguments: windows)
+    func threeRowsAtOnce(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 60, visible: 15)
+        let top = h.screenTop(of: row)!
+        let place = h.controller.currentPosition()
+        h.setHeights([
+            row - 1: h.storedHeight(ofRow: row - 1) + 30,
+            row: h.storedHeight(ofRow: row) + 86,
+            row + 1: h.storedHeight(ofRow: row + 1) - 20,
+        ])
+        h.layout()
+        #expect(h.controller.frame(of: row)!.height == h.storedHeight(ofRow: row))
+        #expect(h.controller.frame(of: row + 1)!.height == h.storedHeight(ofRow: row + 1))
+        #expect(abs(h.screenTop(of: row)! - top) <= 0.5, "\(window): \(top) → \(h.screenTop(of: row)!)")
+        clock.advance(1)
+        #expect(h.controller.currentPosition() == place)
+    }
+
+    @Test("twenty seeded height changes of the rows around the top edge: the paragraph on top drifts by at most 1 pt in all",
+          arguments: windows)
+    func randomChanges(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 20, visible: 100)
+        let top = h.screenTop(of: row)!
+        var seed: UInt32 = 2_024
+        func next(_ n: UInt32) -> Int {
+            seed = seed &* 1_103_515_245 &+ 12_345
+            return Int((seed >> 16) % n)
+        }
+        var lessThanHalf = 0
+        for i in 0..<20 {
+            let changed = row - 3 + next(7)
+            // Never as short as the 20 pt scrolled into the row on top; often less than twice that.
+            let height = CGFloat(30 + next(270))
+            if changed == row, h.storedHeight(ofRow: row) < 40 { lessThanHalf += 1 }
+            h.setHeight(ofRow: changed, to: height)
+            h.layout()
+            #expect(abs(h.screenTop(of: row)! - top) <= 1,
+                    "\(window) change \(i): row \(changed) → \(height): drift \(h.screenTop(of: row)! - top)")
+        }
+        #expect(lessThanHalf > 0, "the row on top changed while less than half on screen")
+        #expect(Self.topRow(h) == row)
+    }
+
+    nonisolated static let motions = ["tracking", "decelerating"]
+
+    @Test("while a finger is on the list or it decelerates, rowsChanged re-configures nothing and writes no offset; at the scroll's end the rows still on screen are re-configured once and the top is kept; a row made during the scroll has its new height at once; a row scrolled away is not re-configured",
+          arguments: windows, motions)
+    func changesWaitForTheScrollsEnd(window: String, motion: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 60, visible: 15)
+        let below = row + 2
+        let configured = h.configurations
+        let writes = h.controller.place.offsetWrites
+        let heights = [row, below].map { h.controller.frame(of: $0)!.height }
+        func scrolling(_ on: Bool) {
+            if motion == "tracking" {
+                h.controller.place.trackingOverride = on ? true : nil
+            } else {
+                h.controller.place.deceleratingOverride = on ? true : nil
+            }
+        }
+        func scrollEnded() {
+            if motion == "tracking" {
+                h.controller.scrollViewDidEndDragging(h.list, willDecelerate: false)
+            } else {
+                h.controller.scrollViewDidEndDecelerating(h.list)
+            }
+            h.layout()
+        }
+
+        // Queued: nothing configured, nothing written, nothing measured anew.
+        scrolling(true)
+        h.setHeight(ofRow: row, to: h.storedHeight(ofRow: row) + 86)
+        h.setHeight(ofRow: below, to: h.storedHeight(ofRow: below) + 40)
+        var expected = h.screenTop(of: row)!
+        for _ in 0..<3 {
+            h.list.contentOffset.y += 4  // the scroll goes on, outside any layout pass
+            expected -= 4
+            h.layout()
+        }
+        #expect(h.configurations[row] == configured[row] && h.configurations[below] == configured[below], "\(window) \(motion)")
+        #expect(h.controller.place.offsetWrites == writes, "\(window) \(motion)")
+        #expect([row, below].map { h.controller.frame(of: $0)!.height } == heights, "\(window) \(motion)")
+        #expect(abs(h.screenTop(of: row)! - expected) <= 0.5)
+
+        // The scroll ends: both re-configured once, measured, the top kept.
+        scrolling(false)
+        scrollEnded()
+        #expect(h.configurations[row] == configured[row].map { $0 + 1 }, "\(window) \(motion): \(String(describing: h.configurations[row]))")
+        #expect(h.configurations[below] == configured[below].map { $0 + 1 }, "\(window) \(motion)")
+        #expect(h.controller.frame(of: row)!.height == h.storedHeight(ofRow: row))
+        #expect(h.controller.frame(of: below)!.height == h.storedHeight(ofRow: below))
+        #expect(abs(h.screenTop(of: row)! - expected) <= 0.5, "\(window) \(motion): \(expected) → \(h.screenTop(of: row)!)")
+        clock.advance(1)
+        #expect(h.controller.currentPosition() == topOnScreen(h))
+
+        // During another scroll: the row on top changes and then scrolls away; a row far below
+        // changes and then scrolls in.
+        let far = h.controller.visibleRows.max()! + 6
+        #expect(h.list.cellForItem(at: IndexPath(item: far, section: 0)) == nil)
+        let leaving = Self.topRow(h)
+        scrolling(true)
+        h.setHeight(ofRow: leaving, to: h.storedHeight(ofRow: leaving) + 50)
+        h.setHeight(ofRow: far, to: h.storedHeight(ofRow: far) + 70)
+        let leavingConfigured = h.configurations[leaving]
+        // Far enough that the list keeps no cell for it (UIKit sometimes keeps a cell a while after
+        // it leaves the screen; such a cell is re-configured at the flush, so it never shows old content).
+        for step in 0..<40 where step < 12 || h.list.cellForItem(at: IndexPath(item: leaving, section: 0)) != nil {
+            h.list.contentOffset.y += 100
+            h.layout()
+        }
+        #expect(h.list.cellForItem(at: IndexPath(item: leaving, section: 0)) == nil, "row \(leaving) scrolled away")
+        #expect(h.controller.frame(of: far)!.height == h.storedHeight(ofRow: far), "\(window) \(motion): made with its new height")
+        scrolling(false)
+        scrollEnded()
+        #expect(h.configurations[leaving] == leavingConfigured, "\(window) \(motion): not re-configured off screen")
+    }
+
+    @Test("a row below the top edge grows: nothing on screen above it moves, no offset is written, the reported position does not change",
+          arguments: windows)
+    func rowBelowGrows(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 20, visible: 100)
+        let below = row + 2
+        let tops = [row, row + 1, below].map { h.screenTop(of: $0)! }
+        let offset = h.list.contentOffset.y
+        let writes = h.controller.place.offsetWrites
+        let place = h.controller.currentPosition()
+        let reports = h.positions.count
+        h.setHeight(ofRow: below, to: h.storedHeight(ofRow: below) + 90)
+        h.layout()
+        #expect(h.controller.frame(of: below)!.height == h.storedHeight(ofRow: below))
+        #expect(h.list.contentOffset.y == offset)
+        #expect(h.controller.place.offsetWrites == writes)
+        #expect([row, row + 1, below].map { h.screenTop(of: $0)! } == tops)
+        clock.advance(1)
+        #expect(h.controller.currentPosition() == place)
+        #expect(h.positions.count == reports)
+    }
+
+    @Test("at the very end of the book the row on top shrinks: the offset stays within the content, no blank space below the end",
+          arguments: windows)
+    func shrinkAtTheEnd(window: String) async {
+        let clock = ManualClock()
+        let book = makeBook([(title: "C", paragraphs: prose(20), images: [ChapterImage]())])
+        let h = ReaderListHarness(
+            content: await Self.content(book, showIllustrations: false),
+            size: window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone, clock: clock,
+            rowHeight: { _ in 120 })
+        defer { h.close() }
+        h.controller.startAtTop()
+        for _ in 0..<5 where h.list.contentOffset.y != h.maxOffset {
+            h.drag(by: h.maxOffset - h.list.contentOffset.y)  // rows measured on the way shrink the end
+        }
+        #expect(h.list.contentOffset.y == h.maxOffset)
+        let row = Self.topRow(h)
+        h.setHeight(ofRow: row, to: 60)
+        h.layout()
+        #expect(h.controller.frame(of: row)!.height == 60)
+        #expect(h.list.contentOffset.y <= h.maxOffset + 0.25, "\(window): offset \(h.list.contentOffset.y), end \(h.maxOffset)")
+        let last = h.controller.frame(of: h.controller.content.index.rows.count - 1)!
+        #expect(abs(last.maxY - (h.list.contentOffset.y + h.list.bounds.height)) <= 0.5, "\(window): blank below the end")
+    }
+
+    @Test("three rows above the top edge change height at once: the text on top does not move, nor when they come back in from above",
+          arguments: windows)
+    func rowsAboveChange(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 20, visible: 100)
+        let top = h.screenTop(of: row)!
+        let place = h.controller.currentPosition()
+        h.setHeights([
+            row - 1: h.storedHeight(ofRow: row - 1) + 30,
+            row - 2: h.storedHeight(ofRow: row - 2) + 50,
+            row - 3: h.storedHeight(ofRow: row - 3) - 20,
+        ])
+        h.layout()
+        #expect(abs(h.screenTop(of: row)! - top) <= 0.5, "\(window): \(top) → \(h.screenTop(of: row)!)")
+        clock.advance(1)
+        #expect(h.controller.currentPosition() == place)
+        // Back up through them in 20 pt steps: each moves the text by the step.
+        for step in 0..<30 {
+            let anchor = Self.topRow(h)
+            let before = h.screenTop(of: anchor)!
+            h.drag(by: -20)
+            #expect(abs(h.screenTop(of: anchor)! - before - 20) <= 0.5,
+                    "\(window) step \(step): row \(anchor) moved \(h.screenTop(of: anchor)! - before)")
+        }
+        for above in [row - 1, row - 2, row - 3] {
+            #expect(h.controller.frame(of: above)!.height == h.storedHeight(ofRow: above), "row \(above) measured")
+        }
+    }
+}

@@ -263,6 +263,29 @@ struct ReaderListJumpTests {
         #expect(unrelatedInvalidation(layout) == 0)
     }
 
+    @Test("changes of different rows above the top edge noted before one invalidation add up; a note left after a layout pass is dropped")
+    func notedChangesAddUp() async {
+        let h = ReaderListHarness(content: await content(Self.shortBook))
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60))
+        endHold(h)
+        let layout = h.list.collectionViewLayout as! ReaderListLayout
+        let width = h.list.bounds.width
+        let item = h.controller.visibleRows.min()! - 3
+        let top = h.list.contentOffset.y
+        // Noted, then a layout pass of the collection view with no invalidation in it (no row changed):
+        // the note is dropped at the pass's end, not added to a later invalidation.
+        note(layout, item: item, minY: top - 400, width: width)
+        h.list.setNeedsLayout()
+        h.layout()
+        #expect(unrelatedInvalidation(layout) == 0)
+        // Two rows sized before one invalidation: 2 × (160 → 42).
+        note(layout, item: item, minY: top - 400, width: width)
+        note(layout, item: item - 1, minY: top - 560, width: width)
+        #expect(unrelatedInvalidation(layout) == -236)
+        #expect(unrelatedInvalidation(layout) == 0)
+    }
+
     @Test("the layout adjusts nothing while a jump places the list or its hold runs")
     func noCompensationDuringHold() async {
         let h = ReaderListHarness(content: await content(Self.shortBook))
@@ -305,14 +328,13 @@ struct ReaderListJumpTests {
         #expect(samePlace(topOnScreen(h), ReadingPosition(chapter: 5, paragraph: 37, offset: 37)), "\(topOnScreen(h))")
     }
 
-    @Test("a drag ends the hold; an offset moved by code does not")
+    @Test("a drag ends the hold; UIKit moving the offset inside its layout pass does not")
     func dragEndsHold() async {
         let h = ReaderListHarness(content: await content())
         defer { h.close(); files.close() }
         h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
         let held = h.list.contentOffset.y
-        h.list.contentOffset.y += 80  // UIKit moving the offset itself: the hold puts it back
-        h.layout()
+        h.moveInsideLayoutPass(by: 80)  // UIKit moving the offset itself: the hold puts it back
         #expect(h.controller.isHolding)
         #expect(abs(h.list.contentOffset.y - held) <= 0.25)
         h.drag(by: 100)
@@ -606,9 +628,106 @@ struct ReaderListJumpTests {
         let held = h.list.contentOffset.y
         h.controller.place.corrections = ReaderListController.correctionsPerTurn
         h.controller.place.correctionsReset = true  // as if this turn's reset were already pending
-        h.list.contentOffset.y += 80
-        h.layout()
+        h.moveInsideLayoutPass(by: 80)
         #expect(h.controller.isHolding)
         #expect(abs(h.list.contentOffset.y - held) <= 0.25)
+    }
+
+    // MARK: A scroll the app did not make; rows that change height under a hold
+
+    @Test("a scroll the app did not make (outside a layout pass, no finger) ends the hold; its place is kept and reported")
+    func foreignScrollEndsHold() async {
+        let clock = ManualClock()
+        let h = ReaderListHarness(content: await content(), clock: clock)
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
+        clock.advance(1)
+        #expect(h.controller.isHolding)
+        let held = h.list.contentOffset.y
+        h.list.contentOffset.y += 80  // VoiceOver, the keyboard, a pointer wheel
+        h.layout()
+        #expect(!h.controller.isHolding)
+        #expect(abs(h.list.contentOffset.y - (held + 80)) <= 0.25)
+        clock.advance(1)
+        let place = topOnScreen(h)
+        #expect(samePlace(h.controller.currentPosition(), place))
+        #expect(h.positions.last.map { samePlace($0, place) } == true, "reported \(h.positions)")
+        #expect(!samePlace(place, ReadingPosition(chapter: 25, paragraph: 60, offset: 37)))
+        // It stays there: no later pass puts the old target back.
+        clock.advance(11)
+        h.layout()
+        #expect(abs(h.list.contentOffset.y - (held + 80)) <= 0.25)
+    }
+
+    @Test("during a hold, the target row across the top edge and a row above it change height: the hold wins, the target stays on top, the hold runs on",
+          arguments: ["phone", "tablet"], ["20 pt in", "10 pt left"])
+    func holdWinsOverHeightChanges(window: String, into: String) async {
+        let clock = ManualClock()
+        let book = makeBook((0..<10).map { c in (title: "C\(c)", paragraphs: prose(60, chapter: c), images: [ChapterImage]()) })
+        let h = ReaderListHarness(
+            content: await content(book, showIllustrations: false),
+            size: window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone, clock: clock,
+            rowHeight: { 60 + CGFloat(($0 * 37) % 120) })
+        defer { h.close(); files.close() }
+        let item = row(h, 5, 30)
+        let offset = into == "20 pt in" ? 20 : Int(h.storedHeight(ofRow: item)) - 10
+        let target = ReadingPosition(chapter: 5, paragraph: 30, offset: offset)
+        h.jump(target)
+        clock.advance(1)
+        #expect(abs(h.screenTop(of: item)! + CGFloat(offset)) <= 0.5)
+        for delta in [86.0, -40.0] {
+            // Re-configured without keeping the top (the hold does that): with 10 pt of the row left
+            // on screen UIKit moves the offset itself inside its layout pass; the hold puts it back.
+            h.setHeight(ofRow: item, to: h.storedHeight(ofRow: item) + delta)
+            h.layout()
+            h.setHeight(ofRow: item - 1, to: h.storedHeight(ofRow: item - 1) + delta)
+            h.layout()
+            #expect(h.controller.isHolding, "\(window) \(into) \(delta)")
+            #expect(h.controller.frame(of: item)!.height == h.storedHeight(ofRow: item))
+            #expect(abs(h.screenTop(of: item)! + CGFloat(offset)) <= 0.5, "\(window) \(into) \(delta): \(h.screenTop(of: item)!)")
+            clock.advance(1)
+            #expect(h.controller.currentPosition() == target)
+        }
+        #expect(h.positions == [target], "reported \(h.positions)")
+    }
+
+    @Test("UIKit applying an offset adjustment in a layout invalidation outside the layout pass (as it does from the focus system) does not end the hold")
+    func invalidationOutsideThePassKeepsTheHold() async {
+        let h = ReaderListHarness(content: await content())
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
+        let held = h.list.contentOffset.y
+        let layout = h.list.collectionViewLayout as! ReaderListLayout
+        let kind = ReaderListLayout.invalidationContextClass as! UICollectionViewLayoutInvalidationContext.Type
+        let context = kind.init()
+        context.contentOffsetAdjustment.y = 30
+        layout.invalidateLayout(with: context)
+        #expect(h.list.contentOffset.y == held + 30, "UIKit applied it at once")
+        #expect(h.controller.isHolding)
+        h.layout()
+        #expect(h.controller.isHolding)
+        #expect(abs(h.screenTop(of: row(h, 25, 60))! + 37) <= 1)
+    }
+
+    @Test("a jump while the list decelerates first stops it: the offset is set where it is, then the jump places the list")
+    func jumpStopsDeceleration() async {
+        let h = ReaderListHarness(content: await content())
+        defer { h.close(); files.close() }
+        h.jump(ReadingPosition(chapter: 25, paragraph: 60, offset: 37))
+        endHold(h)
+        let here = h.controller.currentPosition()
+        // A jump to where the list already is writes nothing at rest…
+        var writes = h.controller.place.offsetWrites
+        h.jump(here)
+        #expect(h.controller.place.offsetWrites == writes)
+        endHold(h)
+        // …and one write (the stop) while the list decelerates.
+        h.controller.place.deceleratingOverride = true
+        writes = h.controller.place.offsetWrites
+        h.jump(here)
+        h.controller.place.deceleratingOverride = nil
+        #expect(h.controller.place.offsetWrites == writes + 1)
+        #expect(h.controller.isHolding)
+        #expect(samePlace(topOnScreen(h), here))
     }
 }

@@ -67,4 +67,9 @@ final class RowHeights {
     func removeAll() {
         values.removeAll()
     }
+
+    /// Forgets `row`'s heights at every width (its content changed; the next layout measures it).
+    func remove(_ row: ReaderRow) {
+        values = values.filter { $0.key.row != row }
+    }
 }

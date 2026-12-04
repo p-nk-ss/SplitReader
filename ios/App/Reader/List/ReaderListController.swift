@@ -75,10 +75,11 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
         let layout = ReaderListLayout(section: NSCollectionLayoutSection(group: group))
         // A row measured above or across the top edge keeps the text below it still — except while
-        // a jump places the list (the hold corrects that itself).
+        // a jump places the list (the hold corrects that itself) or `rowsChanged` keeps the row on
+        // top (it restores that row's place itself).
         layout.compensates = { [weak self] in
             guard let self else { return false }
-            return !place.jumping && !isHolding
+            return !place.jumping && !place.anchoring && !isHolding
         }
         let list = ReaderCollectionView(frame: .zero, collectionViewLayout: layout)
         list.contentInsetAdjustmentBehavior = .never
@@ -192,10 +193,14 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     /// A tap recognizer (a discrete gesture) calls its action once, when the tap is recognized.
     @objc func tapped(_ recognizer: UITapGestureRecognizer) {
+        flushQueuedRows()  // rows that changed while the finger was down
         onTap?()
     }
 
     // MARK: Test hooks
+
+    /// Test hook: a cell for `indexPath` in place of the row's own (nil: the row's own cell).
+    var cellOverride: ((UICollectionView, IndexPath) -> UICollectionViewCell?)?
 
     /// The row's frame in the list's content, nil when the list has no such row.
     func frame(of row: Int) -> CGRect? {
@@ -224,6 +229,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     func collectionView(
         _ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath
     ) -> UICollectionViewCell {
+        if let cell = cellOverride?(collectionView, indexPath) { return cell }
         let row = content.index.rows[indexPath.item]
         let margin = CGFloat(appearance.horizontalMargin)
         switch row {
@@ -280,13 +286,28 @@ final class EndPaddingCell: ReaderRowCell {
 /// The reader's collection view: reports each layout pass, after the cells are placed.
 final class ReaderCollectionView: UICollectionView {
     var didLayout: (() -> Void)?
-    /// Inside UIKit's own layout pass (an offset change seen then is UIKit's, not a scroll).
+    /// Inside UIKit's own layout pass, or inside an invalidation of the layout (UIKit also sizes
+    /// cells outside the pass — seen: from the focus system's `preferredFocusedView` — and applies
+    /// its offset adjustment there): an offset change seen then is UIKit's, not a scroll.
     private(set) var isLayingOut = false
 
-    override func layoutSubviews() {
+    /// Runs `body` as part of UIKit's layout (`isLayingOut`).
+    func asLayout(_ body: () -> Void) {
+        let was = isLayingOut
         isLayingOut = true
-        super.layoutSubviews()
-        isLayingOut = false
+        body()
+        isLayingOut = was
+    }
+
+    /// Test hook: runs inside the layout pass, where UIKit makes its own offset moves.
+    var insideLayoutPass: (() -> Void)?
+
+    override func layoutSubviews() {
+        asLayout {
+            super.layoutSubviews()
+            insideLayoutPass?()
+            (collectionViewLayout as? ReaderListLayout)?.layoutPassEnded()
+        }
         didLayout?()
     }
 }

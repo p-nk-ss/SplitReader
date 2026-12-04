@@ -81,6 +81,15 @@ struct ReaderListPlace {
     var retryScheduled = false
     /// Test hook: overrides the list's "a finger is on it" (`isTracking || isDragging`).
     var trackingOverride: Bool?
+    /// Test hook: overrides the list's `isDecelerating`.
+    var deceleratingOverride: Bool?
+    /// `rowsChanged` is re-configuring rows and keeping the row on top in place: no hold pass, no
+    /// read until it is done.
+    var anchoring = false
+    /// Rows that changed while the list was scrolling: re-configured when the scroll ends.
+    var queued: Set<Int> = []
+    /// How many times `setOffset` wrote the offset (tests).
+    var offsetWrites = 0
     /// The position read on the last pass at the laid-out size: the place a size change keeps.
     var lastSeen: ReadingPosition?
     /// The chapter whose masthead was the row on top on that pass; nil for any other row. The
@@ -98,10 +107,12 @@ struct ReaderListPlace {
 /// The list's sense of place (FINDINGS "Holding the place" 1–4, 6; Android `ScrollHold.kt`,
 /// ReaderScreen.kt:257-296). `jump` is the only way the app moves the list to a place: it puts the
 /// target at the top in at most `jumpPasses` synchronous passes, then for `holdSeconds` every layout
-/// pass re-applies it while rows settle. Only a user drag, the deadline or another jump ends the
-/// hold — not an offset change made by someone else (UIKit moves the offset itself while cells size
-/// themselves). A jump that arrives while a finger is on the list moves it once and does not hold.
-/// Nothing else sets the offset. The position at the top is reported 300 ms after it last changed;
+/// pass re-applies it while rows settle. A user drag, the deadline, another jump or a scroll the app
+/// did not make (outside UIKit's layout pass: VoiceOver, keyboard, pointer wheel) ends the hold —
+/// not UIKit's own offset moves inside its layout pass while cells size themselves
+/// (`ReaderCollectionView.isLayingOut`). A jump that arrives while a finger is on the list moves it
+/// once and does not hold. `setOffset` is the one writer of the offset: the jump, its hold, and
+/// `rowsChanged` putting the row on top back after a re-configure at rest; nothing else sets it. The position at the top is reported 300 ms after it last changed;
 /// the end of the book is a state with an anchor (`bookEndAfter`), not the viewport.
 extension ReaderListController {
     nonisolated static let jumpPasses = 6
@@ -135,6 +146,15 @@ extension ReaderListController {
             jump: jump, item: item, offset: isParagraph ? max(0, target.offset) : 0,
             deadline: clock.now + Self.holdSeconds)
         place.jumping = true
+        // A fling still running would move the list on from the target, outside any layout pass —
+        // a scroll that ends the hold: setting the offset where it is stops it first.
+        if decelerating { setOffset(collectionView.contentOffset.y) }
+        // Rows that changed during a scroll: the jump places the list after them.
+        if !place.queued.isEmpty {
+            let queued = place.queued
+            place.queued = []
+            reconfigure(queued)
+        }
         // A far jump lands on estimated heights; the rows there size themselves on the first pass,
         // which moves the target. A few synchronous passes settle what is on screen now.
         for _ in 0..<place.jumpPasses {
@@ -246,6 +266,7 @@ extension ReaderListController {
         place.applying = true
         collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: y), animated: false)
         place.applying = false
+        place.offsetWrites += 1
     }
 
     private func holdExpired() {
@@ -269,9 +290,9 @@ extension ReaderListController {
     /// target when the list is off by more than the tolerance, then the place is read. Never reloads
     /// or invalidates anything; at most `correctionsPerTurn` corrections in one run-loop turn.
     func listDidLayout() {
-        guard !place.jumping, !place.applying else { return }
+        guard !place.jumping, !place.applying, !place.anchoring else { return }
         if place.hold != nil, !isHolding { endHold() }
-        if isHolding, !collectionView.isDragging, !collectionView.isDecelerating,
+        if isHolding, !collectionView.isDragging, !decelerating,
            let y = holdY(), abs(collectionView.contentOffset.y - y) > Self.holdTolerance {
             if place.corrections < Self.correctionsPerTurn {
                 place.corrections += 1
@@ -304,7 +325,108 @@ extension ReaderListController {
         readPlace()
     }
 
+    // MARK: Rows that change height
+
+    /// The most anchor corrections one `rowsChanged` makes (the second only when the first itself
+    /// changed the layout).
+    static let anchorPasses = 2
+
+    /// The rows at `items` show something new, perhaps of another height (a translation arrived).
+    /// The only way a row on screen changes: its cached height is dropped and its cell configured
+    /// again (`reconfigureItems`, which UIKit always sizes). At rest the row on top keeps its place
+    /// on screen: UIKit, after that update, keeps the first row at least half on screen still and so
+    /// moves a row on top less than half visible by its whole change (measured: 55 pt), outside the
+    /// layout; the place read just before is put back through `setOffset` in the same turn, before
+    /// anything is drawn, clamped to the content — no hold, the reported position unchanged. While
+    /// a finger is on the list or it decelerates nothing is re-configured and no offset written: the
+    /// rows wait for the scroll's end (or a jump); a cell made meanwhile shows the new content, since
+    /// it is configured from the current data. During a jump or its hold the rows are re-configured
+    /// and the hold puts its target back. A row without a cell is measured when it next appears.
+    func rowsChanged(_ items: [Int]) {
+        let rows = content.index.rows
+        let valid = Set(items.filter { $0 >= 0 && $0 < rows.count })
+        guard !valid.isEmpty else { return }
+        for item in valid { heights.remove(rows[item]) }
+        guard isViewLoaded, laidOutSize != .zero else { return }
+        if place.jumping || isHolding {
+            reconfigure(valid)
+        } else if scrolling {
+            place.queued.formUnion(valid)
+        } else {
+            reconfigureKeepingTop(valid)
+        }
+    }
+
+    /// Re-configures the rows that waited for a scroll to end, keeping the row on top in place. From
+    /// a scroll's end callback the scroll is over whatever the flags still say; otherwise (a tap) only
+    /// when no finger is on the list and it does not decelerate.
+    func flushQueuedRows(scrollEnded: Bool = false) {
+        guard !place.queued.isEmpty, scrollEnded || !scrolling else { return }
+        let queued = place.queued
+        place.queued = []
+        if place.jumping || isHolding {
+            reconfigure(queued)
+        } else {
+            reconfigureKeepingTop(queued)
+        }
+    }
+
+    /// A finger is on the list or it decelerates.
+    private var scrolling: Bool { fingerOnList || decelerating }
+
+    private var decelerating: Bool {
+        place.deceleratingOverride ?? collectionView.isDecelerating
+    }
+
+    /// Configures again the cells the list has for `items`. Their cached heights are dropped again
+    /// first: a cell on screen measured while it waited cached its old content's height.
+    private func reconfigure(_ items: Set<Int>) {
+        let rows = content.index.rows
+        let valid = items.filter { $0 < rows.count }
+        for item in valid { heights.remove(rows[item]) }
+        let paths = valid.sorted().map { IndexPath(item: $0, section: 0) }
+            .filter { collectionView.cellForItem(at: $0) != nil }
+        guard !paths.isEmpty else { return }
+        UIView.performWithoutAnimation {
+            collectionView.reconfigureItems(at: paths)
+        }
+    }
+
+    /// `reconfigure`, laid out at once, then the row that was on top put back where it was on screen.
+    private func reconfigureKeepingTop(_ items: Set<Int>) {
+        let anchor = topRow().flatMap { top in
+            frame(of: top.item).map { (item: top.item, screenTop: $0.minY - collectionView.contentOffset.y) }
+        }
+        place.anchoring = true
+        reconfigure(items)
+        collectionView.layoutIfNeeded()
+        if let anchor {
+            for _ in 0..<Self.anchorPasses {
+                guard let row = frame(of: anchor.item) else { break }
+                let maxY = max(0, collectionView.contentSize.height - collectionView.bounds.height)
+                let y = min(max(0, row.minY - anchor.screenTop), maxY)
+                guard abs(collectionView.contentOffset.y - y) > Self.holdTolerance else { break }
+                setOffset(y)
+                collectionView.layoutIfNeeded()
+            }
+        }
+        place.anchoring = false
+        readPlace()
+    }
+
     // MARK: Scrolling
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { flushQueuedRows(scrollEnded: true) }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        flushQueuedRows(scrollEnded: true)
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        flushQueuedRows(scrollEnded: true)
+    }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         endHold()
@@ -312,8 +434,11 @@ extension ReaderListController {
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         // Inside UIKit's own layout pass the offset is UIKit's; `listDidLayout` reads the place after it.
-        guard !place.jumping, !place.applying, !collectionView.isLayingOut else { return }
-        if isHolding, fingerOnList { endHold() }  // a finger moved the list during a hold
+        guard !place.jumping, !place.applying, !place.anchoring, !collectionView.isLayingOut else { return }
+        // Not ours and not UIKit's layout: a finger, or a scroll the app did not make (VoiceOver,
+        // keyboard, pointer wheel — plan 2B "Differs from Android" 6). It ends a hold, and the
+        // place it moved to is kept and reported.
+        if isHolding { endHold() }
         readPlace()
     }
 

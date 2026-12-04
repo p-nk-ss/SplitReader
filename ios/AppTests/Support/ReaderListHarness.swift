@@ -22,12 +22,14 @@ final class ReaderListHarness {
 
     init(
         content: ReaderContent, appearance: ReadingAppearance = .defaults, size: CGSize = phone,
-        pictures: PictureSizes = PictureSizes(), clock: any ReaderListClock = SystemReaderListClock()
+        pictures: PictureSizes = PictureSizes(), clock: any ReaderListClock = SystemReaderListClock(),
+        rowHeight: ((Int) -> CGFloat)? = nil
     ) {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: size)
         controller = ReaderListController(content: content, appearance: appearance, pictures: pictures, clock: clock)
+        if let rowHeight { storeHeights(rowHeight) }
         window.rootViewController = controller
         window.makeKeyAndVisible()
         controller.onTap = { [unowned self] in taps += 1 }
@@ -116,10 +118,74 @@ final class ReaderListHarness {
         return cell.convert(cell.bounds, to: window)
     }
 
+    /// With `rowHeight`, every row is a `StoredHeightCell` of that height until `setHeight` changes it.
+    private var rowHeight: ((Int) -> CGFloat)?
+    private var storedHeights: [Int: CGFloat] = [:]
+    /// How many times each row's cell was configured (dequeued for it, or re-configured).
+    private(set) var configurations: [Int: Int] = [:]
+
+    /// Draws every row as a `StoredHeightCell` of `rowHeight(row)` (cached in the controller's
+    /// `RowHeights` like a paragraph's), so `setHeight` can change one. Before the first layout.
+    private func storeHeights(_ rowHeight: @escaping (Int) -> CGFloat) {
+        self.rowHeight = rowHeight
+        controller.loadViewIfNeeded()
+        list.register(StoredHeightCell.self, forCellWithReuseIdentifier: StoredHeightCell.reuseIdentifier)
+        controller.cellOverride = { [unowned self] list, path in
+            let cell = list.dequeueReusableCell(
+                withReuseIdentifier: StoredHeightCell.reuseIdentifier, for: path) as! StoredHeightCell
+            cell.bind(controller.content.index.rows[path.item], heights: controller.heights)
+            cell.stored = storedHeight(ofRow: path.item)
+            configurations[path.item, default: 0] += 1
+            return cell
+        }
+    }
+
+    /// The height row `row` has in the data (a harness made with `rowHeight`); its cell shows it
+    /// once configured.
+    func storedHeight(ofRow row: Int) -> CGFloat {
+        storedHeights[row] ?? rowHeight!(row)
+    }
+
+    /// Gives row `row` the height `height` the way a translation arriving will (Task 4): the data
+    /// changes, then `ReaderListController.rowsChanged([row])`. Lays out no more than
+    /// `rowsChanged` does itself.
+    func setHeight(ofRow row: Int, to height: CGFloat) {
+        setHeights([row: height])
+    }
+
+    /// `setHeight` for several rows, told in one `rowsChanged` call.
+    func setHeights(_ heights: [Int: CGFloat]) {
+        precondition(rowHeight != nil, "setHeight needs a harness made with rowHeight")
+        storedHeights.merge(heights) { $1 }
+        controller.rowsChanged(Array(heights.keys))
+    }
+
+    /// Moves the offset by `dy` inside the list's next layout pass, as UIKit moves it itself while
+    /// cells size themselves, and lays out.
+    func moveInsideLayoutPass(by dy: CGFloat) {
+        let list = controller.collectionView!
+        list.insideLayoutPass = { [unowned list] in
+            list.insideLayoutPass = nil
+            list.contentOffset.y += dy
+        }
+        list.setNeedsLayout()
+        layout()
+    }
+
     func close() {
+        controller.cellOverride = nil
         window.isHidden = true
         window.rootViewController = nil
     }
+}
+
+/// A row whose measured height is a stored number, set when the cell is configured
+/// (`ReaderListHarness.setHeight`): like a paragraph, it shows a new height only once configured again.
+final class StoredHeightCell: ReaderRowCell {
+    static let reuseIdentifier = "storedHeight"
+    var stored: CGFloat = 0
+
+    override func measure(width: CGFloat) -> CGFloat { stored }
 }
 
 /// A clock the test moves: timers fire, in order, when `advance` passes their time.
