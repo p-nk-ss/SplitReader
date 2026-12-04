@@ -1,7 +1,8 @@
 import Foundation
 
-/// `ReadingPreferences.kt` without translation and TTS: the reader's place, progress, excerpt and
-/// "finished" mark for each book, and the global reading appearance. Synchronous, as on Android.
+/// `ReadingPreferences.kt` without TTS and most of translation: the reader's place, progress,
+/// excerpt and "finished" mark for each book, the global reading appearance and the chosen
+/// translator. Synchronous, as on Android.
 public protocol ReadingPreferences: Sendable {
     /// The reading appearance now (Kotlin: `appearance.value`), sanitized.
     var appearance: ReadingAppearance { get }
@@ -25,4 +26,13 @@ public protocol ReadingPreferences: Sendable {
     func isFinished(_ bookUri: String) -> Bool
     /// Forgets everything stored for `bookUri`, so the same file imported again starts as a new book.
     func forgetBook(_ bookUri: String)
+
+    // The chosen translator. Only `TranslatorSettings` writes it.
+
+    /// The reader's chosen translator; nil when none was chosen or the stored name is not a
+    /// provider this app has (such a name is left as it is).
+    func getTranslatorProvider() -> TranslationProvider?
+    func setTranslatorProvider(_ provider: TranslationProvider)
+    /// Removes the choice: the default applies again.
+    func clearTranslatorProvider()
 }

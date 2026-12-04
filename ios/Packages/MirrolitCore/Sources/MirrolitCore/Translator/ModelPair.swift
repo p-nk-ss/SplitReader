@@ -1,0 +1,96 @@
+import Foundation
+
+/// One Offline HQ model (Mozilla's models all have English on one side):
+/// `domain/translator/OfflineModelStore.kt`'s `ModelPair`. Kotlin's `require` becomes a failable
+/// init: nil unless one side is English and the two sides differ.
+public struct ModelPair: Hashable, Sendable {
+    public let source: Language
+    public let target: Language
+
+    public init?(source: Language, target: Language) {
+        guard source != target, source == .english || target == .english else { return nil }
+        self.source = source
+        self.target = target
+    }
+
+    /// "en-ru": the pack's folder and manifest name.
+    public var id: String { "\(source.code)-\(target.code)" }
+}
+
+/// An installed pack and its size on disk.
+public struct InstalledPack: Equatable, Sendable {
+    public let pair: ModelPair
+    public let bytes: Int64
+
+    public init(pair: ModelPair, bytes: Int64) {
+        self.pair = pair
+        self.bytes = bytes
+    }
+}
+
+/// The models that translate `source` into `target` (`data/bergamot/BergamotRoutes.kt`): none for
+/// one language, one when either side is English, otherwise two through English.
+public func routeFor(_ source: Language, _ target: Language) -> [ModelPair] {
+    if source == target { return [] }
+    if let direct = ModelPair(source: source, target: target) { return [direct] }
+    // Both sides differ from English here, so both legs exist.
+    return [ModelPair(source: source, target: .english)!, ModelPair(source: .english, target: target)!]
+}
+
+// MARK: Errors (`domain/translator/OfflinePackExceptions.kt`, and the HTTP error of an online engine)
+
+/// A pack's download failed after `bytes` bytes of it were fetched.
+public struct OfflinePackDownloadError: Error, Sendable, CustomStringConvertible {
+    public let pair: ModelPair
+    public let bytes: Int64
+    public let cause: (any Error)?
+
+    public init(pair: ModelPair, bytes: Int64, cause: (any Error)? = nil) {
+        self.pair = pair
+        self.bytes = bytes
+        self.cause = cause
+    }
+
+    public var description: String { "Offline pack \(pair.id) download failed" }
+}
+
+/// An installed pack is damaged; it was deleted and is downloaded again on the next ensure.
+public struct OfflinePackCorruptError: Error, Equatable, Sendable, CustomStringConvertible {
+    public let pair: ModelPair
+
+    public init(pair: ModelPair) { self.pair = pair }
+
+    public var description: String { "Offline pack \(pair.id) is corrupted" }
+}
+
+/// Not enough free space for a pack.
+public struct InsufficientStorageError: Error, Equatable, Sendable, CustomStringConvertible {
+    public let neededBytes: Int64
+
+    public init(neededBytes: Int64) { self.neededBytes = neededBytes }
+
+    public var description: String { "Need \(neededBytes) bytes free" }
+}
+
+/// The Offline HQ engine cannot run (library missing, a load that keeps failing).
+public struct OfflineEngineUnavailableError: Error, Equatable, Sendable, CustomStringConvertible {
+    public let detail: String
+
+    public init(detail: String) { self.detail = detail }
+
+    public var description: String { "Offline HQ engine unavailable: \(detail)" }
+}
+
+/// A non-2xx answer from an online engine: its status code and reason phrase (Android:
+/// `retrofit2.HttpException`; a Core type here so the use case can match 401/403/429).
+public struct TranslationHTTPError: Error, Equatable, Sendable, CustomStringConvertible {
+    public let status: Int
+    public let reason: String
+
+    public init(status: Int, reason: String) {
+        self.status = status
+        self.reason = reason
+    }
+
+    public var description: String { "HTTP \(status) \(reason)" }
+}

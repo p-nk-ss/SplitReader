@@ -419,6 +419,12 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
         }
     }
 
+    private var translatorProvider: TranslationProvider?
+
+    func getTranslatorProvider() -> TranslationProvider? { lock.withLock { translatorProvider } }
+    func setTranslatorProvider(_ provider: TranslationProvider) { lock.withLock { translatorProvider = provider } }
+    func clearTranslatorProvider() { lock.withLock { translatorProvider = nil } }
+
     // The appearance in memory: sanitized on update, published to every stream (current first).
     private var _appearance = ReadingAppearance.defaults
     private var subscribers: [UUID: AsyncStream<ReadingAppearance>.Continuation] = [:]
