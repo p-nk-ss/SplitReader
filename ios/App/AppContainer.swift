@@ -17,6 +17,8 @@ final class AppContainer {
     let library: any BookLibraryRepository
     let files: any BookFiles
     let preferences: any ReadingPreferences
+    /// The reading appearance every screen draws with (Settings, the app's scheme and tint, the reader).
+    let appearance: LiveAppearance
     let entitlement: any EntitlementRepository
     let parse: ParseBookUseCase
     let addBook: AddBookToLibraryUseCase
@@ -24,21 +26,19 @@ final class AppContainer {
     let importBook: ImportBookUseCase
     /// The start's orphan sweep (and Inbox clean-up): imports await it.
     let startupSweep: Task<Void, Never>
+    /// Reads picture sizes when the reader loads a book.
+    let pictureSizes = PictureSizes()
 
     /// The app's own container, with the `UserDefaults` suites of the reading data and entitlement.
     static func live() throws -> AppContainer {
-        try AppContainer(paths: AppPaths.container(), inbox: AppPaths.inbox()) { name in
-            // nil only for a reserved name (the app's own domain, NSGlobalDomain): never these.
-            guard let suite = UserDefaults(suiteName: name) else { preconditionFailure("no UserDefaults suite \(name)") }
-            return suite
-        }
+        try AppContainer(paths: AppPaths.container(), inbox: AppPaths.inbox()) { UserDefaultsStore(suiteName: $0) }
     }
 
-    /// `defaults` gives the `UserDefaults` for a suite name (`ReadingProgressManager.suiteName`,
-    /// `EntitlementRepositoryImpl.suiteName`); tests give suites of their own. `now`: the clock the
+    /// `stores` gives the key-value store for a suite name (`ReadingProgressManager.suiteName`,
+    /// `EntitlementRepositoryImpl.suiteName`); tests give in-memory stores. `now`: the clock the
     /// Inbox clean-up judges ages by.
     init(
-        paths: AppPaths, inbox: URL, defaults: (_ suiteName: String) -> UserDefaults,
+        paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         now: @escaping @Sendable () -> Date = { Date() }
     ) throws {
         self.paths = paths
@@ -47,8 +47,8 @@ final class AppContainer {
         let database = try AppDatabase(path: paths.databaseFile)
         let library = BookLibraryRepositoryImpl(database: database, filesDir: paths.filesDir, crashReporter: crashReporter)
         let files = AppPrivateBookFiles(filesDir: paths.filesDir)
-        let entitlement = EntitlementRepositoryImpl(defaults: defaults(EntitlementRepositoryImpl.suiteName))
-        let preferences = ReadingProgressManager(defaults: defaults(ReadingProgressManager.suiteName))
+        let entitlement = EntitlementRepositoryImpl(store: stores(EntitlementRepositoryImpl.suiteName))
+        let preferences = ReadingProgressManager(store: stores(ReadingProgressManager.suiteName))
         let environment = ParserEnvironment(filesDir: paths.filesDir, cacheDir: paths.cacheDir)
         let parse = ParseBookUseCase(
             parsers: ParseBookUseCase.standardParsers(crashReporter: crashReporter),
@@ -60,6 +60,7 @@ final class AppContainer {
         self.files = files
         self.entitlement = entitlement
         self.preferences = preferences
+        appearance = LiveAppearance(preferences: preferences)
         self.parse = parse
         self.addBook = addBook
         deleteBook = DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock)
@@ -77,6 +78,13 @@ final class AppContainer {
     private(set) lazy var libraryViewModel = LibraryViewModel(
         library: library, preferences: preferences, importBook: importBook, deleteBook: deleteBook,
         startupSweep: startupSweep, crashReporter: crashReporter)
+
+    /// The reader's view model for the book `uri`: one per opened reader.
+    func makeReaderViewModel(uri: String) -> ReaderViewModel {
+        ReaderViewModel(
+            uri: uri, files: files, parse: parse, preferences: preferences, appearance: appearance,
+            pictureSizes: pictureSizes)
+    }
 
     /// "Open in Mirrolit": imports through the Library's view model, then removes the Inbox copy.
     private(set) lazy var incomingFiles = IncomingFiles(library: libraryViewModel, inbox: inbox)

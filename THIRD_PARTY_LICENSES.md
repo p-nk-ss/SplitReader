@@ -4,8 +4,8 @@ Mirrolit ships and downloads software written by other people. This file names e
 licence, its copyright holder and where the source can be had. It is what the app's
 **Settings → About → Open-source licences** row points at.
 
-Everything below concerns the **Offline HQ** translation engine, which is the only part of the app
-built from third-party native source. Ordinary Android/Jetpack, Firebase, OkHttp/Retrofit, Gson and
+Everything below except the **Fonts** section concerns the **Offline HQ** translation engine, which
+is the only part of the app built from third-party native source. Ordinary Android/Jetpack, Firebase, OkHttp/Retrofit, Gson and
 Jsoup dependencies are resolved by Gradle from their published artifacts under their own licences
 (Apache-2.0 except Jsoup, MIT).
 
@@ -87,3 +87,23 @@ The models are **not bundled** in the app. Offline HQ downloads the pinned set
 first time a reader picks a language pair. The `mozilla/translations` README states: *"The model
 files are distributed under the MPL 2.0 license."* Source, training pipeline and the models
 themselves are at the URL above.
+
+## Fonts
+
+Both apps bundle the same font files (`app/src/main/res/font/`; the iOS app takes them from there).
+Each file's `name` table states the copyright below and the **SIL Open Font License 1.1**; the licence
+text with these notices ships in the iOS app as `ios/App/Resources/OFL.txt` and is at
+<https://openfontlicense.org>.
+
+| Family | Files | Licence | Copyright |
+|---|---|---|---|
+| Newsreader | `newsreader.ttf`, `newsreader_italic.ttf` | SIL Open Font License 1.1 | Copyright 2020 The Newsreader Project Authors (http://github.com/productiontype/Newsreader) |
+| Literata | `literata.ttf` | SIL Open Font License 1.1 | Copyright 2017 The Literata Project Authors (https://github.com/googlefonts/literata) |
+| Lora | `lora.ttf` | SIL Open Font License 1.1 | Copyright 2011 The Lora Project Authors (https://github.com/cyrealtype/Lora-Cyrillic), with Reserved Font Name "Lora". |
+| Merriweather | `merriweather.ttf` | SIL Open Font License 1.1 | Copyright 2024 The Merriweather Project Authors (https://github.com/EbenSorkin/Merriweather4) with Reserved Font Name "Merriweather". |
+| EB Garamond | `ebgaramond.ttf` | SIL Open Font License 1.1 | Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12) |
+| Inter | `inter.ttf` | SIL Open Font License 1.1 | Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) |
+| Lexend | `lexend.ttf` | SIL Open Font License 1.1 | Copyright 2019 The Lexend Project Authors (https://github.com/googlefonts/lexend) |
+| Atkinson Hyperlegible | `atkinson.ttf` | SIL Open Font License 1.1 | Copyright 2020 Braille Institute of America, Inc. |
+| Fira Code | `firacode.ttf` | SIL Open Font License 1.1 | Copyright 2014-2020 The Fira Code Project Authors (https://github.com/tonsky/FiraCode) |
+| JetBrains Mono | `jetbrainsmono.ttf` | SIL Open Font License 1.1 | Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono) |

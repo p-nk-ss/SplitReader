@@ -35,13 +35,35 @@ public final class AppPrivateBookFiles: BookFiles {
         try FileManager.default.createDirectory(at: booksDir, withIntermediateDirectories: true)
         let temp = newTemp()
         do {
-            try FileManager.default.copyItem(at: resolved, to: temp)
+            try Self.copyCancellably(resolved, to: temp)
             try markFresh(temp)
         } catch {
             try? FileManager.default.removeItem(at: temp) // a copy cut short
             throw error
         }
         return temp
+    }
+
+    /// Copies `source` to a new file `target` in 1 MiB reads, checking for cancellation before each:
+    /// a cancelled import stops within one buffer, not at the end of a large file (`copyItem` cannot
+    /// be stopped). The caller removes `target` on a throw.
+    private static func copyCancellably(_ source: URL, to target: URL) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        guard FileManager.default.createFile(atPath: target.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: target.path])
+        }
+        let output = try FileHandle(forWritingTo: target)
+        defer { try? output.close() }
+        // One pool per buffer: `read(upToCount:)` hands back autoreleased storage, which would
+        // otherwise pile up until the whole file is copied.
+        while try autoreleasepool(invoking: { () throws -> Bool in
+            try Task.checkCancellation()
+            guard let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty else { return false }
+            try output.write(contentsOf: chunk)
+            return true
+        }) {}
+        try output.close() // a write the system deferred fails here (a full disk), not silently
     }
 
     public func newTemp() -> URL {

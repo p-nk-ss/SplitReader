@@ -42,6 +42,20 @@ struct FileBookContentKeysTests {
         }
     }
 
+    @Test("a cancelled read has no key")
+    func cancelledReadHasNoKey() async throws {
+        try await withTempDir { dir in
+            let file = dir.appendingPathComponent("big.epub")
+            try Data(repeating: 1, count: 200_000).write(to: file)
+            let keys = keys
+            let key = await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return await keys.keyOf(file)
+            }.value
+            #expect(key == nil)
+        }
+    }
+
     @Test("an empty file has the key of no bytes")
     func emptyFileHasKey() async throws {
         try await withTempDir { dir in

@@ -4,7 +4,7 @@ import MirrolitData
 import Testing
 @testable import Mirrolit
 
-/// The composition root with its real pieces over a temp folder and suites of the test's own:
+/// The composition root with its real pieces over a temp folder and in-memory preference stores:
 /// the wiring the app runs, not a re-typed copy of it.
 @MainActor
 struct AppContainerTests {
@@ -54,6 +54,17 @@ struct AppContainerTests {
         try await withContainer(plant: { _ in () }) { container, _ in
             #expect(container.importBook.lock === container.addBook.lock)
             #expect(container.deleteBook.lock === container.addBook.lock)
+        }
+    }
+
+    @Test("the app's live appearance follows what is stored, so every screen sees a change")
+    func liveAppearance() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            #expect(container.appearance.value == ReadingAppearance.defaults)
+            container.preferences.updateAppearance { var a = $0; a.theme = .NIGHT; a.textSize = 22; return a }
+            await eventually { container.appearance.value.theme == .NIGHT }
+            #expect(container.appearance.value.textSize == 22)
+            #expect(container.appearance.palette.isDark)
         }
     }
 
@@ -107,10 +118,9 @@ struct AppContainerTests {
         try FileManager.default.createDirectory(at: paths.filesDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: paths.cacheDir, withIntermediateDirectories: true)
         let planted = try plant(paths)
-        try await withTestSuites { suite in
-            let container = try AppContainer(
-                paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true), defaults: suite, now: now)
-            try await body(container, planted)
-        }
+        let container = try AppContainer(
+            paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
+            stores: { _ in InMemoryKeyValueStore() }, now: now)
+        try await body(container, planted)
     }
 }

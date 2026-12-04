@@ -29,7 +29,7 @@ public struct ParseBookUseCase: Sendable {
         do {
             let header = try Self.readHeaderBytes(source.file, 256)
             guard let parser = selectParser(parsers, fileName: source.fileName, mimeType: "", header: header) else {
-                throw IllegalArgumentException(message: "Unsupported format: \(source.fileName)\nSupported: " + supportedExtensionsText())
+                throw IllegalArgumentException(message: unsupportedFormatMessage(source.fileName))
             }
             let book = try await parser.parse(source, in: environment)
             return .success(book)
@@ -39,6 +39,35 @@ public struct ParseBookUseCase: Sendable {
             crashReporter.recordNonFatal(error, message: "Book parse failed")
             return .error(Self.friendlyMessage(error))
         }
+    }
+
+    /// What the parser selection of `callAsFunction` says of a file before any parse.
+    enum Selection: Equatable {
+        /// A parser takes it.
+        case taken
+        /// Its header was read and no parser takes it: a parse would say "Unsupported format".
+        case unsupported
+        /// Its header could not be read: a parse would fail with the read's own error.
+        case unreadable
+    }
+
+    /// The parser selection of `callAsFunction` (the name and the first 256 bytes, read by the same
+    /// reader) without the parse. The import asks it before it copies anything (an iOS addition:
+    /// Android reads a picked file where it is, so there is no copy to spare).
+    func selection(file: URL, fileName: String) -> Selection {
+        guard let header = try? Self.readHeaderBytes(file, 256) else { return .unreadable }
+        return selectParser(parsers, fileName: fileName, mimeType: "", header: header) != nil ? .taken : .unsupported
+    }
+
+    /// Whether a parser takes `file` named `fileName` (`selection` is `.taken`); never throws, and a
+    /// file that cannot be read is taken by none.
+    public func canOpen(file: URL, fileName: String) -> Bool {
+        selection(file: file, fileName: fileName) == .taken
+    }
+
+    /// The message of a file no parser takes: what a parse of it returns.
+    func unsupportedFormatMessage(_ fileName: String) -> String {
+        "Unsupported format: \(fileName)\nSupported: " + supportedExtensionsText()
     }
 
     /// Every parser's extensions, distinct (exactly, as Kotlin's `distinct()`), in registry order,

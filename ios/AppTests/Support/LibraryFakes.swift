@@ -236,9 +236,11 @@ final class FakeBookFiles: BookFiles, @unchecked Sendable {
     func sweepOrphans(_ libraryUris: [String]) async {}
 }
 
-/// The per-book reading data in memory.
+/// The per-book reading data in memory. The lock is recursive: an appearance transform may read
+/// `appearance` back.
 final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
+    private var finishCalls = 0
     private var positions: [String: ReadingPosition] = [:]
     private var progress: [String: Float] = [:]
     private var excerpts: [String: String] = [:]
@@ -250,7 +252,14 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
     func getProgress(_ bookUri: String) -> Float? { lock.withLock { progress[bookUri] } }
     func saveExcerpt(_ bookUri: String, _ excerpt: String) { lock.withLock { excerpts[bookUri] = excerpt } }
     func getExcerpt(_ bookUri: String) -> String? { lock.withLock { excerpts[bookUri] } }
-    func markFinished(_ bookUri: String) { _ = lock.withLock { finished.insert(bookUri) } }
+    func markFinished(_ bookUri: String) {
+        lock.withLock {
+            finishCalls += 1
+            finished.insert(bookUri)
+        }
+    }
+    /// How many times `markFinished` was called.
+    var markFinishedCalls: Int { lock.withLock { finishCalls } }
     func isFinished(_ bookUri: String) -> Bool { lock.withLock { finished.contains(bookUri) } }
 
     func forgetBook(_ bookUri: String) {
@@ -259,6 +268,32 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
             progress[bookUri] = nil
             excerpts[bookUri] = nil
             finished.remove(bookUri)
+        }
+    }
+
+    // The appearance in memory: sanitized on update, published to every stream (current first).
+    private var _appearance = ReadingAppearance.defaults
+    private var subscribers: [UUID: AsyncStream<ReadingAppearance>.Continuation] = [:]
+
+    var appearance: ReadingAppearance { lock.withLock { _appearance } }
+
+    func appearanceUpdates() -> AsyncStream<ReadingAppearance> {
+        let (stream, continuation) = AsyncStream.makeStream(of: ReadingAppearance.self)
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
+        lock.withLock {
+            subscribers[id] = continuation
+            continuation.yield(_appearance)
+        }
+        return stream
+    }
+
+    func updateAppearance(_ transform: @Sendable (ReadingAppearance) -> ReadingAppearance) {
+        lock.withLock {
+            let next = transform(_appearance).sanitized()
+            if next == _appearance { return }
+            _appearance = next
+            for continuation in subscribers.values { continuation.yield(next) }
         }
     }
 }
@@ -311,14 +346,22 @@ final class FakeCrashReporter: CrashReporter, @unchecked Sendable {
 }
 
 /// Parses every `.epub` into a two-chapter book titled "T" (keyed by the source's key), or throws
-/// `failure`.
+/// `failure`. With `gate`, a parse waits until the gate opens or its task is cancelled (which opens
+/// it for every later parse too), then checks for cancellation, as a real parser does -- unless
+/// `checksCancellation` is off (a parse that fails on its own as it is cancelled).
 struct FakeBookParser: BookParser {
     var failure: FakeFailure?
+    var gate: Gate?
+    var checksCancellation = true
 
     var supportedExtensions: [String] { ["epub"] }
     var priority: Int { 0 }
 
     func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
+        if let gate {
+            await withTaskCancellationHandler { await gate.wait() } onCancel: { gate.open() }
+            if checksCancellation { try Task.checkCancellation() }
+        }
         if let failure { throw failure }
         return Book(
             title: "T", author: "A",

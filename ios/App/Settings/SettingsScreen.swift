@@ -1,16 +1,24 @@
 import MirrolitCore
 import SwiftUI
 
-/// Settings in 1B: the library tier and, in debug builds, the premium switch for testing
-/// (`SettingsScreen.kt`'s Premium and Debug sections).
+/// Settings: the reading appearance (`SettingsScreen.kt:156-211`, without the split ratio, the
+/// translation toggle and the default language of later phases), the library tier and, in debug
+/// builds, the premium switch for testing (`SettingsScreen.kt`'s Premium and Debug sections).
 struct SettingsScreen: View {
     let entitlement: any EntitlementRepository
+    let appearance: LiveAppearance
 
     @State private var isPremium = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("Reading") {
+                    AppearanceControls(appearance: appearance.value, showsMargins: true) { transform in
+                        appearance.update(transform)
+                    }
+                    .padding(.vertical, 8)
+                }
                 Section("Premium") {
                     Text(isPremium
                         ? "Premium active · unlimited library"

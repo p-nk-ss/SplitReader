@@ -1,0 +1,88 @@
+import MirrolitCore
+import SwiftUI
+
+/// The reader list in SwiftUI: one `ReaderListController`, created once. Content and appearance
+/// reach it only when they really changed (`updateUIViewController` runs on every update of the
+/// screen). A new `pendingJump` is passed to the controller's `jump` once, then `onJumpConsumed`
+/// is called; the hold belongs to the controller and outlives the update that clears the jump.
+/// `startsAtTop` places the list at the book's start instead of a jump. A change of `flushToken`
+/// makes the list report a waiting position at once (`flushPosition`).
+struct ReaderList: UIViewControllerRepresentable {
+    let content: ReaderContent
+    let appearance: ReadingAppearance
+    let pendingJump: ReaderJump?
+    let startsAtTop: Bool
+    let flushToken: Int
+    var onJumpConsumed: () -> Void
+    var onPositionChanged: (ReadingPosition) -> Void
+    var onBookEndChanged: (Bool) -> Void
+    var onTap: () -> Void
+
+    final class Coordinator {
+        var content: ReaderContent?
+        var appearance: ReadingAppearance?
+        /// The jump last passed to the controller; nil once the owner cleared it.
+        var handledJump: ReaderJump?
+        var flushToken: Int?
+        var startedAtTop = false
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIViewController(context: Context) -> ReaderListController {
+        let controller = ReaderListController(content: content, appearance: appearance)
+        context.coordinator.content = content
+        context.coordinator.appearance = appearance
+        context.coordinator.flushToken = flushToken
+        return controller
+    }
+
+    func updateUIViewController(_ controller: ReaderListController, context: Context) {
+        let seen = context.coordinator
+        controller.onTap = onTap
+        controller.onPositionChanged = onPositionChanged
+        controller.onBookEndChanged = onBookEndChanged
+        if let old = seen.content, let oldAppearance = seen.appearance,
+           !Self.sameContent(old, content) || oldAppearance != appearance {
+            if old.book.filePath != content.book.filePath {
+                // Another book: its place is decided again (`startsAtTop` or its own jump).
+                seen.startedAtTop = false
+                seen.handledJump = nil
+            }
+            controller.update(content: content, appearance: appearance)
+        }
+        seen.content = content
+        seen.appearance = appearance
+
+        if let jump = pendingJump {
+            if jump != seen.handledJump {
+                seen.handledJump = jump
+                controller.jump(jump)
+                let consumed = onJumpConsumed
+                Task { @MainActor in consumed() }  // never a state change during this view update
+            }
+        } else {
+            seen.handledJump = nil
+            if startsAtTop, !seen.startedAtTop {
+                seen.startedAtTop = true
+                controller.startAtTop()
+            }
+        }
+
+        if flushToken != seen.flushToken {
+            seen.flushToken = flushToken
+            controller.flushPosition()
+        }
+    }
+
+    /// The list is leaving the screen: a waiting position is reported now (a state change made
+    /// while the screen goes away may never reach `updateUIViewController`).
+    static func dismantleUIViewController(_ controller: ReaderListController, coordinator: Coordinator) {
+        if controller.isViewLoaded { controller.flushPosition() }
+    }
+
+    /// The same book with the same rows (a picture shown or hidden makes new rows).
+    private static func sameContent(_ a: ReaderContent, _ b: ReaderContent) -> Bool {
+        a.book.filePath == b.book.filePath && a.index.rows == b.index.rows
+    }
+}

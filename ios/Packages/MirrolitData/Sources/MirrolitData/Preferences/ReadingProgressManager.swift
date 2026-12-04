@@ -1,11 +1,12 @@
 import Foundation
 import MirrolitCore
 
-/// The per-book reading data of `ReadingProgressManager.kt` in a `UserDefaults` suite
-/// (`suiteName`), under Android's key names minus the legacy ones (`position_v2_`, `last_scroll_*`,
-/// `last_book_uri`): iOS never had them.
+/// The per-book reading data and the global reading appearance of `ReadingProgressManager.kt` in a
+/// key-value store (the app: the `UserDefaults` suite `suiteName`), under Android's key names minus
+/// the legacy ones (`position_v2_`, `last_scroll_*`, `last_book_uri`): iOS never had them. The app
+/// builds one instance, so its `appearanceUpdates` streams reach every screen.
 ///
-/// `@unchecked Sendable`: its only state is the `UserDefaults`, which is thread-safe.
+/// `@unchecked Sendable`: the store is Sendable; the appearance and its subscribers are behind `lock`.
 public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendable {
     public static let suiteName = "reading_progress"
 
@@ -16,51 +17,131 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
         "progress_", "last_excerpt_", "finished_", "source_language_",
     ]
 
-    private let defaults: UserDefaults
+    private let store: any KeyValueStore
+    /// Recursive: an appearance transform may read `appearance` (the update holds the lock).
+    private let lock = NSRecursiveLock()
+    /// The stored appearance, read once at init and kept in step by `updateAppearance`.
+    private var current: ReadingAppearance
+    private var subscribers: [UUID: AsyncStream<ReadingAppearance>.Continuation] = [:]
 
-    public init(defaults: UserDefaults) {
-        self.defaults = defaults
+    public init(store: any KeyValueStore) {
+        self.store = store
+        current = Self.readAppearance(store)
     }
 
+    // MARK: Appearance (global keys)
+
+    public var appearance: ReadingAppearance { lock.withLock { current } }
+
+    public func appearanceUpdates() -> AsyncStream<ReadingAppearance> {
+        let (stream, continuation) = AsyncStream.makeStream(of: ReadingAppearance.self)
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            lock.withLock { subscribers[id] = nil }
+        }
+        // Subscribed and given the current value under the lock, so no update falls between.
+        lock.withLock {
+            subscribers[id] = continuation
+            continuation.yield(current)
+        }
+        return stream
+    }
+
+    public func updateAppearance(_ transform: @Sendable (ReadingAppearance) -> ReadingAppearance) {
+        // Under the lock from read to publication: updates are serialized and every stream gets
+        // them in the order they were stored. `transform` runs under it too; the lock is
+        // reentrant (as Kotlin's `@Synchronized`), so it may read `appearance`.
+        lock.withLock {
+            let cur = current
+            let next = transform(cur).sanitized()
+            if next == cur { return }
+            if next.theme != cur.theme { store.set(next.theme.rawValue, forKey: "reader_theme") }
+            if next.font != cur.font { store.set(next.font.rawValue, forKey: "reading_font") }
+            if next.textSize != cur.textSize { store.set(next.textSize, forKey: "text_size") }
+            if next.lineHeight != cur.lineHeight { store.set(next.lineHeight, forKey: "line_height_multiplier") }
+            if next.letterSpacing != cur.letterSpacing { store.set(next.letterSpacing, forKey: "letter_spacing") }
+            if next.textIndent != cur.textIndent { store.set(next.textIndent, forKey: "text_indent") }
+            if next.paragraphSpacing != cur.paragraphSpacing { store.set(next.paragraphSpacing, forKey: "paragraph_spacing") }
+            if next.horizontalMargin != cur.horizontalMargin { store.set(next.horizontalMargin, forKey: "horizontal_margin") }
+            if next.justify != cur.justify { store.set(next.justify, forKey: "justify_text") }
+            if next.showIllustrations != cur.showIllustrations { store.set(next.showIllustrations, forKey: "show_illustrations") }
+            if next.hyphenate != cur.hyphenate { store.set(next.hyphenate, forKey: "hyphenate") }
+            current = next
+            for continuation in subscribers.values { continuation.yield(next) }
+        }
+    }
+
+    /// Every key, or its `ReadingDefaults` value when missing, then sanitized (Kotlin: `readAppearance`).
+    private static func readAppearance(_ store: any KeyValueStore) -> ReadingAppearance {
+        func float(_ key: String, _ fallback: Float) -> Float {
+            (store.object(forKey: key) as? NSNumber)?.floatValue ?? fallback
+        }
+        func bool(_ key: String, _ fallback: Bool) -> Bool {
+            (store.object(forKey: key) as? NSNumber)?.boolValue ?? fallback
+        }
+        return ReadingAppearance(
+            theme: ReadingAppearance.themeFromName(store.object(forKey: "reader_theme") as? String),
+            font: ReadingAppearance.fontFromName(store.object(forKey: "reading_font") as? String),
+            textSize: float("text_size", ReadingDefaults.TEXT_SIZE),
+            lineHeight: float("line_height_multiplier", ReadingDefaults.LINE_HEIGHT),
+            letterSpacing: float("letter_spacing", ReadingDefaults.LETTER_SPACING),
+            textIndent: float("text_indent", ReadingDefaults.TEXT_INDENT),
+            paragraphSpacing: float("paragraph_spacing", ReadingDefaults.PARAGRAPH_SPACING),
+            horizontalMargin: float("horizontal_margin", ReadingDefaults.HORIZONTAL_MARGIN),
+            justify: bool("justify_text", ReadingDefaults.JUSTIFY_TEXT),
+            hyphenate: bool("hyphenate", ReadingDefaults.HYPHENATE),
+            showIllustrations: bool("show_illustrations", ReadingDefaults.SHOW_ILLUSTRATIONS)
+        ).sanitized()
+    }
+
+    // MARK: Per-book data
+
     public func saveReadingPosition(_ bookUri: String, _ position: ReadingPosition) {
-        defaults.set(position.chapter, forKey: "last_chapter_\(bookUri)")
-        defaults.set(position.paragraph, forKey: "last_paragraph_\(bookUri)")
-        defaults.set(position.offset, forKey: "last_paragraph_offset_\(bookUri)")
+        store.set(position.chapter, forKey: "last_chapter_\(bookUri)")
+        store.set(position.paragraph, forKey: "last_paragraph_\(bookUri)")
+        store.set(position.offset, forKey: "last_paragraph_offset_\(bookUri)")
     }
 
     public func getReadingPosition(_ bookUri: String) -> ReadingPosition {
         ReadingPosition(
-            chapter: defaults.integer(forKey: "last_chapter_\(bookUri)"),
-            paragraph: defaults.integer(forKey: "last_paragraph_\(bookUri)"),
-            offset: defaults.integer(forKey: "last_paragraph_offset_\(bookUri)"))
+            chapter: int("last_chapter_\(bookUri)"),
+            paragraph: int("last_paragraph_\(bookUri)"),
+            offset: int("last_paragraph_offset_\(bookUri)"))
     }
 
     public func saveProgress(_ bookUri: String, _ progress: Float) {
-        defaults.set(progress, forKey: "progress_\(bookUri)")
+        store.set(progress, forKey: "progress_\(bookUri)")
     }
 
     public func getProgress(_ bookUri: String) -> Float? {
-        let key = "progress_\(bookUri)"
-        return defaults.object(forKey: key) == nil ? nil : defaults.float(forKey: key)
+        number("progress_\(bookUri)")?.floatValue
     }
 
     public func saveExcerpt(_ bookUri: String, _ excerpt: String) {
-        defaults.set(excerpt, forKey: "last_excerpt_\(bookUri)")
+        store.set(excerpt, forKey: "last_excerpt_\(bookUri)")
     }
 
     public func getExcerpt(_ bookUri: String) -> String? {
-        defaults.string(forKey: "last_excerpt_\(bookUri)")
+        store.object(forKey: "last_excerpt_\(bookUri)") as? String
     }
 
     public func markFinished(_ bookUri: String) {
-        defaults.set(true, forKey: "finished_\(bookUri)")
+        store.set(true, forKey: "finished_\(bookUri)")
     }
 
     public func isFinished(_ bookUri: String) -> Bool {
-        defaults.bool(forKey: "finished_\(bookUri)")
+        number("finished_\(bookUri)")?.boolValue ?? false
     }
 
     public func forgetBook(_ bookUri: String) {
-        for prefix in Self.perBookKeyPrefixes { defaults.removeObject(forKey: prefix + bookUri) }
+        for prefix in Self.perBookKeyPrefixes { store.set(nil, forKey: prefix + bookUri) }
     }
+
+    // Typed reads: an absent key (or one that holds no number) reads 0 / nil, as
+    // `UserDefaults.integer(forKey:)` / `object(forKey:)` did.
+
+    private func number(_ key: String) -> NSNumber? { store.object(forKey: key) as? NSNumber }
+
+    private func int(_ key: String) -> Int { number(key)?.intValue ?? 0 }
 }

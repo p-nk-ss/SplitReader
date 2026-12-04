@@ -9,6 +9,7 @@ import XCTest
 /// `library-<iphone|ipad>-<appearance>.png`, the appearance named by
 /// `TEST_RUNNER_MIRROLIT_APPEARANCE` (default `light`; the simulator's own setting decides what it
 /// looks like: `xcrun simctl ui <device> appearance dark`).
+@MainActor
 final class LibrarySmokeUITests: XCTestCase {
     private let coverBook = "The Blue Cover Book" // cover-b.epub
     private let fb2Book = "The Complete Letters" // full-features.fb2
@@ -55,6 +56,11 @@ final class LibrarySmokeUITests: XCTestCase {
         // A tab bar at the bottom on iPhone, a tab button at the top on iPad: any "Settings" button.
         app.buttons["Settings"].firstMatch.tap()
         let premium = app.switches["settings_debug_premium_switch"]
+        // Below the Reading section: the form makes its rows only when they scroll into view.
+        let screen = app.windows.firstMatch.frame
+        for _ in 0..<8 where !premium.isHittable || premium.frame.maxY > screen.maxY - 100 {
+            app.swipeUp()
+        }
         XCTAssertTrue(premium.waitForExistence(timeout: 5))
         XCTAssertEqual(premium.value as? String, "0", "fresh data: the free tier")
         // The switch itself sits at the row's trailing edge; a tap on the label does not toggle it.
@@ -66,11 +72,19 @@ final class LibrarySmokeUITests: XCTestCase {
         assertCards(app, [coverBook, mobiBook, fourthBook, fifthBook])
         XCTAssertFalse(app.alerts["Library is full"].exists)
 
-        // A card opens the reader placeholder with the book's title.
+        // A card opens the reader; its top bar shows the book's title. The bars hide 3.5 s after the
+        // book shows: the query matches title and label in one step, and if the bars have gone a tap
+        // on the page brings them back.
         card(app, fourthBook).tap()
-        let title = app.descendants(matching: .any)["reader_placeholder_title"]
-        XCTAssertTrue(title.waitForExistence(timeout: 30))
-        XCTAssertTrue(app.staticTexts[fourthBook].exists, "the placeholder shows the book's title")
+        XCTAssertTrue(app.descendants(matching: .any)["reader_position"].waitForExistence(timeout: 30), "the book opens")
+        let title = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'reader_title' AND label BEGINSWITH %@", fourthBook + " · ")).firstMatch
+        let shown = title.waitForExistence(timeout: 2)
+        if !shown {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(title.waitForExistence(timeout: 5), "the reader's top bar shows the book's title")
+        }
+        screenshot(app, "reader")
     }
 
     // MARK: - Helpers

@@ -33,7 +33,7 @@ struct DebugLaunch {
         try FileManager.default.removeItem(at: paths.filesDir)
         try FileManager.default.removeItem(at: paths.cacheDir)
         for suite in [ReadingProgressManager.suiteName, EntitlementRepositoryImpl.suiteName] {
-            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            UserDefaultsStore.erase(suiteName: suite)
         }
     }
 

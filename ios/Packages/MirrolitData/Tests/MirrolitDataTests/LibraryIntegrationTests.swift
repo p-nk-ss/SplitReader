@@ -175,32 +175,31 @@ struct LibraryIntegrationTests {
     @Test("the library survives a re-created container at another path")
     func survivesMovedContainer() async throws {
         try await withTempDir { dir in
-            try await withDefaults { defaults, _ in
-                let first = dir.appendingPathComponent("first", isDirectory: true)
-                let key: String
-                do {
-                    let s = try LibraryStack(root: first, defaults: defaults)
-                    key = try await s.importAndMark("cover-b.epub")
-                    _ = try await s.importFixture("full-features.fb2")
-                }
-                // Reinstall or restore: the same container content at another path.
-                let second = dir.appendingPathComponent("second", isDirectory: true)
-                try FileManager.default.moveItem(at: first, to: second)
-
-                let s = try LibraryStack(root: second, defaults: defaults)
-                let books = await s.books()
-                #expect(books.count == 2)
-                for book in books {
-                    let cover = try #require(book.coverPath)
-                    #expect(cover.hasPrefix(s.paths.filesDir.path), "\(cover)")
-                    #expect(FileManager.default.fileExists(atPath: cover), "\(cover)")
-                    #expect(await s.files.bookFile(for: book.uri) != nil)
-                }
-                #expect(try s.column("SELECT bookUri FROM bookmarks") == [key])
-                #expect(s.preferences.getReadingPosition(key) == ReadingPosition(chapter: 1, paragraph: 0, offset: 12))
-                // And it still opens.
-                #expect(try await s.importFixture("cover-b.epub") == .opened(uri: key))
+            let store = InMemoryKeyValueStore()
+            let first = dir.appendingPathComponent("first", isDirectory: true)
+            let key: String
+            do {
+                let s = try LibraryStack(root: first, store: store)
+                key = try await s.importAndMark("cover-b.epub")
+                _ = try await s.importFixture("full-features.fb2")
             }
+            // Reinstall or restore: the same container content at another path.
+            let second = dir.appendingPathComponent("second", isDirectory: true)
+            try FileManager.default.moveItem(at: first, to: second)
+
+            let s = try LibraryStack(root: second, store: store)
+            let books = await s.books()
+            #expect(books.count == 2)
+            for book in books {
+                let cover = try #require(book.coverPath)
+                #expect(cover.hasPrefix(s.paths.filesDir.path), "\(cover)")
+                #expect(FileManager.default.fileExists(atPath: cover), "\(cover)")
+                #expect(await s.files.bookFile(for: book.uri) != nil)
+            }
+            #expect(try s.column("SELECT bookUri FROM bookmarks") == [key])
+            #expect(s.preferences.getReadingPosition(key) == ReadingPosition(chapter: 1, paragraph: 0, offset: 12))
+            // And it still opens.
+            #expect(try await s.importFixture("cover-b.epub") == .opened(uri: key))
         }
     }
 
@@ -254,6 +253,106 @@ struct LibraryIntegrationTests {
 
             #expect(s.names("books") == ["\(key).epub"])
             #expect(await s.files.bookFile(for: key)?.lastPathComponent == "\(key).epub")
+        }
+    }
+
+    // ── Refused before the copy, and cancelled ──────────────────────────────
+
+    @Test("a 5 MB file of random bytes named video.mp4 is refused and leaves nothing in books/")
+    func videoIsRefused() async throws {
+        try await withStack { s in
+            // Seeded: the same bytes every run (none of the parsers' magic in the first 256).
+            var random = SplitMix64(seed: 0x5EED_B00C)
+            var bytes = Data(capacity: 5 * 1024 * 1024)
+            for _ in 0..<(5 * 1024 * 1024 / 8) {
+                withUnsafeBytes(of: random.next() as UInt64) { bytes.append(contentsOf: $0) }
+            }
+            let video = s.paths.filesDir.deletingLastPathComponent().appendingPathComponent("video.mp4")
+            try bytes.write(to: video)
+
+            let outcome = try await s.importBook(video, displayName: "video.mp4")
+
+            #expect(outcome == .failed(message: "Unsupported format: video.mp4\nSupported: .epub, .fb2, .fb2.xml, .mobi, .prc, .azw"))
+            let books = s.paths.filesDir.appendingPathComponent("books", isDirectory: true)
+            #expect(!FileManager.default.fileExists(atPath: books.path), "nothing was copied: the copy makes the folder")
+            #expect(s.names("books") == [])
+            #expect(try s.column("SELECT uri FROM books") == [])
+        }
+    }
+
+    /// A folder (a package) named like a book has no header to read: it is not called an
+    /// unsupported format; the copy refuses it with its own error and keeps nothing.
+    @Test("an unreadable file named book.epub fails with its own error, not Unsupported format")
+    func unreadableEpubIsNotUnsupported() async throws {
+        try await withStack { s in
+            let folder = s.paths.filesDir.deletingLastPathComponent().appendingPathComponent("book.epub", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+            let outcome = try await s.importBook(folder, displayName: "book.epub")
+
+            #expect(outcome == .failed(message: "Failed to open book"))
+            #expect(s.names("books") == [])
+            #expect(try s.column("SELECT uri FROM books") == [])
+        }
+    }
+
+    /// kf8.azw3 is taken by its header (BOOKMOBI), drm.mobi by its name: both pass the check before
+    /// the copy and fail in the parser, with the parser's messages.
+    @Test("kf8.azw3 and drm.mobi still fail with their own messages")
+    func headerCheckPassesParserFailures() async throws {
+        try await withStack { s in
+            for name in ["kf8.azw3", "drm.mobi"] {
+                let source = BookSource(file: s.fixture(name), fileName: name, key: try s.key(name))
+                guard case .error(let parsed) = try await s.parse(source) else {
+                    Issue.record("\(name) parsed")
+                    continue
+                }
+                #expect(!parsed.hasPrefix("Unsupported format"), "\(name): \(parsed)")
+                #expect(try await s.importFixture(name) == .failed(message: parsed), "\(name)")
+            }
+            #expect(s.names("books") == [])
+        }
+    }
+
+    /// Cancelled as soon as its temp shows in `books/`: during the copy or the hash of a 96 MB
+    /// file (both stop within one buffer), long before a parse could end it.
+    @Test("an import cancelled during its copy or hash leaves no file and no row")
+    func cancelledDuringCopy() async throws {
+        try await withStack { s in
+            let big = s.paths.filesDir.deletingLastPathComponent().appendingPathComponent("big.epub")
+            try Data(count: 96 * 1024 * 1024).write(to: big)
+            let importBook = s.importBook
+
+            let task = Task { try await importBook(big, displayName: "big.epub") }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while !s.names("books").contains(where: { $0.hasPrefix("incoming-") }), ContinuousClock.now < deadline {
+                await Task.yield()
+            }
+            task.cancel()
+
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(s.names("books") == [])
+            #expect(try s.column("SELECT uri FROM books") == [])
+        }
+    }
+
+    @Test("an import cancelled after its parse wrote the cover leaves no file, cover or row")
+    func cancelledAfterParse() async throws {
+        // The EPUB parser (the registry's first) for the EPUB below.
+        let parser = HeldAfterParse(ParseBookUseCase.standardParsers(crashReporter: .none)[0])
+        try await withStack(parsers: [parser]) { s in
+            let importBook = s.importBook, fixture = s.fixture("cover-b.epub")
+
+            let task = Task { try await importBook(fixture, displayName: "cover-b.epub") }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while !parser.parsed, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+            #expect(s.names("covers").count == 1, "the parse has written the cover")
+            task.cancel()
+
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(s.names("books") == [])
+            #expect(s.names("covers") == [])
+            #expect(try s.column("SELECT uri FROM books") == [])
         }
     }
 
@@ -372,12 +471,13 @@ struct LibraryIntegrationTests {
 
     // ── Support ─────────────────────────────────────────────────────────────
 
-    private func withStack(root: Root = .plain, _ body: (LibraryStack) async throws -> Void) async throws {
+    private func withStack(
+        root: Root = .plain, parsers: [any BookParser] = ParseBookUseCase.standardParsers(crashReporter: .none),
+        _ body: (LibraryStack) async throws -> Void
+    ) async throws {
         try await withTempDir { dir in
-            try await withDefaults { defaults, _ in
-                let (stackRoot, parserRoot) = try root.make(in: dir)
-                try await body(LibraryStack(root: stackRoot, defaults: defaults, parserRoot: parserRoot))
-            }
+            let (stackRoot, parserRoot) = try root.make(in: dir)
+            try await body(LibraryStack(root: stackRoot, store: InMemoryKeyValueStore(), parserRoot: parserRoot, parsers: parsers))
         }
     }
 }
@@ -409,7 +509,11 @@ struct LibraryStack {
     let sweep: SweepOrphanBookFilesUseCase
 
     /// `parserRoot`: the same folder as `root` spelled otherwise, for the parsers' environment.
-    init(root: URL, defaults: UserDefaults, clock: MovableClock = MovableClock(), parserRoot: URL? = nil) throws {
+    /// `parsers`: the app's by default.
+    init(
+        root: URL, store: any KeyValueStore, clock: MovableClock = MovableClock(), parserRoot: URL? = nil,
+        parsers: [any BookParser] = ParseBookUseCase.standardParsers(crashReporter: .none)
+    ) throws {
         paths = AppPaths(
             filesDir: root.appendingPathComponent("files", isDirectory: true),
             cacheDir: root.appendingPathComponent("cache", isDirectory: true))
@@ -419,16 +523,15 @@ struct LibraryStack {
         database = try AppDatabase(path: paths.databaseFile)
         library = BookLibraryRepositoryImpl(database: database, filesDir: paths.filesDir, crashReporter: .none)
         files = AppPrivateBookFiles(filesDir: paths.filesDir, now: { clock.now() })
-        preferences = ReadingProgressManager(defaults: defaults)
-        entitlement = EntitlementRepositoryImpl(defaults: defaults)
+        preferences = ReadingProgressManager(store: store)
+        entitlement = EntitlementRepositoryImpl(store: store)
         let parserPaths = parserRoot.map {
             AppPaths(
                 filesDir: $0.appendingPathComponent("files", isDirectory: true),
                 cacheDir: $0.appendingPathComponent("cache", isDirectory: true))
         } ?? paths
         let environment = ParserEnvironment(filesDir: parserPaths.filesDir, cacheDir: parserPaths.cacheDir, now: { clock.now() })
-        parse = ParseBookUseCase(
-            parsers: ParseBookUseCase.standardParsers(crashReporter: .none), environment: environment, crashReporter: .none)
+        parse = ParseBookUseCase(parsers: parsers, environment: environment, crashReporter: .none)
         let lock = LibraryLock()
         addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement, lock: lock)
         delete = DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock)
@@ -499,4 +602,45 @@ struct LibraryStack {
     }
 
     struct ParseFailed: Error { let name: String }
+}
+
+/// SplitMix64: a small seeded generator, so "random" test bytes are the same on every run.
+struct SplitMix64: RandomNumberGenerator {
+    private var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
+/// `inner`, holding each parsed book until the importing task is cancelled (at most 10 s):
+/// `parsed` says a parse has ended and its files are written.
+final class HeldAfterParse: BookParser, @unchecked Sendable {
+    private let inner: any BookParser
+    private let lock = NSLock()
+    private var _parsed = false
+
+    init(_ inner: any BookParser) { self.inner = inner }
+
+    var parsed: Bool { lock.withLock { _parsed } }
+    var supportedExtensions: [String] { inner.supportedExtensions }
+    var priority: Int { inner.priority }
+
+    func canParse(fileName: String, mimeType: String, header: Data) -> Bool {
+        inner.canParse(fileName: fileName, mimeType: mimeType, header: header)
+    }
+
+    func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
+        let book = try await inner.parse(source, in: env)
+        lock.withLock { _parsed = true }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !Task.isCancelled, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
+        return book
+    }
 }

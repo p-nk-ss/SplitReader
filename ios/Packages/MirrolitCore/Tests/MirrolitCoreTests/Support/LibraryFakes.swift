@@ -228,8 +228,21 @@ final class FakeBookContentKeys: BookContentKeys, @unchecked Sendable {
         set { lock.withLock { _unreadable = newValue } }
     }
 
+    private var _gate: Gate?
+
+    /// Holds every read until it opens or the reading task is cancelled; a cancelled read has no
+    /// key, as the real one's.
+    var gate: Gate? {
+        get { lock.withLock { _gate } }
+        set { lock.withLock { _gate = newValue } }
+    }
+
     func keyOf(_ file: URL) async -> String? {
         lock.withLock { _reads.append(file) }
+        if let gate {
+            await withTaskCancellationHandler { await gate.wait() } onCancel: { gate.open() }
+            if Task.isCancelled { return nil }
+        }
         if unreadable { return nil }
         guard let data = try? Data(contentsOf: file) else { return nil }
         return contentKey(data)
@@ -374,9 +387,10 @@ final class FakeBookFiles: BookFiles, @unchecked Sendable {
     }
 }
 
-/// The per-book reading data in memory.
+/// The per-book reading data in memory. The lock is recursive: an appearance transform may read
+/// `appearance` back.
 final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
     private var positions: [String: ReadingPosition] = [:]
     private var progress: [String: Float] = [:]
     private var excerpts: [String: String] = [:]
@@ -402,6 +416,32 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
             progress[bookUri] = nil
             excerpts[bookUri] = nil
             finished.remove(bookUri)
+        }
+    }
+
+    // The appearance in memory: sanitized on update, published to every stream (current first).
+    private var _appearance = ReadingAppearance.defaults
+    private var subscribers: [UUID: AsyncStream<ReadingAppearance>.Continuation] = [:]
+
+    var appearance: ReadingAppearance { lock.withLock { _appearance } }
+
+    func appearanceUpdates() -> AsyncStream<ReadingAppearance> {
+        let (stream, continuation) = AsyncStream.makeStream(of: ReadingAppearance.self)
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
+        lock.withLock {
+            subscribers[id] = continuation
+            continuation.yield(_appearance)
+        }
+        return stream
+    }
+
+    func updateAppearance(_ transform: @Sendable (ReadingAppearance) -> ReadingAppearance) {
+        lock.withLock {
+            let next = transform(_appearance).sanitized()
+            if next == _appearance { return }
+            _appearance = next
+            for continuation in subscribers.values { continuation.yield(next) }
         }
     }
 }

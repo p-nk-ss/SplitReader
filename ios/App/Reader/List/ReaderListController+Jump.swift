@@ -1,0 +1,433 @@
+import MirrolitCore
+import UIKit
+
+/// The time source of the reader list: the hold's deadline and the position reports' debounce. The
+/// app uses `SystemReaderListClock`; tests drive a manual one.
+@MainActor
+protocol ReaderListClock: AnyObject {
+    /// Seconds on a monotonic clock.
+    var now: TimeInterval { get }
+    /// Calls `action` once, `seconds` from now, unless the returned timer is cancelled first.
+    func after(_ seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) -> any ReaderListTimer
+}
+
+@MainActor
+protocol ReaderListTimer: AnyObject {
+    func cancel()
+}
+
+/// The system's continuous clock and main-actor tasks: `now` and the timers' sleep read the same
+/// clock, so a timer never fires before `now` has reached its time.
+@MainActor
+final class SystemReaderListClock: ReaderListClock {
+    private let origin = ContinuousClock.now
+
+    var now: TimeInterval {
+        let elapsed = ContinuousClock.now - origin
+        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+    }
+
+    func after(_ seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) -> any ReaderListTimer {
+        TaskTimer(seconds, action)
+    }
+
+    private final class TaskTimer: ReaderListTimer {
+        private var task: Task<Void, Never>?
+
+        init(_ seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) {
+            task = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                guard !Task.isCancelled else { return }
+                action()
+            }
+        }
+
+        func cancel() {
+            task?.cancel()
+            task = nil
+        }
+
+        isolated deinit {
+            task?.cancel()
+        }
+    }
+}
+
+/// Where the reader list is: whether its place was decided, the running hold, the reports waiting
+/// and sent, the end-of-book state. Stored by the controller; only `+Jump` reads or writes it.
+struct ReaderListPlace {
+    /// A jump's hold: the row and offset it keeps at the top, until `deadline`.
+    struct Hold {
+        let jump: ReaderJump
+        let item: Int
+        let offset: Int
+        let deadline: TimeInterval
+    }
+
+    /// `jump` or `startAtTop` was called: reports may begin.
+    var placed = false
+    /// A jump asked for before the list had a size; performed at its first layout.
+    var deferredJump: ReaderJump?
+    var hold: Hold?
+    var holdTimer: (any ReaderListTimer)?
+    /// Inside `jump`'s synchronous passes: no hold pass, no report, no end-of-book check.
+    var jumping = false
+    /// The hold is setting the offset: the scroll callback it causes reads nothing.
+    var applying = false
+    /// Hold corrections in this turn of the main run loop (capped: never a layout loop).
+    var corrections = 0
+    var correctionsReset = false
+    /// The cap stopped a correction: one more layout pass is asked for on the next turn.
+    var retryScheduled = false
+    /// Test hook: overrides the list's "a finger is on it" (`isTracking || isDragging`).
+    var trackingOverride: Bool?
+    /// The position read on the last pass at the laid-out size: the place a size change keeps.
+    var lastSeen: ReadingPosition?
+    /// The chapter whose masthead was the row on top on that pass; nil for any other row. The
+    /// place a size change keeps is then that masthead, not the paragraph below it that `lastSeen` names.
+    var lastSeenMasthead: Int?
+    /// A changed position not yet reported, and the last one reported.
+    var waiting: ReadingPosition?
+    var reported: ReadingPosition?
+    var reportTimer: (any ReaderListTimer)?
+    var bookEnd: BookEnd = .notAtEnd
+    /// Synchronous layout + set-offset passes a jump makes (tests lower it to leave the rest to the hold).
+    var jumpPasses = ReaderListController.jumpPasses
+}
+
+/// The list's sense of place (FINDINGS "Holding the place" 1–4, 6; Android `ScrollHold.kt`,
+/// ReaderScreen.kt:257-296). `jump` is the only way the app moves the list to a place: it puts the
+/// target at the top in at most `jumpPasses` synchronous passes, then for `holdSeconds` every layout
+/// pass re-applies it while rows settle. Only a user drag, the deadline or another jump ends the
+/// hold — not an offset change made by someone else (UIKit moves the offset itself while cells size
+/// themselves). A jump that arrives while a finger is on the list moves it once and does not hold.
+/// Nothing else sets the offset. The position at the top is reported 300 ms after it last changed;
+/// the end of the book is a state with an anchor (`bookEndAfter`), not the viewport.
+extension ReaderListController {
+    nonisolated static let jumpPasses = 6
+    static let holdSeconds: TimeInterval = 10
+    static let reportDelay: TimeInterval = 0.3
+    /// Off by no more than this, the list is at its target.
+    static let holdTolerance: CGFloat = 0.25
+    /// The most hold corrections in one turn of the run loop.
+    static let correctionsPerTurn = 8
+
+    // MARK: Jump
+
+    /// Moves the list to `jump` — its paragraph and offset, or its chapter's masthead — and holds it
+    /// there. An offset beyond the paragraph's height lands on the paragraph's last point; a
+    /// paragraph the chapter lacks lands on its chapter's masthead, shown from its top.
+    func jump(_ jump: ReaderJump) {
+        guard isViewLoaded, laidOutSize != .zero else {
+            place.deferredJump = jump
+            place.placed = true
+            return
+        }
+        place.deferredJump = nil
+        place.placed = true
+        place.holdTimer?.cancel()
+        let rows = content.index.rows.count
+        let target = content.index.scrollTargetOf(jump)
+        let item = min(max(0, target.item), rows - 1)
+        // The offset belongs to the paragraph: on any other row (a missing paragraph's masthead) it is 0.
+        let isParagraph = if case .paragraph = content.index.rows[item] { true } else { false }
+        place.hold = ReaderListPlace.Hold(
+            jump: jump, item: item, offset: isParagraph ? max(0, target.offset) : 0,
+            deadline: clock.now + Self.holdSeconds)
+        place.jumping = true
+        // A far jump lands on estimated heights; the rows there size themselves on the first pass,
+        // which moves the target. A few synchronous passes settle what is on screen now.
+        for _ in 0..<place.jumpPasses {
+            collectionView.layoutIfNeeded()
+            guard let y = holdY(), abs(collectionView.contentOffset.y - y) > Self.holdTolerance else { break }
+            setOffset(y)
+        }
+        place.jumping = false
+        if fingerOnList {
+            endHold()  // the reader is scrolling: the jump is applied once, the place is theirs
+        } else {
+            armHoldTimer(Self.holdSeconds)
+        }
+        readPlace()
+    }
+
+    private func armHoldTimer(_ seconds: TimeInterval) {
+        place.holdTimer?.cancel()
+        place.holdTimer = clock.after(seconds) { [weak self] in self?.holdExpired() }
+    }
+
+    /// A finger is on the list (touching or dragging it).
+    private var fingerOnList: Bool {
+        place.trackingOverride ?? (collectionView.isTracking || collectionView.isDragging)
+    }
+
+    /// Another book: nothing of the old book's place (hold, reports, end state) carries over; the
+    /// owner decides the new place with `jump` or `startAtTop`.
+    func forgetPlace() {
+        place.holdTimer?.cancel()
+        place.reportTimer?.cancel()
+        place = ReaderListPlace(jumpPasses: place.jumpPasses)
+    }
+
+    /// Starts the list at the top of the book (the saved place is the book's start): reports begin.
+    /// Safe before the view exists: the first layout pass reads the place. A list that is not at its
+    /// top (it showed another book) goes there through `jump`, to the first masthead.
+    func startAtTop() {
+        if isViewLoaded, laidOutSize != .zero, collectionView.contentOffset.y != 0 {
+            jump(ReaderJump(position: .START, atChapterStart: true))
+            return
+        }
+        place.placed = true
+        readPlace()
+    }
+
+    /// A jump's hold is running.
+    var isHolding: Bool {
+        guard let hold = place.hold else { return false }
+        return clock.now <= hold.deadline
+    }
+
+    func performDeferredJump() {
+        if let jump = place.deferredJump { self.jump(jump) }
+    }
+
+    /// The place to keep across a reload or a size change: the running jump, or the place seen at
+    /// the top on the last pass at the laid-out size — a chapter's masthead (shown from its top, even
+    /// when it was partly scrolled past) or the position. nil before the place was decided.
+    func placeBeforeChange() -> ReaderJump? {
+        guard place.placed else { return nil }
+        if let jump = place.deferredJump { return jump }
+        if isHolding, let hold = place.hold { return hold.jump }
+        let seen: (position: ReadingPosition, masthead: Int?)
+        if let position = place.lastSeen {
+            seen = (position, place.lastSeenMasthead)
+        } else if let top = readableTop() {
+            seen = top
+        } else {
+            return nil
+        }
+        if let chapter = seen.masthead {
+            return ReaderJump(position: ReadingPosition(chapter: chapter, paragraph: 0, offset: 0), atChapterStart: true)
+        }
+        return ReaderJump(position: seen.position)
+    }
+
+    /// The offset into a row the hold keeps: never past the row's last point.
+    private func clampedOffset(in row: CGRect) -> Int {
+        guard let hold = place.hold else { return 0 }
+        return min(hold.offset, max(0, Int(row.height) - 1))
+    }
+
+    /// The offset into its row the running hold keeps (clamped to the row as it is now); nil without
+    /// a hold or a laid-out target row (test hook).
+    var heldOffset: Int? {
+        guard let hold = place.hold, let row = frame(of: hold.item) else { return nil }
+        return clampedOffset(in: row)
+    }
+
+    /// The content offset that puts the hold's target at the top, clamped to the scrollable range.
+    private func holdY() -> CGFloat? {
+        guard let hold = place.hold, let row = frame(of: hold.item) else { return nil }
+        let maxY = max(0, collectionView.contentSize.height - collectionView.bounds.height)
+        return min(max(0, row.minY + CGFloat(clampedOffset(in: row))), maxY)
+    }
+
+    /// The hold's target cannot reach the top (its place lies beyond the largest offset: a last
+    /// chapter shorter than the screen) and the list has settled at that largest offset. The paragraph
+    /// on top is then the real one, not the target: it is what is read and reported, while the hold
+    /// keeps the list there. While the list is still off the hold's offset, the target is reported.
+    private func holdSettledShort() -> Bool {
+        guard let hold = place.hold, let row = frame(of: hold.item), let y = holdY() else { return false }
+        let wanted = row.minY + CGFloat(clampedOffset(in: row))
+        return wanted - y > Self.holdTolerance && abs(collectionView.contentOffset.y - y) <= Self.holdTolerance
+    }
+
+    private func setOffset(_ y: CGFloat) {
+        place.applying = true
+        collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: y), animated: false)
+        place.applying = false
+    }
+
+    private func holdExpired() {
+        guard let hold = place.hold else { return }
+        let left = hold.deadline - clock.now
+        guard left <= 0 else {
+            armHoldTimer(left)  // woke early: wait for the rest
+            return
+        }
+        endHold()
+        readPlace()
+    }
+
+    private func endHold() {
+        place.hold = nil
+        place.holdTimer?.cancel()
+        place.holdTimer = nil
+    }
+
+    /// Called after every layout pass of the list (its `didLayout`): a running hold re-applies its
+    /// target when the list is off by more than the tolerance, then the place is read. Never reloads
+    /// or invalidates anything; at most `correctionsPerTurn` corrections in one run-loop turn.
+    func listDidLayout() {
+        guard !place.jumping, !place.applying else { return }
+        if place.hold != nil, !isHolding { endHold() }
+        if isHolding, !collectionView.isDragging, !collectionView.isDecelerating,
+           let y = holdY(), abs(collectionView.contentOffset.y - y) > Self.holdTolerance {
+            if place.corrections < Self.correctionsPerTurn {
+                place.corrections += 1
+                if !place.correctionsReset {
+                    place.correctionsReset = true
+                    RunLoop.main.perform { [weak self] in
+                        MainActor.assumeIsolated {
+                            self?.place.corrections = 0
+                            self?.place.correctionsReset = false
+                        }
+                    }
+                }
+                setOffset(y)  // marks the list for another pass in this cycle; its `didLayout` reads the place
+                return
+            }
+            // Capped in this turn: one more pass on the next turn, so the hold is not left off target.
+            if !place.retryScheduled {
+                place.retryScheduled = true
+                RunLoop.main.perform { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.place.retryScheduled = false
+                        self.place.corrections = 0
+                        self.place.correctionsReset = false
+                        self.collectionView.setNeedsLayout()
+                    }
+                }
+            }
+        }
+        readPlace()
+    }
+
+    // MARK: Scrolling
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        endHold()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // Inside UIKit's own layout pass the offset is UIKit's; `listDidLayout` reads the place after it.
+        guard !place.jumping, !place.applying, !collectionView.isLayingOut else { return }
+        if isHolding, fingerOnList { endHold() }  // a finger moved the list during a hold
+        readPlace()
+    }
+
+    // MARK: Position
+
+    /// The row at the top edge of the list and the points scrolled into it; nil for no rows.
+    private func topRow() -> (item: Int, offset: CGFloat)? {
+        let top = max(0, collectionView.contentOffset.y)
+        let probe = CGRect(x: 0, y: top, width: max(1, collectionView.bounds.width), height: 1)
+        let found = (collectionView.collectionViewLayout.layoutAttributesForElements(in: probe) ?? [])
+            .filter { $0.representedElementCategory == .cell && $0.frame.maxY > top }
+            .min { $0.indexPath.item < $1.indexPath.item }
+        guard let found else { return nil }
+        return (found.indexPath.item, top - found.frame.minY)
+    }
+
+    /// The Reading position at the top edge of the list (`BookItemIndex.positionAt`); while a hold
+    /// runs, the hold's target (its offset clamped to the target row as it is now) — unless the target
+    /// cannot reach the top and the list has settled at the end (`holdSettledShort`). When no row is
+    /// laid out at the top: the last position read, else the book's start (never reported).
+    func currentPosition() -> ReadingPosition {
+        readablePosition() ?? place.lastSeen ?? .START
+    }
+
+    /// The position at the top, or nil when no row is laid out there (nothing to read or report).
+    private func readablePosition() -> ReadingPosition? {
+        readableTop()?.position
+    }
+
+    /// `readablePosition`, with the chapter whose masthead is the row it was read from (nil for a
+    /// paragraph, picture or the end padding).
+    private func readableTop() -> (position: ReadingPosition, masthead: Int?)? {
+        guard isViewLoaded else { return nil }
+        let item: Int, offset: Int
+        if isHolding, let hold = place.hold, !holdSettledShort() {
+            item = hold.item
+            offset = frame(of: hold.item).map { clampedOffset(in: $0) } ?? 0
+        } else if let top = topRow() {
+            item = top.item
+            offset = Int(top.offset.rounded())
+        } else {
+            return nil
+        }
+        let masthead: Int? = if case let .masthead(chapter) = content.index.rows[item] { chapter } else { nil }
+        return (content.index.positionAt(itemIndex: item, itemOffset: offset), masthead)
+    }
+
+    /// Reads the position and the end of the book after a layout pass or a scroll, at the laid-out
+    /// size only (a pass at a new size comes before the controller re-jumps to the place).
+    private func readPlace() {
+        guard place.placed, isViewLoaded, !place.jumping, place.deferredJump == nil,
+              collectionView.bounds.size == laidOutSize, laidOutSize != .zero,
+              let top = readableTop() else { return }
+        place.lastSeen = top.position
+        place.lastSeenMasthead = top.masthead
+        positionSeen(top.position)
+        // While the hold is still correcting, the list is not where it is going: no end state yet.
+        if isHolding, let y = holdY(), abs(collectionView.contentOffset.y - y) > Self.holdTolerance { return }
+        checkBookEnd()
+    }
+
+    /// Debounce + distinct: a position different from the last reported is sent 300 ms after the
+    /// top last changed.
+    private func positionSeen(_ position: ReadingPosition) {
+        if position == place.reported {
+            place.waiting = nil
+            place.reportTimer?.cancel()
+            place.reportTimer = nil
+            return
+        }
+        guard position != place.waiting else { return }
+        place.waiting = position
+        place.reportTimer?.cancel()
+        place.reportTimer = clock.after(Self.reportDelay) { [weak self] in self?.report() }
+    }
+
+    private func report() {
+        place.reportTimer?.cancel()
+        place.reportTimer = nil
+        guard let position = place.waiting else { return }
+        place.waiting = nil
+        place.reported = position
+        onPositionChanged?(position)
+    }
+
+    /// Reports a waiting change now (the reader is leaving); does nothing when none waits.
+    func flushPosition() {
+        readPlace()
+        report()
+    }
+
+    // MARK: End of book
+
+    /// `bookEndAfter` on the list as it is; `onBookEndChanged` on entering or leaving the state.
+    private func checkBookEnd() {
+        let total = content.index.rows.count
+        let top = collectionView.contentOffset.y
+        let last = IndexPath(item: total - 2, section: 0)
+        var lastRowBottom: Double?
+        if total >= 2, collectionView.indexPathsForVisibleItems.contains(last), let row = frame(of: last.item) {
+            lastRowBottom = Double(row.maxY - top)
+        }
+        let first = topRow()
+        let view = BookEndView(
+            lastRowBottom: lastRowBottom, totalItems: total, viewportEnd: Double(collectionView.bounds.height),
+            // Not a bottom bounce of a list that cannot scroll.
+            scrolledDown: top > 0 && collectionView.contentSize.height > collectionView.bounds.height,
+            firstIndex: first?.item ?? 0, firstOffset: Int((first?.offset ?? 0).rounded()))
+        let wasAtEnd = place.bookEnd != .notAtEnd
+        place.bookEnd = bookEndAfter(place.bookEnd, view)
+        let atEnd = place.bookEnd != .notAtEnd
+        if atEnd != wasAtEnd { onBookEndChanged?(atEnd) }
+    }
+
+    /// The end-of-book state (test hook).
+    var isAtBookEnd: Bool { place.bookEnd != .notAtEnd }
+}
