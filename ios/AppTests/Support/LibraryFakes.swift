@@ -303,8 +303,13 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
         return stream
     }
 
+    /// How many times `updateAppearance` was called.
+    var updateAppearanceCalls: Int { lock.withLock { appearanceUpdatesAsked } }
+    private var appearanceUpdatesAsked = 0
+
     func updateAppearance(_ transform: @Sendable (ReadingAppearance) -> ReadingAppearance) {
         lock.withLock {
+            appearanceUpdatesAsked += 1
             let next = transform(_appearance).sanitized()
             if next == _appearance { return }
             _appearance = next

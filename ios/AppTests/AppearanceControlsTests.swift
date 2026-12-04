@@ -52,4 +52,28 @@ struct AppearanceControlsTests {
             ["Merriweather", "Garamond", "Inter"], ["Lexend", "Atkinson", "Fira Code"],
         ])
     }
+    @Test("the split reads as Android's splitLabel: the original's share rounded, then the rest")
+    func splitLabel() {
+        #expect(AppearanceControls.splitLabel(0.37) == "37 / 63")
+        #expect(AppearanceControls.splitLabel(0.5) == "50 / 50")
+        #expect(AppearanceControls.splitLabel(0.3) == "30 / 70")
+        #expect(AppearanceControls.splitLabel(0.7) == "70 / 30")
+        #expect(AppearanceControls.splitLabel(0.554) == "55 / 45")
+        #expect(AppearanceControls.splitLabel(0.376) == "38 / 62")
+        #expect(AppearanceControls.splitLabel(0.625) == "63 / 37")
+        #expect(AppearanceControls.splitLabel(.nan) == "50 / 50")
+    }
+
+    @Test("the translation controls: the reader's Display sheet shows \"Split position\" only while the translation is shown and says \"Hide to read original only\"; Settings always shows \"Split ratio\" and says \"Show the translated pane by default\"")
+    func translationControls() {
+        #expect(AppearanceControls.showTranslationLabel == "Show translation")
+        #expect(AppearanceControls.showTranslationSub(.display) == "Hide to read original only")
+        #expect(AppearanceControls.showTranslationSub(.settings) == "Show the translated pane by default")
+        #expect(AppearanceControls.splitSliderLabel(.display, showTranslation: true) == "Split position")
+        #expect(AppearanceControls.splitSliderLabel(.display, showTranslation: false) == nil)
+        #expect(AppearanceControls.splitSliderLabel(.settings, showTranslation: true) == "Split ratio")
+        #expect(AppearanceControls.splitSliderLabel(.settings, showTranslation: false) == "Split ratio")
+        #expect(AppearanceControls.Place.display.showsMargins == false)
+        #expect(AppearanceControls.Place.settings.showsMargins == true)
+    }
 }

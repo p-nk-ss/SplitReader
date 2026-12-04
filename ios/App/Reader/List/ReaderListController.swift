@@ -25,6 +25,10 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     var onVisibleRange: ((ReadingPosition, ReadingPosition) -> Void)?
     /// "Download and translate" was tapped for a paragraph in this language.
     var onDownload: ((Language) -> Void)?
+    /// The divider's grip was let go, or stepped by VoiceOver, at this split ratio (once each).
+    var onSplitRatio: ((Float) -> Void)?
+    /// The reader's bars are up: the divider's grip is drawn prominent.
+    var barsVisible = true { didSet { divider?.barsVisible = barsVisible } }
     /// Test hook: Reduce Motion as the list reads it (nil: the system's setting).
     var reduceMotionOverride: Bool?
     /// How many times every row was reloaded to keep the place (tests).
@@ -35,6 +39,8 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     var onBookEndChanged: ((Bool) -> Void)?
 
     private(set) var collectionView: ReaderCollectionView!
+    /// The grip between the columns, over the list (`SplitDivider`).
+    private(set) var divider: SplitDivider!
     /// The list's one tap recognizer: no row has its own, so a tap anywhere toggles once.
     let tapRecognizer = UITapGestureRecognizer()
     let pictures: PictureSizes
@@ -145,9 +151,25 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         list.touchesFinished = { [weak self] in self?.touchesEnded() }
         list.didLayout = { [weak self, unowned list] in
             for case let cell as ParagraphCell in list.visibleCells { cell.updateBands() }
+            self?.dividerFollow()
             self?.listDidLayout()
         }
         collectionView = list
+        // The divider lies over the list, takes no touch, and adds its drag to the list's recognizers.
+        let divider = SplitDivider()
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.barsVisible = barsVisible
+        divider.onCommit = { [weak self] ratio in self?.onSplitRatio?(ratio) }
+        view.addSubview(divider)
+        NSLayoutConstraint.activate([
+            divider.topAnchor.constraint(equalTo: list.topAnchor),
+            divider.bottomAnchor.constraint(equalTo: list.bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: list.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: list.trailingAnchor),
+        ])
+        list.addGestureRecognizer(divider.dragRecognizer)
+        list.panYields = { [weak divider] pan in divider?.claims(pan) ?? false }
+        self.divider = divider
         heightStyle = currentHeightStyle()
         // Dynamic Type changes the chrome fonts; another display scale moves the columns to its pixels.
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) { (controller: Self, _) in
@@ -203,6 +225,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     /// `update(translation:)` and `update(sourceLanguage:)` at once: when both change the layout,
     /// one re-layout and one re-jump.
     func update(translation: TranslationSnapshot, sourceLanguage: Language?) {
+        defer { if isViewLoaded { dividerFollow() } }
         let old = self.translation
         let layoutChanged = translation.shown != old.shown
             || (translation.shown && (translation.splitRatio != old.splitRatio || translation.target != old.target))
@@ -291,6 +314,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     private func applyColors() {
         view.backgroundColor = palette.bg
         collectionView.backgroundColor = palette.bg
+        dividerFollow()
     }
 
     /// Reduce Motion was switched: the placeholders on screen start or stop their sweep. Nothing a
@@ -462,6 +486,15 @@ final class ReaderCollectionView: UICollectionView {
         isLayingOut = true
         body()
         isLayingOut = was
+    }
+
+    /// Whether the list's own pan must leave a movement to another recognizer (the divider's grip
+    /// claims a horizontal movement that starts on it). Asked when the pan would begin.
+    var panYields: ((UIPanGestureRecognizer) -> Bool)?
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer, panYields?(panGestureRecognizer) == true { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     /// Test hook: runs inside the layout pass, where UIKit makes its own offset moves.

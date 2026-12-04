@@ -114,6 +114,9 @@ private struct ReaderReady: View {
             onPositionChanged: { viewModel.onReadingPositionChanged($0) },
             onBookEndChanged: { viewModel.bookEndChanged($0) },
             onVisibleRange: { _, _ in }, onDownload: { _ in },
+            barsVisible: bars.visible,
+            // The grip's ratio is stored as the Display sheet's slider stores it.
+            onSplitRatio: { viewModel.updateAppearance(AppearanceControls.set(\.splitRatio, $0)) },
             onTap: { bars.toggle() })
         .overlay {
             if let notice = EmptyBookNotice.of(content.book, showIllustrations: appearance.showIllustrations) {

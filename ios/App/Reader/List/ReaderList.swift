@@ -8,7 +8,9 @@ import SwiftUI
 /// `startsAtTop` places the list at the book's start instead of a jump. A change of `flushToken`
 /// makes the list report a waiting position at once (`flushPosition`). `translation` and
 /// `sourceLanguage` reach the controller when they changed (`update(translation:)`,
-/// `update(sourceLanguage:)`).
+/// `update(sourceLanguage:)`). While the translation is shown the divider's grip lies over the
+/// columns: prominent while `barsVisible`; a drag's release (or a VoiceOver step) hands
+/// `onSplitRatio` the new ratio once, for the reader to store through `LiveAppearance`.
 struct ReaderList: UIViewControllerRepresentable {
     let content: ReaderContent
     let appearance: ReadingAppearance
@@ -22,6 +24,8 @@ struct ReaderList: UIViewControllerRepresentable {
     var onBookEndChanged: (Bool) -> Void
     var onVisibleRange: (ReadingPosition, ReadingPosition) -> Void = { _, _ in }
     var onDownload: (Language) -> Void = { _ in }
+    var barsVisible = true
+    var onSplitRatio: (Float) -> Void = { _ in }
     var onTap: () -> Void
 
     final class Coordinator {
@@ -51,6 +55,8 @@ struct ReaderList: UIViewControllerRepresentable {
         controller.onBookEndChanged = onBookEndChanged
         controller.onVisibleRange = onVisibleRange
         controller.onDownload = onDownload
+        controller.onSplitRatio = onSplitRatio
+        controller.barsVisible = barsVisible
         if let old = seen.content, let oldAppearance = seen.appearance,
            !Self.sameContent(old, content) || oldAppearance != appearance {
             if old.book.filePath != content.book.filePath {

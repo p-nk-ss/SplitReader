@@ -1,8 +1,8 @@
 import MirrolitCore
 import SwiftUI
 
-/// Settings: the reading appearance (`SettingsScreen.kt:156-211`, without the split ratio, the
-/// translation toggle and the default language of later phases), the library tier and, in debug
+/// Settings: the reading appearance (`SettingsScreen.kt:156-211` with "Split ratio" and "Show
+/// translation", without the default language of a later task), the library tier and, in debug
 /// builds, the premium switch for testing (`SettingsScreen.kt`'s Premium and Debug sections).
 struct SettingsScreen: View {
     let entitlement: any EntitlementRepository
@@ -14,7 +14,7 @@ struct SettingsScreen: View {
         NavigationStack {
             Form {
                 Section("Reading") {
-                    AppearanceControls(appearance: appearance.value, showsMargins: true) { transform in
+                    AppearanceControls(appearance: appearance.value, place: .settings) { transform in
                         appearance.update(transform)
                     }
                     .padding(.vertical, 8)
