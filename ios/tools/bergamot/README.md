@@ -116,9 +116,10 @@ stack frame. Models keep no reference to the service, so other live handles keep
 old service's loggers are dropped with it, so the new service registers them again without the
 "already exists" error. The service is also never destroyed at exit: as a static `unique_ptr` it
 outlived spdlog's registry, and its destructor called `std::terminate` on every process exit.
-The handle tables (loaded models and retired handles) are likewise one heap object built on first
-use and never destroyed, so no model still loaded at exit is torn down after marian's and spdlog's
-statics (until Phase 2 they were static `std::map`s with exit-time destructors).
+The handle tables (loaded models and retired handles) and the global mutex are likewise heap
+objects built on first use and never destroyed, so no model still loaded at exit is torn down after
+marian's and spdlog's statics, and a thread still inside a call at exit never meets a destroyed
+mutex (until Phase 2 they were statics with exit-time destructors).
 
 What comes back as 0 / NULL plus an error, each pinned by a test:
 - malformed YAML;

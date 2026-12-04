@@ -26,8 +26,13 @@ using namespace marian::bergamot;
 namespace {
 
 // BlockingService and TranslationModel are both documented not thread-safe, so every call that
-// touches them (and the handle table) runs under this one lock, as in the JNI wrapper.
-std::mutex gMutex;
+// touches them (and the handle table) runs under this one lock, as in the JNI wrapper. Built on
+// first use and never destroyed, like the service and the tables: no exit-time destructor, so a
+// thread still inside an engine call at exit never meets a destroyed mutex.
+std::mutex &engineMutex() {
+  static std::mutex *const m = new std::mutex();  // a function-local static: initialised once, thread-safe
+  return *m;
+}
 // A raw pointer on purpose: the service is replaced at run time (resetService) but never destroyed
 // at exit. As a static unique_ptr it was destroyed after spdlog's registry, and ~Logger's
 // spdlog::drop then threw from a destructor -> std::terminate on every process exit.
@@ -82,7 +87,7 @@ void resetService() noexcept {
 }
 
 // Retires a model whose translate threw (its own batching pool may still hold sentences) and
-// discards the service's queued state. Caller holds gMutex.
+// discards the service's queued state. Caller holds engineMutex().
 void retire(std::map<int64_t, std::shared_ptr<TranslationModel>>::iterator it, const char *why) noexcept {
   const int64_t handle = it->first;
   try {
@@ -112,7 +117,7 @@ int64_t bergamot_load(const char *config_yaml) {
       setError("load with a NULL config");
       return 0;
     }
-    std::lock_guard<std::mutex> lock(gMutex);
+    std::lock_guard<std::mutex> lock(engineMutex());
     // Marian reports a missing or corrupt model/vocab/shortlist through ABORT, which calls
     // std::abort() unless this is set; with it, ABORT throws MarianRuntimeException, caught below.
     // Every engine call follows a load, so setting it here covers translate too.
@@ -144,7 +149,7 @@ char *bergamot_translate(int64_t handle, const char *text) {
       setError("translate with NULL text");
       return nullptr;
     }
-    std::lock_guard<std::mutex> lock(gMutex);
+    std::lock_guard<std::mutex> lock(engineMutex());
     Tables &t = tables();
     auto retired = t.retired.find(handle);
     if (retired != t.retired.end()) {
@@ -197,7 +202,7 @@ void bergamot_unload(int64_t handle) {
     tLastError.clear();
     std::shared_ptr<TranslationModel> released;
     {
-      std::lock_guard<std::mutex> lock(gMutex);
+      std::lock_guard<std::mutex> lock(engineMutex());
       Tables &t = tables();
       t.retired.erase(handle);
       auto it = t.models.find(handle);

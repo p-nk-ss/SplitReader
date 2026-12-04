@@ -139,8 +139,8 @@ struct BergamotEngineTests {
         _ = try? await e.translate(packDir: dir("en-fr"), key: "en-fr", text: "bad")  // translate fails
         await e.unloadAll()
         let calls = b.threads + verifyThreads.all
-        // 4 loads (en-fr's first fails), 4 translates, 3 unloads (the failed translate's and
-        // unloadAll's two), 3 verifies.
+        // 4 loads (en-fr's first fails), 4 translates, 3 unloads (en-ru and en-de when en-fr's load
+        // fails, en-fr when its translate fails; unloadAll then finds nothing loaded), 3 verifies.
         #expect(calls.count == 14)
         #expect(calls.allSatisfy { $0.name == "bergamot" && !$0.isMain })
         #expect(Set(calls.map(\.id)).count == 1)
@@ -226,17 +226,117 @@ struct BergamotEngineTests {
         #expect(b.loads.count == 3)
     }
 
-    @Test("a damaged pack whose key is not a model pair throws unavailable naming the key")
-    func corruptKeyNotAPair() async throws {
+    @Test("a key that is not a model pair is refused before verify, load or onCorrupt")
+    func keyNotAPair() async throws {
+        let b = FakeBridge()
+        let verifies = Recorder<String>()
+        let corrupt = Recorder<String>()
+        let e = BergamotEngine(bridge: b, verify: { _, key in verifies.add(key) },
+                               onCorrupt: { key in corrupt.add(key) })
+        for key in ["xx-yy", "ru-de", "en"] {
+            await #expect(throws: OfflineEngineUnavailableError(detail: "\(key) is not a model pair")) {
+                try await e.translate(packDir: dir("xx-yy"), key: key, text: "a")
+            }
+        }
+        #expect(b.events == [])
+        #expect(verifies.all == [])
+        #expect(corrupt.all == [])
+    }
+
+    @Test("a key is blocked while onCorrupt runs: calls for it throw corrupt without touching the bridge")
+    func blockedWhileCondemned() async throws {
+        let b = FakeBridge(failTranslateOf: ["bad"])
+        let verifies = Recorder<String>()
+        let corrupt = Recorder<String>()
+        let (entered, enteredSignal) = AsyncStream<Void>.makeStream()
+        let (gate, gateOpen) = AsyncStream<Void>.makeStream()
+        let e = BergamotEngine(bridge: b, verify: { _, key in verifies.add(key) }, onCorrupt: { key in
+            corrupt.add(key)
+            enteredSignal.yield()
+            for await _ in gate { break }
+        })
+        _ = try? await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")  // first fresh failure
+        let p1 = Task { try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad") }
+        for await _ in entered { break }  // P1 is now inside onCorrupt
+        let eventsBefore = b.events
+        for text in ["p2", "p3"] {
+            await #expect(throws: OfflinePackCorruptError(pair: Self.enRu)) {
+                try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: text)
+            }
+        }
+        #expect(b.events == eventsBefore, "no bridge call for a condemned key")
+        #expect(verifies.all == ["en-ru"], "no verify for a condemned key")
+        #expect(corrupt.all == ["en-ru"])
+        #expect(await e.degraded == false)
+        gateOpen.yield()
+        await #expect(throws: OfflinePackCorruptError(pair: Self.enRu)) { try await p1.value }
+        #expect(try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "ok") == "en-ru:ok")
+        #expect(verifies.all == ["en-ru", "en-ru"], "the replacement is verified again")
+        #expect(corrupt.all == ["en-ru"])
+    }
+
+    @Test("the failed-twice rule condemns a key at most once per engine")
+    func condemnedOncePerKey() async throws {
         let b = FakeBridge(failTranslateOf: ["bad"])
         let corrupt = Recorder<String>()
         let e = BergamotEngine(bridge: b, onCorrupt: { key in corrupt.add(key) })
-        _ = try? await e.translate(packDir: dir("xx-yy"), key: "xx-yy", text: "bad")
-        let error = await #expect(throws: OfflineEngineUnavailableError.self) {
-            try await e.translate(packDir: dir("xx-yy"), key: "xx-yy", text: "bad")
+        func fail(_ key: String) async -> any Error {
+            do {
+                _ = try await e.translate(packDir: dir(key), key: key, text: "bad")
+            } catch {
+                return error
+            }
+            Issue.record("the translation did not fail")
+            return CancellationError()
         }
-        #expect(error?.detail.contains("xx-yy is not a model pair") == true)
+        _ = await fail("en-ru")
+        #expect(await fail("en-ru") as? OfflinePackCorruptError == OfflinePackCorruptError(pair: Self.enRu))
+        #expect(await fail("en-ru") is OfflineEngineUnavailableError)
+        let second = await fail("en-ru")
+        #expect((second as? OfflineEngineUnavailableError)?.detail == "translate en-ru: fake error",
+                "a second occurrence deletes nothing")
+        #expect(corrupt.all == ["en-ru"])
+        _ = await fail("en-de")
+        #expect(await fail("en-de") as? OfflinePackCorruptError
+            == OfflinePackCorruptError(pair: ModelPair(source: .english, target: .german)!),
+            "another key still gets its one")
+        #expect(corrupt.all == ["en-ru", "en-de"])
+    }
+
+    @Test("a failed load between two failures after fresh loads resets the count")
+    func failedLoadResetsCount() async throws {
+        let b = FakeBridge(failTranslateOf: ["bad"], failLoadNumbers: [2])  // the second load fails once
+        let corrupt = Recorder<String>()
+        let e = BergamotEngine(bridge: b, onCorrupt: { key in corrupt.add(key) })
+        _ = try? await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")  // fresh load, fails
+        await #expect(throws: OfflineEngineUnavailableError.self) {  // load fails, retry loads, translate fails
+            try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")
+        }
         #expect(corrupt.all == [])
+        #expect(b.loads == ["en-ru", "en-ru", "en-ru"])
+        await #expect(throws: OfflinePackCorruptError(pair: Self.enRu)) {  // two in a row now
+            try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")
+        }
+    }
+
+    @Test("a ceiling below one is read as one")
+    func ceilingClamped() async throws {
+        let b = FakeBridge()
+        let e = BergamotEngine(bridge: b, maxLoaded: 0)
+        #expect(try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "a") == "en-ru:a")
+        _ = try await e.translate(packDir: dir("en-de"), key: "en-de", text: "b")
+        #expect(await e.loadedKeys == ["en-de"])
+    }
+
+    @Test("the engine's thread runs at user-initiated quality of service with a 2 MB stack")
+    func threadQoSAndStack() async throws {
+        let b = FakeBridge()
+        let e = BergamotEngine(bridge: b)
+        _ = try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "a")
+        let info = try #require(b.threads.first)
+        #expect(info.qos == QOS_CLASS_USER_INITIATED.rawValue)
+        // The system reports the stack with its guard page (2 MB + 16 KB); the default is 512 KB.
+        #expect(info.stackSize >= 2 << 20 && info.stackSize < 3 << 20, "stack: \(info.stackSize)")
     }
 
     @Test("verify runs once per key per engine, before the key's first load")
@@ -303,9 +403,12 @@ private struct ThreadInfo: Hashable, Sendable {
     let name: String?
     let isMain: Bool
     let id: UInt
+    let qos: UInt32
+    let stackSize: Int
 
     static var current: ThreadInfo {
-        ThreadInfo(name: Thread.current.name, isMain: Thread.isMainThread, id: UInt(bitPattern: pthread_self()))
+        ThreadInfo(name: Thread.current.name, isMain: Thread.isMainThread, id: UInt(bitPattern: pthread_self()),
+                   qos: qos_class_self().rawValue, stackSize: pthread_get_stacksize_np(pthread_self()))
     }
 }
 
@@ -332,13 +435,16 @@ private final class FakeBridge: NativeBridge {
 
     private let state: Mutex<State>
     private let failLoadFor: Set<String>
+    private let failLoadNumbers: Set<Int>
     private let failTranslateOf: Set<String>
     private let onTranslate: @Sendable () -> Void
 
+    /// `failLoadNumbers`: the load calls (1-based, counting every key) that fail.
     init(failLoadFor: Set<String> = [], failFirstLoadFor: Set<String> = [], failTranslateOf: Set<String> = [],
-         onTranslate: @escaping @Sendable () -> Void = {}) {
+         failLoadNumbers: Set<Int> = [], onTranslate: @escaping @Sendable () -> Void = {}) {
         state = Mutex(State(failOnce: failFirstLoadFor))
         self.failLoadFor = failLoadFor
+        self.failLoadNumbers = failLoadNumbers
         self.failTranslateOf = failTranslateOf
         self.onTranslate = onTranslate
     }
@@ -358,7 +464,9 @@ private final class FakeBridge: NativeBridge {
             s.events.append("load \(key)")
             s.loads.append(key)
             s.threads.append(thread)
-            if failLoadFor.contains(key) || s.failOnce.remove(key) != nil { return 0 }
+            if failLoadFor.contains(key) || s.failOnce.remove(key) != nil || failLoadNumbers.contains(s.loads.count) {
+                return 0
+            }
             let handle = s.next
             s.next += 1
             s.byHandle[handle] = key

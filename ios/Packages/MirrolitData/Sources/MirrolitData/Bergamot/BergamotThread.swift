@@ -71,6 +71,9 @@ final class BergamotThread: SerialExecutor, @unchecked Sendable {
     }
 
     private let queue = Queue()
+    /// The thread's stack: 2 MB.
+    static let stackSize = 2 << 20
+
     private let thread: Thread
     let name: String
 
@@ -93,6 +96,12 @@ final class BergamotThread: SerialExecutor, @unchecked Sendable {
             queue.ended = true
         }
         thread.name = name
+        // A translation is what the reader waits for on screen.
+        thread.qualityOfService = .userInitiated
+        // Marian recurses through its expression graph; a secondary thread's default 512 KB stack
+        // is not what bergamot was built for (Android's thread gets the platform's ~1 MB default).
+        // Neither the README nor Android names a size, so 2 MB.
+        thread.stackSize = Self.stackSize
         self.name = name
         queue.executor = UnownedSerialExecutor(ordinary: self)
         thread.start()
