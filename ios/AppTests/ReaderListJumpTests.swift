@@ -730,4 +730,74 @@ struct ReaderListJumpTests {
         #expect(h.controller.isHolding)
         #expect(samePlace(topOnScreen(h), here))
     }
+
+    /// The book of the hold tests: 10 × 60 paragraphs, rows `60 + (row × 37) mod 120` pt.
+    private func storedHarness(_ window: String, _ clock: ManualClock) async -> ReaderListHarness {
+        let book = makeBook((0..<10).map { c in (title: "C\(c)", paragraphs: prose(60, chapter: c), images: [ChapterImage]()) })
+        return ReaderListHarness(
+            content: await content(book, showIllustrations: false),
+            size: window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone, clock: clock,
+            rowHeight: { 60 + CGFloat(($0 * 37) % 120) })
+    }
+
+    @Test("during a hold, two batches of changes with no layout between them, the target row 10 pt on screen: the hold runs on, its target on top, only the target reported",
+          arguments: ["phone", "tablet"])
+    func holdSurvivesBatchesWithoutLayout(window: String) async {
+        let clock = ManualClock()
+        let h = await storedHarness(window, clock)
+        defer { h.close(); files.close() }
+        let item = row(h, 5, 30)
+        let offset = Int(h.storedHeight(ofRow: item)) - 10
+        let target = ReadingPosition(chapter: 5, paragraph: 30, offset: offset)
+        h.jump(target)
+        clock.advance(1)
+        h.setHeights([item: h.storedHeight(ofRow: item) + 86, item + 1: h.storedHeight(ofRow: item + 1) + 40])
+        h.setHeights([item: h.storedHeight(ofRow: item) + 55, item + 2: h.storedHeight(ofRow: item + 2) - 20])
+        #expect(h.controller.isHolding, "\(window): the hold survived the second batch")
+        #expect(abs(h.screenTop(of: item)! + CGFloat(offset)) <= 0.5, "\(window): \(h.screenTop(of: item)!)")
+        h.layout()
+        clock.advance(1)
+        #expect(h.controller.isHolding)
+        #expect(abs(h.screenTop(of: item)! + CGFloat(offset)) <= 0.5)
+        #expect(h.positions == [target], "\(window): reported \(h.positions)")
+    }
+
+    @Test("a hold that expires right after a change leaves the top where the hold had it",
+          arguments: ["phone", "tablet"])
+    func holdExpiringAfterAChange(window: String) async {
+        let clock = ManualClock()
+        let h = await storedHarness(window, clock)
+        defer { h.close(); files.close() }
+        let item = row(h, 5, 30)
+        let offset = Int(h.storedHeight(ofRow: item)) - 10
+        let target = ReadingPosition(chapter: 5, paragraph: 30, offset: offset)
+        h.jump(target)
+        clock.advance(9.9)
+        h.setHeight(ofRow: item, to: h.storedHeight(ofRow: item) + 86)
+        clock.advance(0.2)  // the hold's deadline passes before any other layout
+        #expect(!h.controller.isHolding)
+        h.layout()
+        #expect(abs(h.screenTop(of: item)! + CGFloat(offset)) <= 0.5, "\(window): \(h.screenTop(of: item)!)")
+        clock.advance(1)
+        #expect(h.controller.currentPosition() == target)
+    }
+
+    @Test("ruling R2 during a hold: the target 60 pt into a 75 pt row that becomes 35 pt — the hold keeps the row's last point at the top, offset 34",
+          arguments: ["phone", "tablet"])
+    func holdTargetRowShrinksPastItsOffset(window: String) async {
+        let clock = ManualClock()
+        let h = await storedHarness(window, clock)
+        defer { h.close(); files.close() }
+        let item = row(h, 5, 30)
+        h.setHeight(ofRow: item, to: 75)
+        h.layout()
+        h.jump(ReadingPosition(chapter: 5, paragraph: 30, offset: 60))
+        clock.advance(1)
+        h.setHeight(ofRow: item, to: 35)
+        h.layout()
+        #expect(h.controller.isHolding)
+        let top = h.list.contentOffset.y
+        #expect(abs(h.controller.frame(of: item)!.maxY - top - 1) <= 0.5, "\(window): bottom \(h.controller.frame(of: item)!.maxY - top)")
+        #expect(h.controller.currentPosition() == ReadingPosition(chapter: 5, paragraph: 30, offset: 34))
+    }
 }

@@ -781,31 +781,35 @@ extension ReaderListLayoutTests {
         #expect(h.controller.currentPosition() == place)
     }
 
-    @Test("twenty seeded height changes of the rows around the top edge: the paragraph on top drifts by at most 1 pt in all",
+    @Test("thirty seeded height changes (5–300 pt) of the rows around the top edge: the row on top stays scrolled into by min(what was scrolled into it, its height − 1), within 1 pt in all",
           arguments: windows)
     func randomChanges(window: String) async {
         let clock = ManualClock()
         let h = await Self.reading(window, clock: clock)
         defer { h.close() }
-        let row = Self.top(h, clock, into: 20, visible: 100)
-        let top = h.screenTop(of: row)!
+        let row = Self.top(h, clock, into: 60, visible: 100)
+        var into: CGFloat = 60
         var seed: UInt32 = 2_024
         func next(_ n: UInt32) -> Int {
             seed = seed &* 1_103_515_245 &+ 12_345
             return Int((seed >> 16) % n)
         }
-        var lessThanHalf = 0
-        for i in 0..<20 {
+        var lessThanHalf = 0, shrankPast = 0
+        for i in 0..<30 {
             let changed = row - 3 + next(7)
-            // Never as short as the 20 pt scrolled into the row on top; often less than twice that.
-            let height = CGFloat(30 + next(270))
-            if changed == row, h.storedHeight(ofRow: row) < 40 { lessThanHalf += 1 }
+            let height = CGFloat(5 + next(296))
+            if changed == row {
+                if h.storedHeight(ofRow: row) < 2 * into { lessThanHalf += 1 }
+                if height - 1 < into { shrankPast += 1 }
+                into = min(into, height - 1)  // ruling R2
+            }
             h.setHeight(ofRow: changed, to: height)
             h.layout()
-            #expect(abs(h.screenTop(of: row)! - top) <= 1,
-                    "\(window) change \(i): row \(changed) → \(height): drift \(h.screenTop(of: row)! - top)")
+            #expect(abs(h.screenTop(of: row)! + into) <= 1,
+                    "\(window) change \(i): row \(changed) → \(height): top \(h.screenTop(of: row)!), expected \(-into)")
         }
         #expect(lessThanHalf > 0, "the row on top changed while less than half on screen")
+        #expect(shrankPast > 0, "the row on top shrank past what was scrolled into it")
         #expect(Self.topRow(h) == row)
     }
 
@@ -932,6 +936,10 @@ extension ReaderListLayoutTests {
         #expect(h.list.contentOffset.y <= h.maxOffset + 0.25, "\(window): offset \(h.list.contentOffset.y), end \(h.maxOffset)")
         let last = h.controller.frame(of: h.controller.content.index.rows.count - 1)!
         #expect(abs(last.maxY - (h.list.contentOffset.y + h.list.bounds.height)) <= 0.5, "\(window): blank below the end")
+        // The place the clamp moved to is what is read and reported.
+        clock.advance(1)
+        #expect(h.controller.currentPosition() == topOnScreen(h))
+        #expect(h.positions.last == topOnScreen(h), "\(window): reported \(h.positions)")
     }
 
     @Test("three rows above the top edge change height at once: the text on top does not move, nor when they come back in from above",
@@ -963,5 +971,163 @@ extension ReaderListLayoutTests {
         for above in [row - 1, row - 2, row - 3] {
             #expect(h.controller.frame(of: above)!.height == h.storedHeight(ofRow: above), "row \(above) measured")
         }
+    }
+
+    @Test("ruling R2: 60 pt into a 75 pt row on top that becomes 35 pt — its last point at the top edge, the next row right below, the same paragraph reported at offset 34",
+          arguments: windows)
+    func anchorShrinksPastWhatWasScrolledInto(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 60, visible: 15)
+        let place = h.controller.currentPosition()
+        #expect(place.offset == 60)
+        h.setHeight(ofRow: row, to: 35)
+        h.layout()
+        let top = h.list.contentOffset.y
+        #expect(h.controller.frame(of: row)!.height == 35)
+        #expect(abs(h.controller.frame(of: row)!.maxY - top - 1) <= 0.5, "\(window): bottom \(h.controller.frame(of: row)!.maxY - top)")
+        #expect(abs(h.controller.frame(of: row + 1)!.minY - top - 1) <= 0.5)
+        clock.advance(1)
+        var shrunk = place
+        shrunk.offset = 34
+        #expect(h.controller.currentPosition() == shrunk)
+        #expect(h.positions.last == shrunk, "\(window): reported \(h.positions)")
+    }
+
+    @Test("a finger resting on the list (no drag, no scroll callback): the rows that waited are re-configured once the touch ends, the top kept",
+          arguments: windows)
+    func rowsWaitForTheTouchToEnd(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 60, visible: 15)
+        let top = h.screenTop(of: row)!
+        let configured = h.configurations[row, default: 0]
+        h.controller.place.trackingOverride = true
+        h.setHeight(ofRow: row, to: h.storedHeight(ofRow: row) + 86)
+        h.layout()
+        #expect(h.configurations[row, default: 0] == configured)
+        h.controller.place.trackingOverride = nil  // the finger lifts: no drag ended, no tap
+        h.list.touchesEnded([], with: nil)
+        h.layout()
+        #expect(h.configurations[row, default: 0] == configured + 1, "\(window): re-configured at the touch's end")
+        #expect(h.controller.frame(of: row)!.height == h.storedHeight(ofRow: row))
+        #expect(abs(h.screenTop(of: row)! - top) <= 0.5)
+    }
+
+    @Test("rows that wait with no end callback at all are re-configured by the retry: every 250 ms while waiting, at once when nothing scrolls any more",
+          arguments: windows)
+    func rowsWaitForTheRetry(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 60, visible: 15)
+        let top = h.screenTop(of: row)!
+        let configured = h.configurations[row, default: 0]
+        h.controller.place.trackingOverride = true
+        h.setHeight(ofRow: row, to: h.storedHeight(ofRow: row) + 86)
+        clock.advance(0.3)  // one retry while the finger is still down: still waiting
+        h.layout()
+        #expect(h.configurations[row, default: 0] == configured)
+        h.controller.place.trackingOverride = nil  // the flags clear; no callback, no touch end
+        clock.advance(0.15)  // 0.45 s: the retry re-armed at 0.25 s is due at 0.5 s
+        h.layout()
+        #expect(h.configurations[row, default: 0] == configured, "\(window): not before the next retry")
+        clock.advance(0.1)
+        h.layout()
+        #expect(h.configurations[row, default: 0] == configured + 1, "\(window): re-configured by the retry")
+        #expect(abs(h.screenTop(of: row)! - top) <= 0.5)
+    }
+
+    @Test("a scroll's end callback flushes the waiting rows even while the list's flags still say it scrolls",
+          arguments: windows, motions)
+    func scrollEndFlushesWhateverTheFlags(window: String, motion: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 60, visible: 15)
+        let top = h.screenTop(of: row)!
+        let configured = h.configurations[row, default: 0]
+        if motion == "tracking" { h.controller.place.trackingOverride = true } else { h.controller.place.deceleratingOverride = true }
+        h.setHeight(ofRow: row, to: h.storedHeight(ofRow: row) + 86)
+        if motion == "tracking" {
+            h.controller.scrollViewDidEndDragging(h.list, willDecelerate: false)
+        } else {
+            h.controller.scrollViewDidEndDecelerating(h.list)
+        }
+        h.controller.place.trackingOverride = nil
+        h.controller.place.deceleratingOverride = nil
+        h.layout()
+        #expect(h.configurations[row, default: 0] == configured + 1, "\(window) \(motion)")
+        #expect(abs(h.screenTop(of: row)! - top) <= 0.5)
+    }
+
+    @Test("rowsChanged called inside a layout pass waits for the next turn, then re-configures with the top kept",
+          arguments: windows)
+    func rowsChangedInsideALayoutPass(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 60, visible: 15)
+        let top = h.screenTop(of: row)!
+        let configured = h.configurations[row, default: 0]
+        var waitingInPass: Set<Int> = []
+        let list = h.controller.collectionView!
+        list.insideLayoutPass = { [unowned list] in
+            list.insideLayoutPass = nil
+            h.setHeight(ofRow: row, to: h.storedHeight(ofRow: row) + 86)
+            waitingInPass = h.controller.waitingRows
+        }
+        list.setNeedsLayout()
+        h.layout()
+        #expect(waitingInPass == [row], "\(window): waited inside the pass")
+        #expect(h.configurations[row, default: 0] == configured + 1)
+        #expect(h.controller.frame(of: row)!.height == h.storedHeight(ofRow: row))
+        #expect(abs(h.screenTop(of: row)! - top) <= 0.5)
+    }
+
+    @Test("a theme change while rows wait re-colours the others and leaves the waiting rows to the scroll's end",
+          arguments: windows)
+    func recolourLeavesWaitingRows(window: String) async {
+        let clock = ManualClock()
+        let h = await Self.reading(window, clock: clock)
+        defer { h.close() }
+        let row = Self.top(h, clock, into: 60, visible: 15)
+        let top = h.screenTop(of: row)!
+        let configured = h.configurations
+        h.controller.place.trackingOverride = true
+        h.setHeight(ofRow: row, to: h.storedHeight(ofRow: row) + 86)
+        var sepia = ReadingAppearance.defaults
+        sepia.theme = .SEPIA
+        h.update(appearance: sepia)
+        #expect(h.configurations[row] == configured[row], "\(window): the waiting row was not re-configured")
+        #expect(h.configurations[row + 1] == configured[row + 1].map { $0 + 1 }, "\(window): another row was re-coloured")
+        #expect(abs(h.screenTop(of: row)! - top) <= 0.5)
+        h.controller.place.trackingOverride = nil
+        h.controller.scrollViewDidEndDragging(h.list, willDecelerate: false)
+        h.layout()
+        #expect(h.configurations[row] == configured[row].map { $0 + 1 })
+        #expect(abs(h.screenTop(of: row)! - top) <= 0.5)
+    }
+
+    @Test("rows waiting when the rows themselves change (same book, other rows) are forgotten, also when no jump follows (a list not placed yet)",
+          arguments: windows)
+    func waitingRowsDroppedWithTheRows(window: String) async {
+        let book = makeBook((0..<10).map { c in (title: "C\(c)", paragraphs: prose(60, chapter: c), images: [ChapterImage]()) })
+        let h = ReaderListHarness(
+            content: await Self.content(book, showIllustrations: false),
+            size: window == "tablet" ? ReaderListHarness.tablet : ReaderListHarness.phone, clock: ManualClock(),
+            rowHeight: { _ in 120 })
+        defer { h.close() }
+        let row = 2
+        h.controller.place.trackingOverride = true
+        h.setHeight(ofRow: row, to: h.storedHeight(ofRow: row) + 86)
+        #expect(h.controller.waitingRows == [row])
+        var longer = book
+        longer.chapters[0] = Chapter(index: 0, title: book.chapters[0].title, paragraphs: book.chapters[0].paragraphs + ["One more."], images: [])
+        h.update(content: await Self.content(longer, showIllustrations: false), appearance: h.controller.appearance)
+        #expect(h.controller.waitingRows.isEmpty, "\(window): \(h.controller.waitingRows)")
+        h.controller.place.trackingOverride = nil
     }
 }

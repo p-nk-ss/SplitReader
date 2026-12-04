@@ -107,6 +107,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         // After every layout pass of the list — any change of its bounds, by a scroll or by code —
         // the tall paragraphs on screen make their visible bands exist before the next display, then
         // a running hold re-applies its target and the place is read.
+        list.touchesFinished = { [weak self] in self?.touchesEnded() }
         list.didLayout = { [weak self, unowned list] in
             for case let cell as ParagraphCell in list.visibleCells { cell.textBlock.updateBands() }
             self?.listDidLayout()
@@ -144,6 +145,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         if !sameBook { forgetPlace() }
         let before = isViewLoaded ? placeBeforeChange() : nil
         let sameRows = sameBook && content.index.rows == self.content.index.rows
+        if !sameRows { dropWaitingRows() }  // their indices name other rows now
         self.content = content
         self.appearance = appearance
         guard isViewLoaded else { return }
@@ -173,11 +175,16 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     /// The rows on screen and those prepared around them take the new colours in place: no row is
     /// reloaded, so none returns to its estimate and no picture is decoded again.
+    /// Rows still waiting for a scroll to end (`rowsChanged`) are left to that path: re-configured
+    /// here they would change height without the place being kept.
     private func recolourRows() {
+        flushQueuedRows()
         let visible = collectionView.indexPathsForVisibleItems.map(\.item)
         guard let first = visible.min(), let last = visible.max() else { return }
         let count = content.index.rows.count
-        let around = max(0, first - Self.recolourMargin)...min(count - 1, last + Self.recolourMargin)
+        let waiting = waitingRows
+        let around = (max(0, first - Self.recolourMargin)...min(count - 1, last + Self.recolourMargin))
+            .filter { !waiting.contains($0) }
         UIView.performWithoutAnimation {
             collectionView.reconfigureItems(at: around.map { IndexPath(item: $0, section: 0) })
         }
@@ -301,6 +308,19 @@ final class ReaderCollectionView: UICollectionView {
 
     /// Test hook: runs inside the layout pass, where UIKit makes its own offset moves.
     var insideLayoutPass: (() -> Void)?
+    /// A touch on the list ended or was cancelled (a finger resting without a drag sends no scroll
+    /// callback when it lifts).
+    var touchesFinished: (() -> Void)?
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        touchesFinished?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        touchesFinished?()
+    }
 
     override func layoutSubviews() {
         asLayout {
