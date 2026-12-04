@@ -415,6 +415,17 @@ import Testing
         }
     }
 
+    /// Java knows none of these; libxml2 reads some of them as windows-1251 on one platform or
+    /// another. The list is fixed, so iOS and macOS refuse the same names.
+    @Test("other spellings of windows-1251 fail as in Java, on every platform")
+    func otherWindows1251Spellings() throws {
+        for name in ["X-CP1251", "CP_1251", "cp-1251", "windows1251", "x-windows-1251", "ansi1251", "ibm-5347", "MS-CYRL"] {
+            #expect(throws: XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: \(name)")) {
+                try events(cp1251("", [0xCF], encoding: name))
+            }
+        }
+    }
+
     @Test("a windows-1251 book longer than one read arrives whole, compared by scalars")
     func windows1251LongBook() throws {
         let bytes = (0..<300_000).map { i -> UInt8 in [0xC0, 0xFF, 0xA8, 0xB8, 0xB9, 0x20, 0x96, 0x97][i % 8] }
