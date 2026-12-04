@@ -53,33 +53,58 @@ class ReaderRowCell: UICollectionViewCell {
 /// row's heights when its content changes.
 @MainActor
 final class RowHeights {
+    /// A row's height is kept per width and drawn variant.
     private struct Key: Hashable {
+        let width: CGFloat
+        let variant: Int
+    }
+
+    /// By row, so forgetting some rows touches only them.
+    private var values: [ReaderRow: [Key: CGFloat]] = [:]
+    /// How many heights were measured (not answered from the cache); for tests.
+    private(set) var measurements = 0
+    /// How many times each kept (row, width, variant) was measured since it was last forgotten (tests).
+    private var counts: [ReaderRow: [Key: Int]] = [:]
+
+    func height(_ row: ReaderRow, width: CGFloat, variant: Int = 0, measure: () -> CGFloat) -> CGFloat {
+        let key = Key(width: width, variant: variant)
+        if let value = values[row]?[key] { return value }
+        measurements += 1
+        counts[row, default: [:]][key, default: 0] += 1
+        measuredCounts[Entry(row: row, width: width, variant: variant), default: 0] += 1
+        let value = measure()
+        values[row, default: [:]][key] = value
+        return value
+    }
+
+    /// The most times one (row, width, variant) was measured while it was not forgotten (tests): more
+    /// than 1 means the cache did not answer a height it had.
+    var mostMeasurementsOfOneKey: Int {
+        counts.values.flatMap(\.values).max() ?? 0
+    }
+
+    /// One cached height's key, as tests see it.
+    struct Entry: Hashable {
         let row: ReaderRow
         let width: CGFloat
         let variant: Int
     }
 
-    private var values: [Key: CGFloat] = [:]
-    /// How many heights were measured (not answered from the cache); for tests.
-    private(set) var measurements = 0
-
-    func height(_ row: ReaderRow, width: CGFloat, variant: Int = 0, measure: () -> CGFloat) -> CGFloat {
-        let key = Key(row: row, width: width, variant: variant)
-        if let value = values[key] { return value }
-        measurements += 1
-        let value = measure()
-        values[key] = value
-        return value
-    }
+    /// How many times each (row, width, variant) was ever measured, forgotten or not (tests): a key
+    /// whose count grows was measured again.
+    private(set) var measuredCounts: [Entry: Int] = [:]
 
     func removeAll() {
         values.removeAll()
+        counts.removeAll()
     }
 
     /// Forgets the heights of `rows` at every width (their content changed; the next layout
-    /// measures them), in one pass.
+    /// measures them): only those rows' entries are touched.
     func remove(_ rows: Set<ReaderRow>) {
-        guard !rows.isEmpty else { return }
-        values = values.filter { !rows.contains($0.key.row) }
+        for row in rows {
+            values[row] = nil
+            counts[row] = nil
+        }
     }
 }

@@ -31,7 +31,14 @@ extension ReaderListController {
         guard let range = visibleRange() else { return }
         if place.rangeDue {
             place.rangeDue = false
-            reportRange(range)
+            // A re-jump to the place shown (a re-layout) shows the same paragraphs: nothing to say.
+            if range == place.rangeReported {
+                place.rangeTimer?.cancel()
+                place.rangeTimer = nil
+                place.rangeWaiting = nil
+            } else {
+                reportRange(range)
+            }
             return
         }
         guard range != place.rangeWaiting else { return }

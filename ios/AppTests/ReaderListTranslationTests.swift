@@ -113,6 +113,54 @@ struct ReaderListTranslationTests {
         #expect(names(gone) == ["0:0", "0:2"])
     }
 
+    @Test("a download's progress changes a row only when what it draws changes: 0.123 → 0.124 (both 12 %) none; 0.129 → 0.131 the rows of that language only; running → failed those rows")
+    func downloadProgressChangesWhatIsDrawnOnly() {
+        let originals: (Int, Int) -> String? = { c, p in "Original \(c):\(p)" }
+        var base = TranslationSnapshot.off
+        base.shown = true
+        base.target = .russian
+        base.translations = [0: ["a", "b", "c"], 1: ["x", "y"]]
+        base.notes = [0: [1: .needsModel(.german, .bergamot)], 1: [0: .needsModel(.german, .bergamot), 1: .needsModel(.french, .bergamot)]]
+        func names(_ from: [Language: LanguageDownload], _ to: [Language: LanguageDownload]) -> Set<String> {
+            var old = base, new = base
+            old.downloads = from
+            new.downloads = to
+            return Set(new.changedParagraphs(from: old, originals: originals).map { "\($0.chapter):\($0.paragraph)" })
+        }
+        #expect(names([.german: .running(0.123)], [.german: .running(0.124)]).isEmpty)
+        #expect(names([.german: .running(0.129), .french: .running(0.5)], [.german: .running(0.131), .french: .running(0.5)]) == ["0:1", "1:0"])
+        #expect(names([.german: .running(0.4)], [.german: .failed]) == ["0:1", "1:0"])
+        #expect(names([.french: .running(nil)], [.french: .running(.nan)]).isEmpty, "both unknown")
+    }
+
+    @Test("the diff of a 5,000-paragraph chapter where one translation changed (the engine's copy-and-replace): one chapter walked, at most one text's bytes compared, the one row named; an untouched book walks nothing")
+    func longChapterDiffIsBounded() {
+        let texts = (0..<5_000).map { "Перевод абзаца \($0): " + String(repeating: "длинный текст перевода ", count: 4) }
+        var old = TranslationSnapshot.off
+        old.shown = true
+        old.target = .russian
+        old.translations = [0: texts, 1: Array(texts.prefix(100))]
+        var new = old
+        new.translations[0]![2_345] = "Новый перевод."
+        let originals: (Int, Int) -> String? = { _, _ in "An original paragraph." }
+        var cost = TranslationSnapshot.DiffCost()
+        let changed = new.changedParagraphs(from: old, originals: originals, cost: &cost)
+        #expect(changed.map { "\($0.chapter):\($0.paragraph)" } == ["0:2345"])
+        #expect(cost.chaptersWalked == 1, "\(cost)")
+        #expect(cost.textsCompared <= 1, "\(cost)")
+        // The same length, other bytes: decided by comparing that one text.
+        var same = old
+        let replaced = texts[17].replacingOccurrences(of: "длинный", with: "краткий")
+        #expect(replaced.utf8.count == texts[17].utf8.count)
+        same.translations[0]![17] = replaced
+        cost = TranslationSnapshot.DiffCost()
+        #expect(same.changedParagraphs(from: old, originals: originals, cost: &cost).map(\.paragraph) == [17])
+        #expect(cost == TranslationSnapshot.DiffCost(chaptersWalked: 1, textsCompared: 1), "\(cost)")
+        cost = TranslationSnapshot.DiffCost()
+        #expect(old.changedParagraphs(from: old, originals: originals, cost: &cost).isEmpty)
+        #expect(cost == TranslationSnapshot.DiffCost(), "\(cost)")
+    }
+
     // MARK: update(translation:)
 
     @Test("a translation arriving for the row on top (at rest, less than half on screen), for one above it and for one below: no other row is configured again, a row on screen is configured once and grows; the top paragraph stays within 0.5 pt; no jump, no hold, the position unchanged; the row above shows it when it comes back in",
@@ -276,6 +324,47 @@ struct ReaderListTranslationTests {
         snapshot.translations[0]![2] = String(repeating: "Длинный перевод. ", count: 60)
         h.show(snapshot)
         #expect(h.controller.frame(of: row)!.height == grown)
+    }
+
+    @Test("a source and a target change in one update make one re-layout; a re-layout that shows the same paragraphs reports no range again",
+          arguments: windows)
+    func oneRelayoutAndNoRepeatedRange(window: String) async {
+        let r = await Reading(window, snapshot: Self.snapshot())
+        defer { r.close() }
+        let h = r.h
+        r.clock.advance(1)
+        let reloads = h.controller.reloads
+        let ranges = h.ranges.count
+        var snapshot = h.controller.translation
+        snapshot.target = .german
+        h.controller.update(translation: snapshot, sourceLanguage: .english)
+        h.layout()
+        r.clock.advance(1)
+        #expect(h.controller.reloads == reloads + 1, "\(window): \(h.controller.reloads - reloads) re-layouts")
+        #expect(h.controller.translation.target == .german && h.controller.sourceLanguage == .english)
+        #expect(h.ranges.count == ranges, "\(window): \(h.ranges.count - ranges) ranges")
+    }
+
+    @Test("another display scale (a move to another screen) re-lays the rows out on its pixels, the place kept",
+          arguments: windows)
+    func displayScaleChangeKeepsThePlace(window: String) async {
+        let r = await Reading(window, snapshot: Self.snapshot())
+        defer { r.close() }
+        let h = r.h
+        let place = h.controller.currentPosition()
+        let reloads = h.controller.reloads
+        let scale: CGFloat = h.list.traitCollection.displayScale == 2 ? 3 : 2
+        h.controller.traitOverrides.displayScale = scale
+        h.layout()
+        #expect(h.controller.reloads == reloads + 1, "\(window): \(h.controller.reloads - reloads) re-layouts")
+        #expect(h.controller.currentPosition() == place, "\(window)")
+        let cells = h.list.visibleCells.compactMap { $0 as? ParagraphCell }
+        #expect(!cells.isEmpty)
+        for cell in cells {
+            #expect(cell.translation?.scale == scale, "\(window)")
+            let x = cell.rule.frame.minX * scale
+            #expect(abs(x - x.rounded()) < 1e-6, "\(window): rule at \(cell.rule.frame.minX)")
+        }
     }
 
     // MARK: Visible range

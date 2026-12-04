@@ -22,6 +22,9 @@ struct TranslationDrawing {
     var palette: ReaderPalette
     /// No shimmer and no cross-fade.
     var reduceMotion: Bool
+    /// Points per device pixel of the screen the list is on: the columns and the rule sit on whole
+    /// pixels (text placed between pixels is resampled and looks soft).
+    var scale: CGFloat = 1
 }
 
 /// One paragraph (Android `ParagraphItem`, ReaderPane.kt:380-493). Without a translation drawing: the
@@ -63,6 +66,14 @@ final class ParagraphCell: ReaderRowCell {
         translationColumn.clipsToBounds = false
         for view in [translationBlock, placeholder, noteView] as [UIView] { translationColumn.addSubview(view) }
         noteView.onTap = { [weak self] language in self?.onDownload?(language) }
+    }
+
+    /// A cell taken from the pool shows its paragraph afresh: no cross-fade, even for the paragraph
+    /// it showed before (the fade is for a shown cell whose translation arrives); no shimmer until shown.
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        shown = nil
+        placeholder.setShimmerRunning(false)
     }
 
     func configure(
@@ -131,6 +142,7 @@ final class ParagraphCell: ReaderRowCell {
         var hasher = Hasher()
         hasher.combine(drawing.ratio)
         hasher.combine(drawing.originalOnRight)
+        hasher.combine(drawing.scale)
         switch drawing.content {
         case let .placeholder(metrics):
             hasher.combine(0)
@@ -165,18 +177,39 @@ final class ParagraphCell: ReaderRowCell {
                 original: CGRect(x: margin, y: 0, width: textWidth, height: height), column: .zero, rule: .zero,
                 height: height + spacing)
         }
-        // The rule's x: the original's share from the left, or from the right in a right-to-left book.
-        let split = width * (translation.originalOnRight ? 1 - translation.ratio : translation.ratio)
-        let left = CGRect(x: margin, y: 0, width: max(1, split - Self.columnGap - margin), height: 0)
-        let right = CGRect(x: split + Self.columnGap, y: 0, width: max(1, width - split - Self.columnGap - margin), height: 0)
-        var original = translation.originalOnRight ? right : left
-        var column = translation.originalOnRight ? left : right
+        let layout = Self.columns(
+            width: width, ratio: translation.ratio, originalOnRight: translation.originalOnRight, margin: margin,
+            scale: translation.scale)
+        var original = layout.original, column = layout.column, rule = layout.rule
         original.size.height = textBlock.height(forWidth: original.width)
         column.size.height = columnHeight(width: column.width)
         let tallest = max(original.height, column.height)
-        return Frames(
-            original: original, column: column, rule: CGRect(x: split - 0.5, y: 0, width: 1, height: tallest),
-            height: tallest + spacing)
+        rule.size.height = tallest
+        return Frames(original: original, column: column, rule: rule, height: tallest + spacing)
+    }
+
+    /// The narrowest a column gets (one pixel is not readable, but the layout never inverts).
+    static let minimumColumn: CGFloat = 1
+
+    /// The columns' boxes and the rule in a row `width` wide (heights 0), on whole device pixels:
+    /// the split `width × ratio` (`width × (1 − ratio)` when the original is on the right) rounded to
+    /// a pixel, the 1 pt rule starting on the pixel nearest half a point before it, each column
+    /// `columnGap` from the rule and `margin` (rounded to a pixel) from its edge. The left column,
+    /// gaps, rule, right column and margins add up to the row, unless a column is held at
+    /// `minimumColumn`. Nothing has a minimum readable width: a column narrower than a word wraps
+    /// letter by letter (a 320 pt Slide Over list at margin 48 and ratio 0.3 gives 36 pt).
+    static func columns(
+        width: CGFloat, ratio: CGFloat, originalOnRight: Bool, margin: CGFloat, scale: CGFloat
+    ) -> (original: CGRect, column: CGRect, rule: CGRect) {
+        let s = max(1, scale)
+        func pixel(_ v: CGFloat) -> CGFloat { (v * s).rounded() / s }
+        let split = pixel(width * (originalOnRight ? 1 - ratio : ratio))
+        let rule = CGRect(x: pixel(split - 0.5), y: 0, width: 1, height: 0)
+        let m = pixel(margin)
+        let left = CGRect(x: m, y: 0, width: max(minimumColumn, rule.minX - columnGap - m), height: 0)
+        let rightX = rule.maxX + columnGap
+        let right = CGRect(x: rightX, y: 0, width: max(minimumColumn, width - m - rightX), height: 0)
+        return (originalOnRight ? right : left, originalOnRight ? left : right, rule)
     }
 
     /// The translation column's height at `width`: the placeholder's, or the note line's and the text's.
@@ -246,7 +279,11 @@ final class TranslationPlaceholderView: UIView {
     private(set) var metrics: Metrics?
     let bars = (0..<3).map { _ in UIView() }
     private let bands = (0..<3).map { _ in CAGradientLayer() }
-    private var shimmers = false
+    /// Motion is allowed (Reduce Motion off).
+    private var motionAllowed = false
+    /// The cell is displayed (not ended, not back in the pool).
+    private var running = true
+    private var shimmers: Bool { metrics != nil && motionAllowed && running }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -261,23 +298,44 @@ final class TranslationPlaceholderView: UIView {
         isAccessibilityElement = true
         accessibilityLabel = "Translating"
         accessibilityTraits = .staticText
+        // Core Animation drops a layer's animations while the app is in the background: back in
+        // front, the sweep starts again.
+        for name in [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(cameToFront), name: name, object: nil)
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The bars for `metrics` (nil: none shown) in `palette`, shimmering or still.
+    @objc private func cameToFront() {
+        updateShimmer()
+    }
+
+    /// The bars for `metrics` (nil: none shown) in `palette`, shimmering (`shimmer`: motion allowed)
+    /// or still.
     func configure(_ metrics: Metrics?, palette: ReaderPalette, shimmer: Bool) {
         self.metrics = metrics
-        shimmers = shimmer && metrics != nil
+        motionAllowed = shimmer
         let highlight = Self.blend(palette.bg3, palette.ink, 0.07)
         for (bar, band) in zip(bars, bands) {
             bar.backgroundColor = palette.bg3
             band.colors = [palette.bg3.cgColor, highlight.cgColor, palette.bg3.cgColor]
-            band.isHidden = !shimmers
         }
         updateShimmer()
         setNeedsLayout()
+    }
+
+    /// Reduce Motion changed: the sweep stops or starts, nothing else changes.
+    func setMotionAllowed(_ allowed: Bool) {
+        motionAllowed = allowed
+        updateShimmer()
+    }
+
+    /// The cell is displayed (true) or has ended display or gone back to the pool (false).
+    func setShimmerRunning(_ on: Bool) {
+        running = on
+        updateShimmer()
     }
 
     /// The bars' total height.
@@ -307,7 +365,11 @@ final class TranslationPlaceholderView: UIView {
     }
 
     private func updateShimmer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         for (bar, band) in zip(bars, bands) {
+            band.isHidden = !shimmers
             guard shimmers, window != nil, bar.bounds.width > 0 else {
                 band.removeAnimation(forKey: Self.shimmerKey)
                 continue
@@ -394,12 +456,7 @@ final class ParagraphNoteView: UIView {
 
         /// The button's text for the download of the note's language.
         static func buttonTitle(_ download: LanguageDownload?) -> String {
-            switch download {
-            case nil: "Download and translate"
-            case let .running(progress?): "Downloading… \(Int(progress * 100))%"
-            case .running(nil): "Downloading…"
-            case .failed: "Download failed — retry"
-            }
+            LanguageDownload.title(download)
         }
     }
 

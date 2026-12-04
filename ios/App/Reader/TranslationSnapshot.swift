@@ -5,6 +5,19 @@ import MirrolitCore
 enum LanguageDownload: Equatable, Sendable {
     case running(Float?)
     case failed
+
+    /// The download button's text for `download` (Android `ParagraphNoteLine`). It alone decides how
+    /// the button looks: filled only for "Download and translate", taps ignored while "Downloading…".
+    /// A progress outside 0…1 is clamped; one that is not a finite number reads as unknown.
+    static func title(_ download: LanguageDownload?) -> String {
+        switch download {
+        case nil: "Download and translate"
+        case let .running(progress?) where progress.isFinite:
+            "Downloading… \(Int(min(max(progress, 0), 1) * 100))%"
+        case .running: "Downloading…"
+        case .failed: "Download failed — retry"
+        }
+    }
 }
 
 /// What the reader list draws in the translation column (Android `chapterTranslations`,
@@ -55,19 +68,35 @@ struct TranslationSnapshot: Equatable, Sendable {
         }
     }
 
+    /// What a diff did, for tests: how many chapters' arrays it walked and how many texts' bytes it
+    /// had to compare (a text with the same storage or another length is decided without that).
+    struct DiffCost: Equatable {
+        var chaptersWalked = 0
+        var textsCompared = 0
+    }
+
     /// The paragraphs whose translation column draws something else in `self` than in `old`, for a
     /// list whose columns are laid out the same in both (`shown`, `splitRatio` and `target` equal).
-    /// Only the chapters whose translations or notes changed are compared paragraph by paragraph
-    /// (an unchanged chapter's array is usually the same storage: equal at once), and a paragraph is
-    /// named only when its drawn column really differs.
+    /// One pass, no text decoded: a chapter whose array is the same storage in both is skipped; in a
+    /// walked chapter each paragraph's text is decided by its storage, then its UTF-8 length, and only
+    /// then its bytes (the engine copies a chapter's array and replaces one text: the others keep
+    /// their storage). A candidate is named only when its drawn column really differs.
     func changedParagraphs(from old: TranslationSnapshot, originals: (Int, Int) -> String?) -> [(chapter: Int, paragraph: Int)] {
+        var cost = DiffCost()
+        return changedParagraphs(from: old, originals: originals, cost: &cost)
+    }
+
+    func changedParagraphs(
+        from old: TranslationSnapshot, originals: (Int, Int) -> String?, cost: inout DiffCost
+    ) -> [(chapter: Int, paragraph: Int)] {
         var candidates: [Int: Set<Int>] = [:]
-        for chapter in Set(translations.keys).union(old.translations.keys)
-        where translations[chapter] != old.translations[chapter] {
+        for chapter in Set(translations.keys).union(old.translations.keys) {
             let new = translations[chapter] ?? [], before = old.translations[chapter] ?? []
+            if Self.sameStorage(new, before) { continue }
+            cost.chaptersWalked += 1
             for p in 0..<max(new.count, before.count) {
                 let a = p < new.count ? new[p] : "", b = p < before.count ? before[p] : ""
-                if !a.unicodeScalars.elementsEqual(b.unicodeScalars) { candidates[chapter, default: []].insert(p) }
+                if !Self.sameText(a, b, cost: &cost) { candidates[chapter, default: []].insert(p) }
             }
         }
         for chapter in Set(notes.keys).union(old.notes.keys) where notes[chapter] != old.notes[chapter] {
@@ -76,7 +105,9 @@ struct TranslationSnapshot: Equatable, Sendable {
                 candidates[chapter, default: []].insert(p)
             }
         }
-        let languages = Set(downloads.keys).union(old.downloads.keys).filter { downloads[$0] != old.downloads[$0] }
+        let languages = Set(downloads.keys).union(old.downloads.keys).filter {
+            LanguageDownload.title(downloads[$0]) != LanguageDownload.title(old.downloads[$0])
+        }
         if !languages.isEmpty {
             for (chapter, notes) in notes {
                 for (p, note) in notes {
@@ -98,6 +129,28 @@ struct TranslationSnapshot: Equatable, Sendable {
         return changed
     }
 
+    /// The two arrays are one storage (or both empty): equal without looking at a text.
+    static func sameStorage(_ a: [String], _ b: [String]) -> Bool {
+        guard a.count == b.count else { return false }
+        if a.isEmpty { return true }
+        return a.withUnsafeBufferPointer { pa in b.withUnsafeBufferPointer { pb in pa.baseAddress == pb.baseAddress } }
+    }
+
+    /// Exactly the same text (its UTF-8 bytes): by storage, then length, then bytes; never decoded.
+    static func sameText(_ a: String, _ b: String) -> Bool {
+        var cost = DiffCost()
+        return sameText(a, b, cost: &cost)
+    }
+
+    static func sameText(_ a: String, _ b: String, cost: inout DiffCost) -> Bool {
+        var a = a, b = b
+        guard a.utf8.count == b.utf8.count else { return false }
+        let oneStorage = a.withUTF8 { pa in b.withUTF8 { pb in pa.baseAddress == pb.baseAddress } }
+        if oneStorage { return true }
+        cost.textsCompared += 1
+        return a.withUTF8 { pa in b.withUTF8 { pb in pa.elementsEqual(pb) } }
+    }
+
     /// Kotlin `isBlank`: empty or only white space.
     static func isBlank(_ text: String) -> Bool {
         text.unicodeScalars.allSatisfy(\.properties.isWhitespace)
@@ -115,7 +168,8 @@ enum TranslationColumn: Equatable {
         switch (a, b) {
         case (.placeholder, .placeholder): true
         case let (.text(t1, n1, d1), .text(t2, n2, d2)):
-            n1 == n2 && d1 == d2 && t1.unicodeScalars.elementsEqual(t2.unicodeScalars)
+            // What is drawn: the note, the button's text (it decides the button's style), the text.
+            n1 == n2 && LanguageDownload.title(d1) == LanguageDownload.title(d2) && TranslationSnapshot.sameText(t1, t2)
         default: false
         }
     }

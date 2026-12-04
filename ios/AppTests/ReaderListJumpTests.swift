@@ -552,13 +552,19 @@ struct ReaderListJumpTests {
         defer { h.close(); files.close() }
         let reports = h.positions.count
         let offset = h.list.contentOffset.y
-        let measured = h.controller.heights.measurements
+        let measured = h.controller.heights.measuredCounts
         h.update(appearance: Self.appearance { $0.theme = .NIGHT })
         clock.advance(1)
         #expect(!h.controller.isHolding)
         #expect(h.list.contentOffset.y == offset)
         #expect(h.positions.count == reports)
-        #expect(h.controller.heights.measurements == measured)
+        // Ruling R4: a theme change re-measures nothing. Every height measured before is still the one
+        // measurement of its key, and no key is measured twice; rows UIKit sizes for the first time
+        // (it may at any time) are allowed.
+        let after = h.controller.heights.measuredCounts
+        let remeasured = measured.filter { after[$0.key] != $0.value }
+        #expect(remeasured.isEmpty, "re-measured: \(remeasured.keys)")
+        #expect(h.controller.heights.mostMeasurementsOfOneKey == 1, "\(h.controller.heights.mostMeasurementsOfOneKey)")
         for case let cell as ParagraphCell in h.list.visibleCells {
             #expect(cell.textBlock.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
                 == ReaderPalette.of(.NIGHT).ink)

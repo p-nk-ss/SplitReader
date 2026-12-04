@@ -246,11 +246,16 @@ struct ReaderListLayoutTests {
         let h = ReaderListHarness(content: await Self.content(Self.threeChapters))
         defer { h.close() }
         let measured = h.controller.heights.measurements
+        let measuredKeys = h.controller.heights.measuredCounts
         #expect(measured > 0)
         h.update(appearance: Self.appearance { $0.theme = .SEPIA })
         h.list.collectionViewLayout.invalidateLayout()
         h.layout()
-        #expect(h.controller.heights.measurements == measured)
+        // UIKit may size a row for the first time after the invalidation (a row it had not sized yet):
+        // that is a new height, not a repeat. No (row, width) is ever measured twice.
+        #expect(h.controller.heights.mostMeasurementsOfOneKey == 1, "\(h.controller.heights.mostMeasurementsOfOneKey)")
+        let after = h.controller.heights.measuredCounts
+        #expect(measuredKeys.filter { after[$0.key] != $0.value }.isEmpty, "a height measured before was measured again")
         h.update(appearance: Self.appearance { $0.letterSpacing = 1 })
         #expect(h.controller.heights.measurements > measured)
     }
@@ -885,11 +890,19 @@ extension ReaderListLayoutTests {
             h.list.contentOffset.y += 100
             h.layout()
         }
-        #expect(h.list.cellForItem(at: IndexPath(item: leaving, section: 0)) == nil, "row \(leaving) scrolled away")
+        // UIKit may still keep a cell for it (it does not promise to let it go): then that cell is
+        // configured once more at the flush, with the new height, so it never shows old content.
+        let kept = h.list.cellForItem(at: IndexPath(item: leaving, section: 0)) != nil
+        print("ReaderListLayoutTests.changesWaitForTheScrollsEnd \(window) \(motion): cell kept = \(kept)")
         #expect(h.controller.frame(of: far)!.height == h.storedHeight(ofRow: far), "\(window) \(motion): made with its new height")
         scrolling(false)
         scrollEnded()
-        #expect(h.configurations[leaving] == leavingConfigured, "\(window) \(motion): not re-configured off screen")
+        if kept {
+            #expect(h.configurations[leaving] == leavingConfigured.map { $0 + 1 }, "\(window) \(motion): kept cell re-configured once")
+            #expect(h.controller.frame(of: leaving)!.height == h.storedHeight(ofRow: leaving), "\(window) \(motion): kept cell's new height")
+        } else {
+            #expect(h.configurations[leaving] == leavingConfigured, "\(window) \(motion): not re-configured off screen")
+        }
     }
 
     @Test("a row below the top edge grows: nothing on screen above it moves, no offset is written, the reported position does not change",

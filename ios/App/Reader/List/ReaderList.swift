@@ -62,9 +62,9 @@ struct ReaderList: UIViewControllerRepresentable {
         }
         seen.content = content
         seen.appearance = appearance
-        // The controller compares these itself (equal: nothing happens).
-        controller.update(sourceLanguage: sourceLanguage)
-        controller.update(translation: translation)
+        // The controller compares these itself (unchanged: nothing happens); both at once make one
+        // re-layout when both change it.
+        controller.update(translation: translation, sourceLanguage: sourceLanguage)
 
         if let jump = pendingJump {
             if jump != seen.handledJump {

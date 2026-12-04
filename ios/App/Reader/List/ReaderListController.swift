@@ -27,6 +27,8 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     var onDownload: ((Language) -> Void)?
     /// Test hook: Reduce Motion as the list reads it (nil: the system's setting).
     var reduceMotionOverride: Bool?
+    /// How many times every row was reloaded to keep the place (tests).
+    private(set) var reloads = 0
     /// The Reading position at the top, 300 ms after it last changed (`ReaderListController+Jump`).
     var onPositionChanged: ((ReadingPosition) -> Void)?
     /// True on entering the end-of-book state, false on leaving it.
@@ -57,11 +59,14 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         var shown: Bool
         var splitRatio: Float
         var target: Language?
+        /// The screen's points per pixel: the columns sit on its pixels.
+        var displayScale: CGFloat
 
         init(
             _ content: ReaderContent, _ appearance: ReadingAppearance, _ translation: TranslationSnapshot,
-            _ sourceLanguage: Language?, _ contentSize: UIContentSizeCategory?
+            _ sourceLanguage: Language?, _ contentSize: UIContentSizeCategory?, _ displayScale: CGFloat = 0
         ) {
+            self.displayScale = displayScale
             var a = appearance
             a.theme = .PAPER  // colours never change a height
             a.showIllustrations = false  // rows are keyed by what they show, not by their index
@@ -144,9 +149,13 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         }
         collectionView = list
         heightStyle = currentHeightStyle()
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: Self, _) in
+        // Dynamic Type changes the chrome fonts; another display scale moves the columns to its pixels.
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) { (controller: Self, _) in
             controller.restyle(before: controller.placeBeforeChange())
         }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(reduceMotionChanged),
+            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         applyColors()
     }
 
@@ -185,16 +194,24 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     /// Shows `translation`. A change of the columns' layout (shown, their ratio, the translation's
     /// language) re-lays every row out and keeps the place, as an appearance change does. Otherwise
     /// only the rows whose translation column draws something else are configured again, through
-    /// `rowsChanged`: the text on top stays where it is, nothing jumps.
+    /// `rowsChanged`: the text on top stays where it is, nothing jumps. No full comparison of the two
+    /// snapshots is made: the diff walks only the chapters whose arrays are not the same storage.
     func update(translation: TranslationSnapshot) {
+        update(translation: translation, sourceLanguage: sourceLanguage)
+    }
+
+    /// `update(translation:)` and `update(sourceLanguage:)` at once: when both change the layout,
+    /// one re-layout and one re-jump.
+    func update(translation: TranslationSnapshot, sourceLanguage: Language?) {
         let old = self.translation
-        guard translation != old else { return }
         let layoutChanged = translation.shown != old.shown
             || (translation.shown && (translation.splitRatio != old.splitRatio || translation.target != old.target))
+            || sourceLanguage != self.sourceLanguage
         guard isViewLoaded, !layoutChanged else {
             let before = isViewLoaded ? placeBeforeChange() : nil
             self.translation = translation
-            if isViewLoaded { restyle(before: before) }
+            self.sourceLanguage = sourceLanguage
+            if isViewLoaded, layoutChanged { restyle(before: before) }
             return
         }
         guard translation.shown else {
@@ -220,14 +237,13 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     /// The book's language changed (detected or corrected): the originals' hyphenation and the
     /// columns' sides follow, the place kept.
     func update(sourceLanguage: Language?) {
-        guard sourceLanguage != self.sourceLanguage else { return }
-        let before = isViewLoaded ? placeBeforeChange() : nil
-        self.sourceLanguage = sourceLanguage
-        if isViewLoaded { restyle(before: before) }
+        update(translation: translation, sourceLanguage: sourceLanguage)
     }
 
     private func currentHeightStyle() -> HeightStyle {
-        HeightStyle(content, appearance, translation, sourceLanguage, traitCollection.preferredContentSizeCategory)
+        HeightStyle(
+            content, appearance, translation, sourceLanguage, traitCollection.preferredContentSizeCategory,
+            traitCollection.displayScale)
     }
 
     private func restyle(rowsChanged: Bool = false, before: ReaderJump?) {
@@ -247,6 +263,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     /// Reloads every row; a placed list then jumps back to `before` with a fresh hold.
     private func reloadKeepingPlace(_ before: ReaderJump?) {
+        reloads += 1
         collectionView.reloadData()
         if let before { jump(before) }
     }
@@ -274,6 +291,24 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     private func applyColors() {
         view.backgroundColor = palette.bg
         collectionView.backgroundColor = palette.bg
+    }
+
+    /// Reduce Motion was switched: the placeholders on screen start or stop their sweep. Nothing a
+    /// row's height depends on changes, so no row is configured again; cells made later read it.
+    @objc func reduceMotionChanged() {
+        for case let cell as ParagraphCell in collectionView.visibleCells {
+            cell.placeholder.setMotionAllowed(!reduceMotion)
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? ParagraphCell)?.placeholder.setShimmerRunning(true)
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath
+    ) {
+        (cell as? ParagraphCell)?.placeholder.setShimmerRunning(false)
     }
 
     /// A tap recognizer (a discrete gesture) calls its action once, when the tap is recognized.
@@ -381,7 +416,8 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         }
         return TranslationDrawing(
             ratio: CGFloat(translation.splitRatio), originalOnRight: Self.isRightToLeft(sourceLanguage),
-            content: content, language: language, palette: palette, reduceMotion: reduceMotion)
+            content: content, language: language, palette: palette, reduceMotion: reduceMotion,
+            scale: traitCollection.displayScale > 0 ? traitCollection.displayScale : 1)
     }
 
     /// Whether the system's Reduce Motion is on (or the test hook's value).
