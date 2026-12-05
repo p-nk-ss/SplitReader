@@ -2,6 +2,7 @@
 import Foundation
 import MirrolitCore
 import Testing
+import SwiftUI
 import UIKit
 @testable import Mirrolit
 
@@ -227,19 +228,21 @@ struct ReaderTranslationModelTests {
             let first = await rig.opened(TranslationBooks.numbered(5))
             first.visibleRange(Self.at(0, 0), Self.at(0, 4))
             await eventually { rig.log.all.contains("chunk model.ende.intgemm.alphas.bin.gz") }
+            await eventually { first.banner != .none }
 
             first.close()
 
             await eventually { rig.log.all.contains("threw Offline HQ en→de") }
             #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
-            #expect(first.banner == .none)
+            #expect(first.banner == .none, "a closed model keeps no engine banner")
 
             rig.fetcher.hold = nil
             let second = await rig.opened(TranslationBooks.numbered(5))
             second.visibleRange(Self.at(0, 0), Self.at(0, 4))
             await eventually { second.snapshot.text(0, 4) == "[en-de]c0p4" }
-            // The first fetch after the close starts where the cut one stopped.
-            #expect(rig.modelFetches.dropFirst().first?.hasSuffix(" @0") == false, "\(rig.modelFetches)")
+            // Several chunks: every fetch after the cut one continues where it stopped.
+            let later = rig.modelFetches.dropFirst()
+            #expect(!later.isEmpty && later.allSatisfy { !$0.hasSuffix(" @0") }, "\(rig.modelFetches)")
             gate.open()
         }
     }
@@ -261,22 +264,43 @@ struct ReaderTranslationModelTests {
         }
     }
 
-    @Test("Preparing translation… shows for a download's progress at once, and after 300 ms of a state with none")
-    func preparingAfterDelay() async throws {
+    /// The 300 ms are over while the engine has already moved on and its newer state is still on
+    /// its way to the model: the engine's own state decides (Task 7 review, M5).
+    @Test("the delay over, a state the engine has already left shows no Preparing translation…")
+    func preparingDecidedByTheEngine() async throws {
         try await withTranslationRig { rig in
             let clock = TestClock()
             let model = rig.model(clock: clock)
             model.receive(TranslationUpdate(state: .translating(0)))
-            #expect(model.banner == .translating(0))
-
             model.receive(TranslationUpdate(state: .downloadingModel(nil)))
-            #expect(model.banner == .translating(0))
             await eventually { clock.sleeperCount == 1 }
+
+            clock.advance(by: .milliseconds(300))
+            await settle(.milliseconds(100))
+
+            #expect(model.banner == .translating(0), "the engine is idle, not preparing")
+        }
+    }
+
+    @Test("Preparing translation… shows for a download's progress at once, and after 300 ms of a state with none")
+    func preparingAfterDelay() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let clock = TestClock()
+            let gate = AsyncGate()
+            rig.fetcher.holdBefore = gate
+            let model = rig.model(clock: clock)
+            await model.bookLoaded(TranslationBooks.numbered(5), at: .START)
+            await eventually { rig.log.all.contains { $0.hasPrefix("fetch ") } && clock.sleeperCount == 1 }
+            let before = model.banner
+            #expect(before == .translating(0))
+
             clock.advance(by: .milliseconds(299))
             await settle(.milliseconds(50))
-            #expect(model.banner == .translating(0))
+            #expect(model.banner == before)
             clock.advance(by: .milliseconds(1))
             await eventually { model.banner == .preparing(nil) }
+            gate.open()
+            await eventually { model.snapshot.text(0, 4) == "[en-de]c0p4" }
 
             model.receive(TranslationUpdate(state: .downloadingModel(0.426)))
             #expect(model.banner == .preparing(42))
@@ -292,41 +316,54 @@ struct ReaderTranslationModelTests {
         }
     }
 
-    /// "Differs" 5: a download failure shows its text; the return to the foreground asks once.
-    @Test("a download failure shows its text; foregrounded() retries once")
-    func downloadFailureForegroundRetriesOnce() async throws {
+    /// "Differs" 5 and M3: a shown failure waits for Retry when the app comes back from `.inactive`
+    /// (Control Centre); back from the background the engine is asked again.
+    @Test("a download failure shows its text; a return from inactive asks nothing, a return from the background asks again")
+    func downloadFailureAndReturns() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             rig.fetcher.offline = true
             let model = await rig.opened(TranslationBooks.numbered(5))
             await eventually { Self.failed(model.banner) != nil }
             #expect(Self.failed(model.banner)?.hasPrefix("Couldn't download the Offline HQ language pack") == true)
             let begins = rig.begins("Offline HQ en→de")
-            var banners: [ReaderTranslationModel.Banner] = []
-            model.didChangeBanner = { banners.append($0) }
+            let retries = model.engineRetries
 
-            model.foregrounded()
-
-            await eventually { rig.begins("Offline HQ en→de") == begins + 1 && Self.failed(model.banner) != nil }
+            model.foregrounded()  // .inactive → .active
             await settle()
-            #expect(rig.begins("Offline HQ en→de") == begins + 1, "retried more than once")
-            #expect(banners.contains { if case .translating = $0 { true } else { false } }, "the retry ran: \(banners)")
+            #expect(model.engineRetries == retries, "a return from inactive retried")
+            #expect(rig.begins("Offline HQ en→de") == begins)
+            #expect(Self.failed(model.banner) != nil, "the shown failure waits for Retry")
+
+            model.backgrounded()
+            model.foregrounded()
+            await eventually { rig.begins("Offline HQ en→de") > begins }
+            await eventually { Self.failed(model.banner) != nil }
+            await settle()
+            // The return's retry, then (its failure being the first after the return) one more.
+            #expect(rig.begins("Offline HQ en→de") == begins + 2, "\(rig.begins("Offline HQ en→de") - begins) retries")
         }
     }
 
-    // MARK: - A cut in the background (ruling R7, refined)
+    // MARK: - A cut in the background (ruling R7, final form)
 
-    @Test("after the background, the first failure is retried once, not shown; a second one is shown")
-    func cutFailureRetriedOnce() async throws {
+    @Test("away, a failure is neither shown nor retried; the return retries; then one failure is retried, the next shown")
+    func cutFailureRule() async throws {
         try await withTranslationRig { rig in
             let model = rig.model()
             model.receive(TranslationUpdate(state: .translating(0)))
-            model.backgrounded()
             let retries = model.engineRetries
-            model.foregrounded()
-            #expect(model.engineRetries == retries + 1, "the return asks the engine to retry")
+            model.backgrounded()
 
             model.receive(TranslationUpdate(state: .transientError("Translation failed")))
             #expect(model.banner == .none)
+            #expect(model.engineRetries == retries, "retried while away")
+
+            model.foregrounded()
+            #expect(model.engineRetries == retries + 1, "the return asks the engine to retry")
+
+            model.receive(TranslationUpdate(state: .translating(0)))
+            model.receive(TranslationUpdate(state: .transientError("Translation failed")))
+            #expect(model.banner == .none, "the first failure after the return was shown")
             #expect(model.engineRetries == retries + 2)
 
             model.receive(TranslationUpdate(state: .translating(0)))
@@ -341,12 +378,13 @@ struct ReaderTranslationModelTests {
         try await withTranslationRig { rig in
             let model = rig.model()
             model.backgrounded()
+            model.receive(TranslationUpdate(translations: [0: ["c0p0", ""]], state: .translating(50)))
             model.foregrounded()
             let retries = model.engineRetries
 
-            model.receive(TranslationUpdate(translations: [0: ["c0p0", ""]], state: .translating(50)))
             model.receive(TranslationUpdate(translations: [0: ["c0p0", ""]], state: .transientError("Translation failed")))
 
+            #expect(retries == 0, "the flag outlived a translation made while away")
             #expect(model.banner == .failed("Translation failed"))
             #expect(model.engineRetries == retries)
         }
@@ -367,8 +405,10 @@ struct ReaderTranslationModelTests {
         }
     }
 
-    @Test("the system's cut of the book pair's download is retried, never shown as a failure")
-    func systemCutOfSegmentDownload() async throws {
+    /// The system cuts the book pair's download; the stray "Translation failed" lands while the app
+    /// is still away (`returnFirst` false) or after it came back (true).
+    @Test("the system's cut of the book pair's download is retried, never shown as a failure", arguments: [false, true])
+    func systemCutOfSegmentDownload(returnFirst: Bool) async throws {
         try await withTranslationRig(preferences: Self.preferences(), appBackground: true) { rig in
             let host = try #require(rig.host)
             let gate = AsyncGate()
@@ -378,29 +418,39 @@ struct ReaderTranslationModelTests {
             model.didChangeBanner = { banners.append($0) }
             model.visibleRange(Self.at(0, 0), Self.at(0, 4))
             await eventually { rig.log.all.contains("chunk model.ende.intgemm.alphas.bin.gz") && host.expirations.count == 1 }
+            await eventually { if case .preparing = model.banner { true } else { false } }
+            let retries = model.engineRetries
 
             model.backgrounded()
-            host.expirations.first?()
+            if returnFirst { model.foregrounded() }
             rig.fetcher.hold = nil
+            host.expirations.first?()
             gate.open()
-            model.foregrounded()
+            if !returnFirst {
+                // The failure arrives while away: the banner leaves "Preparing…", nothing is retried.
+                await eventually { model.banner == .none }
+                await settle(.milliseconds(100))
+                #expect(model.engineRetries == retries, "retried while away")
+                model.foregrounded()
+            }
 
             await eventually { model.snapshot.text(0, 4) == "[en-de]c0p4" }
             #expect(!banners.contains { Self.failed($0) != nil }, "\(banners)")
+            #expect(model.engineRetries == retries + (returnFirst ? 2 : 1), "\(model.engineRetries - retries) retries")
         }
     }
 
-    @Test("a Download and translate cut by the system starts again when the app is active, and resumes")
+    private static let tail = " — long enough to be told apart from a short reply or a name, by some margin."
+    private static let germanBook = Book(
+        title: "T", author: "A",
+        chapters: [Chapter(index: 0, title: "C", paragraphs: ["An English paragraph" + tail, "ger_ Ein Brief" + tail])],
+        filePath: "book")
+
+    @Test("a Download and translate cut while the app is away waits for the return, then resumes")
     func systemCutOfParagraphDownload() async throws {
-        let tail = " — long enough to be told apart from a short reply or a name, by some margin."
-        let german = "ger_ Ein Brief" + tail
-        let book = Book(
-            title: "T", author: "A",
-            chapters: [Chapter(index: 0, title: "C", paragraphs: ["An English paragraph" + tail, german])],
-            filePath: "book")
         try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: Self.preferences(.french), appBackground: true) { rig in
             let host = try #require(rig.host)
-            let model = await rig.opened(book)
+            let model = await rig.opened(Self.germanBook)
             model.visibleRange(Self.at(0, 0), Self.at(0, 1))
             await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .bergamot) }
             let gate = AsyncGate()
@@ -410,19 +460,142 @@ struct ReaderTranslationModelTests {
             model.download(.german)
             await eventually { rig.log.all.contains("chunk model.deen.intgemm.alphas.bin.gz") && host.expirations.count == expirations + 1 }
             model.backgrounded()
+            rig.fetcher.hold = nil
             host.expirations.last?()
+            gate.open()
             await settle()
             #expect(model.snapshot.downloads[.german] != .failed, "the system's cut shown as a failure")
             #expect(model.snapshot.downloads[.german] != nil)
+            #expect(rig.modelFetches.filter { $0.contains("deen") }.count == 1, "started again while away")
 
-            rig.fetcher.hold = nil
-            gate.open()
             model.foregrounded()
 
             await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
             #expect(model.snapshot.downloads.isEmpty)
             let deen = rig.modelFetches.filter { $0.contains("deen") }
-            #expect(deen.count >= 2 && !deen[1].hasSuffix(" @0"), "the download did not resume: \(rig.modelFetches)")
+            #expect(deen.count >= 2 && deen.dropFirst().allSatisfy { !$0.hasSuffix(" @0") }, "the download did not resume: \(rig.modelFetches)")
+        }
+    }
+
+    @Test("a Download and translate cut while the app is active starts again once per tap, then fails")
+    func paragraphDownloadCutWhileActive() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: Self.preferences(.french), appBackground: true) { rig in
+            let host = try #require(rig.host)
+            let model = await rig.opened(Self.germanBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 1))
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .bergamot) }
+            let gate = AsyncGate()
+            rig.fetcher.hold = gate
+            let expirations = host.expirations.count
+            @MainActor func deenFetches() -> Int { rig.modelFetches.filter { $0.contains("deen") }.count }
+
+            model.download(.german)
+            await eventually { deenFetches() == 1 && host.expirations.count == expirations + 1 }
+            host.expirations.last?()
+            await eventually { deenFetches() == 2 && host.expirations.count == expirations + 2 }
+            #expect(model.snapshot.downloads[.german] != .failed)
+
+            host.expirations.last?()
+            await eventually { model.snapshot.downloads[.german] == .failed }
+            await settle()
+            #expect(deenFetches() == 2, "a third start: no limit")
+            gate.open()
+        }
+    }
+
+    // MARK: - Lifetime (Task 7 review, Important 1 and M9)
+
+    /// A chapter with no paragraphs: a reset changes nothing the engine publishes, so an old follower
+    /// that is not cancelled would wait for a value for ever.
+    @Test("each reset retires the model's old follower of the engine; the model follows with one")
+    func resetsRetireOldFollowers() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.preferences.setSourceLanguage("book", .english)  // nothing to detect in an empty book
+            let model = await rig.opened(TranslationBooks.numbered(0))
+            #expect(model.translatable)
+            await eventually { model.followersEnded == 1 }  // the open's reset replaced the first
+            for (n, target) in [Language.french, .german, .french].enumerated() {
+                model.setTargetLanguage(target)
+                await eventually { model.followersEnded == n + 2 }
+            }
+            await settle(.milliseconds(100))
+            #expect(model.followersEnded == 4, "\(model.followersEnded) followers ended")
+            model.close()
+            await eventually { model.followersEnded == 5 }
+        }
+    }
+
+    @Test("a load cancelled while the book's language is detected closes the book's translation")
+    func cancelledLoadCloses() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let detector = GatedDetector()
+        try await withTranslationRig(detector: detector, preferences: Self.preferences()) { rig in
+            let harness = try ReaderHarness(
+                files: files, results: [.success(TranslationBooks.numbered(5))], preferences: rig.preferences,
+                live: rig.live, makeTranslation: { rig.model($0) })
+            let model = try #require(harness.viewModel.translation)
+            let load = Task { await harness.viewModel.load() }
+            await eventually { detector.arrived }
+
+            load.cancel()
+            detector.gate.open()
+            await load.value
+
+            #expect(model.isClosed, "the engine works on for a reader that has gone")
+            #expect(rig.log.all.isEmpty, "a pack was asked for after the load was cancelled")
+        }
+    }
+
+    /// Leaving while the book loads or after its failure: `ReaderReady`'s `didLeave` never runs.
+    @Test("leaving the reader while its book loads, or after it failed, closes the book's translation", arguments: [false, true])
+    func leavingWithoutABookCloses(failed: Bool) async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let books = files.root.appendingPathComponent("books", isDirectory: true)
+            try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+            try Data("a book".utf8).write(to: books.appendingPathComponent("book-a.epub"))
+            let hanging = ReaderScreenTests.HangingBookParser()
+            let parser: any BookParser = failed ? ScriptedBookParser([.failure(FakeFailure("broken book"))]) : hanging
+            let parse = ParseBookUseCase(
+                parsers: [parser],
+                environment: ParserEnvironment(
+                    filesDir: files.root.appendingPathComponent("files", isDirectory: true),
+                    cacheDir: files.root.appendingPathComponent("cache", isDirectory: true)),
+                crashReporter: .none)
+            let bookFiles = FakeBookFiles(root: files.root)
+            let stack = ReaderScreenTests.Stack()
+            var made: ReaderViewModel?
+
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
+            let host = UIHostingController(rootView: ReaderScreenTests.StackHost(stack: stack, live: rig.live) { uri in
+                let viewModel = ReaderViewModel(
+                    uri: uri, files: bookFiles, parse: parse, preferences: rig.preferences, appearance: rig.live,
+                    pictureSizes: PictureSizes(), makeTranslation: { rig.model($0) })
+                made = viewModel
+                return viewModel
+            })
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            @MainActor func settleWindow() async {
+                for _ in 0..<20 {
+                    window.layoutIfNeeded()
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            @MainActor func isFailed() -> Bool { if case .failed = made?.state { true } else { false } }
+
+            for _ in 0..<100 where !(failed ? isFailed() : hanging.started) { await settleWindow() }
+            let model = try #require(made?.translation)
+            #expect(!model.isClosed)
+
+            stack.path.removeAll()
+            for _ in 0..<100 where !model.isClosed { await settleWindow() }
+            #expect(model.isClosed, "the translation outlived the reader")
         }
     }
 

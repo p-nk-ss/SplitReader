@@ -497,13 +497,17 @@ final class TranslationUpdates: @unchecked Sendable {
         return stream
     }
 
+    /// Yields after unlocking: a consumer cancelled meanwhile runs its termination (which takes the
+    /// lock) while holding its task's status lock, and a yield to that consumer needs the same status
+    /// lock — under the lock the two would wait for each other. Sends come from the engine actor, one
+    /// at a time, so the order holds; a consumer that subscribed in between may get the value twice.
     func send(_ update: TranslationUpdate) {
-        lock.withLock {
-            guard !finished, update != value else { return }
+        let targets = lock.withLock { () -> [AsyncStream<TranslationUpdate>.Continuation] in
+            guard !finished, update != value else { return [] }
             value = update
-            // `yield` never calls back into this object (only `finish` and a cancel do).
-            for continuation in consumers.values { continuation.yield(update) }
+            return Array(consumers.values)
         }
+        for continuation in targets { continuation.yield(update) }
     }
 
     func finish() {

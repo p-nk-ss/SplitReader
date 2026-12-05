@@ -43,6 +43,18 @@ struct ModelStatusTests {
         }
     }
 
+    @Test("an online translator has no model to report")
+    func onlineTranslatorNoClaim() async throws {
+        try await withTranslationRig(preferences: preferences(.german)) { rig in
+            await rig.composition.settings.select(.deepl)
+            let model = await rig.opened(TranslationBooks.numbered(3))
+
+            await model.checkModel()
+
+            #expect(model.modelStatus == .unknown)
+        }
+    }
+
     @Test("an untranslatable book makes no claim")
     func untranslatableNoClaim() async throws {
         try await withTranslationRig(detector: MarkerDetector(fallback: nil)) { rig in

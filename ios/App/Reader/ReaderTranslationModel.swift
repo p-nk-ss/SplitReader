@@ -15,13 +15,16 @@ import Observation
 /// - The banner (`Banner`): "Preparing translation…" only for a download in progress (progress below
 ///   1) or once the state has stayed `downloadingModel` without such a progress for 300 ms ("Differs"
 ///   3); a failure shows the use case's message.
-/// - A trip to the background ("Differs" 5, ruling R7 as refined): the system can cut a pack download
-///   inside a segment; the engine then reports "Translation failed" for the system's own cut, often
-///   just after the return. `backgrounded()` sets a one-shot flag; while it is set the first
-///   non-persistent failure is not shown but answered with one `retry`. The flag is cleared by that
-///   failure, by a persistent failure (shown) or by the first new translation after the return.
-///   `foregrounded()` always asks the engine to `retry` (harmless when nothing failed) and asks again
-///   for every "Download and translate" the system cut.
+/// - A trip to the background ("Differs" 5, ruling R7, final form): the system can cut a pack
+///   download inside a segment; the engine then reports "Translation failed" for the system's own cut,
+///   before or after the return. `backgrounded()` sets a one-shot flag. While it is set and the app
+///   has not returned, a non-persistent failure is neither shown nor retried (the engine waits). The
+///   return (`foregrounded()` with the flag set) asks the engine to `retry`. After the return the
+///   first non-persistent failure is not shown but answered with one `retry`, which clears the flag.
+///   A new translation, or a persistent failure (shown), clears the flag at any time. Without the
+///   flag (a return from `.inactive`) the return does nothing: a shown failure waits for Retry.
+/// - A "Download and translate" the system cut waits for the return while the app is away; cut while
+///   the app is active, it starts again at most once per tap.
 /// - After `close` nothing of the engine is read any more and no download runs.
 @MainActor
 @Observable
@@ -79,12 +82,10 @@ final class ReaderTranslationModel {
     @ObservationIgnored private let useCase: TranslateTextUseCase
     @ObservationIgnored private let calls: AsyncStream<@Sendable (ReaderTranslationEngine) async -> Void>.Continuation
     @ObservationIgnored private var callsConsumer: Task<Void, Never>?
-    /// The subscription to the engine's snapshots the model follows; an older one stops at its next
-    /// value. Never cancelled: cancelling a consumer while the engine publishes to it deadlocks
-    /// (`TranslationUpdates` yields under its lock, and a cancel runs the stream's termination,
-    /// which takes that lock, under the task's own status lock). A loop ends by returning, or when
-    /// `shutdown` finishes the streams.
+    /// The subscription to the engine's snapshots the model follows (its generation and task); an
+    /// older one is cancelled when a new one starts, and the current one at `close`.
     @ObservationIgnored private var following = 0
+    @ObservationIgnored private var follower: Task<Void, Never>?
     @ObservationIgnored private var appearanceTask: Task<Void, Never>?
     @ObservationIgnored private var preparingTimer: Task<Void, Never>?
 
@@ -104,6 +105,8 @@ final class ReaderTranslationModel {
     @ObservationIgnored private var downloadJobs: [Language: (id: UUID, task: Task<Void, Never>)] = [:]
     /// "Download and translate" downloads the system cut in the background: asked again when active.
     @ObservationIgnored private var cutDownloads: Set<Language> = []
+    /// Languages whose download was cut while the app was active and started again since the last tap.
+    @ObservationIgnored private var restartedOnce: Set<Language> = []
     @ObservationIgnored private var appActive = true
     /// Ruling R7 (refined): set when the scene goes to the background; see the type's notes.
     @ObservationIgnored private var cutByBackground = false
@@ -118,6 +121,8 @@ final class ReaderTranslationModel {
     // For tests.
     /// How many times the model asked the engine to retry.
     @ObservationIgnored private(set) var engineRetries = 0
+    /// How many engine followers have ended.
+    @ObservationIgnored private(set) var followersEnded = 0
     /// Called with every snapshot published.
     @ObservationIgnored var didPublish: ((TranslationSnapshot) -> Void)?
     /// Called with every banner set.
@@ -273,6 +278,7 @@ final class ReaderTranslationModel {
     func download(_ language: Language) {
         guard !closed, book != nil else { return }
         if case .running = downloads[language] { return }
+        restartedOnce.remove(language)
         startDownload(language)
     }
 
@@ -292,13 +298,16 @@ final class ReaderTranslationModel {
         returnedSinceCut = false
     }
 
-    /// The app is active again: the engine retries (harmless when nothing failed), and every
-    /// "Download and translate" the system cut starts again (its `.part` resumes).
+    /// The app is active again. Back from the background (the flag is set): the engine retries a
+    /// segment the system may have cut, and every "Download and translate" the system cut starts
+    /// again (its `.part` resumes). Back from `.inactive`: nothing (a shown failure waits for Retry).
     func foregrounded() {
         appActive = true
-        if cutByBackground { returnedSinceCut = true }
         guard !closed else { return }
-        retryEngine()
+        if cutByBackground, !returnedSinceCut {
+            returnedSinceCut = true
+            retryEngine()
+        }
         resumeCutDownloads()
     }
 
@@ -310,6 +319,8 @@ final class ReaderTranslationModel {
         engineOpen = false
         preparingTimer?.cancel()
         following += 1
+        follower?.cancel()
+        follower = nil
         appearanceTask?.cancel()
         for job in downloadJobs.values { job.task.cancel() }
         downloadJobs = [:]
@@ -371,7 +382,9 @@ final class ReaderTranslationModel {
         following += 1
         let generation = following
         let updates = engine.updates()
-        Task { [weak self] in
+        follower?.cancel()
+        follower = Task { [weak self] in
+            defer { self?.followersEnded += 1 }
             var first = true
             for await update in updates {
                 guard let self, generation == following, !closed else { return }
@@ -387,7 +400,7 @@ final class ReaderTranslationModel {
         guard !closed else { return }
         let before = update
         update = next
-        if cutByBackground, returnedSinceCut, Self.translatedCount(next) > Self.translatedCount(before) {
+        if cutByBackground, Self.translatedCount(next) > Self.translatedCount(before) {
             cutByBackground = false
         }
         if next.state != before.state { stateChanged(next.state) }
@@ -405,23 +418,34 @@ final class ReaderTranslationModel {
                 setBanner(.preparing(Int(max(progress, 0) * 100)))
             } else if preparingTimer == nil {
                 // An installed pack passes through here on every segment: shown only if it lasts.
-                let clock = clock
+                // When the delay is over, the engine's own current state decides: a newer value may
+                // still be on its way to this model.
+                let clock = clock, engine = engine
                 preparingTimer = Task { [weak self] in
                     do { try await clock.sleep(for: Self.preparingDelay) } catch { return }
-                    guard let self, !self.closed, case .downloadingModel = self.update.state else { return }
+                    var now: TranslationUpdate?
+                    for await value in engine.updates() {
+                        now = value
+                        break
+                    }
+                    guard let self, !Task.isCancelled, !self.closed,
+                          case .downloadingModel = now?.state, case .downloadingModel = self.update.state else { return }
                     self.setBanner(.preparing(nil))
                 }
             }
         case let .error(message, persistent, _):
-            if cutByBackground {
-                cutByBackground = false
-                if !persistent {
-                    // Most likely the system's own cut of a download in the background: asked again once.
-                    setBanner(.none)
+            if cutByBackground, !persistent {
+                // Most likely the system's own cut of a download in the background: not shown.
+                setBanner(.none)
+                if returnedSinceCut {
+                    // Back already: asked again once, then the flag is spent.
+                    cutByBackground = false
                     retryEngine()
-                    return
                 }
+                // Still away: the return asks again.
+                return
             }
+            cutByBackground = false
             setBanner(.failed(message))
         case .partial, .fallbackNotice:
             break
@@ -507,11 +531,21 @@ final class ReaderTranslationModel {
     }
 
     /// The system cut the download (background time ran out): not an error. Its button keeps saying
-    /// "Downloading…"; it is asked again now if the app is active, else when it becomes active.
+    /// "Downloading…" and it is asked again when the app returns. Cut while the app is active, it
+    /// starts again at once, but only once per tap: a second such cut is a failure (no loop).
     private func downloadCut(_ language: Language) {
         downloadJobs[language] = nil
-        cutDownloads.insert(language)
-        if appActive { resumeCutDownloads() }
+        guard appActive else {
+            cutDownloads.insert(language)
+            return
+        }
+        if restartedOnce.contains(language) {
+            downloads[language] = .failed
+            publish()
+        } else {
+            restartedOnce.insert(language)
+            startDownload(language)
+        }
     }
 
     private func resumeCutDownloads() {
@@ -525,6 +559,7 @@ final class ReaderTranslationModel {
         for job in downloadJobs.values { job.task.cancel() }
         downloadJobs = [:]
         cutDownloads = []
+        restartedOnce = []
         downloads = [:]
     }
 }

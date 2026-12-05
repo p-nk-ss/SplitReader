@@ -47,6 +47,9 @@ struct ReaderScreen: View {
         .toolbar(.hidden, for: .tabBar)
         .navigationBarBackButtonHidden(true)
         .preferredColorScheme(palette.isDark ? .dark : .light)
+        // Leaving from any state (a book, its loading, its failure) ends the book's translation;
+        // `close` is idempotent, so the shown book's own `didLeave` may come first.
+        .onDisappear { viewModel?.translation?.close() }
         .task(id: uri) {
             if viewModel?.uri != uri {
                 // Another book: nothing of the old one's translation runs on.

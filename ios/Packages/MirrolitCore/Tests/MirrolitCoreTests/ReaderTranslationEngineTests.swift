@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import MirrolitCore
 
@@ -656,5 +657,32 @@ private func isError(_ state: TranslationState) -> Bool { state.isError }
         #expect(out.consumerCount == 1, "the consumer that stopped was kept")
         out.finish()
         #expect(await first.next() == nil)
+    }
+
+    /// A consumer's cancel runs the stream's termination (which takes the lock) under the task's own
+    /// status lock; a send that yielded under the lock needed that status lock to resume the same
+    /// consumer: the two threads waited for each other and the app hung (Task 7 review, Important 1).
+    @Test("consumers cancelled while values are sent never hang the sender or the canceller")
+    func cancelWhileSending() async {
+        let out = TranslationUpdates(TranslationUpdate())
+        let running = Mutex(true)
+        let sender = Task.detached {
+            var i = 0
+            while running.withLock({ $0 }) {
+                i += 1
+                out.send(TranslationUpdate(state: .translating(i)))
+            }
+        }
+        for _ in 0..<2_000 {
+            let consumer = Task.detached { for await _ in out.subscribe() {} }
+            await Task.yield()
+            consumer.cancel()
+            await valueUnlessTimedOut(consumer)
+            if Task.isCancelled { break }
+        }
+        running.withLock { $0 = false }
+        await valueUnlessTimedOut(sender)
+        #expect(!Task.isCancelled, "the test ran out of time: a cancel and a send waited for each other")
+        #expect(out.consumerCount == 0)
     }
 }

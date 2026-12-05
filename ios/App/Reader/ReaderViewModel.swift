@@ -132,6 +132,8 @@ final class ReaderViewModel {
             // The language is known before the list first shows: no one-column flash, no re-layout.
             await translation?.bookLoaded(content.book, at: saved)
             if Task.isCancelled {
+                // The screen went while the language was detected: the engine must not run on.
+                translation?.close()
                 loadStarted = false
                 return
             }

@@ -193,7 +193,19 @@ enum TestPacks {
     static let deEn = ModelPair(source: .german, target: .english)!
     static let enFr = ModelPair(source: .english, target: .french)!
 
-    static func write(in root: URL) throws -> (folder: URL, manifest: BergamotManifest) {
+    /// 200 KB that gzip cannot shrink (a xorshift stream): served in several 64 KB chunks, so a cut
+    /// download leaves a `.part` that a resume continues.
+    static let largeModel: Data = {
+        var x: UInt64 = 0x9E37_79B9_7F4A_7C15
+        return Data((0..<200_000).map { _ -> UInt8 in
+            x ^= x << 13
+            x ^= x >> 7
+            x ^= x << 17
+            return UInt8(truncatingIfNeeded: x)
+        })
+    }()
+
+    static func write(in root: URL, model: Data = TestPacks.model) throws -> (folder: URL, manifest: BergamotManifest) {
         let folder = root.appendingPathComponent("packs", isDirectory: true)
         for pair in ["ende", "deen", "enfr"] {
             let dir = folder.appendingPathComponent(pair, isDirectory: true)
@@ -301,12 +313,29 @@ struct MarkerDetector: LanguageDetector {
     }
 }
 
+/// A `MarkerDetector` whose `identify` waits at `gate` (after saying it `arrived`): a book's
+/// detection the test holds.
+final class GatedDetector: LanguageDetector {
+    let gate = AsyncGate()
+    private let reached = Mutex(false)
+    var arrived: Bool { reached.withLock { $0 } }
+
+    func identify(_ text: String) async -> String? {
+        reached.withLock { $0 = true }
+        await gate.wait()
+        return await MarkerDetector().identify(text)
+    }
+
+    func identifyConfident(_ text: String) async -> String? { await MarkerDetector().identifyConfident(text) }
+}
+
 /// The local pack folder's fetcher with switches: `offline` fails every fetch as the network does;
 /// `hold` makes a model fetch wait after each chunk. Logs "fetch <file> @<offset>" and "chunk <file>".
 final class ControlledFetcher: PackFetcher, Sendable {
     private struct State {
         var offline = false
         var hold: AsyncGate?
+        var holdBefore: AsyncGate?
     }
 
     private let wrapped: DebugPackFetcher
@@ -328,10 +357,17 @@ final class ControlledFetcher: PackFetcher, Sendable {
         set { state.withLock { $0.hold = newValue } }
     }
 
+    /// Every fetch waits here before it starts (nothing is received, no progress).
+    var holdBefore: AsyncGate? {
+        get { state.withLock { $0.holdBefore } }
+        set { state.withLock { $0.holdBefore = newValue } }
+    }
+
     func fetch(_ url: URL, offset: Int64, onStart: @Sendable (_ expectedLength: Int64?) -> Void,
                onChunk: @Sendable (Data) async throws -> Void) async throws -> Int64 {
         let name = url.lastPathComponent
         log.add("fetch \(name) @\(offset)")
+        if let holdBefore { await holdBefore.wait() }
         if offline { throw URLError(.notConnectedToInternet) }
         let hold = name.hasPrefix("model.") ? self.hold : nil
         let log = log
@@ -359,7 +395,7 @@ final class TranslationRig {
     private var models: [ReaderTranslationModel] = []
 
     init(root: URL, detector: any LanguageDetector, preferences: FakeReadingPreferences, appBackground: Bool) throws {
-        let (folder, manifest) = try TestPacks.write(in: root)
+        let (folder, manifest) = try TestPacks.write(in: root, model: TestPacks.largeModel)
         let paths = AppPaths(
             filesDir: root.appendingPathComponent("files", isDirectory: true),
             cacheDir: root.appendingPathComponent("cache", isDirectory: true))
