@@ -153,9 +153,10 @@ struct LanguagePickerTests {
             palette: ReaderPalette.of(.PAPER), onSelectSource: { _ in }, onSelectTarget: { _ in },
             onOpen: { checks += 1 }))
         window.rootViewController = host
-        window.makeKeyAndVisible()
+        window.isHidden = false  // shown, not made key over the host app's window
         defer { window.isHidden = true; window.rootViewController = nil }
-        for _ in 0..<20 {
+        // Until the sheet's task has run, with a generous limit (no fixed wait).
+        for _ in 0..<2_000 where checks == 0 {
             window.layoutIfNeeded()
             try? await Task.sleep(for: .milliseconds(5))
         }

@@ -44,19 +44,30 @@ struct TranslationBannersTests {
         }
     }
 
-    @Test("the error banner says TRANSLATION FAILED, the message and Retry; Retry asks the model to retry once")
+    @Test("a failure: the full card with the bars, the compact pill without; Retry in each asks the model once")
     func errorBannerRetries() async throws {
         try await withTranslationRig { rig in
             let model = rig.model()
             model.receive(TranslationUpdate(state: .transientError("No internet connection.")))
-            let banners = TranslationBanners(translation: model, barsVisible: false, palette: Self.palette, onChooseLanguage: {})
-            #expect(banners.failure == "No internet connection.")
-            #expect(banners.pill == nil)
             #expect(TranslationBannerText.failedEyebrow == "TRANSLATION FAILED")
             #expect(TranslationBannerText.retry == "Retry")
+            #expect(TranslationBannerText.failureValue("No internet connection.") == "Translation failed. No internet connection.")
 
-            let before = model.engineRetries
-            banners.onRetry()
+            let shown = TranslationBanners(translation: model, barsVisible: true, palette: Self.palette, onChooseLanguage: {})
+            #expect(shown.pill == nil)
+            let card = try #require(shown.errorCard)
+            #expect(card.message == "No internet connection.")
+            #expect(shown.errorPill == nil)
+            var before = model.engineRetries
+            card.onRetry()
+            #expect(model.engineRetries == before + 1)
+
+            let hidden = TranslationBanners(translation: model, barsVisible: false, palette: Self.palette, onChooseLanguage: {})
+            #expect(hidden.errorCard == nil)
+            let pill = try #require(hidden.errorPill)
+            #expect(pill.message == "No internet connection.")
+            before = model.engineRetries
+            pill.onRetry()
             #expect(model.engineRetries == before + 1)
         }
     }
@@ -125,12 +136,26 @@ struct TranslationBannersTests {
         #expect(size.height >= 10 + eyebrow + 2 + body + 10 + (7 + retry + 7) + 10 - 1)
     }
 
-    @Test("at the largest text size Choose language wraps inside a narrow screen instead of running off it")
+    @Test("at the largest text size Choose language wraps inside a narrow screen instead of running off it or being cut")
     func untranslatedBannerAtLargestSize() {
+        let width: CGFloat = 320
+        let detection = SourceDetection.unknown
         let size = Hosted.size(
-            UntranslatedBannerView(detection: .unknown, palette: Self.palette, onChoose: {}), width: 320,
+            UntranslatedBannerView(detection: detection, palette: Self.palette, onChoose: {}), width: width,
             dynamicType: Self.largest)
-        #expect(size.width <= 320)
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(Self.largest))
+        let inner = width - 2 * 12 - 2 * 14
+        let eyebrow = Hosted.textHeight(
+            TranslationBannerText.untranslatedEyebrow, ChromeFonts.monoUIFont(11, weight: .regular, traits: traits),
+            kern: 0.5, width: inner)
+        let body = Hosted.textHeight(
+            TranslationBannerText.untranslatedMessage(detection),
+            ChromeFonts.serifUIFont(13, weight: .regular, italic: false, traits: traits), width: inner)
+        let buttonFont = ChromeFonts.monoUIFont(12, weight: .medium, traits: traits)
+        let button = Hosted.textHeight(TranslationBannerText.chooseLanguage, buttonFont, width: inner - 2 * 16)
+        #expect(button > 1.5 * buttonFont.lineHeight)  // it needs two lines here: cutting it to one shows
+        #expect(size.width <= width)
+        #expect(size.height >= 10 + eyebrow + 2 + body + 10 + (7 + button + 7) + 10 - 1)
     }
 }
 

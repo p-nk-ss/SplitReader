@@ -13,6 +13,11 @@ enum TranslationBannerText {
 
     static let failedEyebrow = "TRANSLATION FAILED"
     static let retry = "Retry"
+
+    /// What VoiceOver reads on the compact failure pill besides "Retry": the whole message.
+    static func failureValue(_ message: String) -> String {
+        "Translation failed. \(message)"
+    }
     static let untranslatedEyebrow = "NOT TRANSLATED"
     static let chooseLanguage = "Choose language"
 
@@ -40,7 +45,7 @@ enum TranslationBannerText {
     /// else (the pill's percentages would talk over the reading).
     static func announcement(from old: ReaderTranslationModel.Banner?, to new: ReaderTranslationModel.Banner?) -> String? {
         guard case .failed(let message) = new, new != old else { return nil }
-        return "Translation failed. \(message)"
+        return failureValue(message)
     }
 }
 
@@ -80,8 +85,10 @@ enum TranslationBannerMetrics {
 }
 
 /// The banners floating over the top of the list, centred, under the top bar (Android's column at
-/// `TopCenter`): the untranslated banner (with the bars only), then the progress pill or the error
-/// banner (whatever the bars do).
+/// `TopCenter`): the untranslated banner (with the bars only), then the progress pill or the failure
+/// (whatever the bars do). The failure has two forms (ruling R10): with the bars, the full card;
+/// without them, a one-line pill that fits the room the first masthead leaves for the progress pill,
+/// so a failure that persists (offline at the first open) never covers the book's first lines.
 struct TranslationBanners: View {
     let banner: ReaderTranslationModel.Banner
     let translatable: Bool
@@ -119,10 +126,22 @@ struct TranslationBanners: View {
     var showsUntranslated: Bool { !translatable && barsVisible }
     /// The progress pill, whatever the bars do.
     var pill: TranslationBannerText.Pill? { TranslationBannerText.pill(banner) }
-    /// The error banner's message, whatever the bars do.
+    /// The failure's message, whatever the bars do.
     var failure: String? {
         if case .failed(let message) = banner { return message }
         return nil
+    }
+
+    /// The failure's full card, while the bars show.
+    var errorCard: TranslationErrorBanner? {
+        guard let failure, barsVisible else { return nil }
+        return TranslationErrorBanner(message: failure, palette: palette, onRetry: onRetry)
+    }
+
+    /// The failure's compact pill, while the bars are hidden.
+    var errorPill: TranslationErrorPill? {
+        guard let failure, !barsVisible else { return nil }
+        return TranslationErrorPill(message: failure, palette: palette, onRetry: onRetry)
     }
 
     var body: some View {
@@ -135,9 +154,11 @@ struct TranslationBanners: View {
                 TranslationPillView(pill: pill, palette: palette)
                     .padding(.top, TranslationBannerMetrics.stackTop)
             }
-            if let failure {
-                TranslationErrorBanner(message: failure, palette: palette, onRetry: onRetry)
-                    .padding(.top, TranslationBannerMetrics.stackTop)
+            if let errorCard {
+                errorCard.padding(.top, TranslationBannerMetrics.stackTop)
+            }
+            if let errorPill {
+                errorPill.padding(.top, TranslationBannerMetrics.stackTop)
             }
         }
         .frame(maxWidth: .infinity)
@@ -178,6 +199,71 @@ struct TranslationPillView: View {
         .overlay(Capsule().strokeBorder(Color(palette.edge), lineWidth: 1))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("translation_banner")
+    }
+}
+
+/// The failure while the bars are hidden (ruling R10): one line, "TRANSLATION FAILED" and a Retry chip
+/// in a pill with the progress pill's paddings, so it is never taller than the room the first masthead
+/// leaves for that pill (its chip is a Mono 11 line plus 4 pt; the progress pill's track adds 8). When
+/// the text and the chip do not fit on one line (an accessibility size on a phone), the chip stays
+/// alone. The whole pill is the Retry button; VoiceOver reads "Retry" and the full message.
+struct TranslationErrorPill: View {
+    static let chipHorizontal: CGFloat = 8
+    static let chipVertical: CGFloat = 2
+
+    let message: String
+    let palette: ReaderPalette
+    let onRetry: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    var body: some View {
+        ZStack { retryButton }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("translation_error_pill")
+    }
+
+    private var retryButton: some View {
+        Button(action: onRetry) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    label
+                    chip
+                }
+                chip
+            }
+            .padding(.horizontal, TranslationBannerMetrics.pillHorizontal)
+            .padding(.vertical, TranslationBannerMetrics.pillVertical)
+            .background(Capsule().fill(Color(palette.bg2)))
+            .overlay(Capsule().strokeBorder(Color(palette.edge), lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(TranslationBannerText.retry)
+        .accessibilityValue(TranslationBannerText.failureValue(message))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("translation_retry")
+    }
+
+    private var label: some View {
+        Text(TranslationBannerText.failedEyebrow)
+            .font(ChromeFonts.mono(TranslationBannerMetrics.labelSize, dynamicType: dynamicType))
+            .kerning(TranslationBannerMetrics.labelKern)
+            .foregroundStyle(Color(palette.ink3))
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    private var chip: some View {
+        Text(TranslationBannerText.retry)
+            .font(ChromeFonts.mono(TranslationBannerMetrics.labelSize, weight: .medium, dynamicType: dynamicType))
+            .foregroundStyle(Color(palette.bg))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, Self.chipHorizontal)
+            .padding(.vertical, Self.chipVertical)
+            .background(Capsule().fill(Color(palette.accent)))
     }
 }
 
