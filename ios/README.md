@@ -10,10 +10,11 @@ ios/
 ├── project.yml              # XcodeGen spec; Mirrolit.xcodeproj is generated from it, never committed
 ├── Generated/               # Info.plist additions gen.sh writes from project.yml (gitignored)
 ├── App/                     # the Mirrolit app target (SwiftUI); App/Debug: Bergamot probe, debug launch arguments
-│   ├── Reader/              # the reader screen, its view model, bars, footer, Chapters and Display sheets
+│   ├── Reader/              # the reader screen, its view model and translation model, bars, footer, banners, sheets
 │   │   └── List/            # the row list (UIKit): controller, jump and hold, layout, cells, TextKit paragraphs
 │   ├── Theme/               # reader palettes, reading and chrome fonts, LiveAppearance
 │   ├── Settings/            # Settings, with the shared appearance controls
+│   ├── Translation/         # TranslationComposition (Offline HQ for the app), background work for downloads
 │   └── Resources/OFL.txt    # the fonts' licence
 ├── AppTests/                # MirrolitTests: hosted unit tests of the view models and the reader list, fakes in Support/
 ├── AppUITests/              # MirrolitUITests: the Library and Reader smoke tests
@@ -99,8 +100,9 @@ macOS (`#if canImport(BergamotKit)`).
 | App build | `xcodebuild -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build build` |
 | App unit tests (`MirrolitTests`, view models over fakes and the real container over temp folders) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Library smoke test (`MirrolitUITests`, about a minute; repeat with `name=iPad Pro 11-inch (M5)`) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
-| Reader smoke test (`ReaderSmokeUITests`, a few minutes; repeat with `name=iPad Pro 11-inch (M5)`) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
-| Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters and Display sheets, Settings "Reading") | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
+| Reader smoke test (`ReaderSmokeUITests`, a few minutes; repeat with `name=iPad Pro 11-inch (M5)`; without `TEST_RUNNER_BERGAMOT_PACKS` its `testTranslation` is skipped) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
+| Translation smoke test (`ReaderSmokeUITests.testTranslation`: the real en→de model from the local packs, no network; needs `fetch-pack.sh en de`; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslation` |
+| Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters and Display sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs and the untranslated banner) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
 `swift test` runs MirrolitData's tests on macOS without the Bergamot ones (BergamotKit has iOS
@@ -160,6 +162,38 @@ private `XCUIApplicationProcess` methods `waitForQuiescenceIncludingAnimationsId
 after them and at teardown). If an Xcode release renames them, nothing is swapped and the
 fling-stopping-tap step fails ("the tap landed while the list still moved"); find the new names in
 the runner's `XCTest` framework and update the two selectors.
+
+## Reading with translation
+
+The reader shows each paragraph's translation beside it, side by side on every width (Plan 2B; the
+stacked phone layout comes later), through Offline HQ only. `ReaderTranslationModel`
+(`App/Reader`) is one per open book: it detects the book's language before the book shows, runs the
+reader's `ReaderTranslationEngine` for the paragraphs around the screen, and publishes what the list
+draws (`TranslationSnapshot`: translations, shimmering placeholders while awaited, notes such as
+"FR · French, not translated" with a "Download and translate" button) and the banners — the
+progress pill ("Preparing translation… N%", "Translating… N%"), the failure (a card with Retry while
+the bars show, a one-line pill while they are hidden) and "NOT TRANSLATED" for a book in a language
+with no pack. The top bar's language chip opens the picker (FROM: the book's language or
+"Automatic"; TO: the language to translate into); the footer reads "EN → DE". The Display sheet's
+"Show translation" hides the column, and the divider between the columns sets the split (drag its
+grip, or "Split position").
+
+**The text does not move.** A translation that arrives makes its row taller, but the paragraph at the
+top of the screen stays where it is: the list changes a row only through
+`ReaderListController.rowsChanged`, which re-configures it and puts the row on top back in the same
+turn, and while a finger is on the list it waits until the finger lifts or the scroll ends. The
+reading position, progress and "finished" are never changed by translation. The design decision and
+what was measured: `Spikes/ReaderSpike/FINDINGS.md`, "Rest anchor — outcome".
+
+**Smoke test.** `ReaderSmokeUITests.testTranslation` (command above) opens `en-novel.epub` with the
+real en→de pack served from `ios/tools/bergamot/packs` (`-debugPacks`, `-debugTarget de`): the pill,
+the first translation, the paragraph on top unmoved at open, at rest and under slow drags while
+translations arrive, rows filled after a resting finger lifts, "Show translation" off and on, the
+divider (a horizontal drag on the grip moves the rule, a vertical one from its strip scrolls), a
+relaunch (the ratio and the cached translations back), the picker on both tabs, a paragraph's
+download button, rotation on the iPad and `fi-book.epub` untranslated. The other smoke tests run with
+a packs folder that does not exist (`/var/empty/mirrolit-ui-test-no-packs`), so every download fails
+at once and nothing reaches the network.
 
 ## Translation core
 

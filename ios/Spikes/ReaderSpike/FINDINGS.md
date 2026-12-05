@@ -105,6 +105,36 @@ effect of the change is not separable from noise. Peak **75–76 MB**. Launch �
   is not excluded by 1 s sampling. Only reasoned: a row growing below the top with the anchor active; a
   top reached by a fling (test 13 lands by a held drag); iPhone.
 
+## Rest anchor — outcome (Plan 2B, the app's reader with translation)
+- **No persistent rest anchor was built.** The app does not re-apply a remembered place on every layout
+  pass; a row's height changes only through one call, `ReaderListController.rowsChanged`, which
+  re-configures the rows (`reconfigureItems`) and keeps the row on top in the same turn. So the hazards
+  above (a snap-back of system scrolls, a shift recorded under a resting finger, `rest` left nil by a
+  caught fling) have no persistent state to act on.
+- **Through the layout first — measured impossible.** Plan 2B first tried to keep a straddling row's
+  top inside `ReaderListLayout` (the invalidation context's offset adjustment). With `reconfigureItems`
+  UIKit itself moves the offset by the row's whole growth when less than half of the top row is visible
+  (inside its own offset restore, after the layout's context returned 0): 20 / 60 / 300 pt growths moved
+  the text by up to 55 pt; an adjustment from the layout made compositional layout drop every measured
+  height (oscillation), and a cell's self-invalidation was sometimes processed late or never.
+- **What the app does (ruling R1):** at rest, `rowsChanged` reads the top row's on-screen top,
+  re-configures, lays out at once and puts that top back through `setOffset` (the one writer of the
+  offset) before anything is drawn; a row that shrank below the part scrolled past keeps its last point
+  at the top edge (R2). During a jump's hold, the hold's target is put back and the hold runs on. While
+  a finger is on the list, it drags or it decelerates, nothing is re-configured and no offset is
+  written: the rows wait for the scroll's end, a touch's end, a tap, a jump or a 250 ms retry. Cost: a
+  translation for a paragraph already on screen appears only when the scroll stops.
+- **The hold now ends on a scroll the app did not make** (VoiceOver, keyboard, pointer wheel), told
+  apart from UIKit's own moves inside its layout pass by a flag set around `layoutSubviews`: the
+  spike's rule 3 ("system scrolls do not end it") is reversed.
+- **Tested:** unit tests at six measured visibilities of the top row (a 1 pt sliver to most of it,
+  growing and shrinking, at rest and during a hold) on iPhone 17 and iPad Pro 11-inch (M5); the UI
+  test `ReaderSmokeUITests.testTranslation` with the real en→de model: the paragraph on top keeps its
+  top (±1 pt) while its translation arrives at open and while the screen fills at rest, and slow drags
+  over rows whose translations are still arriving move the paragraph on top exactly with the finger
+  (±10 pt of a yardstick drag). Real touches and VoiceOver scrolls are a device check (`ios/CLAUDE.md`,
+  "Hand checks for the device pass").
+
 ## Open items for Phase 1 (untested unless marked)
 - Estimated rows above the top and an estimated `contentSize` (scroll indicator, end clamp, scrolling a
   long way up after a far jump) — only the short drags of tests 10/12 are covered.
