@@ -19,6 +19,10 @@ struct ReaderListRepresentableTests {
         var startsAtTop = false
         /// Replaces the host's content (another book).
         var content: ReaderContent?
+        var translation = TranslationSnapshot.off
+        var sourceLanguage: String?
+        var ranges = 0
+        var downloads: [Language] = []
     }
 
     struct Host: View {
@@ -31,14 +35,16 @@ struct ReaderListRepresentableTests {
 
         private var list: some View {
             ReaderList(
-                content: model.content ?? content, appearance: model.appearance, pendingJump: model.jump,
+                content: model.content ?? content, appearance: model.appearance,
+                translation: model.translation, sourceLanguage: model.sourceLanguage, pendingJump: model.jump,
                 startsAtTop: model.startsAtTop,
                 flushToken: model.flush,
                 onJumpConsumed: {
                     model.consumed += 1
                     model.jump = nil
                 },
-                onPositionChanged: { model.positions.append($0) }, onBookEndChanged: { _ in }, onTap: {})
+                onPositionChanged: { model.positions.append($0) }, onBookEndChanged: { _ in },
+                onVisibleRange: { _, _ in model.ranges += 1 }, onDownload: { model.downloads.append($0) }, onTap: {})
         }
     }
 
@@ -168,5 +174,44 @@ struct ReaderListRepresentableTests {
         model.flush += 1
         await settle()
         #expect(model.positions == [.START, .START])
+    }
+
+    @Test("the snapshot, the source language and the two callbacks reach the controller, and follow the model")
+    func translationPassesThrough() async throws {
+        let book = makeBook([("One", prose(20), [])])
+        let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        let model = Model()
+        model.startsAtTop = true
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
+        let host = UIHostingController(rootView: Host(model: model, content: content))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        func settle() async {
+            for _ in 0..<20 {
+                window.layoutIfNeeded()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        await settle()
+        let list = try #require(Self.controller(in: host))
+        #expect(list.translation == .off && list.sourceLanguage == nil)
+        #expect(model.ranges == 1, "the range after the place was decided")
+        var snapshot = TranslationSnapshot.off
+        snapshot.shown = true
+        snapshot.target = .russian
+        snapshot.translations = [0: prose(20).map { _ in "Перевод." }]
+        snapshot.notes = [0: [0: .needsModel(.german, .bergamot)]]
+        model.translation = snapshot
+        model.sourceLanguage = "en"
+        await settle()
+        #expect(list.translation == snapshot)
+        #expect(list.sourceLanguage == "en")
+        let cell = try #require(list.collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? ParagraphCell)
+        cell.noteView.button.sendActions(for: .touchUpInside)
+        #expect(model.downloads == [.german])
     }
 }

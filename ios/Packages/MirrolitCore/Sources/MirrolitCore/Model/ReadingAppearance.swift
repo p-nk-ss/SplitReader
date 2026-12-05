@@ -30,7 +30,7 @@ public enum ReadingFont: String, CaseIterable, Sendable {
 }
 
 /// The single source of reader defaults and clamp ranges. A port of the part of
-/// `ReadingDefaults.kt` the one-column reader uses (no split ratios, TTS or tablet width), plus
+/// `ReadingDefaults.kt` the reader uses (no vertical split ratio, TTS or tablet width), plus
 /// `HYPHENATE`, which Android does not have.
 public enum ReadingDefaults {
     public static let LINE_HEIGHT: Float = 1.5
@@ -44,6 +44,10 @@ public enum ReadingDefaults {
     public static let JUSTIFY_TEXT = true
     /// iOS only: break long words at line ends.
     public static let HYPHENATE = true
+    /// Android: `SHOW_TRANSLATION`.
+    public static let SHOW_TRANSLATION = true
+    /// Android: `SPLIT_RATIO` (the share of the width the original column takes).
+    public static let SPLIT_RATIO: Float = 0.5
 
     public static let TEXT_SIZE_RANGE: ClosedRange<Float> = 14...30
     public static let HORIZONTAL_MARGIN_RANGE: ClosedRange<Float> = 4...48
@@ -51,10 +55,11 @@ public enum ReadingDefaults {
     public static let LETTER_SPACING_RANGE: ClosedRange<Float> = 0...2
     public static let TEXT_INDENT_RANGE: ClosedRange<Float> = 0...48
     public static let PARAGRAPH_SPACING_RANGE: ClosedRange<Float> = 4...48
+    public static let SPLIT_RATIO_RANGE: ClosedRange<Float> = 0.3...0.7
 }
 
 /// Everything that controls how the reading pane looks. A port of `ReadingAppearance.kt` without
-/// the split ratios, `showTranslation` (Phase 2) and the orientation lock (iOS has the system's),
+/// the vertical split ratio and the orientation lock (iOS has the system's),
 /// plus `hyphenate`. `sanitized()` is the only place bounds are applied.
 public struct ReadingAppearance: Equatable, Sendable {
     public var theme: ReaderThemeKey
@@ -68,6 +73,9 @@ public struct ReadingAppearance: Equatable, Sendable {
     public var justify: Bool
     public var hyphenate: Bool
     public var showIllustrations: Bool
+    public var showTranslation: Bool
+    /// The share of the width the original column takes, in `ReadingDefaults.SPLIT_RATIO_RANGE`.
+    public var splitRatio: Float
 
     public init(
         theme: ReaderThemeKey,
@@ -80,7 +88,9 @@ public struct ReadingAppearance: Equatable, Sendable {
         horizontalMargin: Float,
         justify: Bool,
         hyphenate: Bool,
-        showIllustrations: Bool
+        showIllustrations: Bool,
+        showTranslation: Bool,
+        splitRatio: Float
     ) {
         self.theme = theme
         self.font = font
@@ -93,6 +103,8 @@ public struct ReadingAppearance: Equatable, Sendable {
         self.justify = justify
         self.hyphenate = hyphenate
         self.showIllustrations = showIllustrations
+        self.showTranslation = showTranslation
+        self.splitRatio = splitRatio
     }
 
     /// Every number clamped into its `ReadingDefaults` range; a NaN or infinite one (a hostile
@@ -105,6 +117,7 @@ public struct ReadingAppearance: Equatable, Sendable {
         out.textIndent = Self.clamp(textIndent, ReadingDefaults.TEXT_INDENT_RANGE, ReadingDefaults.TEXT_INDENT)
         out.paragraphSpacing = Self.clamp(paragraphSpacing, ReadingDefaults.PARAGRAPH_SPACING_RANGE, ReadingDefaults.PARAGRAPH_SPACING)
         out.horizontalMargin = Self.clamp(horizontalMargin, ReadingDefaults.HORIZONTAL_MARGIN_RANGE, ReadingDefaults.HORIZONTAL_MARGIN)
+        out.splitRatio = Self.clamp(splitRatio, ReadingDefaults.SPLIT_RATIO_RANGE, ReadingDefaults.SPLIT_RATIO)
         return out
     }
 
@@ -124,7 +137,9 @@ public struct ReadingAppearance: Equatable, Sendable {
         horizontalMargin: ReadingDefaults.HORIZONTAL_MARGIN,
         justify: ReadingDefaults.JUSTIFY_TEXT,
         hyphenate: ReadingDefaults.HYPHENATE,
-        showIllustrations: ReadingDefaults.SHOW_ILLUSTRATIONS
+        showIllustrations: ReadingDefaults.SHOW_ILLUSTRATIONS,
+        showTranslation: ReadingDefaults.SHOW_TRANSLATION,
+        splitRatio: ReadingDefaults.SPLIT_RATIO
     )
 
     /// Stored theme name -> key: "DEFAULT", unknown names and nil -> PAPER. The only theme migration.

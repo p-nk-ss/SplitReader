@@ -1,20 +1,22 @@
 import MirrolitCore
 import SwiftUI
 
-/// The reading-appearance controls shared by Settings' "Reading" section and (next) the reader's
-/// Display sheet: a port of `ThemeSwatchRow` + `TypographyControls` + the Settings margin slider and
-/// illustrations toggle (`SettingsControls.kt`, `ThemeSwatchRow.kt`, `SettingsScreen.kt:156-211`),
-/// plus the iOS-only hyphenation toggle. Each control hands `onChange` a transform of the current
+/// The reading-appearance controls shared by Settings' "Reading" section and the reader's Display
+/// sheet: a port of `ThemeSwatchRow` + `TypographyControls` + the Settings margin slider, the split
+/// slider, the translation and illustrations toggles (`SettingsControls.kt`, `ThemeSwatchRow.kt`,
+/// `SettingsScreen.kt:156-211`, `ReaderDialogs.kt:421-460`), plus the iOS-only hyphenation toggle. Each control hands `onChange` a transform of the current
 /// appearance; bounds are applied only by `ReadingAppearance.sanitized()` where it is stored.
 /// Swatches and typeface chips are drawn here; sliders and switches are the system's, tinted with
 /// the palette's accent.
 struct AppearanceControls: View {
     let appearance: ReadingAppearance
-    /// Settings shows "Page margins"; the reader's Display sheet does not (Android: Settings only).
-    let showsMargins: Bool
+    /// Where the controls are: Settings or the reader's Display sheet.
+    let place: Place
     let onChange: (@Sendable (ReadingAppearance) -> ReadingAppearance) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicType
+    /// The split slider's value while it is dragged (stored once, on release).
+    @State private var splitDraft = SplitSliderDraft()
 
     private var palette: ReaderPalette { ReaderPalette.of(appearance.theme) }
 
@@ -41,17 +43,56 @@ struct AppearanceControls: View {
                        ReadingDefaults.TEXT_INDENT_RANGE, id: "first_line_indent_slider")
                 toggle("Justify text", "Align both edges of each line", \.justify, id: "justify_switch")
                 toggle("Hyphenation", "Break long words at line ends", \.hyphenate, id: "hyphenation_switch")
-                if showsMargins {
+                // Settings: "Split ratio", then "Page margins". Display: "Split position" while shown.
+                if let label = Self.splitSliderLabel(place, showTranslation: appearance.showTranslation) {
+                    splitSlider(label, id: place == .settings ? "split_ratio_slider" : "split_position_slider")
+                }
+                if place.showsMargins {
                     slider("Page margins", \.horizontalMargin, Self.wholeLabel(appearance.horizontalMargin, unit: "dp"),
                            ReadingDefaults.HORIZONTAL_MARGIN_RANGE, id: "page_margins_slider")
                 }
+                toggle(Self.showTranslationLabel, Self.showTranslationSub(place), \.showTranslation, id: "show_translation_switch")
                 toggle("Show illustrations", "Display book images inline", \.showIllustrations, id: "show_illustrations_switch")
             }
         }
         .tint(Color(palette.accent))
     }
 
+    /// Where the controls are shown.
+    enum Place: Sendable {
+        case settings, display
+
+        /// Settings shows "Page margins"; the reader's Display sheet does not (Android: Settings only).
+        nonisolated var showsMargins: Bool { self == .settings }
+    }
+
     // MARK: Labels (Android's unit strings; the decimals always with a dot)
+
+    nonisolated static let showTranslationLabel = "Show translation"
+
+    /// The toggle's sub-line: the reader hides the pane, Settings sets the default.
+    nonisolated static func showTranslationSub(_ place: Place) -> String {
+        switch place {
+        case .display: "Hide to read original only"
+        case .settings: "Show the translated pane by default"
+        }
+    }
+
+    /// The split slider's label; nil where it is not shown (Display, while the translation is hidden).
+    nonisolated static func splitSliderLabel(_ place: Place, showTranslation: Bool) -> String? {
+        switch place {
+        case .settings: "Split ratio"
+        case .display: showTranslation ? "Split position" : nil
+        }
+    }
+
+    /// Android `splitLabel`: `"60 / 40"`, the original's share rounded, then the rest. A value that
+    /// is not a number reads as the default split.
+    nonisolated static func splitLabel(_ ratio: Float) -> String {
+        let r = ratio.isFinite ? ratio : ReadingDefaults.SPLIT_RATIO
+        let left = Int((r * 100).rounded())
+        return "\(left) / \(100 - left)"
+    }
 
     /// `"${value.toInt()}<unit>"`: truncated, no space (`16sp`, `18dp`). A non-finite value reads 0.
     nonisolated static func wholeLabel(_ value: Float, unit: String) -> String {
@@ -169,6 +210,28 @@ struct AppearanceControls: View {
         _ label: String, _ field: WritableKeyPath<ReadingAppearance, Float> & Sendable, _ value: String,
         _ range: ClosedRange<Float>, id: String
     ) -> some View {
+        sliderRow(
+            label,
+            Binding(get: { appearance[keyPath: field] }, set: { v in onChange(Self.set(field, v)) }),
+            value, range, id: id)
+    }
+
+    /// The split slider: the thumb and its label follow the finger; the appearance is written once,
+    /// on release, like the divider's grip (each write re-lays the list behind the sheet out).
+    private func splitSlider(_ label: String, id: String) -> some View {
+        let store: (Float) -> Void = { v in onChange(Self.set(\.splitRatio, v)) }
+        let shown = splitDraft.value ?? appearance.splitRatio
+        return sliderRow(
+            label,
+            Binding(get: { splitDraft.value ?? appearance.splitRatio }, set: { v in splitDraft.moved(to: v, store: store) }),
+            Self.splitLabel(shown), ReadingDefaults.SPLIT_RATIO_RANGE, id: id,
+            onEditingChanged: { editing in splitDraft.editingChanged(editing, store: store) })
+    }
+
+    private func sliderRow(
+        _ label: String, _ binding: Binding<Float>, _ value: String, _ range: ClosedRange<Float>, id: String,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }
+    ) -> some View {
         VStack(spacing: 2) {
             HStack {
                 Text(label)
@@ -180,12 +243,7 @@ struct AppearanceControls: View {
                     .tracking(0.3)
                     .foregroundStyle(Color(palette.ink3))
             }
-            Slider(
-                value: Binding(
-                    get: { appearance[keyPath: field] },
-                    set: { v in onChange(Self.set(field, v)) }),
-                in: range
-            ) {
+            Slider(value: binding, in: range, onEditingChanged: onEditingChanged) {
                 Text(label)
             }
             .accessibilityValue(value)
@@ -211,5 +269,27 @@ struct AppearanceControls: View {
             }
         }
         .accessibilityIdentifier(id)
+    }
+}
+
+/// The split slider's value between a press and its release: moves are kept and shown, the last one
+/// is stored once when editing ends. A move outside an edit (a VoiceOver adjustment) is stored at once.
+struct SplitSliderDraft {
+    private(set) var value: Float?
+    private var editing = false
+
+    mutating func moved(to value: Float, store: (Float) -> Void) {
+        if editing {
+            self.value = value
+        } else {
+            store(value)
+        }
+    }
+
+    mutating func editingChanged(_ editing: Bool, store: (Float) -> Void) {
+        self.editing = editing
+        guard !editing, let value else { return }
+        self.value = nil
+        store(value)
     }
 }

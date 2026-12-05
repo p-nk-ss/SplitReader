@@ -6,16 +6,26 @@ import SwiftUI
 /// screen). A new `pendingJump` is passed to the controller's `jump` once, then `onJumpConsumed`
 /// is called; the hold belongs to the controller and outlives the update that clears the jump.
 /// `startsAtTop` places the list at the book's start instead of a jump. A change of `flushToken`
-/// makes the list report a waiting position at once (`flushPosition`).
+/// makes the list report a waiting position at once (`flushPosition`). `translation` and
+/// `sourceLanguage` reach the controller when they changed (`update(translation:)`,
+/// `update(sourceLanguage:)`). While the translation is shown the divider's grip lies over the
+/// columns: prominent while `barsVisible`; a drag's release (or a VoiceOver step) hands
+/// `onSplitRatio` the new ratio once, for the reader to store through `LiveAppearance`.
 struct ReaderList: UIViewControllerRepresentable {
     let content: ReaderContent
     let appearance: ReadingAppearance
+    var translation: TranslationSnapshot = .off
+    var sourceLanguage: String?
     let pendingJump: ReaderJump?
     let startsAtTop: Bool
     let flushToken: Int
     var onJumpConsumed: () -> Void
     var onPositionChanged: (ReadingPosition) -> Void
     var onBookEndChanged: (Bool) -> Void
+    var onVisibleRange: (ReadingPosition, ReadingPosition) -> Void = { _, _ in }
+    var onDownload: (Language) -> Void = { _ in }
+    var barsVisible = true
+    var onSplitRatio: (Float) -> Void = { _ in }
     var onTap: () -> Void
 
     final class Coordinator {
@@ -30,7 +40,8 @@ struct ReaderList: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIViewController(context: Context) -> ReaderListController {
-        let controller = ReaderListController(content: content, appearance: appearance)
+        let controller = ReaderListController(
+            content: content, appearance: appearance, translation: translation, sourceLanguage: sourceLanguage)
         context.coordinator.content = content
         context.coordinator.appearance = appearance
         context.coordinator.flushToken = flushToken
@@ -42,6 +53,10 @@ struct ReaderList: UIViewControllerRepresentable {
         controller.onTap = onTap
         controller.onPositionChanged = onPositionChanged
         controller.onBookEndChanged = onBookEndChanged
+        controller.onVisibleRange = onVisibleRange
+        controller.onDownload = onDownload
+        controller.onSplitRatio = onSplitRatio
+        controller.barsVisible = barsVisible
         if let old = seen.content, let oldAppearance = seen.appearance,
            !Self.sameContent(old, content) || oldAppearance != appearance {
             if old.book.filePath != content.book.filePath {
@@ -53,6 +68,9 @@ struct ReaderList: UIViewControllerRepresentable {
         }
         seen.content = content
         seen.appearance = appearance
+        // The controller compares these itself (unchanged: nothing happens); both at once make one
+        // re-layout when both change it.
+        controller.update(translation: translation, sourceLanguage: sourceLanguage)
 
         if let jump = pendingJump {
             if jump != seen.handledJump {

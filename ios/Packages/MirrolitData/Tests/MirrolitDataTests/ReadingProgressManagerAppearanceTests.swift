@@ -8,7 +8,7 @@ import Testing
 /// `KeyValueStoreTests`). The plausible defects are key names (a field written under a sibling's
 /// key), dropped sanitization, writes of unchanged keys and lost or doubled publications.
 ///
-/// Not ported (iOS has no split ratios, `showTranslation`, orientation lock or portrait hint):
+/// Not ported (iOS has no vertical split ratio, orientation lock or portrait hint):
 /// "the two split ratios are independent", "the horizontal ratio leaves the vertical one alone",
 /// "the two ratios hold independent values simultaneously", "an unrelated updateAppearance leaves
 /// orientation unset" (its rule, only changed keys are written, is "an update writes only the keys
@@ -27,6 +27,8 @@ struct ReadingProgressManagerAppearanceTests {
         "justify_text": false,
         "show_illustrations": false,
         "hyphenate": false,
+        "show_translation": false,
+        "split_ratio": Float(0.6),
     ] }
 
     private static func seeded(_ values: [String: Any]) -> InMemoryKeyValueStore {
@@ -61,7 +63,7 @@ struct ReadingProgressManagerAppearanceTests {
         #expect(appearance == ReadingAppearance(
             theme: .NIGHT, font: .MONO, textSize: 20, lineHeight: 1.8, letterSpacing: 0.5,
             textIndent: 10, paragraphSpacing: 20, horizontalMargin: 12, justify: false,
-            hyphenate: false, showIllustrations: false))
+            hyphenate: false, showIllustrations: false, showTranslation: false, splitRatio: 0.6))
     }
 
     @Test("a stored DEFAULT theme and junk numbers come back sanitized")
@@ -135,7 +137,7 @@ struct ReadingProgressManagerAppearanceTests {
         let expected = ReadingAppearance(
             theme: .NIGHT, font: .LORA, textSize: 22, lineHeight: 1.8, letterSpacing: 0.6,
             textIndent: 14, paragraphSpacing: 30, horizontalMargin: 10, justify: false,
-            hyphenate: false, showIllustrations: false)
+            hyphenate: false, showIllustrations: false, showTranslation: false, splitRatio: 0.6)
 
         ReadingProgressManager(store: store).updateAppearance { _ in expected }
 

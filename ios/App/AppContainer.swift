@@ -28,19 +28,28 @@ final class AppContainer {
     let startupSweep: Task<Void, Never>
     /// Reads picture sizes when the reader loads a book.
     let pictureSizes = PictureSizes()
+    /// Offline HQ, the translation repository, settings and detector: the app's one instance.
+    let translation: TranslationComposition
 
-    /// The app's own container, with the `UserDefaults` suites of the reading data and entitlement.
-    static func live() throws -> AppContainer {
-        try AppContainer(paths: AppPaths.container(), inbox: AppPaths.inbox()) { UserDefaultsStore(suiteName: $0) }
+    /// The app's own container, with the `UserDefaults` suites of the reading data, entitlement and
+    /// translation. `fetcher`: where packs come from (nil: the network; Debug: `-debugPacks`).
+    static func live(fetcher: (any PackFetcher)? = nil) throws -> AppContainer {
+        try AppContainer(
+            paths: AppPaths.container(), inbox: AppPaths.inbox(), stores: { UserDefaultsStore(suiteName: $0) },
+            fetcher: fetcher)
     }
 
     /// `stores` gives the key-value store for a suite name (`ReadingProgressManager.suiteName`,
-    /// `EntitlementRepositoryImpl.suiteName`); tests give in-memory stores. `now`: the clock the
-    /// Inbox clean-up judges ages by.
+    /// `EntitlementRepositoryImpl.suiteName`, `TranslationComposition`'s two); tests give in-memory
+    /// stores. `now`: the clock the Inbox clean-up judges ages by. `resources`: the bundle Offline
+    /// HQ's manifest and prefix lists are read from (a missing or unreadable one throws
+    /// `TranslationLaunchError`). `fetcher`: nil is the network.
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        resources: Bundle = .main, fetcher: (any PackFetcher)? = nil
     ) throws {
+        let assets = try TranslationAssets.bundled(resources)
         self.paths = paths
         self.inbox = inbox
         let crashReporter = crashReporter
@@ -67,6 +76,11 @@ final class AppContainer {
         importBook = ImportBookUseCase(
             files: files, keys: FileBookContentKeys(), library: library, addBook: addBook, parse: parse,
             maxUnwrappedBytes: environment.textBudget)
+        translation = TranslationComposition(
+            paths: paths, database: database, preferences: preferences, stores: stores,
+            crashReporter: crashReporter, manifest: assets.manifest, prefixDirectory: assets.prefixDirectory,
+            fetcher: fetcher ?? URLSessionPackFetcher(session: URLSessionPackFetcher.productionSession()),
+            background: ApplicationBackgroundWork())
         let sweep = SweepOrphanBookFilesUseCase(library: library, files: files)
         startupSweep = Task.detached(priority: .utility) {
             await sweep()
@@ -83,7 +97,11 @@ final class AppContainer {
     func makeReaderViewModel(uri: String) -> ReaderViewModel {
         ReaderViewModel(
             uri: uri, files: files, parse: parse, preferences: preferences, appearance: appearance,
-            pictureSizes: pictureSizes)
+            pictureSizes: pictureSizes,
+            makeTranslation: { [translation, preferences, appearance] uri in
+                ReaderTranslationModel(
+                    uri: uri, composition: translation, preferences: preferences, appearance: appearance)
+            })
     }
 
     /// "Open in Mirrolit": imports through the Library's view model, then removes the Inbox copy.

@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import MirrolitCore
 
-/// A port of `domain/model/ReadingAppearanceTest.kt` (without the split ratios and the orientation
-/// lock, which 1C does not port), plus the iOS cases for hostile stored values.
+/// A port of `domain/model/ReadingAppearanceTest.kt` (without the vertical split ratio and the
+/// orientation lock), plus the iOS cases for hostile stored values.
 @Suite struct ReadingAppearanceTests {
 
     private let base = ReadingAppearance.defaults
@@ -40,7 +40,7 @@ import Testing
         other.theme = .NIGHT; other.font = .LORA; other.textSize = 21; other.lineHeight = 1.7
         other.letterSpacing = 0.5; other.textIndent = 12; other.paragraphSpacing = 30
         other.horizontalMargin = 40; other.justify = false; other.hyphenate = false
-        other.showIllustrations = false
+        other.showIllustrations = false; other.showTranslation = false; other.splitRatio = 0.62
         #expect(other.sanitized() == other)
     }
 
@@ -54,6 +54,8 @@ import Testing
             (\.textIndent, -1, ReadingDefaults.TEXT_INDENT_RANGE.lowerBound),
             (\.paragraphSpacing, 2, ReadingDefaults.PARAGRAPH_SPACING_RANGE.lowerBound),
             (\.horizontalMargin, 60, ReadingDefaults.HORIZONTAL_MARGIN_RANGE.upperBound),
+            (\.splitRatio, 0.1, 0.3),
+            (\.splitRatio, 0.9, 0.7),
         ]
         for (field, hostile, clamped) in cases {
             var input = base
@@ -73,10 +75,11 @@ import Testing
             (\.textIndent, ReadingDefaults.TEXT_INDENT),
             (\.paragraphSpacing, ReadingDefaults.PARAGRAPH_SPACING),
             (\.horizontalMargin, ReadingDefaults.HORIZONTAL_MARGIN),
+            (\.splitRatio, ReadingDefaults.SPLIT_RATIO),
         ]
         var start = base
         start.textSize = 20; start.lineHeight = 1.8; start.letterSpacing = 1; start.textIndent = 10
-        start.paragraphSpacing = 10; start.horizontalMargin = 10
+        start.paragraphSpacing = 10; start.horizontalMargin = 10; start.splitRatio = 0.4
         for (field, fallback) in fields {
             for hostile in [Float.nan, .infinity, -.infinity] {
                 var input = start
@@ -125,6 +128,8 @@ import Testing
         #expect(d.justify == ReadingDefaults.JUSTIFY_TEXT)
         #expect(d.hyphenate == ReadingDefaults.HYPHENATE)
         #expect(d.showIllustrations == ReadingDefaults.SHOW_ILLUSTRATIONS)
+        #expect(d.showTranslation == ReadingDefaults.SHOW_TRANSLATION)
+        #expect(d.splitRatio == ReadingDefaults.SPLIT_RATIO)
     }
 
     @Test("ReadingDefaults carries Android's values, and hyphenation on")
@@ -138,6 +143,9 @@ import Testing
         #expect(ReadingDefaults.JUSTIFY_TEXT == true)
         #expect(ReadingDefaults.SHOW_ILLUSTRATIONS == true)
         #expect(ReadingDefaults.HYPHENATE == true)
+        #expect(ReadingDefaults.SHOW_TRANSLATION == true)
+        #expect(ReadingDefaults.SPLIT_RATIO == 0.5)
+        #expect(ReadingDefaults.SPLIT_RATIO_RANGE == 0.3...0.7)
         #expect(ReadingDefaults.READING_FONT == "SERIF")
         #expect(ReadingDefaults.TEXT_SIZE_RANGE == 14...30)
         #expect(ReadingDefaults.LINE_HEIGHT_RANGE == 1.2...2.0)

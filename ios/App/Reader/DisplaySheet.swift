@@ -2,8 +2,8 @@ import MirrolitCore
 import SwiftUI
 
 /// The reader's "Display" sheet: the shared `AppearanceControls` without page margins (Android:
-/// Settings only). Medium and large detents; at the medium one the list stays visible above it, so
-/// a change shows at once.
+/// Settings only), with "Show translation" and, while it is on, "Split position". Medium and large
+/// detents; at the medium one the list stays visible above it, so a change shows at once.
 struct DisplaySheet: View {
     let appearance: ReadingAppearance
     let onChange: (@Sendable (ReadingAppearance) -> ReadingAppearance) -> Void
@@ -29,7 +29,7 @@ struct DisplaySheet: View {
             .padding(.bottom, 16)
             Rectangle().fill(Color(palette.edge)).frame(height: 1)
             ScrollView {
-                AppearanceControls(appearance: appearance, showsMargins: false) { transform in
+                AppearanceControls(appearance: appearance, place: .display) { transform in
                     onChange(transform)
                 }
                 .padding(.horizontal, 28)

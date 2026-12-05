@@ -3,17 +3,8 @@ import MirrolitCore
 import Testing
 @testable import Mirrolit
 
-/// Loading a book for the list: picture sizes, dropped pictures, the hyphenation language.
+/// Loading a book for the list: picture sizes, dropped pictures.
 struct ReaderContentTests {
-    @Test("the hyphenation language of en-novel is en, of ru-book ru, of pictures-only nil",
-          arguments: [("en-novel.epub", "en"), ("ru-book.epub", "ru"), ("pictures-only.epub", nil)] as [(String, String?)])
-    func hyphenationLanguage(name: String, expected: String?) async throws {
-        let files = try ReaderTestFiles()
-        defer { files.close() }
-        let content = await ReaderContent.make(book: try await files.parse(name), showIllustrations: true, sizes: PictureSizes())
-        #expect(content.hyphenationLanguage == expected)
-    }
-
     @Test("a book with an unreadable picture has no row for it and the same paragraph positions")
     func unreadablePictureDropped() async throws {
         let files = try ReaderTestFiles()
@@ -64,7 +55,6 @@ struct ReaderContentTests {
         #expect(hidden.index.rows != shown.index.rows)
         #expect(hidden.book == shown.book)
         #expect(hidden.pictureSizes == shown.pictureSizes)
-        #expect(hidden.hyphenationLanguage == shown.hyphenationLanguage)
         #expect(hidden.with(showIllustrations: true).index.rows == shown.index.rows)
     }
 }

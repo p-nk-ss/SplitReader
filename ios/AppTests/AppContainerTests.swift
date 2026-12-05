@@ -103,6 +103,41 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the container's translation composition works over its own packs folder and bundled lists")
+    func oneTranslationComposition() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let translation = container.translation
+            let pair = ModelPair(source: .english, target: .german)!
+            #expect(translation.offlineHQ.store.packDir(pair).deletingLastPathComponent().standardizedFileURL
+                    == container.paths.bergamotDir.standardizedFileURL)
+            #expect(translation.offlineHQ.prefixes.fileFor(.english) != nil)
+            #expect(await translation.settings.config.current == .bergamot)
+        }
+    }
+
+    @Test("a bundle whose Offline HQ manifest is broken makes the container a launch error, never a trap")
+    func brokenManifestIsALaunchError() async throws {
+        try await withTempRoot { root in
+            let resources = root.appendingPathComponent("Resources", isDirectory: true)
+            try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+            try Data(#"{"version":1"#.utf8).write(to: resources.appendingPathComponent("manifest.json"))
+            try FileManager.default.copyItem(
+                at: TranslationAssets.bundled().prefixDirectory, to: resources.appendingPathComponent("ssplit"))
+            let bundle = try #require(Bundle(url: resources))
+            let paths = AppPaths(
+                filesDir: root.appendingPathComponent("files", isDirectory: true),
+                cacheDir: root.appendingPathComponent("cache", isDirectory: true))
+            try FileManager.default.createDirectory(at: paths.filesDir, withIntermediateDirectories: true)
+
+            let error = #expect(throws: TranslationLaunchError.self) {
+                try AppContainer(
+                    paths: paths, inbox: root.appendingPathComponent("Inbox", isDirectory: true),
+                    stores: { _ in InMemoryKeyValueStore() }, resources: bundle)
+            }
+            #expect(error?.localizedDescription == TranslationAssets.manifestUnreadable)
+        }
+    }
+
     /// A container over a fresh temp folder (its Inbox is `Documents/Inbox` beside `files`); `plant` runs on its paths before the container is
     /// built (the startup sweep runs at once).
     private func withContainer<P: Sendable>(

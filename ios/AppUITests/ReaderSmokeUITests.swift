@@ -22,6 +22,15 @@ final class ReaderSmokeUITests: XCTestCase {
     private let novelChapters = 22
     private let shortBook = "A Short Crossing" // short-novel.epub
     private let fb2Book = "The Complete Letters" // full-features.fb2: a picture before chapter 2's paragraph 2
+    /// mixed-lang.epub: one English chapter with letters in German, French, Latin and Russian.
+    private let mixedBook = "Letters in Many Tongues"
+    /// fi-book.epub: Finnish, a language Offline HQ has no pack for.
+    private let finnishBook = "Syksyn ilta Helsingissä"
+    /// The packs folder of the tests without translation: it does not exist, so every pack download
+    /// fails at once on the device and no test reaches the network (ruling R8).
+    private static let noPacks = "/var/empty/mirrolit-ui-test-no-packs"
+    /// A paragraph's translation column while its translation is awaited (the shimmer's label).
+    private let awaited = "Translating"
 
     override func setUp() {
         continueAfterFailure = false
@@ -44,11 +53,18 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["CH 1 OF \(novelChapters)"].exists)
         XCTAssertEqual(element(app, "footer_percent").label, "0%")
         screenshot(app, "paper-bars")
+        // No pack can download here (`noPacks`): the failure shows as the full card under the bars.
+        XCTAssertTrue(element(app, "translation_error_banner").waitForExistence(timeout: 10), "the failure's card")
+        screenshot(app, "translation-error-card")
 
         // 8, first half. The bars hide by themselves 3.5 s after they show; then one tap shows them
         // and the next (well inside the 3.5 s) hides them, and they stay hidden: one toggle per tap.
         XCTAssertTrue(waitForAbsence(back(app), timeout: 6), "the bars hide by themselves")
         screenshot(app, "paper-nobars")
+        // Without the bars the failure is the compact pill (both forms carry `translation_retry`
+        // and overlap while the bars animate: the container first).
+        XCTAssertTrue(element(app, "translation_error_pill").waitForExistence(timeout: 5), "the failure's pill")
+        screenshot(app, "translation-error-pill")
         tapText(app)
         XCTAssertTrue(back(app).waitForExistence(timeout: 2), "a tap shows the bars")
         tapText(app)
@@ -171,7 +187,7 @@ final class ReaderSmokeUITests: XCTestCase {
         screenshot(app, "display")
         night.tap()
         let size = app.sliders["font_size_slider"]
-        for _ in 0..<4 where !(size.exists && size.isHittable) { app.sheets.firstMatch.exists ? app.sheets.firstMatch.swipeUp() : night.swipeUp() }
+        scrollDisplaySheet(app, until: size)
         XCTAssertTrue(size.waitForExistence(timeout: 5))
         // A continuous slider: adjust(1) stops a hair short (29.9…); the thumb, now at the end, is
         // then dragged past it (the thumb's centre sits a little inside the track's end, so the
@@ -187,6 +203,10 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(afterLook.sameParagraph(beforeLook), "after Night + 30: \(afterLook), before \(beforeLook)")
         assertOnTop(app, afterLook, "after Night + 30")
         screenshot(app, "night")
+        // One column from here on, as steps 5b–8 were measured (`testTranslation` has the two columns):
+        // at 30sp two columns of original and placeholders make every book about twice as tall, and the
+        // short book took 32 swipes to its end instead of about half that (the run grew by ~2 minutes).
+        setSwitch(app, "show_translation_switch", "Show translation", on: false)
 
         // 5b. Back right after a drag (idle wait off, inside the 300 ms report delay): the Library has
         // the place the drag reached — the "Continue reading" card's excerpt is the paragraph the drag
@@ -219,6 +239,9 @@ final class ReaderSmokeUITests: XCTestCase {
         // 7. full-features.fb2: chapter 2 has a picture row between its paragraphs 1 and 2; off: none;
         // on: back, the same paragraph on top.
         open(app, fb2Book)
+        // One column (off since step 5), as this step was measured: two columns make chapter 2 tall
+        // enough for its masthead to reach the top, and the clamped jump is what this step is about.
+        XCTAssertFalse(element(app, "split_divider").exists, "one column")
         showBars(app)
         app.buttons["reader:chaptersButton"].tap()
         app.buttons["reader:chapterRow:1"].tap()
@@ -263,6 +286,529 @@ final class ReaderSmokeUITests: XCTestCase {
         screenshot(app, "settings")
     }
 
+    /// The reader with translation, en→de through Offline HQ from the local packs folder
+    /// (`TEST_RUNNER_BERGAMOT_PACKS=<repo>/ios/tools/bergamot/packs`, holding `ende` from
+    /// `fetch-pack.sh en de`; skipped without it). The target is German from the launch
+    /// (`-debugTarget de`, ruling P4: the default target has no local pack); the picker sets it again
+    /// in step 6. Translations are read from `translation_<c>_<p>` (its label is the text, or
+    /// "Translating" while awaited).
+    func testTranslation() throws {
+        guard let packs = ProcessInfo.processInfo.environment["BERGAMOT_PACKS"], !packs.isEmpty else {
+            throw XCTSkip("testTranslation needs the en→de pack: TEST_RUNNER_BERGAMOT_PACKS=<repo>/ios/tools/bergamot/packs")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(packs)/ende/model.bin"), "no en→de pack in \(packs)")
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        var app = launchFresh(packs: packs)
+
+        // 1. Open the book: the pack downloads under the progress pill, then the first paragraph's
+        // translation arrives; the footer reads "EN → DE".
+        // 2, first half: the paragraph on top and its frame before any translation.
+        let first = openFast(app, novel)
+        let firstOriginal = element(app, "original_0_0")
+        let firstTranslation = element(app, "translation_0_0")
+        let topBefore = Place(first["reader_position"]?.value ?? "")
+        let frameBefore = first["original_0_0"]?.frame ?? .zero
+        XCTAssertNotNil(topBefore)
+        XCTAssertEqual(first["translation_0_0"]?.label, awaited, "read before the translations arrived")
+        // The pill while the pack downloads and the first segment is translated: its labels as they go.
+        var pillLabels: [String] = []
+        _ = waitUntil(timeout: 60, every: 0.1) {
+            let pill = self.snapshotElements(app) { $0 == "translation_banner" }["translation_banner"]
+            if let label = pill?.label, !pillLabels.contains(label) {
+                pillLabels.append(label)
+                if pillLabels.count == 1 { self.screenshot(app, "translation-pill") }
+            }
+            return pill == nil && !pillLabels.isEmpty
+        }
+        print("ReaderSmokeUITests.pill: \(pillLabels)")
+        XCTAssertFalse(pillLabels.isEmpty, "the progress pill")
+        XCTAssertTrue(waitUntil(timeout: 240) { firstTranslation.label != self.awaited }, "the first translation arrives")
+        XCTAssertFalse(firstTranslation.label.isEmpty)
+        XCTAssertNotEqual(firstTranslation.label, firstOriginal.label, "the translation is not the original")
+        print("ReaderSmokeUITests.firstTranslation: \(firstTranslation.label)")
+        showBars(app)
+        XCTAssertEqual(element(app, "footer_languages").label, "EN → DE")
+
+        // 2. The paragraph on top did not move while its translation arrived. This and step 3 cover the
+        // places this test reaches (a masthead or most of the top row on screen); the sliver case — less
+        // than half of the top row visible, where UIKit itself moves the text — is the unit tests'
+        // (`ReaderListLayoutTests`, "the paragraph across the top edge grows …" and the seeded changes).
+        let topAfter = settledPosition(app)
+        XCTAssertEqual(topAfter, topBefore, "the place is unchanged by the translations")
+        XCTAssertEqual(firstOriginal.frame.minY, frameBefore.minY, accuracy: 1,
+                       "the paragraph on top kept its top: \(frameBefore.minY) → \(firstOriginal.frame.minY)")
+        XCTAssertTrue(waitUntil(timeout: 120) { self.awaitedOnScreen(app).isEmpty }, "the first screen is translated")
+        hideBars(app)
+        Thread.sleep(forTimeInterval: 0.5)  // the bars' fade (0.25 s) is over
+        screenshot(app, "two-columns")
+
+        // The yardstick for step 3: a slow drag over translated rows (the touch slop makes the text
+        // travel less than the finger).
+        let screen = app.windows.firstMatch.frame.height
+        let dragTravel = dragForwardAndMeasure(app, what: "yardstick").travel
+        XCTAssertGreaterThan(dragTravel, 150, "a slow drag moves the text")
+
+        // Once the pack is in, the simulator translates a screen in well under a second and the
+        // engine's look-ahead (8 paragraphs) keeps ahead of any slow drag: translations arrive on
+        // screen only while the pack is being installed. Steps 3b and 3 each start from fresh data
+        // for that window.
+
+        // 3b. A finger rests on the text from the moment the book shows, while the pack installs: the
+        // rows whose translations arrive under it wait (no scroll callback ends a resting finger) and
+        // are filled once it lifts — the touch's end flushes them; the place does not move.
+        app = launchFresh(packs: packs)
+        let atPress = openFast(app, novel)
+        let awaitedAtPress = awaitedOnScreen(app)
+        XCTAssertFalse(awaitedAtPress.isEmpty, "the finger goes down while the first screen is awaited")
+        center(app).withOffset(CGVector(dx: 0, dy: screen * 0.2)).press(forDuration: 10)
+        let filledAfterLift = waitUntil(timeout: 5) { self.awaitedOnScreen(app).isEmpty }
+        print("ReaderSmokeUITests.restingFinger: awaited at the press \(awaitedAtPress), filled \(filledAfterLift), still awaited \(awaitedOnScreen(app))")
+        XCTAssertTrue(filledAfterLift, "rows that waited under the finger are filled after it lifted")
+        XCTAssertEqual(settledPosition(app), Place(atPress["reader_position"]?.value ?? ""), "the place did not move")
+        XCTAssertEqual(element(app, "original_0_0").frame.minY, atPress["original_0_0"]?.frame.minY ?? 0, accuracy: 1,
+                       "the paragraph on top kept its top")
+
+        // 3. Two screens forward with slow drags from the moment the book shows, while the pack installs
+        // and the translations arrive: the paragraph on top after each drag moved exactly with the
+        // finger (± 10 pt of the yardstick), and it stays put while the rows below it fill at rest.
+        app = launchFresh(packs: packs)
+        _ = openFast(app, novel)
+        var travelled: CGFloat = 0
+        var dragsWhileAwaited = 0
+        var step = 0
+        while travelled < 2 * screen, step < 30 {
+            let (travel, awaitedBefore) = dragForwardAndMeasure(app, what: "drag \(step)")
+            if awaitedBefore > 0 { dragsWhileAwaited += 1 }
+            XCTAssertEqual(travel, dragTravel, accuracy: 10,
+                           "drag \(step): the paragraph on top moved \(travel) pt, the yardstick \(dragTravel) pt")
+            travelled += travel
+            step += 1
+        }
+        XCTAssertGreaterThan(dragsWhileAwaited, 0, "some drags ran while translations were still awaited")
+        let restingTop = settledPosition(app)
+        let restingFrame = element(app, "original_\(restingTop.chapter)_\(restingTop.paragraph)").frame
+        XCTAssertTrue(waitUntil(timeout: 120) { self.awaitedOnScreen(app).isEmpty }, "the screen fills at rest")
+        XCTAssertEqual(settledPosition(app), restingTop, "the rows filling at rest leave the place alone")
+        XCTAssertEqual(element(app, "original_\(restingTop.chapter)_\(restingTop.paragraph)").frame.minY,
+                       restingFrame.minY, accuracy: 1, "… and the paragraph on top where it was")
+
+        // 4. Display → "Show translation" off: one column, the same paragraph on top (scrolled into by
+        // no more than before: a row that became shorter keeps its last point at the top); on: two
+        // columns with the translations shown again, back at the one-column place to the point.
+        // Across `reloadData` UIKit keeps the row on top by itself but not the offset into it
+        // (measured without the re-jump: 0:6:100 → 0:6:100 → 0:6:268), so only the offset tells the
+        // re-jump is there.
+        let beforeOff = settledPosition(app)
+        setSwitch(app, "show_translation_switch", "Show translation", on: false)
+        let whileOff = settledPosition(app)
+        XCTAssertTrue(whileOff.keptOrClamped(beforeOff), "one column: \(whileOff), before \(beforeOff)")
+        assertOnTop(app, whileOff, "one column")
+        XCTAssertEqual(rowsOnScreen(app, "translation_").count, 0, "one column: no translation shown")
+        XCTAssertFalse(element(app, "split_divider").exists, "one column: no divider")
+        setSwitch(app, "show_translation_switch", "Show translation", on: true)
+        XCTAssertFalse(rowsOnScreen(app, "translation_").isEmpty, "two columns again")
+        // Shown again (the installed pack would translate them again within this wait if they had
+        // been dropped: this does not tell a kept translation from a new one).
+        XCTAssertTrue(waitUntil(timeout: 30) { self.awaitedOnScreen(app).isEmpty }, "the translations are shown again")
+        let whileOn = settledPosition(app)
+        print("ReaderSmokeUITests.toggle: before \(beforeOff), off \(whileOff), on \(whileOn)")
+        XCTAssertTrue(whileOn.samePlace(whileOff), "two columns: \(whileOn), one column \(whileOff)")
+        assertOnTop(app, whileOn, "two columns again")
+        // The Display sheet opened and closed over the reader left its translation running.
+        assertTranslationsStillArrive(app, "after the Display sheet")
+
+        // Night, for the screenshot; then Paper again.
+        setTheme(app, "theme_NIGHT")
+        hideBars(app)
+        Thread.sleep(forTimeInterval: 0.5)
+        screenshot(app, "two-columns-night")
+        setTheme(app, "theme_PAPER")
+
+        // 5. The divider: a vertical drag that starts on its strip scrolls the list and leaves the
+        // ratio; a horizontal drag on the grip changes the ratio and moves the rule, and the same
+        // paragraph is on top (its offset into it is not checked: this step passed with the re-jump
+        // removed, controller ruling R13). The relaunch below brings the ratio back. That a ratio
+        // change re-jumps to the place shown is pinned by ReaderListTranslationTests' "a change of
+        // the ratio, of shown or of the target re-lays every row out through the place-kept path".
+        let divider = element(app, "split_divider")
+        XCTAssertTrue(divider.waitForExistence(timeout: 5), "the divider")
+        let ratioBefore = divider.value as? String
+        let ruleBefore = divider.frame.midX
+        let beforeScroll = settledPosition(app)
+        let onStrip = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        onStrip.press(forDuration: 0.5, thenDragTo: onStrip.withOffset(CGVector(dx: 0, dy: -200)),
+                      withVelocity: XCUIGestureVelocity(rawValue: 300), thenHoldForDuration: 0.5)
+        let afterScroll = settledPosition(app)
+        XCTAssertGreaterThan(afterScroll, beforeScroll, "a vertical drag from the strip scrolls the list")
+        XCTAssertEqual(divider.value as? String, ratioBefore, "… and leaves the ratio")
+        let grip = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grip.press(forDuration: 0.3, thenDragTo: grip.withOffset(CGVector(dx: 80, dy: 0)),
+                   withVelocity: XCUIGestureVelocity(rawValue: 300), thenHoldForDuration: 0.3)
+        let afterDivider = settledPosition(app)
+        let ratioAfter = divider.value as? String
+        print("ReaderSmokeUITests.divider: \(ratioBefore ?? "nil") → \(ratioAfter ?? "nil"), rule \(ruleBefore) → \(divider.frame.midX), place \(afterScroll) → \(afterDivider)")
+        XCTAssertNotEqual(ratioAfter, ratioBefore, "a horizontal drag on the grip changes the ratio")
+        XCTAssertGreaterThan(divider.frame.midX, ruleBefore + 40, "the rule moved right")
+        // The same paragraph on top; the offset check is one-sided and cannot fail here (R13).
+        XCTAssertTrue(afterDivider.keptOrClamped(afterScroll), "after the divider: \(afterDivider), before \(afterScroll)")
+        assertOnTop(app, afterDivider, "after the divider")
+        XCTAssertTrue(waitUntil(timeout: 120) { self.awaitedOnScreen(app).isEmpty }, "the rows at the new ratio are translated")
+        let topText = element(app, "translation_\(afterDivider.chapter)_\(afterDivider.paragraph)").label
+
+        // Relaunch: the place, the ratio and the translations are back. (Whether they come from the
+        // cache cannot be told here: the installed pack translates the screen again within a
+        // second. The cache after a restart is 2A's `OfflineHQEndToEndTests` and the repository's
+        // unit tests.)
+        sendToBackgroundAndTerminate(app)
+        app = launch([], packs: packs)
+        waitForCards(app, [novel, mixedBook, finnishBook])
+        open(app, novel)
+        let relaunched = position(app)
+        let relaunchTop = element(app, "translation_\(relaunched.chapter)_\(relaunched.paragraph)")
+        XCTAssertTrue(waitUntil(timeout: 30) { relaunchTop.exists && relaunchTop.label != self.awaited },
+                      "the translation on top is shown after the relaunch")
+        let reopened = settledPosition(app)
+        XCTAssertTrue(reopened.samePlace(afterDivider), "relaunch: \(reopened), before \(afterDivider)")
+        XCTAssertEqual(element(app, "translation_\(reopened.chapter)_\(reopened.paragraph)").label, topText, "the same translation")
+        XCTAssertEqual(element(app, "split_divider").value as? String, ratioAfter, "the ratio is back")
+
+        // 6. Language chip → FROM → Deutsch on an English book: the translations are discarded
+        // (German into English); FROM → AUTO, TO → Deutsch: they return.
+        let top = settledPosition(app)
+        let topTranslation = element(app, "translation_\(top.chapter)_\(top.paragraph)")
+        let german = topTranslation.label
+        openLanguagePicker(app)
+        let fromTab = app.buttons["language_tab_source"]
+        XCTAssertTrue(fromTab.waitForExistence(timeout: 5))
+        fromTab.tap()
+        XCTAssertTrue(app.staticTexts["Book's language"].waitForExistence(timeout: 5))
+        screenshot(app, "picker-from")
+        pickLanguage(app, "language_de")
+        XCTAssertTrue(waitUntil(timeout: 30) { topTranslation.label != german }, "another source discards the translations")
+        showBars(app)
+        XCTAssertEqual(element(app, "footer_languages").label, "DE → EN")
+        openLanguagePicker(app)
+        app.buttons["language_tab_source"].tap()
+        pickLanguage(app, "language_auto")
+        openLanguagePicker(app)
+        app.buttons["language_tab_target"].tap()
+        XCTAssertTrue(app.staticTexts["Translate into"].waitForExistence(timeout: 5))
+        let status = element(app, "language_model_status")
+        XCTAssertTrue(status.waitForExistence(timeout: 10), "the pack's line")
+        screenshot(app, "picker-to")
+        pickLanguage(app, "language_de")
+        XCTAssertTrue(waitUntil(timeout: 60) { topTranslation.label == german }, "AUTO and Deutsch again: the translations return")
+        showBars(app)
+        XCTAssertEqual(element(app, "footer_languages").label, "EN → DE")
+        XCTAssertTrue(settledPosition(app).sameParagraph(top), "the languages changed no place")
+        // The picker opened and dismissed without a choice leaves the translation running.
+        openLanguagePicker(app)
+        dismissLanguagePicker(app)
+        assertTranslationsStillArrive(app, "after the language picker")
+
+        // 8. Rotation (iPad), twice: from a place deep in a long top row (deeper than the row will be in
+        // landscape) and from one about 15 pt into it (`aim` picks and places the paragraph). Landscape
+        // shows the same paragraph, scrolled into by the place's offset or, where the wider row is
+        // shorter than that, by its last point (the jump's clamp, R2 — decided from the landscape row's
+        // measured height). Back in portrait within the jump's 10 s hold, the place is the one before
+        // the rotation: the hold keeps the jump's own target (`placeBeforeChange` returns it while the
+        // hold runs) and only applies it clamped; after the hold, the place seen in landscape.
+        if pad {
+            var cases: [Bool] = []
+            for deep in [true, false] {
+                cases.append(rotateAndBack(app, deep: deep))
+            }
+            XCTAssertEqual(cases, [true, false], "the deep place clamps in landscape, the shallow one does not")
+        }
+
+        // A paragraph in another language (French, no fr→de pack here): a tap on its download button
+        // asks for the pack and leaves the bars alone.
+        showBars(app)
+        back(app).tap()
+        open(app, mixedBook)
+        let download = app.buttons["Download and translate"].firstMatch
+        for _ in 0..<6 where !(download.exists && download.isHittable && download.frame.maxY < app.windows.firstMatch.frame.maxY - 80) {
+            dragText(app, by: -200, hold: true)
+        }
+        XCTAssertTrue(download.exists && download.isHittable, "the French paragraph's download button")
+        hideBars(app)
+        download.tap()
+        // Read well inside the bars' 3.5 s: bars shown by the tap would still be there.
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(back(app).exists, "a tap on the download button does not show the bars")
+        // Other letters (Russian) may show the same button: the tapped one changes its text.
+        let asked = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH 'Download' AND label != 'Download and translate'"))
+        XCTAssertTrue(waitUntil(timeout: 10) { asked.count > 0 }, "the tap asked for the pack")
+
+        // 7. A Finnish book: one column, "NOT TRANSLATED" with the bars, footer "FI → —".
+        showBars(app)
+        back(app).tap()
+        open(app, finnishBook)
+        showBars(app)
+        XCTAssertTrue(element(app, "untranslated_banner").waitForExistence(timeout: 10), "the untranslated banner")
+        XCTAssertTrue(app.staticTexts["NOT TRANSLATED"].exists)
+        XCTAssertEqual(element(app, "footer_languages").label, "FI → —")
+        XCTAssertEqual(rowsOnScreen(app, "translation_").count, 0, "one column")
+        XCTAssertFalse(element(app, "split_divider").exists, "no divider")
+        screenshot(app, "untranslated")
+    }
+
+    // MARK: - Translation
+
+    /// The rows on screen whose identifier starts with `prefix`, read in one snapshot: id → frame
+    /// and label.
+    private func rowsOnScreen(_ app: XCUIApplication, _ prefix: String) -> [String: (frame: CGRect, label: String)] {
+        guard let root = try? app.snapshot() else { return [:] }
+        let window = app.windows.firstMatch.frame
+        var rows: [String: (frame: CGRect, label: String)] = [:]
+        func visit(_ node: any XCUIElementSnapshot) {
+            if node.identifier.hasPrefix(prefix), node.frame.height > 0, node.frame.intersects(window) {
+                rows[node.identifier] = (node.frame, node.label)
+            }
+            for child in node.children { visit(child) }
+        }
+        visit(root)
+        return rows
+    }
+
+    /// The elements whose identifier passes `wanted`, read in one snapshot: id → frame, label, value.
+    private func snapshotElements(
+        _ app: XCUIApplication, _ wanted: (String) -> Bool
+    ) -> [String: (frame: CGRect, label: String, value: String)] {
+        guard let root = try? app.snapshot() else { return [:] }
+        var found: [String: (frame: CGRect, label: String, value: String)] = [:]
+        func visit(_ node: any XCUIElementSnapshot) {
+            if wanted(node.identifier) { found[node.identifier] = (node.frame, node.label, node.value as? String ?? "") }
+            for child in node.children { visit(child) }
+        }
+        visit(root)
+        return found
+    }
+
+    /// The translations on screen still awaited.
+    private func awaitedOnScreen(_ app: XCUIApplication) -> [String] {
+        rowsOnScreen(app, "translation_").filter { $0.value.label == awaited }.keys.sorted()
+    }
+
+    /// Polls `condition` every `every` seconds until it holds or `timeout` ends.
+    private func waitUntil(timeout: TimeInterval, every: TimeInterval = 0.25, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: every)
+        } while Date() < deadline
+        return condition()
+    }
+
+    /// One slow 200 pt drag forward that rests before it lifts; returns how far the paragraph on top
+    /// afterwards moved (positive), and how many translations on screen were awaited before it.
+    private func dragForwardAndMeasure(_ app: XCUIApplication, what: String) -> (travel: CGFloat, awaitedBefore: Int) {
+        let before = rowsOnScreen(app, "original_")
+        let awaitedBefore = awaitedOnScreen(app).count
+        dragText(app, by: -200, hold: true)
+        let top = settledPosition(app)
+        let id = "original_\(top.chapter)_\(top.paragraph)"
+        guard let start = before[id]?.frame.minY else {
+            XCTFail("\(what): \(id), now on top, was not on screen before the drag")
+            return (0, awaitedBefore)
+        }
+        let travel = start - element(app, id).frame.minY
+        print("ReaderSmokeUITests.translationDrag \(what): \(id) moved \(travel) pt, \(awaitedBefore) awaited before")
+        // A masthead on top names the paragraph below it (offset 0), which is then not at the top edge.
+        let masthead = element(app, "masthead_\(top.chapter)")
+        let mastheadOnTop = top.paragraph == 0 && masthead.exists && masthead.frame.maxY > topOfList(app) + 1
+        if !mastheadOnTop { assertOnTop(app, top, what) }
+        return (travel, awaitedBefore)
+    }
+
+    /// Fresh data, the three books of `testTranslation` imported, the target German, packs from `packs`.
+    private func launchFresh(packs: String) -> XCUIApplication {
+        let app = launch(
+            ["-debugFreshData", "-debugImport", books("en-novel.epub", "mixed-lang.epub", "fi-book.epub"), "-debugTarget", "de"],
+            packs: packs)
+        waitForCards(app, [novel, mixedBook, finnishBook])
+        return app
+    }
+
+    /// Opens `title` and returns the first state of its first paragraph, read from snapshots taken
+    /// every 0.1 s (XCUITest's own waits poll once a second; the local pack installs and the first
+    /// screen is translated within a few seconds).
+    private func openFast(_ app: XCUIApplication, _ title: String) -> [String: (frame: CGRect, label: String, value: String)] {
+        let book = card(app, title)
+        XCTAssertTrue(book.waitForExistence(timeout: 30), "no card for \(title)")
+        book.tap()
+        let ids: Set = ["reader_position", "original_0_0", "translation_0_0"]
+        var first: [String: (frame: CGRect, label: String, value: String)] = [:]
+        XCTAssertTrue(waitUntil(timeout: 30, every: 0.1) {
+            first = self.snapshotElements(app) { ids.contains($0) }
+            return first.count == ids.count
+        }, "\(title) opens in two columns: \(first.keys.sorted())")
+        return first
+    }
+
+    /// Flings forward to rows more than 20 paragraphs past the place (beyond the engine's look-ahead
+    /// of 8 and anything translated so far), then waits for their translations: the book's
+    /// translation still runs. A closed model would leave them awaited for ever.
+    private func assertTranslationsStillArrive(_ app: XCUIApplication, _ what: String) {
+        hideBars(app)
+        let start = settledPosition(app)
+        var now = start
+        let window = app.windows.firstMatch
+        for _ in 0..<12 where paragraphOrdinal(now) - paragraphOrdinal(start) <= 20 {
+            // A long fast stroke flings farther than `swipeUp(velocity: .fast)`.
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).press(
+                forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)),
+                withVelocity: XCUIGestureVelocity(rawValue: 5000), thenHoldForDuration: 0)
+            now = settledPosition(app)
+        }
+        XCTAssertGreaterThan(paragraphOrdinal(now) - paragraphOrdinal(start), 20, "\(what): flung past the translated rows")
+        let arrived = waitUntil(timeout: 30) { self.awaitedOnScreen(app).isEmpty }
+        print("ReaderSmokeUITests.stillArrive \(what): \(start) → \(now), arrived \(arrived)")
+        XCTAssertTrue(arrived, "\(what): the translations of rows never shown before arrive")
+    }
+
+    /// The height of the row of `place`'s paragraph now: from its top to the next row's top (a
+    /// paragraph's text view sits `TextBlockView.inkOutset`, 4 pt, above its row; a masthead's element
+    /// is its row).
+    private func rowHeight(_ app: XCUIApplication, _ place: Place) -> CGFloat {
+        let rows = snapshotElements(app) { $0.hasPrefix("original_") || $0.hasPrefix("masthead_") }
+        func top(_ id: String) -> CGFloat? {
+            guard let frame = rows[id]?.frame else { return nil }
+            return id.hasPrefix("masthead_") ? frame.minY : frame.minY + 4
+        }
+        let id = "original_\(place.chapter)_\(place.paragraph)"
+        guard let mine = top(id) else {
+            XCTFail("\(id) is not on screen")
+            return 0
+        }
+        let next = rows.keys.compactMap { top($0) }.filter { $0 > mine + 1 }.min()
+        guard let next else {
+            XCTFail("no row below \(id)")
+            return 0
+        }
+        return next - mine
+    }
+
+    /// Brings a paragraph at least `minRow` pt tall (in portrait) to the top, scrolled into by
+    /// `depth(its row height)` pt within 8 pt: a shorter paragraph on top is scrolled past first, and a
+    /// drag that ends off the aim (or on another paragraph) is followed by another, up to 5 drags.
+    /// Returns the place reached and its row's height.
+    private func aim(_ app: XCUIApplication, minRow: CGFloat, depth: (CGFloat) -> Int) -> (Place, CGFloat) {
+        var place = settledPosition(app)
+        for attempt in 0..<5 {
+            let row = rowHeight(app, place)
+            if row < minRow {
+                // Past this paragraph: its rest, plus the touch slop and a little more.
+                dragText(app, by: -(row - CGFloat(place.offset) + 20), hold: true)
+                print("ReaderSmokeUITests.aim \(attempt): \(place) is \(row) pt, under \(minRow): scrolled past")
+                place = settledPosition(app)
+                continue
+            }
+            let wanted = depth(row)
+            if abs(place.offset - wanted) <= 8 { return (place, row) }
+            let move = CGFloat(wanted - place.offset)
+            // A slow drag moves the text by the finger's travel less the 10 pt touch slop.
+            dragText(app, by: move > 0 ? -(move + 10) : -(move - 10), hold: true)
+            let now = settledPosition(app)
+            print("ReaderSmokeUITests.aim \(attempt): \(place) → \(now), wanted offset \(wanted) in a \(row) pt row")
+            place = now
+        }
+        let row = rowHeight(app, place)
+        XCTFail("no paragraph of at least \(minRow) pt brought to its aim within 5 drags: \(place), row \(row) pt")
+        return (place, row)
+    }
+
+    /// Step 8, once: brings a long paragraph to the top, scrolled into by its row's height less 15 pt
+    /// (`deep`: deeper than the row will be in landscape, where the wider columns take at least one
+    /// line less) or by about 15 pt, rotates to landscape and back, and checks the places. Returns
+    /// whether landscape clamped the offset.
+    private func rotateAndBack(_ app: XCUIApplication, deep: Bool) -> Bool {
+        // At least 120 pt in portrait: four lines or more, so landscape's wider columns take a line off.
+        let (before, portraitRow) = aim(app, minRow: deep ? 120 : 60) { row in deep ? Int(row) - 15 : 15 }
+        let rotated = Date()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let landscape = settledPosition(app)
+        let landscapeRow = rowHeight(app, landscape)
+        let lastPoint = max(0, Int(landscapeRow) - 1)
+        let clamped = before.offset > lastPoint
+        print("ReaderSmokeUITests.rotation \(deep ? "deep" : "shallow"): before \(before) (row \(portraitRow)), landscape \(landscape) (row \(landscapeRow), clamped \(clamped))")
+        XCTAssertTrue(landscape.sameParagraph(before), "landscape: \(landscape), before \(before)")
+        XCTAssertEqual(Double(landscape.offset), Double(min(before.offset, lastPoint)), accuracy: 1,
+                       "landscape: \(landscape), before \(before), the landscape row \(landscapeRow) pt")
+        assertOnTop(app, landscape, "landscape")
+        XCTAssertTrue(element(app, "translation_\(landscape.chapter)_\(landscape.paragraph)").exists, "two columns in landscape")
+        if deep {
+            // In landscape on this simulator the app's screenshot comes out sideways and cropped; the
+            // window's is whole but still sideways (its top to the right): turn it upright when
+            // viewing (`sips -r 270`).
+            screenshot(app, "two-columns-landscape", of: app.windows.firstMatch)
+        }
+        // Back in portrait. Within the landscape jump's 10 s hold the hold's own target comes back: the
+        // place before the rotation. After the hold the place seen in landscape is kept. Around the
+        // deadline (the hold starts a little after `rotated`) either may come.
+        let elapsed = Date().timeIntervalSince(rotated)
+        XCUIDevice.shared.orientation = .portrait
+        let portrait = settledPosition(app)
+        print("ReaderSmokeUITests.rotation \(deep ? "deep" : "shallow"): portrait again \(portrait), \(String(format: "%.1f", elapsed)) s after the rotation")
+        if elapsed < 8.5 {
+            XCTAssertTrue(portrait.samePlace(before), "portrait again within the hold: \(portrait), before the rotation \(before)")
+        } else if elapsed > 11.5 {
+            XCTAssertTrue(portrait.samePlace(landscape), "portrait again after the hold: \(portrait), landscape \(landscape)")
+        } else {
+            XCTAssertTrue(portrait.samePlace(before) || portrait.samePlace(landscape),
+                          "portrait again near the hold's end: \(portrait), before \(before), landscape \(landscape)")
+        }
+        assertOnTop(app, portrait, "portrait again")
+        XCTAssertTrue(element(app, "translation_\(portrait.chapter)_\(portrait.paragraph)").exists, "two columns again")
+        return clamped
+    }
+
+    /// Display → the theme `id`.
+    private func setTheme(_ app: XCUIApplication, _ id: String) {
+        showBars(app)
+        app.buttons["reader:displaySettingsButton"].tap()
+        let theme = app.buttons[id]
+        XCTAssertTrue(theme.waitForExistence(timeout: 5))
+        theme.tap()
+        closeSheet(app)
+        _ = settledPosition(app)
+    }
+
+    /// The language chip in the top bar opens the picker.
+    private func openLanguagePicker(_ app: XCUIApplication) {
+        showBars(app)
+        app.buttons["reader:languageChip"].tap()
+        XCTAssertTrue(app.buttons["language_tab_source"].waitForExistence(timeout: 5), "the language picker")
+    }
+
+    /// Picks the tile `id` (scrolled to if needed); picking closes the sheet.
+    private func pickLanguage(_ app: XCUIApplication, _ id: String) {
+        let tile = app.buttons[id]
+        XCTAssertTrue(tile.waitForExistence(timeout: 5), id)
+        let screen = app.windows.firstMatch.frame
+        for _ in 0..<6 where !tile.isHittable || tile.frame.maxY > screen.maxY - 60 {
+            app.scrollViews.containing(.button, identifier: id).firstMatch.swipeUp(velocity: .slow)
+        }
+        tile.tap()
+        XCTAssertTrue(waitForAbsence(app.buttons["language_tab_source"], timeout: 5), "picking closes the picker")
+        _ = settledPosition(app)
+    }
+
+    /// Drags the language picker down by its tabs until it closes.
+    private func dismissLanguagePicker(_ app: XCUIApplication) {
+        let bottom = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+        for _ in 0..<3 where app.buttons["language_tab_source"].exists {
+            app.buttons["language_tab_source"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: bottom)
+            _ = waitForAbsence(app.buttons["language_tab_source"], timeout: 2)
+        }
+        XCTAssertTrue(waitForAbsence(app.buttons["language_tab_source"], timeout: 5), "the picker closed")
+        _ = settledPosition(app)
+    }
+
     // MARK: - Place
 
     /// A Reading position as the probe shows it, ordered as in the book.
@@ -287,6 +833,9 @@ final class ReaderSmokeUITests: XCTestCase {
 
         func sameParagraph(_ other: Place) -> Bool { chapter == other.chapter && paragraph == other.paragraph }
         func samePlace(_ other: Place) -> Bool { sameParagraph(other) && abs(offset - other.offset) <= 1 }
+        /// The same paragraph, scrolled into by no more than `other` (a row that became shorter than the
+        /// part scrolled past keeps its last point at the top: the jump's clamp).
+        func keptOrClamped(_ other: Place) -> Bool { sameParagraph(other) && offset <= other.offset + 1 }
         var description: String { "\(chapter):\(paragraph):\(offset)" }
     }
 
@@ -445,25 +994,38 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(waitForAbsence(app.buttons["theme_NIGHT"], timeout: 5), "the sheet closed")
     }
 
+    /// Scrolls the Display sheet by its own scroll view (never by a control, which scrolls away) until
+    /// `control` is hittable and well clear of the screen's bottom edge. The first swipe may lift the
+    /// sheet to its large detent; a swipe at the end of the content moves nothing.
+    private func scrollDisplaySheet(_ app: XCUIApplication, until control: XCUIElement) {
+        let sheet = app.scrollViews.containing(.button, identifier: "theme_NIGHT").firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5), "the Display sheet's scroll view")
+        let screen = app.windows.firstMatch.frame
+        for _ in 0..<8 where !(control.exists && control.isHittable) || control.frame.maxY > screen.maxY - 120 {
+            sheet.swipeUp(velocity: .slow)
+        }
+    }
+
     private func setIllustrations(_ app: XCUIApplication, on: Bool) {
+        setSwitch(app, "show_illustrations_switch", "Show illustrations", on: on)
+    }
+
+    /// Sets the Display sheet's switch `id` (labelled `name`) on or off.
+    private func setSwitch(_ app: XCUIApplication, _ id: String, _ name: String, on: Bool, settle: Bool = true) {
         showBars(app)
         app.buttons["reader:displaySettingsButton"].tap()
-        let toggle = app.switches["show_illustrations_switch"]
+        let toggle = app.switches[id]
         XCTAssertTrue(app.buttons["theme_NIGHT"].waitForExistence(timeout: 5))
-        // Up the sheet until the switch is well clear of the screen's bottom edge.
-        let screen = app.windows.firstMatch.frame
-        for _ in 0..<6 where !(toggle.exists && toggle.isHittable) || toggle.frame.maxY > screen.maxY - 120 {
-            app.buttons["theme_NIGHT"].swipeUp()
-        }
+        scrollDisplaySheet(app, until: toggle)
         XCTAssertTrue(toggle.isHittable)
         if (toggle.value as? String == "1") != on {
             // The switch sits at the row's trailing edge.
             toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         }
         let set = expectation(for: NSPredicate(format: "value == %@", on ? "1" : "0"), evaluatedWith: toggle)
-        XCTAssertEqual(XCTWaiter().wait(for: [set], timeout: 3), .completed, "Show illustrations \(on ? "on" : "off")")
+        XCTAssertEqual(XCTWaiter().wait(for: [set], timeout: 3), .completed, "\(name) \(on ? "on" : "off")")
         closeSheet(app)
-        _ = settledPosition(app)
+        if settle { _ = settledPosition(app) }
     }
 
     // MARK: - Elements
@@ -543,10 +1105,11 @@ final class ReaderSmokeUITests: XCTestCase {
 
     // MARK: - App
 
-    private func launch(_ arguments: [String]) -> XCUIApplication {
+    /// Launches the app with `arguments`; its packs come from `packs` (by default none: see `noPacks`).
+    private func launch(_ arguments: [String], packs: String = ReaderSmokeUITests.noPacks) -> XCUIApplication {
         let app = XCUIApplication()
         app.terminate()
-        app.launchArguments = arguments
+        app.launchArguments = arguments + ["-debugPacks", packs]
         app.launch()
         return app
     }
@@ -599,11 +1162,11 @@ final class ReaderSmokeUITests: XCTestCase {
 
     /// Attaches a screenshot named `reader-<name>-<iphone|ipad>-<appearance>` and, when asked,
     /// writes it to the screenshot folder.
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
+    private func screenshot(_ app: XCUIApplication, _ name: String, of element: XCUIElement? = nil) {
         let environment = ProcessInfo.processInfo.environment
         let device = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
         let fullName = "reader-\(name)-\(device)-\(environment["MIRROLIT_APPEARANCE"] ?? "light")"
-        let shot = app.screenshot()
+        let shot = element?.screenshot() ?? app.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
         attachment.name = fullName
         attachment.lifetime = .keepAlways

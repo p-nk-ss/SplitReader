@@ -1,8 +1,7 @@
 import Foundation
 
-/// `ReadingPreferences.kt` without TTS and most of translation: the reader's place, progress,
-/// excerpt and "finished" mark for each book, the global reading appearance and the chosen
-/// translator. Synchronous, as on Android.
+/// `ReadingPreferences.kt` without TTS: the reader's place, progress, excerpt and "finished" mark
+/// for each book, the global reading appearance, the chosen translator and the language choices. Synchronous, as on Android.
 public protocol ReadingPreferences: Sendable {
     /// The reading appearance now (Kotlin: `appearance.value`), sanitized.
     var appearance: ReadingAppearance { get }
@@ -24,7 +23,7 @@ public protocol ReadingPreferences: Sendable {
     func getExcerpt(_ bookUri: String) -> String?
     func markFinished(_ bookUri: String)
     func isFinished(_ bookUri: String) -> Bool
-    /// Forgets everything stored for `bookUri`, so the same file imported again starts as a new book.
+    /// Forgets everything stored for `bookUri` (its source language included), so the same file imported again starts as a new book.
     func forgetBook(_ bookUri: String)
 
     // The chosen translator. Only `TranslatorSettings` writes it.
@@ -35,4 +34,16 @@ public protocol ReadingPreferences: Sendable {
     func setTranslatorProvider(_ provider: TranslationProvider)
     /// Removes the choice: the default applies again.
     func clearTranslatorProvider()
+
+    // Languages.
+
+    /// The language translations are made into; English until one is chosen or when the stored
+    /// code is not a language this app has.
+    func getTargetLanguage() -> Language
+    func setTargetLanguage(_ language: Language)
+    /// The language the user chose for `bookUri`'s text; nil when none was chosen or the stored
+    /// code is not a language this app has.
+    func getSourceLanguage(_ bookUri: String) -> Language?
+    /// Nil clears the choice.
+    func setSourceLanguage(_ bookUri: String, _ language: Language?)
 }

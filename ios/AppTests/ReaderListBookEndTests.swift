@@ -87,8 +87,8 @@ struct ReaderListBookEndTests {
         h.jump(ReadingPosition(chapter: 1, paragraph: 0))
         h.controller.place.corrections = ReaderListController.correctionsPerTurn
         h.controller.place.correctionsReset = true
-        h.list.contentOffset.y = h.maxOffset  // the end, while the hold still wants chapter 1
-        h.layout()
+        // UIKit moving the list to the end inside its layout pass, while the hold still wants chapter 1.
+        h.moveInsideLayoutPass(by: h.maxOffset - h.list.contentOffset.y)
         #expect(h.controller.isHolding)
         #expect(h.bookEnds.isEmpty)
     }

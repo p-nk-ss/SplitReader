@@ -67,6 +67,8 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
             if next.justify != cur.justify { store.set(next.justify, forKey: "justify_text") }
             if next.showIllustrations != cur.showIllustrations { store.set(next.showIllustrations, forKey: "show_illustrations") }
             if next.hyphenate != cur.hyphenate { store.set(next.hyphenate, forKey: "hyphenate") }
+            if next.showTranslation != cur.showTranslation { store.set(next.showTranslation, forKey: "show_translation") }
+            if next.splitRatio != cur.splitRatio { store.set(next.splitRatio, forKey: "split_ratio") }
             current = next
             for continuation in subscribers.values { continuation.yield(next) }
         }
@@ -91,7 +93,9 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
             horizontalMargin: float("horizontal_margin", ReadingDefaults.HORIZONTAL_MARGIN),
             justify: bool("justify_text", ReadingDefaults.JUSTIFY_TEXT),
             hyphenate: bool("hyphenate", ReadingDefaults.HYPHENATE),
-            showIllustrations: bool("show_illustrations", ReadingDefaults.SHOW_ILLUSTRATIONS)
+            showIllustrations: bool("show_illustrations", ReadingDefaults.SHOW_ILLUSTRATIONS),
+            showTranslation: bool("show_translation", ReadingDefaults.SHOW_TRANSLATION),
+            splitRatio: float("split_ratio", ReadingDefaults.SPLIT_RATIO)
         ).sanitized()
     }
 
@@ -150,6 +154,24 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
 
     public func clearTranslatorProvider() {
         store.set(nil, forKey: "translator_provider")
+    }
+
+    // MARK: Languages (Android's keys; the language's code as the value)
+
+    public func getTargetLanguage() -> Language {
+        (store.object(forKey: "target_language") as? String).flatMap(Language.fromCodeOrNull) ?? .english
+    }
+
+    public func setTargetLanguage(_ language: Language) {
+        store.set(language.code, forKey: "target_language")
+    }
+
+    public func getSourceLanguage(_ bookUri: String) -> Language? {
+        (store.object(forKey: "source_language_\(bookUri)") as? String).flatMap(Language.fromCodeOrNull)
+    }
+
+    public func setSourceLanguage(_ bookUri: String, _ language: Language?) {
+        store.set(language?.code, forKey: "source_language_\(bookUri)")
     }
 
     // Typed reads: an absent key (or one that holds no number) reads 0 / nil, as

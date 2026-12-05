@@ -92,7 +92,9 @@ final class LibrarySmokeUITests: XCTestCase {
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.terminate()
-        app.launchArguments = arguments
+        // The app translates an open book now: every pack comes from a folder that does not exist, so a
+        // download fails at once on the device and no test reaches the network (ruling R8).
+        app.launchArguments = arguments + ["-debugPacks", "/var/empty/mirrolit-ui-test-no-packs"]
         app.launch()
         return app
     }

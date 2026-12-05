@@ -268,8 +268,17 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
             progress[bookUri] = nil
             excerpts[bookUri] = nil
             finished.remove(bookUri)
+            sourceLanguages[bookUri] = nil
         }
     }
+
+    private var targetLanguage = Language.english
+    private var sourceLanguages: [String: Language] = [:]
+
+    func getTargetLanguage() -> Language { lock.withLock { targetLanguage } }
+    func setTargetLanguage(_ language: Language) { lock.withLock { targetLanguage = language } }
+    func getSourceLanguage(_ bookUri: String) -> Language? { lock.withLock { sourceLanguages[bookUri] } }
+    func setSourceLanguage(_ bookUri: String, _ language: Language?) { lock.withLock { sourceLanguages[bookUri] = language } }
 
     private var translatorProvider: TranslationProvider?
 
@@ -294,8 +303,13 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
         return stream
     }
 
+    /// How many times `updateAppearance` was called.
+    var updateAppearanceCalls: Int { lock.withLock { appearanceUpdatesAsked } }
+    private var appearanceUpdatesAsked = 0
+
     func updateAppearance(_ transform: @Sendable (ReadingAppearance) -> ReadingAppearance) {
         lock.withLock {
+            appearanceUpdatesAsked += 1
             let next = transform(_appearance).sanitized()
             if next == _appearance { return }
             _appearance = next

@@ -49,7 +49,8 @@ final class ReaderHarness {
 
     init(
         files: ReaderTestFiles, results: [Result<Book, FakeFailure>], fileExists: Bool = true, parseGate: Gate? = nil,
-        preferences: FakeReadingPreferences = FakeReadingPreferences()
+        preferences: FakeReadingPreferences = FakeReadingPreferences(),
+        live: LiveAppearance? = nil, makeTranslation: ((String) -> ReaderTranslationModel)? = nil
     ) throws {
         self.files = files
         self.preferences = preferences
@@ -63,11 +64,12 @@ final class ReaderHarness {
         let environment = ParserEnvironment(
             filesDir: files.root.appendingPathComponent("files", isDirectory: true),
             cacheDir: files.root.appendingPathComponent("cache", isDirectory: true))
-        live = LiveAppearance(preferences: preferences)
+        self.live = live ?? LiveAppearance(preferences: preferences)
         viewModel = ReaderViewModel(
             uri: Self.uri, files: bookFiles,
             parse: ParseBookUseCase(parsers: [parser], environment: environment, crashReporter: .none),
-            preferences: preferences, appearance: live, pictureSizes: PictureSizes())
+            preferences: preferences, appearance: self.live, pictureSizes: PictureSizes(),
+            makeTranslation: makeTranslation)
     }
 
     convenience init(files: ReaderTestFiles, book: Book) throws {

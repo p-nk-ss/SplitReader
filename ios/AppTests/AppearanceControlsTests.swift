@@ -52,4 +52,49 @@ struct AppearanceControlsTests {
             ["Merriweather", "Garamond", "Inter"], ["Lexend", "Atkinson", "Fira Code"],
         ])
     }
+    @Test("the split reads as Android's splitLabel: the original's share rounded, then the rest")
+    func splitLabel() {
+        #expect(AppearanceControls.splitLabel(0.37) == "37 / 63")
+        #expect(AppearanceControls.splitLabel(0.5) == "50 / 50")
+        #expect(AppearanceControls.splitLabel(0.3) == "30 / 70")
+        #expect(AppearanceControls.splitLabel(0.7) == "70 / 30")
+        #expect(AppearanceControls.splitLabel(0.554) == "55 / 45")
+        #expect(AppearanceControls.splitLabel(0.376) == "38 / 62")
+        #expect(AppearanceControls.splitLabel(0.625) == "63 / 37")
+        #expect(AppearanceControls.splitLabel(.nan) == "50 / 50")
+    }
+
+    @Test("the translation controls: the reader's Display sheet shows \"Split position\" only while the translation is shown and says \"Hide to read original only\"; Settings always shows \"Split ratio\" and says \"Show the translated pane by default\"")
+    func translationControls() {
+        #expect(AppearanceControls.showTranslationLabel == "Show translation")
+        #expect(AppearanceControls.showTranslationSub(.display) == "Hide to read original only")
+        #expect(AppearanceControls.showTranslationSub(.settings) == "Show the translated pane by default")
+        #expect(AppearanceControls.splitSliderLabel(.display, showTranslation: true) == "Split position")
+        #expect(AppearanceControls.splitSliderLabel(.display, showTranslation: false) == nil)
+        #expect(AppearanceControls.splitSliderLabel(.settings, showTranslation: true) == "Split ratio")
+        #expect(AppearanceControls.splitSliderLabel(.settings, showTranslation: false) == "Split ratio")
+        #expect(AppearanceControls.Place.display.showsMargins == false)
+        #expect(AppearanceControls.Place.settings.showsMargins == true)
+    }
+
+    @Test("the split slider stores once per release: three moves and a release write once, the last value; the thumb shows the draft meanwhile; a move outside an edit (VoiceOver) is stored at once")
+    func splitSliderStoresOnRelease() {
+        var draft = SplitSliderDraft()
+        var stored: [Float] = []
+        draft.editingChanged(true, store: { stored.append($0) })
+        for v: Float in [0.55, 0.6, 0.62] { draft.moved(to: v, store: { stored.append($0) }) }
+        #expect(stored.isEmpty)
+        #expect(draft.value == 0.62)
+        draft.editingChanged(false, store: { stored.append($0) })
+        #expect(stored == [0.62])
+        #expect(draft.value == nil)
+        draft.editingChanged(false, store: { stored.append($0) })
+        #expect(stored == [0.62], "a second end stores nothing")
+        draft.editingChanged(true, store: { stored.append($0) })
+        draft.editingChanged(false, store: { stored.append($0) })
+        #expect(stored == [0.62], "a press without a move stores nothing")
+        draft.moved(to: 0.45, store: { stored.append($0) })
+        #expect(stored == [0.62, 0.45])
+        #expect(draft.value == nil)
+    }
 }

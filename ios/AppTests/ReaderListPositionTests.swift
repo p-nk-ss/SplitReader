@@ -212,8 +212,8 @@ struct ReaderListPositionTests {
         clock.advance(1)
         #expect(h.controller.isHolding)
         #expect(h.positions == [ReadingPosition(chapter: 1, paragraph: 3, offset: 12)])
-        // UIKit moves the offset itself before the hold's next pass: the target is still what is reported.
-        h.list.contentOffset.y += 80
+        // UIKit moves the offset itself (inside its layout pass): the target is still what is reported.
+        h.moveInsideLayoutPass(by: 80)
         clock.advance(1)
         #expect(h.positions == [ReadingPosition(chapter: 1, paragraph: 3, offset: 12)], "reported \(h.positions)")
     }
