@@ -49,6 +49,8 @@ struct ReaderScreen: View {
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .task(id: uri) {
             if viewModel?.uri != uri {
+                // Another book: nothing of the old one's translation runs on.
+                viewModel?.translation?.close()
                 let model = makeViewModel(uri)
                 model.onLeft = onLeave
                 viewModel = model
@@ -101,19 +103,21 @@ private struct ReaderReady: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var appearance: ReadingAppearance { viewModel.appearance }
+    private var translation: ReaderTranslationModel? { viewModel.translation }
     private var palette: ReaderPalette { ReaderPalette.of(appearance.theme) }
 
     var body: some View {
         ReaderList(
             content: content, appearance: appearance,
-            // Nothing produces a translation yet (Task 7): one column, no hyphenation language.
-            translation: .off, sourceLanguage: nil,
+            translation: translation?.snapshot ?? .off,
+            // The original's language (hyphenation, the column's side); none for an untranslatable book.
+            sourceLanguage: translation?.translatable == true ? translation?.source : nil,
             pendingJump: viewModel.pendingJump,
             startsAtTop: viewModel.startsAtTop, flushToken: flushToken,
             onJumpConsumed: { viewModel.consumePendingJump() },
             onPositionChanged: { viewModel.onReadingPositionChanged($0) },
             onBookEndChanged: { viewModel.bookEndChanged($0) },
-            onVisibleRange: { _, _ in }, onDownload: { _ in },
+            onVisibleRange: { translation?.visibleRange($0, $1) }, onDownload: { translation?.download($0) },
             barsVisible: bars.visible,
             // The grip's ratio is stored as the Display sheet's slider stores it.
             onSplitRatio: { viewModel.updateAppearance(AppearanceControls.set(\.splitRatio, $0)) },
@@ -153,6 +157,11 @@ private struct ReaderReady: View {
         .onChange(of: showDisplay || showChapters) { _, open in bars.sheetChanged(open: open) }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushToken += 1 }
+            switch phase {
+            case .background: translation?.backgrounded()
+            case .active: translation?.foregrounded()
+            default: break
+            }
         }
         .onAppear { bars.start() }
         .onDisappear {

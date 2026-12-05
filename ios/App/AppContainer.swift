@@ -97,7 +97,11 @@ final class AppContainer {
     func makeReaderViewModel(uri: String) -> ReaderViewModel {
         ReaderViewModel(
             uri: uri, files: files, parse: parse, preferences: preferences, appearance: appearance,
-            pictureSizes: pictureSizes)
+            pictureSizes: pictureSizes,
+            makeTranslation: { [translation, preferences, appearance] uri in
+                ReaderTranslationModel(
+                    uri: uri, composition: translation, preferences: preferences, appearance: appearance)
+            })
     }
 
     /// "Open in Mirrolit": imports through the Library's view model, then removes the Inbox copy.

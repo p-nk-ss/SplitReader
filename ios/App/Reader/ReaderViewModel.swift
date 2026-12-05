@@ -33,6 +33,10 @@ final class ReaderViewModel {
     /// The list is in the end-of-book state: the footer shows 100 %.
     private(set) var bookEndVisible = false
 
+    /// The book's translation (nil only in tests that build no composition): the view model owns it,
+    /// forwards to it and closes it when the reader leaves; it keeps no translation state of its own.
+    @ObservationIgnored let translation: ReaderTranslationModel?
+
     /// The reading appearance now (the app's one `LiveAppearance`).
     var appearance: ReadingAppearance { live.value }
 
@@ -54,7 +58,8 @@ final class ReaderViewModel {
 
     init(
         uri: String, files: any BookFiles, parse: ParseBookUseCase, preferences: any ReadingPreferences,
-        appearance: LiveAppearance, pictureSizes: PictureSizes
+        appearance: LiveAppearance, pictureSizes: PictureSizes,
+        makeTranslation: ((String) -> ReaderTranslationModel)? = nil
     ) {
         self.uri = uri
         self.files = files
@@ -62,6 +67,7 @@ final class ReaderViewModel {
         self.preferences = preferences
         live = appearance
         self.pictureSizes = pictureSizes
+        translation = makeTranslation?(uri)
         following = Task { [weak self, live] in
             for await value in Observations({ live.value }) {
                 guard let self else { return }
@@ -79,6 +85,7 @@ final class ReaderViewModel {
     /// of the list's last report and the screen's going does not matter.
     func didLeave() {
         hasLeft = true
+        translation?.close()
         onLeft?()
     }
 
@@ -122,6 +129,12 @@ final class ReaderViewModel {
                 return
             }
             let saved = preferences.getReadingPosition(uri).coercedTo(content.book)
+            // The language is known before the list first shows: no one-column flash, no re-layout.
+            await translation?.bookLoaded(content.book, at: saved)
+            if Task.isCancelled {
+                loadStarted = false
+                return
+            }
             position = saved
             if content.book.isAtStart(saved) {
                 startsAtTop = true
@@ -174,6 +187,8 @@ final class ReaderViewModel {
         let target = ReadingPosition(chapter: index, paragraph: 0, offset: 0)
         position = target
         pendingJump = ReaderJump(position: target, atChapterStart: true)
+        // Seeds the translation there; the list's report widens it once the chapter is laid out.
+        translation?.jumped(to: target)
     }
 
     func consumePendingJump() {

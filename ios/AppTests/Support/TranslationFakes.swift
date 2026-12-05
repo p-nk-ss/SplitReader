@@ -3,6 +3,7 @@ import Foundation
 import MirrolitCore
 import MirrolitData
 import Synchronization
+import Testing
 import UIKit
 @testable import Mirrolit
 
@@ -226,4 +227,241 @@ func withTempRoot<T>(
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     return try await body(root)
+}
+
+/// A clock that moves only when the test says (`advance`): a sleeper wakes once its deadline is
+/// reached. No real time passes.
+final class TestClock: Clock, Sendable {
+    struct Instant: InstantProtocol {
+        var offset: Swift.Duration
+        func advanced(by duration: Swift.Duration) -> Instant { Instant(offset: offset + duration) }
+        func duration(to other: Instant) -> Swift.Duration { other.offset - offset }
+        static func < (a: Instant, b: Instant) -> Bool { a.offset < b.offset }
+    }
+
+    private struct State {
+        var now = Instant(offset: .zero)
+        var sleepers: [UUID: (deadline: Instant, continuation: CheckedContinuation<Void, any Error>)] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    var now: Instant { state.withLock { $0.now } }
+    var minimumResolution: Swift.Duration { .zero }
+    var sleeperCount: Int { state.withLock { $0.sleepers.count } }
+
+    func sleep(until deadline: Instant, tolerance: Swift.Duration?) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let wakeNow = state.withLock { state -> Bool in
+                    if deadline <= state.now || Task.isCancelled { return true }
+                    state.sleepers[id] = (deadline, continuation)
+                    return false
+                }
+                if wakeNow { continuation.resume() }
+            }
+            try Task.checkCancellation()
+        } onCancel: {
+            state.withLock { $0.sleepers.removeValue(forKey: id) }?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    func advance(by duration: Swift.Duration) {
+        let due = state.withLock { state -> [CheckedContinuation<Void, any Error>] in
+            state.now = state.now.advanced(by: duration)
+            let now = state.now
+            let due = state.sleepers.filter { $0.value.deadline <= now }
+            for id in due.keys { state.sleepers[id] = nil }
+            return due.values.map(\.continuation)
+        }
+        due.forEach { $0.resume() }
+    }
+}
+
+/// Answers with the code of the language most of a text is marked with ("eng_", "ger_", "fin_",
+/// …), as a detector does for a mixed stretch (Kotlin's `MarkerDetector`). An unmarked text is
+/// `fallback` for `identify` and nil for `identifyConfident`; `always` answers every text;
+/// `book` answers every `identify` (the book-wide vote, Kotlin's `ByPrefix`).
+struct MarkerDetector: LanguageDetector {
+    static let markers = [
+        "spa_": "es", "jpn_": "ja", "eng_": "en", "ger_": "de", "lat_": "la", "fin_": "fi", "ita_": "it",
+    ]
+    var fallback: String? = "en"
+    var always: String?
+    var book: String?
+
+    func identify(_ text: String) async -> String? { always ?? book ?? marked(text) ?? fallback }
+    func identifyConfident(_ text: String) async -> String? { always ?? marked(text) }
+
+    private func marked(_ text: String) -> String? {
+        let counts = Self.markers.map { marker, code in (code, text.components(separatedBy: marker).count - 1) }
+        guard let best = counts.max(by: { $0.1 < $1.1 }), best.1 > 0 else { return nil }
+        return best.0
+    }
+}
+
+/// The local pack folder's fetcher with switches: `offline` fails every fetch as the network does;
+/// `hold` makes a model fetch wait after each chunk. Logs "fetch <file> @<offset>" and "chunk <file>".
+final class ControlledFetcher: PackFetcher, Sendable {
+    private struct State {
+        var offline = false
+        var hold: AsyncGate?
+    }
+
+    private let wrapped: DebugPackFetcher
+    private let state = Mutex(State())
+    let log: EventLog
+
+    init(folder: URL, log: EventLog) {
+        wrapped = DebugPackFetcher(folder: folder)
+        self.log = log
+    }
+
+    var offline: Bool {
+        get { state.withLock { $0.offline } }
+        set { state.withLock { $0.offline = newValue } }
+    }
+
+    var hold: AsyncGate? {
+        get { state.withLock { $0.hold } }
+        set { state.withLock { $0.hold = newValue } }
+    }
+
+    func fetch(_ url: URL, offset: Int64, onStart: @Sendable (_ expectedLength: Int64?) -> Void,
+               onChunk: @Sendable (Data) async throws -> Void) async throws -> Int64 {
+        let name = url.lastPathComponent
+        log.add("fetch \(name) @\(offset)")
+        if offline { throw URLError(.notConnectedToInternet) }
+        let hold = name.hasPrefix("model.") ? self.hold : nil
+        let log = log
+        return try await wrapped.fetch(url, offset: offset, onStart: onStart) { chunk in
+            try await onChunk(chunk)
+            log.add("chunk \(name)")
+            if let hold { await hold.wait() }
+        }
+    }
+}
+
+/// The app's real translation composition over a temp folder (packs en→de, de→en, en→fr served
+/// locally; en→it in the manifest without packs), an echo library, and the reader models made on
+/// it, closed at the end. No network.
+@MainActor
+final class TranslationRig {
+    let composition: TranslationComposition
+    let preferences: FakeReadingPreferences
+    let live: LiveAppearance
+    let bridge: EchoBridge
+    let log: EventLog
+    let fetcher: ControlledFetcher
+    let host: FakeHost?
+    let database: AppDatabase
+    private var models: [ReaderTranslationModel] = []
+
+    init(root: URL, detector: any LanguageDetector, preferences: FakeReadingPreferences, appBackground: Bool) throws {
+        let (folder, manifest) = try TestPacks.write(in: root)
+        let paths = AppPaths(
+            filesDir: root.appendingPathComponent("files", isDirectory: true),
+            cacheDir: root.appendingPathComponent("cache", isDirectory: true))
+        try FileManager.default.createDirectory(at: paths.filesDir, withIntermediateDirectories: true)
+        let log = EventLog()
+        let host = appBackground ? FakeHost(log: log) : nil
+        let background: any BackgroundWork = host.map { host in ApplicationBackgroundWork(host: { host }) }
+            ?? RecordingBackgroundWork(log: log)
+        let bridge = EchoBridge()
+        let fetcher = ControlledFetcher(folder: folder, log: log)
+        database = try AppDatabase(path: paths.databaseFile)
+        composition = TranslationComposition(
+            paths: paths, database: database, preferences: preferences,
+            stores: { _ in InMemoryKeyValueStore() }, crashReporter: FakeCrashReporter(),
+            manifest: manifest, prefixDirectory: try TranslationAssets.bundled().prefixDirectory,
+            fetcher: fetcher, background: background, bridge: bridge, detector: detector,
+            notifications: NotificationCenter())
+        self.preferences = preferences
+        live = LiveAppearance(preferences: preferences)
+        self.bridge = bridge
+        self.log = log
+        self.fetcher = fetcher
+        self.host = host
+    }
+
+    /// A reader's model for the book `uri`, closed with the rig.
+    func model(_ uri: String = "book", clock: any Clock<Duration> = ContinuousClock()) -> ReaderTranslationModel {
+        let model = ReaderTranslationModel(
+            uri: uri, composition: composition, preferences: preferences, appearance: live, clock: clock)
+        models.append(model)
+        return model
+    }
+
+    /// A model with `book` loaded at its start.
+    func opened(_ book: Book, uri: String = "book", clock: any Clock<Duration> = ContinuousClock()) async -> ReaderTranslationModel {
+        let model = model(uri, clock: clock)
+        await model.bookLoaded(book, at: .START)
+        return model
+    }
+
+    /// How many pieces of background work began for `name` ("Offline HQ en→de").
+    func begins(_ name: String) -> Int { log.all.count { $0 == "begin \(name)" } }
+
+    /// The fetches of model files, with their offsets ("fetch model.… @0").
+    var modelFetches: [String] { log.all.filter { $0.hasPrefix("fetch model.") } }
+
+    func closeAll() {
+        models.forEach { $0.close() }
+    }
+}
+
+/// Runs `body` with a fresh `TranslationRig`; its models are closed afterwards.
+@MainActor
+func withTranslationRig(
+    detector: any LanguageDetector = MarkerDetector(), preferences: FakeReadingPreferences = FakeReadingPreferences(),
+    appBackground: Bool = false, _ body: (TranslationRig) async throws -> Void
+) async throws {
+    try await withTempRoot { root in
+        weak var released: TranslationComposition?
+        weak var database: AppDatabase?
+        do {
+            let rig = try TranslationRig(root: root, detector: detector, preferences: preferences, appBackground: appBackground)
+            released = rig.composition
+            database = rig.database
+            defer { rig.closeAll() }
+            try await body(rig)
+        }
+        // The closed models' engines, downloads and the database let go before the folder goes
+        // (SQLite complains about a file deleted under an open connection).
+        for _ in 0..<300 where released != nil || database != nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(released == nil, "the translation composition outlived its test: a reader model holds on")
+        #expect(database == nil, "the translation database outlived its test: an engine holds on")
+    }
+}
+
+/// Test books for the translation model.
+enum TranslationBooks {
+    /// Chapter c has `sizes[c]` paragraphs named "c<c>p<i>" (too short to be told apart by language).
+    static func numbered(_ sizes: Int...) -> Book {
+        Book(
+            title: "T", author: "A",
+            chapters: sizes.enumerated().map { c, n in
+                Chapter(index: c, title: "C\(c)", paragraphs: (0..<n).map { "c\(c)p\($0)" })
+            },
+            filePath: "book")
+    }
+
+    /// Kotlin `SourceLanguageTest`'s paragraph: a marker, a number and words (long enough to detect).
+    static func paragraph(_ marker: String, _ n: Int) -> String {
+        "\(marker) paragraph number \(n) " + String(repeating: "words ", count: 18)
+    }
+
+    /// A title page, then chapters made of (marker, count) runs.
+    static func marked(_ chapters: [[(String, Int)]]) -> Book {
+        Book(
+            title: "T", author: "A",
+            chapters: [Chapter(index: 0, title: "Title", paragraphs: ["T", "A"])]
+                + chapters.enumerated().map { i, runs in
+                    Chapter(index: i + 1, title: "C\(i + 1)", paragraphs: runs.flatMap { m, k in (0..<k).map { paragraph(m, $0) } })
+                },
+            filePath: "book")
+    }
 }

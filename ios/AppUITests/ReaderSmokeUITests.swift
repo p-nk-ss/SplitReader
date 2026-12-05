@@ -219,6 +219,9 @@ final class ReaderSmokeUITests: XCTestCase {
         // 7. full-features.fb2: chapter 2 has a picture row between its paragraphs 1 and 2; off: none;
         // on: back, the same paragraph on top.
         open(app, fb2Book)
+        // One column, as this step was measured: two columns make chapter 2 tall enough for its
+        // masthead to reach the top, and the clamped jump is what this step is about.
+        setSwitch(app, "show_translation_switch", "Show translation", on: false)
         showBars(app)
         app.buttons["reader:chaptersButton"].tap()
         app.buttons["reader:chapterRow:1"].tap()
@@ -458,9 +461,14 @@ final class ReaderSmokeUITests: XCTestCase {
     }
 
     private func setIllustrations(_ app: XCUIApplication, on: Bool) {
+        setSwitch(app, "show_illustrations_switch", "Show illustrations", on: on)
+    }
+
+    /// Sets the Display sheet's switch `id` (labelled `name`) on or off.
+    private func setSwitch(_ app: XCUIApplication, _ id: String, _ name: String, on: Bool) {
         showBars(app)
         app.buttons["reader:displaySettingsButton"].tap()
-        let toggle = app.switches["show_illustrations_switch"]
+        let toggle = app.switches[id]
         XCTAssertTrue(app.buttons["theme_NIGHT"].waitForExistence(timeout: 5))
         scrollDisplaySheet(app, until: toggle)
         XCTAssertTrue(toggle.isHittable)
@@ -469,7 +477,7 @@ final class ReaderSmokeUITests: XCTestCase {
             toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         }
         let set = expectation(for: NSPredicate(format: "value == %@", on ? "1" : "0"), evaluatedWith: toggle)
-        XCTAssertEqual(XCTWaiter().wait(for: [set], timeout: 3), .completed, "Show illustrations \(on ? "on" : "off")")
+        XCTAssertEqual(XCTWaiter().wait(for: [set], timeout: 3), .completed, "\(name) \(on ? "on" : "off")")
         closeSheet(app)
         _ = settledPosition(app)
     }
@@ -554,7 +562,9 @@ final class ReaderSmokeUITests: XCTestCase {
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.terminate()
-        app.launchArguments = arguments
+        // The app translates an open book now: every pack comes from a folder that does not exist, so a
+        // download fails at once on the device and no test reaches the network (ruling R8).
+        app.launchArguments = arguments + ["-debugPacks", "/var/empty/mirrolit-ui-test-no-packs"]
         app.launch()
         return app
     }
