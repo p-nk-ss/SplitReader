@@ -282,6 +282,39 @@ struct ReaderTranslationModelTests {
         }
     }
 
+    /// The 300 ms are over while the engine has moved on, but the model still says
+    /// `downloadingModel`: a later value equal to it (the engine back in `downloadingModel`, the
+    /// states between skipped by the newest-only stream) changes no state, so a timer that gave up
+    /// would never show "Preparing…" for that wait.
+    @Test("a check the engine refused keeps watching while the model still says downloadingModel")
+    func preparingTimerKeepsWatching() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let clock = TestClock()
+            let gate = AsyncGate()
+            rig.fetcher.holdBefore = gate
+            let model = rig.model(clock: clock)
+            model.receive(TranslationUpdate(state: .downloadingModel(nil)))
+            await eventually { clock.sleeperCount == 1 }
+
+            clock.advance(by: .milliseconds(300))  // the engine is idle: refused
+            await eventually { clock.sleeperCount == 1 }
+            #expect(clock.sleeperCount == 1, "the timer gave up")
+            #expect(model.banner == .none)
+
+            // The engine now waits for its pack with no progress; the model already says so.
+            model.receive(TranslationUpdate(state: .downloadingModel(nil)))
+            await model.bookLoaded(TranslationBooks.numbered(5), at: .START)
+            await eventually { rig.log.all.contains { $0.hasPrefix("fetch ") } }
+            for _ in 0..<20 where model.banner != .preparing(nil) {
+                await eventually { clock.sleeperCount == 1 }
+                clock.advance(by: .milliseconds(300))
+                await settle(.milliseconds(20))
+            }
+            #expect(model.banner == .preparing(nil))
+            gate.open()
+        }
+    }
+
     @Test("Preparing translation… shows for a download's progress at once, and after 300 ms of a state with none")
     func preparingAfterDelay() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
@@ -291,8 +324,11 @@ struct ReaderTranslationModelTests {
             let model = rig.model(clock: clock)
             await model.bookLoaded(TranslationBooks.numbered(5), at: .START)
             await eventually { rig.log.all.contains { $0.hasPrefix("fetch ") } && clock.sleeperCount == 1 }
+            // `.translating(0)` if the model's subscription saw the segment start, `.none` if its first
+            // value was already `downloadingModel(nil)` (the subscription after the open's reset can
+            // start late): either way, not "Preparing…" yet.
             let before = model.banner
-            #expect(before == .translating(0))
+            #expect(before == .translating(0) || before == .none, "\(before)")
 
             clock.advance(by: .milliseconds(299))
             await settle(.milliseconds(50))
@@ -543,7 +579,12 @@ struct ReaderTranslationModelTests {
             await load.value
 
             #expect(model.isClosed, "the engine works on for a reader that has gone")
-            #expect(rig.log.all.isEmpty, "a pack was asked for after the load was cancelled")
+            // The engine shuts down: its snapshots end (they never do while it is open).
+            let ended = Task {
+                for await _ in model.engineUpdates {}
+                return true
+            }
+            #expect(await valueOrFalse(ended, after: .seconds(5)), "the engine was not shut down")
         }
     }
 
@@ -596,6 +637,21 @@ struct ReaderTranslationModelTests {
             stack.path.removeAll()
             for _ in 0..<100 where !model.isClosed { await settleWindow() }
             #expect(model.isClosed, "the translation outlived the reader")
+        }
+    }
+
+    /// `task`'s value, or false when it has not ended within `limit` (the task is then cancelled).
+    private func valueOrFalse(_ task: Task<Bool, Never>, after limit: Duration) async -> Bool {
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await task.value }
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            task.cancel()
+            return first
         }
     }
 

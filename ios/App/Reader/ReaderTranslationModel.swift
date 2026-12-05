@@ -128,6 +128,8 @@ final class ReaderTranslationModel {
     /// Called with every banner set.
     @ObservationIgnored var didChangeBanner: ((Banner) -> Void)?
     var isClosed: Bool { closed }
+    /// The engine's snapshots (they end once the engine has shut down).
+    var engineUpdates: AsyncStream<TranslationUpdate> { engine.updates() }
 
     init(
         uri: String, composition: TranslationComposition, preferences: any ReadingPreferences, appearance: LiveAppearance,
@@ -419,18 +421,26 @@ final class ReaderTranslationModel {
             } else if preparingTimer == nil {
                 // An installed pack passes through here on every segment: shown only if it lasts.
                 // When the delay is over, the engine's own current state decides: a newer value may
-                // still be on its way to this model.
+                // still be on its way to this model. If the engine has moved on, the timer watches
+                // again for as long as this model still says `downloadingModel`: a later value equal
+                // to this one (the engine back in `downloadingModel`, the states between skipped by
+                // the newest-only stream) changes no state here and would start no timer.
                 let clock = clock, engine = engine
                 preparingTimer = Task { [weak self] in
-                    do { try await clock.sleep(for: Self.preparingDelay) } catch { return }
-                    var now: TranslationUpdate?
-                    for await value in engine.updates() {
-                        now = value
-                        break
+                    while true {
+                        do { try await clock.sleep(for: Self.preparingDelay) } catch { return }
+                        var now: TranslationUpdate?
+                        for await value in engine.updates() {
+                            now = value
+                            break
+                        }
+                        guard let self, !Task.isCancelled, !self.closed,
+                              case .downloadingModel = self.update.state else { return }
+                        if case .downloadingModel = now?.state {
+                            self.setBanner(.preparing(nil))
+                            return
+                        }
                     }
-                    guard let self, !Task.isCancelled, !self.closed,
-                          case .downloadingModel = now?.state, case .downloadingModel = self.update.state else { return }
-                    self.setBanner(.preparing(nil))
                 }
             }
         case let .error(message, persistent, _):
