@@ -195,7 +195,9 @@ translations shown again), the divider (a horizontal drag on the grip moves the 
 from its strip scrolls; the same paragraph on top — that a ratio change keeps the place to the point,
 by a re-jump, is not provable here and is pinned by `ReaderListTranslationTests`' "a change of the
 ratio, of shown or of the target re-lays every row out through the place-kept path"), a relaunch (the place, the ratio and the translations shown
-again), the picker on both tabs, a paragraph's download button, rotation on the iPad (the place kept)
+again), the picker on both tabs, a paragraph's download button, rotation on the iPad (from a place deep in the top
+row and from one near its top: landscape keeps the place, or the row's last point where the wider row
+is shorter; back in portrait within the jump's hold, the place before the rotation)
 and `fi-book.epub` untranslated. It cannot tell kept translations from new ones: the installed pack
 translates a screen again within a second. That the translations come from the cache after a
 restart is covered by MirrolitData's `OfflineHQEndToEndTests` (the same chapter from the cache, then

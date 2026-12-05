@@ -508,25 +508,18 @@ final class ReaderSmokeUITests: XCTestCase {
         dismissLanguagePicker(app)
         assertTranslationsStillArrive(app, "after the language picker")
 
-        // 8. Rotation (iPad): the same paragraph on top, two columns.
+        // 8. Rotation (iPad), twice: from a place deep in the top row (deeper than the row will be in
+        // landscape) and from one near its top. Landscape shows the same paragraph, scrolled into by the
+        // place's offset or, where the wider row is shorter than that, by its last point (the jump's
+        // clamp, R2 — decided from the landscape row's measured height). Back in portrait within the
+        // jump's 10 s hold, the place is the one before the rotation: the hold keeps the jump's own
+        // target (`placeBeforeChange` returns it while the hold runs) and only applies it clamped.
         if pad {
-            let beforeRotation = settledPosition(app)
-            XCUIDevice.shared.orientation = .landscapeLeft
-            let landscape = settledPosition(app)
-            print("ReaderSmokeUITests.rotation: before \(beforeRotation), landscape \(landscape)")
-            XCTAssertTrue(landscape.keptOrClamped(beforeRotation), "landscape: \(landscape), before \(beforeRotation)")
-            assertOnTop(app, landscape, "landscape")
-            XCTAssertTrue(element(app, "translation_\(landscape.chapter)_\(landscape.paragraph)").exists, "two columns in landscape")
-            // In landscape on this simulator the app's screenshot comes out sideways and cropped; the
-            // window's is whole but still sideways (its top to the right): turn it upright when viewing
-            // (`sips -r 270`).
-            screenshot(app, "two-columns-landscape", of: app.windows.firstMatch)
-            XCUIDevice.shared.orientation = .portrait
-            let portrait = settledPosition(app)
-            print("ReaderSmokeUITests.rotation: portrait again \(portrait)")
-            XCTAssertTrue(portrait.samePlace(landscape), "portrait again: \(portrait), landscape \(landscape)")
-            assertOnTop(app, portrait, "portrait again")
-            XCTAssertTrue(element(app, "translation_\(portrait.chapter)_\(portrait.paragraph)").exists, "two columns again")
+            var cases: [Bool] = []
+            for deep in [true, false] {
+                cases.append(rotateAndBack(app, deep: deep))
+            }
+            XCTAssertEqual(cases, [true, false], "the deep place clamps in landscape, the shallow one does not")
         }
 
         // A paragraph in another language (French, no fr→de pack here): a tap on its download button
@@ -674,6 +667,71 @@ final class ReaderSmokeUITests: XCTestCase {
         let arrived = waitUntil(timeout: 30) { self.awaitedOnScreen(app).isEmpty }
         print("ReaderSmokeUITests.stillArrive \(what): \(start) → \(now), arrived \(arrived)")
         XCTAssertTrue(arrived, "\(what): the translations of rows never shown before arrive")
+    }
+
+    /// The height of the row of `place`'s paragraph now: from its top to the next row's top (a
+    /// paragraph's text view sits `TextBlockView.inkOutset`, 4 pt, above its row; a masthead's element
+    /// is its row).
+    private func rowHeight(_ app: XCUIApplication, _ place: Place) -> CGFloat {
+        let rows = snapshotElements(app) { $0.hasPrefix("original_") || $0.hasPrefix("masthead_") }
+        func top(_ id: String) -> CGFloat? {
+            guard let frame = rows[id]?.frame else { return nil }
+            return id.hasPrefix("masthead_") ? frame.minY : frame.minY + 4
+        }
+        let id = "original_\(place.chapter)_\(place.paragraph)"
+        guard let mine = top(id) else {
+            XCTFail("\(id) is not on screen")
+            return 0
+        }
+        let next = rows.keys.compactMap { top($0) }.filter { $0 > mine + 1 }.min()
+        guard let next else {
+            XCTFail("no row below \(id)")
+            return 0
+        }
+        return next - mine
+    }
+
+    /// Scrolls the paragraph on top so that it is scrolled into by about its height less 25 pt
+    /// (`deep`) or by under 10 pt, rotates to landscape and back, and checks the places (step 8).
+    /// Returns whether landscape clamped the offset.
+    private func rotateAndBack(_ app: XCUIApplication, deep: Bool) -> Bool {
+        var before = settledPosition(app)
+        let portraitRow = rowHeight(app, before)
+        let wanted = deep ? Int(portraitRow) - 25 : 5
+        let move = CGFloat(wanted - before.offset)
+        // A slow drag moves the text by the finger's travel less the 10 pt touch slop.
+        if abs(move) > 4 {
+            dragText(app, by: move > 0 ? -(move + 10) : -(move - 10), hold: true)
+            before = settledPosition(app)
+        }
+        let rotated = Date()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let landscape = settledPosition(app)
+        let landscapeRow = rowHeight(app, landscape)
+        let lastPoint = max(0, Int(landscapeRow) - 1)
+        let clamped = before.offset > lastPoint
+        print("ReaderSmokeUITests.rotation \(deep ? "deep" : "shallow"): before \(before) (row \(portraitRow)), landscape \(landscape) (row \(landscapeRow), clamped \(clamped))")
+        XCTAssertTrue(landscape.sameParagraph(before), "landscape: \(landscape), before \(before)")
+        XCTAssertEqual(Double(landscape.offset), Double(min(before.offset, lastPoint)), accuracy: 1,
+                       "landscape: \(landscape), before \(before), the landscape row \(landscapeRow) pt")
+        assertOnTop(app, landscape, "landscape")
+        XCTAssertTrue(element(app, "translation_\(landscape.chapter)_\(landscape.paragraph)").exists, "two columns in landscape")
+        if deep {
+            // In landscape on this simulator the app's screenshot comes out sideways and cropped; the
+            // window's is whole but still sideways (its top to the right): turn it upright when
+            // viewing (`sips -r 270`).
+            screenshot(app, "two-columns-landscape", of: app.windows.firstMatch)
+        }
+        // The return must come inside the landscape jump's hold (10 s) for its target to be kept.
+        let inHold = Date().timeIntervalSince(rotated) < 8
+        XCTAssertTrue(inHold, "the return to portrait comes within the landscape jump's hold")
+        XCUIDevice.shared.orientation = .portrait
+        let portrait = settledPosition(app)
+        print("ReaderSmokeUITests.rotation \(deep ? "deep" : "shallow"): portrait again \(portrait)")
+        XCTAssertTrue(portrait.samePlace(before), "portrait again: \(portrait), before the rotation \(before)")
+        assertOnTop(app, portrait, "portrait again")
+        XCTAssertTrue(element(app, "translation_\(portrait.chapter)_\(portrait.paragraph)").exists, "two columns again")
+        return clamped
     }
 
     /// Display → the theme `id`.
