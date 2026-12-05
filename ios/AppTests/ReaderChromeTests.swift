@@ -1,6 +1,8 @@
 import Foundation
 import MirrolitCore
+import SwiftUI
 import Testing
+import UIKit
 @testable import Mirrolit
 
 /// The reader's chrome on its small state types: the bars' timer (`ReaderScreen.kt:234-243`), the
@@ -140,5 +142,83 @@ struct ReaderChromeTests {
         #expect(EmptyBookNotice.nothingShowable.message
             == "This book has no text Mirrolit can show. It may contain only images or use a layout that isn't supported yet.")
         #expect(EmptyBookNotice.title == "Nothing to read here")
+    }
+
+    // MARK: Translation chrome (notes §3.8, §2 rule 10)
+
+    @Test("the chip's badges: a translated book, a language the translators lack, none detected")
+    func languageBadges() {
+        let german = LanguageBadges.of(translatable: true, source: .german, target: .russian, detection: .supported(.german))
+        #expect(german == LanguageBadges(source: "DE", target: "RU"))
+        #expect(german.pair == "DE → RU")
+        #expect(LanguageBadges.of(translatable: true, source: .ukrainian, target: .english, detection: .supported(.ukrainian)).pair
+            == "UA → EN")
+        // A language chosen by the reader for a book detected as Finnish.
+        #expect(LanguageBadges.of(translatable: true, source: .english, target: .russian, detection: .unsupported("fi")).pair
+            == "EN → RU")
+        #expect(LanguageBadges.of(translatable: false, source: nil, target: .russian, detection: .unsupported("fi")).pair
+            == "FI → —")
+        #expect(LanguageBadges.of(translatable: false, source: nil, target: .russian, detection: .unknown).pair == "? → —")
+    }
+
+    @Test("the chip opens the picker on TO, on FROM while the book is not translated")
+    func chipTab() {
+        #expect(LanguageBadges.pickerTab(translatable: true) == .target)
+        #expect(LanguageBadges.pickerTab(translatable: false) == .source)
+    }
+
+    @Test("an untranslated book's footer names its language and claims no translation; it stays one line at the default size")
+    func footerLanguages() {
+        let footer = ReaderStatusFooter(
+            chapterIndex: 2, chapterCount: 12, progress: 0.4, languages: "FI → —", palette: ReaderPalette.of(.PAPER))
+        #expect(footer.languages == "FI → —")
+        let oneLine = Hosted.size(footer, width: 393, dynamicType: .large)
+        #expect(oneLine.height <= 36)
+    }
+
+    @Test("the footer's percentage fits a phone with the largest text size")
+    func footerFitsLargestSize() {
+        for width in [CGFloat(375), 393] {
+            let size = Hosted.size(
+                ReaderStatusFooter(
+                    chapterIndex: 11, chapterCount: 12, progress: 1, languages: "EN → RU", palette: ReaderPalette.of(.PAPER)),
+                width: width, dynamicType: TranslationBannersTests.largest)
+            #expect(size.width <= width)
+        }
+    }
+
+    @Test("the top bar holds the language chip with the largest text size")
+    func topBarHoldsChip() {
+        let bar = ReaderTopBar(
+            title: "A Title", author: "An Author", chapterIndex: 0, palette: ReaderPalette.of(.PAPER),
+            languages: LanguageBadges(source: "EN", target: "RU"), onBack: {}, onDisplay: {}, onChapters: {})
+        let size = Hosted.size(bar, width: 393, dynamicType: TranslationBannersTests.largest)
+        let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
+        let chipText = ChromeFonts.monoUIFont(11, weight: .semibold, traits: traits).lineHeight
+        #expect(size.height > 48)
+        #expect(size.height >= chipText + 2 * 7 + 2 * 4 - 1)
+        #expect(size.width <= 393)
+    }
+
+    @Test("the first chapter's number starts below the translation banner", arguments: [
+        DynamicTypeSize.large, .xxxLarge, .accessibility3, .accessibility5,
+    ])
+    func firstMastheadClearsBanner(size: DynamicTypeSize) async {
+        let content = await ReaderContent.make(book: plainBook(chapters: 2), showIllustrations: true, sizes: PictureSizes())
+        for screen in [CGSize(width: 375, height: 667), ReaderListHarness.phone] {
+            let h = ReaderListHarness(content: content, size: screen)
+            defer { h.close() }
+            h.controller.traitOverrides.preferredContentSizeCategory = UIContentSizeCategory(size)
+            h.layout()
+            let masthead = h.cell(0) as! MastheadCell
+            let width = masthead.bounds.width
+            let pills = TranslationBannerMetrics.longestPills.map {
+                Hosted.size(TranslationPillView(pill: $0, palette: ReaderPalette.of(.PAPER)), width: width, dynamicType: size)
+            }
+            let bannerBottom = TranslationBannerMetrics.stackTop + pills.map(\.height).max()!
+            #expect(pills.allSatisfy { $0.width <= width })
+            #expect(masthead.numberLabel.frame.minY >= bannerBottom, "\(size) at \(width) pt")
+            if size == .large { #expect(masthead.numberLabel.frame.minY == 56) }
+        }
     }
 }

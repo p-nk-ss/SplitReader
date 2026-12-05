@@ -1,14 +1,18 @@
 import MirrolitCore
 import SwiftUI
 
-/// The reader's top bar (`ReaderChrome.kt:66-143`, reading-only buttons): Back, the title chain
-/// "title · author · CH n" on one truncating line, Display and Chapters. At least 48 pt high, `bg2`,
-/// a 1 pt `edge` line below.
+/// The reader's top bar (`ReaderChrome.kt:66-143`, without the translator, bookmark buttons): Back,
+/// the title chain "title · author · CH n" on one truncating line, the language chip, Display and
+/// Chapters. At least 48 pt high (it grows with the chip at a large text size), `bg2`, a 1 pt `edge`
+/// line below.
 struct ReaderTopBar: View {
     let title: String
     let author: String
     let chapterIndex: Int
     let palette: ReaderPalette
+    /// The language chip's "SRC → TGT"; nil without a translation model (tests only).
+    var languages: LanguageBadges? = nil
+    var onLanguages: () -> Void = {}
     let onBack: () -> Void
     let onDisplay: () -> Void
     let onChapters: () -> Void
@@ -24,6 +28,10 @@ struct ReaderTopBar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 4)
                 .accessibilityIdentifier("reader_title")
+            if let languages {
+                LanguageChip(badges: languages, palette: palette, action: onLanguages)
+                    .padding(.vertical, 4)
+            }
             ReaderBarButton(
                 symbol: "textformat.size", label: "Display", id: "reader:displaySettingsButton", palette: palette,
                 action: onDisplay)

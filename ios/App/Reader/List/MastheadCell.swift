@@ -8,7 +8,11 @@ import UIKit
 final class MastheadCell: ReaderRowCell {
     static let reuseIdentifier = "masthead"
 
+    /// Android's 56 pt for the first chapter, so the translation banner floating over the top of the
+    /// list never covers "— 1 —" (notes §2 rule 10); more when the banner's pill reaches lower (a
+    /// large text size, a label wrapping on a narrow screen): then `gapBelowBanner` under it.
     static let firstChapterTop: CGFloat = 56
+    static let gapBelowBanner: CGFloat = 8
     static let chapterTop: CGFloat = 36
     static let bottom: CGFloat = 8
     static let titleGap: CGFloat = 4
@@ -75,7 +79,7 @@ final class MastheadCell: ReaderRowCell {
 
     private func frames(width: CGFloat) -> Frames {
         let inner = max(1, width - 2 * margin)
-        var y = chapter == 0 ? Self.firstChapterTop : Self.chapterTop
+        var y = chapter == 0 ? Self.firstTop(width: width, traits: traitCollection) : Self.chapterTop
         let numberHeight = ceil(numberLabel.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude)).height)
         let number = CGRect(x: margin, y: y, width: inner, height: numberHeight)
         y = number.maxY
@@ -90,6 +94,11 @@ final class MastheadCell: ReaderRowCell {
         let rule = CGRect(
             x: (width - Self.ruleSize.width) / 2, y: y, width: Self.ruleSize.width, height: Self.ruleSize.height)
         return Frames(number: number, title: titleFrame, rule: rule, height: rule.maxY + Self.bottom)
+    }
+
+    /// The first masthead's top: 56 pt, or below the lowest progress pill with a gap.
+    static func firstTop(width: CGFloat, traits: UITraitCollection) -> CGFloat {
+        max(firstChapterTop, TranslationBannerMetrics.pillBottom(width: width, traits: traits) + gapBelowBanner)
     }
 
     override func measure(width: CGFloat) -> CGFloat {

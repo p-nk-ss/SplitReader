@@ -98,6 +98,8 @@ private struct ReaderReady: View {
     @State private var bars = ReaderBars()
     @State private var showDisplay = false
     @State private var showChapters = false
+    /// The language picker, open on this tab.
+    @State private var languagePicker: LanguagePickerTab?
     @State private var flushToken = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -128,18 +130,31 @@ private struct ReaderReady: View {
             }
         }
         .overlay(alignment: .top) {
-            if bars.visible {
-                ReaderTopBar(
-                    title: content.book.title, author: content.book.author, chapterIndex: viewModel.currentChapterIndex,
-                    palette: palette, onBack: onBack, onDisplay: { showDisplay = true }, onChapters: { showChapters = true })
-                .transition(barTransition(edge: .top))
+            // The banners hang under the top bar and move up when it hides.
+            VStack(spacing: 0) {
+                if bars.visible {
+                    ReaderTopBar(
+                        title: content.book.title, author: content.book.author, chapterIndex: viewModel.currentChapterIndex,
+                        palette: palette, languages: translation.map(LanguageBadges.of),
+                        onLanguages: {
+                            languagePicker = LanguageBadges.pickerTab(translatable: translation?.translatable ?? true)
+                        },
+                        onBack: onBack, onDisplay: { showDisplay = true }, onChapters: { showChapters = true })
+                    .transition(barTransition(edge: .top))
+                }
+                if let translation {
+                    TranslationBanners(
+                        translation: translation, barsVisible: bars.visible, palette: palette,
+                        onChooseLanguage: { languagePicker = .source })
+                }
             }
         }
         .overlay(alignment: .bottom) {
             if bars.visible {
                 ReaderStatusFooter(
                     chapterIndex: viewModel.currentChapterIndex, chapterCount: content.book.chapters.count,
-                    progress: viewModel.progress, palette: palette)
+                    progress: viewModel.progress, languages: translation.map { LanguageBadges.of($0).pair },
+                    palette: palette)
                 .transition(barTransition(edge: .bottom))
             }
         }
@@ -154,7 +169,19 @@ private struct ReaderReady: View {
                 onSelect: { viewModel.selectChapter($0) })
             .presentationDetents([.large])
         }
-        .onChange(of: showDisplay || showChapters) { _, open in bars.sheetChanged(open: open) }
+        .sheet(item: $languagePicker) { tab in
+            if let translation {
+                LanguagePickerHost(translation: translation, tab: tab, palette: palette)
+            }
+        }
+        .onChange(of: showDisplay || showChapters || languagePicker != nil) { _, open in bars.sheetChanged(open: open) }
+        .onChange(of: translation?.banner) { old, new in
+            // With VoiceOver a new failure is said once (a failure hidden after the background never
+            // becomes `.failed`).
+            if let text = TranslationBannerText.announcement(from: old, to: new) {
+                UIAccessibility.post(notification: .announcement, argument: text)
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushToken += 1 }
             switch phase {
@@ -189,6 +216,23 @@ private struct ReaderReady: View {
             .accessibilityValue(value)
             .accessibilityIdentifier("reader_position")
         #endif
+    }
+}
+
+/// The language picker over the book's translation model: reading the model here keeps the open
+/// sheet current (the pack's state arrives after `checkModel`).
+private struct LanguagePickerHost: View {
+    let translation: ReaderTranslationModel
+    let tab: LanguagePickerTab
+    let palette: ReaderPalette
+
+    var body: some View {
+        LanguagePickerSheet(
+            tab: tab, detection: translation.detection, chosenSource: translation.chosenSource,
+            target: translation.target, modelStatus: translation.modelStatus, palette: palette,
+            onSelectSource: { translation.setSourceLanguage($0) },
+            onSelectTarget: { translation.setTargetLanguage($0) },
+            onOpen: { await translation.checkModel() })
     }
 }
 
