@@ -288,7 +288,7 @@ struct ReaderListTranslationTests {
         default: break
         }
         if change == "source" {
-            h.controller.update(sourceLanguage: .english)
+            h.controller.update(sourceLanguage: "en")
         } else {
             h.controller.update(translation: snapshot)
         }
@@ -337,11 +337,11 @@ struct ReaderListTranslationTests {
         let ranges = h.ranges.count
         var snapshot = h.controller.translation
         snapshot.target = .german
-        h.controller.update(translation: snapshot, sourceLanguage: .english)
+        h.controller.update(translation: snapshot, sourceLanguage: "en")
         h.layout()
         r.clock.advance(1)
         #expect(h.controller.reloads == reloads + 1, "\(window): \(h.controller.reloads - reloads) re-layouts")
-        #expect(h.controller.translation.target == .german && h.controller.sourceLanguage == .english)
+        #expect(h.controller.translation.target == .german && h.controller.sourceLanguage == "en")
         #expect(h.ranges.count == ranges, "\(window): \(h.ranges.count - ranges) ranges")
     }
 

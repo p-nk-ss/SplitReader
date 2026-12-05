@@ -15,7 +15,7 @@ struct ReaderList: UIViewControllerRepresentable {
     let content: ReaderContent
     let appearance: ReadingAppearance
     var translation: TranslationSnapshot = .off
-    var sourceLanguage: Language?
+    var sourceLanguage: String?
     let pendingJump: ReaderJump?
     let startsAtTop: Bool
     let flushToken: Int

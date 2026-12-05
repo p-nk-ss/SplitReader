@@ -20,7 +20,7 @@ struct ReaderListRepresentableTests {
         /// Replaces the host's content (another book).
         var content: ReaderContent?
         var translation = TranslationSnapshot.off
-        var sourceLanguage: Language?
+        var sourceLanguage: String?
         var ranges = 0
         var downloads: [Language] = []
     }
@@ -206,10 +206,10 @@ struct ReaderListRepresentableTests {
         snapshot.translations = [0: prose(20).map { _ in "Перевод." }]
         snapshot.notes = [0: [0: .needsModel(.german, .bergamot)]]
         model.translation = snapshot
-        model.sourceLanguage = .english
+        model.sourceLanguage = "en"
         await settle()
         #expect(list.translation == snapshot)
-        #expect(list.sourceLanguage == .english)
+        #expect(list.sourceLanguage == "en")
         let cell = try #require(list.collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? ParagraphCell)
         cell.noteView.button.sendActions(for: .touchUpInside)
         #expect(model.downloads == [.german])

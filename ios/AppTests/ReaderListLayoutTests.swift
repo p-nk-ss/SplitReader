@@ -198,7 +198,7 @@ struct ReaderListLayoutTests {
         let height = Self.textHeight(text, input, width: width)
         #expect(cell.textBlock.textFrame == CGRect(x: 32, y: 0, width: width, height: height))
         #expect(h.controller.frame(of: row)!.height == height + 20)
-        #expect(cell.textBlock.attributedText.isEqual(to: ParagraphLayout.attributed(text, input)))
+        #expect(cell.textBlock.attributedText.isEqual(to: JustifiedColumnsTests.asDrawn(ParagraphLayout.attributed(text, input), width: width)))
         #expect(cell.textBlock.accessibilityIdentifier == "original_0_1")
         #expect(cell.textBlock.isAccessibilityElement)
         #expect(cell.textBlock.accessibilityTraits == .staticText)

@@ -68,7 +68,7 @@ struct SplitDividerTests {
         var commits: [Float] = []
 
         init(
-            ratio: Float = 0.5, sourceLanguage: Language? = nil, size: CGSize = CGSize(width: 400, height: 852),
+            ratio: Float = 0.5, sourceLanguage: String? = nil, size: CGSize = CGSize(width: 400, height: 852),
             content: ReaderContent? = nil, snapshot: TranslationSnapshot? = nil
         ) async {
             if let content {
@@ -204,7 +204,7 @@ struct SplitDividerTests {
 
     @Test("a right-to-left book: the grip sits on the rows' rule (the original on the right) and a drag to the right shrinks the original's share")
     func rightToLeftDrag() async {
-        let r = await Reading(ratio: 0.6, sourceLanguage: .arabic)
+        let r = await Reading(ratio: 0.6, sourceLanguage: "ar")
         defer { r.close() }
         #expect(abs(r.divider.strip.frame.midX - (r.ruleX(0.6, originalOnRight: true) + 0.5)) < 0.001)
         #expect(r.rowRuleX() == r.ruleX(0.6, originalOnRight: true))

@@ -26,7 +26,7 @@ final class ReaderListHarness {
 
     init(
         content: ReaderContent, appearance: ReadingAppearance = .defaults, size: CGSize = phone,
-        translation: TranslationSnapshot = .off, sourceLanguage: Language? = nil, reduceMotion: Bool? = nil,
+        translation: TranslationSnapshot = .off, sourceLanguage: String? = nil, reduceMotion: Bool? = nil,
         pictures: PictureSizes = PictureSizes(), clock: any ReaderListClock = SystemReaderListClock(),
         rowHeight: ((Int) -> CGFloat)? = nil
     ) {

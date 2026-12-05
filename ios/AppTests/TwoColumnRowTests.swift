@@ -88,7 +88,8 @@ struct TwoColumnRowTests {
         #expect(!cell.rule.isHidden && !cell.translationColumn.isHidden)
         #expect(abs(h.controller.frame(of: row)!.height - (tallest + 18)) <= 1 / h.list.traitCollection.displayScale, "\(label)")
         // The translation's look: the original's style in ink2.
-        #expect(cell.translationBlock.attributedText.isEqual(to: ParagraphLayout.attributed("Перевод: \(original)", translationInput, ink: .translation)))
+        #expect(cell.translationBlock.attributedText.isEqual(to: JustifiedColumnsTests.asDrawn(
+            ParagraphLayout.attributed("Перевод: \(original)", translationInput, ink: .translation), width: translationWidth)))
         #expect(cell.translationBlock.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == ReaderPalette.of(a.theme).ink2)
         // Mastheads and the end padding stay full width.
         let masthead = h.cell(0) as! MastheadCell
@@ -440,7 +441,7 @@ struct TwoColumnRowTests {
         #expect(cell.translationBlock.accessibilityLanguage == "de")
         let latin = unknown.cell(content.index.itemIndexOf(chapter: 0, paragraph: 2)) as! ParagraphCell
         #expect(latin.translationBlock.attributedText.attribute(.languageIdentifier, at: 0, effectiveRange: nil) as? String == "la")
-        unknown.controller.update(sourceLanguage: .english)
+        unknown.controller.update(sourceLanguage: "en")
         unknown.layout()
         let english = unknown.cell(row) as! ParagraphCell
         #expect(english.textBlock.attributedText.attribute(.languageIdentifier, at: 0, effectiveRange: nil) as? String == "en")
@@ -470,7 +471,7 @@ struct TwoColumnRowTests {
         let book = makeBook([("One", [arabic, arabic], [])])
         let content = await Self.content(book)
         let snapshot = Self.snapshot(book, ratio: 0.6, target: .english) { _, _, _ in "The river ran slowly past the mill." }
-        let h = ReaderListHarness(content: content, translation: snapshot, sourceLanguage: .arabic)
+        let h = ReaderListHarness(content: content, translation: snapshot, sourceLanguage: "ar")
         defer { h.close() }
         let cell = h.cell(content.index.itemIndexOf(chapter: 0, paragraph: 0)) as! ParagraphCell
         let width = h.list.bounds.width

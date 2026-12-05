@@ -16,9 +16,10 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     private(set) var appearance: ReadingAppearance
     /// What the translation column draws (`.off`: one column).
     private(set) var translation: TranslationSnapshot
-    /// The book's language: the originals' hyphenation language and the side of the original
+    /// The book's language code (`OriginalLanguage.code`: also a language the translators lack, such
+    /// as "fi"): the originals' hyphenation language and the side of the original
     /// column (a right-to-left book puts it on the right). nil: none known.
-    private(set) var sourceLanguage: Language?
+    private(set) var sourceLanguage: String?
     var onTap: (() -> Void)?
     /// The first and last paragraph at least partly on screen, 120 ms after they last changed and
     /// once after each jump (`ReaderListController+VisibleRange`).
@@ -60,7 +61,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     /// translation column draws (the cells' `heightVariant`).
     private struct HeightStyle: Equatable {
         var appearance: ReadingAppearance
-        var sourceLanguage: Language?
+        var sourceLanguage: String?
         var book: String
         var contentSize: UIContentSizeCategory?
         /// The columns' layout: shown, their ratio, the translation's language.
@@ -72,7 +73,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
         init(
             _ content: ReaderContent, _ appearance: ReadingAppearance, _ translation: TranslationSnapshot,
-            _ sourceLanguage: Language?, _ contentSize: UIContentSizeCategory?, _ displayScale: CGFloat = 0
+            _ sourceLanguage: String?, _ contentSize: UIContentSizeCategory?, _ displayScale: CGFloat = 0
         ) {
             self.displayScale = displayScale
             var a = appearance
@@ -93,7 +94,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     init(
         content: ReaderContent, appearance: ReadingAppearance, translation: TranslationSnapshot = .off,
-        sourceLanguage: Language? = nil, pictures: PictureSizes = PictureSizes(),
+        sourceLanguage: String? = nil, pictures: PictureSizes = PictureSizes(),
         clock: any ReaderListClock = SystemReaderListClock()
     ) {
         self.content = content
@@ -227,7 +228,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     /// `update(translation:)` and `update(sourceLanguage:)` at once: when both change the layout,
     /// one re-layout and one re-jump.
-    func update(translation: TranslationSnapshot, sourceLanguage: Language?) {
+    func update(translation: TranslationSnapshot, sourceLanguage: String?) {
         defer {
             if isViewLoaded {
                 divider.translationUpdated()
@@ -267,7 +268,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     /// The book's language changed (detected or corrected): the originals' hyphenation and the
     /// columns' sides follow, the place kept.
-    func update(sourceLanguage: Language?) {
+    func update(sourceLanguage: String?) {
         update(translation: translation, sourceLanguage: sourceLanguage)
     }
 
@@ -396,7 +397,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
             cell.bind(row, heights: heights)
             let original = content.book.chapters[chapter].paragraphs[paragraph]
             let input = ParagraphStyleInput(
-                appearance: appearance, palette: appearance.theme, language: sourceLanguage?.code)
+                appearance: appearance, palette: appearance.theme, language: sourceLanguage)
             cell.onDownload = { [weak self] language in self?.onDownload?(language) }
             cell.configure(
                 text: ParagraphLayout.attributed(original, input),
@@ -458,9 +459,9 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     }
 
     /// A language written right to left: the book's original column is then on the right.
-    static func isRightToLeft(_ language: Language?) -> Bool {
+    static func isRightToLeft(_ language: String?) -> Bool {
         guard let language else { return false }
-        return Locale.Language(identifier: language.code).characterDirection == .rightToLeft
+        return Locale.Language(identifier: language).characterDirection == .rightToLeft
     }
 
     private func dequeue<Cell: UICollectionViewCell>(_: Cell.Type, _ id: String, _ indexPath: IndexPath) -> Cell {

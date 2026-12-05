@@ -101,7 +101,7 @@ macOS (`#if canImport(BergamotKit)`).
 | App unit tests (`MirrolitTests`, view models over fakes and the real container over temp folders) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Library smoke test (`MirrolitUITests`, about a minute; repeat with `name=iPad Pro 11-inch (M5)`) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Reader smoke test (`ReaderSmokeUITests`, a few minutes; repeat with `name=iPad Pro 11-inch (M5)`; without `TEST_RUNNER_BERGAMOT_PACKS` its `testTranslation` is skipped) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
-| Translation smoke test (`ReaderSmokeUITests.testTranslation`: the real en→de model from the local packs, no network; needs `fetch-pack.sh en de`; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslation` |
+| Translation smoke test (`ReaderSmokeUITests.testTranslation`: the real en→de model from the local packs, no network; needs `fetch-pack.sh en de`; repeat on the iPad. It does not prove the cache after a restart: that is `OfflineHQEndToEndTests` above and the repository unit tests) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslation` |
 | Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters and Display sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs and the untranslated banner) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
@@ -188,12 +188,27 @@ what was measured: `Spikes/ReaderSpike/FINDINGS.md`, "Rest anchor — outcome".
 **Smoke test.** `ReaderSmokeUITests.testTranslation` (command above) opens `en-novel.epub` with the
 real en→de pack served from `ios/tools/bergamot/packs` (`-debugPacks`, `-debugTarget de`): the pill,
 the first translation, the paragraph on top unmoved at open, at rest and under slow drags while
-translations arrive, rows filled after a resting finger lifts, "Show translation" off and on, the
-divider (a horizontal drag on the grip moves the rule, a vertical one from its strip scrolls), a
-relaunch (the ratio and the cached translations back), the picker on both tabs, a paragraph's
-download button, rotation on the iPad and `fi-book.epub` untranslated. The other smoke tests run with
-a packs folder that does not exist (`/var/empty/mirrolit-ui-test-no-packs`), so every download fails
-at once and nothing reaches the network.
+translations arrive (in the places the test reaches: a masthead or most of the top row on screen —
+the sliver case, less than half of the top row visible, is covered by `ReaderListLayoutTests`), rows
+filled after a resting finger lifts, "Show translation" off and on (the place kept to the point, the
+translations shown again), the divider (a horizontal drag on the grip moves the rule, a vertical one
+from its strip scrolls; the place kept), a relaunch (the place, the ratio and the translations shown
+again), the picker on both tabs, a paragraph's download button, rotation on the iPad (the place kept)
+and `fi-book.epub` untranslated. It cannot tell kept translations from new ones: the installed pack
+translates a screen again within a second. That the translations come from the cache after a
+restart is covered by MirrolitData's `OfflineHQEndToEndTests` (the same chapter from the cache, then
+a restart) and the repository's unit tests. The other smoke tests run with a packs folder that does
+not exist (`/var/empty/mirrolit-ui-test-no-packs`), so every download fails at once and nothing
+reaches the network.
+
+**Differs from Android: justified text in narrow columns.** With "Justify text" on, a text column is
+justified only when it is at least 18 em wide (its width over the reading font's size: 288 pt at the
+default 16); a narrower column keeps the natural alignment (controller ruling R11,
+`TextBlockView.justifyMinEm`). TextKit 1 justifies by spreading the letters of a short line as well
+as its word spaces, and two columns on a phone are about 140 pt wide; Android's Compose widens only
+the word spaces and never shows two columns under 600 dp. The decision is per column (the original
+and the translation may differ) and does not change line breaking, so a row's height is the same
+either way.
 
 ## Translation core
 

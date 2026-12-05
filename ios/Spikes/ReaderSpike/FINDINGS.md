@@ -132,8 +132,11 @@ effect of the change is not separable from noise. Peak **75–76 MB**. Launch �
   test `ReaderSmokeUITests.testTranslation` with the real en→de model: the paragraph on top keeps its
   top (±1 pt) while its translation arrives at open and while the screen fills at rest, and slow drags
   over rows whose translations are still arriving move the paragraph on top exactly with the finger
-  (±10 pt of a yardstick drag). Real touches and VoiceOver scrolls are a device check (`ios/CLAUDE.md`,
-  "Hand checks for the device pass").
+  (±10 pt of a yardstick drag). In the places the UI test reaches (a masthead or most of the top row
+  on screen) UIKit keeps the top row by itself — with the correction disabled the test still passed —
+  so the sliver case (less than half of the top row visible) is covered by the unit tests only. Real
+  touches and VoiceOver scrolls are a device check (`ios/CLAUDE.md`, "Hand checks for the device
+  pass").
 
 ## Open items for Phase 1 (untested unless marked)
 - Estimated rows above the top and an estimated `contentSize` (scroll indicator, end clamp, scrolling a

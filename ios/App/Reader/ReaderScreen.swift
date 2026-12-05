@@ -115,8 +115,10 @@ private struct ReaderReady: View {
         ReaderList(
             content: content, appearance: appearance,
             translation: translation?.snapshot ?? .off,
-            // The original's language (hyphenation, the column's side); none for an untranslatable book.
-            sourceLanguage: translation?.translatable == true ? translation?.source : nil,
+            // The original's language (hyphenation, the column's side).
+            sourceLanguage: translation.flatMap {
+                OriginalLanguage.code(translatable: $0.translatable, source: $0.source, detection: $0.detection)
+            },
             pendingJump: viewModel.pendingJump,
             startsAtTop: viewModel.startsAtTop, flushToken: flushToken,
             onJumpConsumed: { viewModel.consumePendingJump() },
@@ -219,6 +221,17 @@ private struct ReaderReady: View {
             .accessibilityValue(value)
             .accessibilityIdentifier("reader_position")
         #endif
+    }
+}
+
+/// The language code of the book's original text, for its hyphenation and its column's side: the
+/// language translated from; for a book the translators lack, the language it was detected as
+/// ("fi"); nil when none is known.
+enum OriginalLanguage {
+    static func code(translatable: Bool, source: Language?, detection: SourceDetection) -> String? {
+        if translatable { return source?.code }
+        if case .unsupported(let code) = detection { return code }
+        return nil
     }
 }
 

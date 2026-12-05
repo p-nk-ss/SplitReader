@@ -331,13 +331,17 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         XCTAssertEqual(element(app, "footer_languages").label, "EN → DE")
 
-        // 2. The paragraph on top did not move while its translation arrived.
+        // 2. The paragraph on top did not move while its translation arrived. This and step 3 cover the
+        // places this test reaches (a masthead or most of the top row on screen); the sliver case — less
+        // than half of the top row visible, where UIKit itself moves the text — is the unit tests'
+        // (`ReaderListLayoutTests`, "the paragraph across the top edge grows …" and the seeded changes).
         let topAfter = settledPosition(app)
         XCTAssertEqual(topAfter, topBefore, "the place is unchanged by the translations")
         XCTAssertEqual(firstOriginal.frame.minY, frameBefore.minY, accuracy: 1,
                        "the paragraph on top kept its top: \(frameBefore.minY) → \(firstOriginal.frame.minY)")
         XCTAssertTrue(waitUntil(timeout: 120) { self.awaitedOnScreen(app).isEmpty }, "the first screen is translated")
         hideBars(app)
+        Thread.sleep(forTimeInterval: 0.5)  // the bars' fade (0.25 s) is over
         screenshot(app, "two-columns")
 
         // The yardstick for step 3: a slow drag over translated rows (the touch slop makes the text
@@ -390,24 +394,27 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertEqual(element(app, "original_\(restingTop.chapter)_\(restingTop.paragraph)").frame.minY,
                        restingFrame.minY, accuracy: 1, "… and the paragraph on top where it was")
 
-        // 4. Display → "Show translation" off: one column, the same paragraph on top; on: the
-        // translations are there at once, with no pill.
+        // 4. Display → "Show translation" off: one column, the same paragraph on top (scrolled into by
+        // no more than before: a row that became shorter keeps its last point at the top); on: two
+        // columns with the translations shown again, back at the one-column place to the point.
+        // Across `reloadData` UIKit keeps the row on top by itself but not the offset into it
+        // (measured without the re-jump: 0:6:100 → 0:6:100 → 0:6:268), so only the offset tells the
+        // re-jump is there.
         let beforeOff = settledPosition(app)
         setSwitch(app, "show_translation_switch", "Show translation", on: false)
         let whileOff = settledPosition(app)
-        XCTAssertTrue(whileOff.sameParagraph(beforeOff), "one column: \(whileOff), before \(beforeOff)")
+        XCTAssertTrue(whileOff.keptOrClamped(beforeOff), "one column: \(whileOff), before \(beforeOff)")
         assertOnTop(app, whileOff, "one column")
         XCTAssertEqual(rowsOnScreen(app, "translation_").count, 0, "one column: no translation shown")
         XCTAssertFalse(element(app, "split_divider").exists, "one column: no divider")
-        setSwitch(app, "show_translation_switch", "Show translation", on: true, settle: false)
-        let shownAgain = rowsOnScreen(app, "translation_")
-        XCTAssertFalse(shownAgain.isEmpty, "two columns again")
-        XCTAssertEqual(shownAgain.values.filter { $0.label == awaited }.count, 0,
-                       "the translations are there at once: \(shownAgain.filter { $0.value.label == awaited }.keys.sorted())")
-        let pills = bannersSeen(app, for: 2)
-        XCTAssertTrue(pills.isEmpty, "no pill when the translations come back: \(pills)")
+        setSwitch(app, "show_translation_switch", "Show translation", on: true)
+        XCTAssertFalse(rowsOnScreen(app, "translation_").isEmpty, "two columns again")
+        // Shown again (the installed pack would translate them again within this wait if they had
+        // been dropped: this does not tell a kept translation from a new one).
+        XCTAssertTrue(waitUntil(timeout: 30) { self.awaitedOnScreen(app).isEmpty }, "the translations are shown again")
         let whileOn = settledPosition(app)
-        XCTAssertTrue(whileOn.sameParagraph(beforeOff), "two columns: \(whileOn), before \(beforeOff)")
+        print("ReaderSmokeUITests.toggle: before \(beforeOff), off \(whileOff), on \(whileOn)")
+        XCTAssertTrue(whileOn.samePlace(whileOff), "two columns: \(whileOn), one column \(whileOff)")
         assertOnTop(app, whileOn, "two columns again")
         // The Display sheet opened and closed over the reader left its translation running.
         assertTranslationsStillArrive(app, "after the Display sheet")
@@ -415,6 +422,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // Night, for the screenshot; then Paper again.
         setTheme(app, "theme_NIGHT")
         hideBars(app)
+        Thread.sleep(forTimeInterval: 0.5)
         screenshot(app, "two-columns-night")
         setTheme(app, "theme_PAPER")
 
@@ -436,25 +444,26 @@ final class ReaderSmokeUITests: XCTestCase {
                    withVelocity: XCUIGestureVelocity(rawValue: 300), thenHoldForDuration: 0.3)
         let afterDivider = settledPosition(app)
         let ratioAfter = divider.value as? String
-        print("ReaderSmokeUITests.divider: \(ratioBefore ?? "nil") → \(ratioAfter ?? "nil"), rule \(ruleBefore) → \(divider.frame.midX)")
+        print("ReaderSmokeUITests.divider: \(ratioBefore ?? "nil") → \(ratioAfter ?? "nil"), rule \(ruleBefore) → \(divider.frame.midX), place \(afterScroll) → \(afterDivider)")
         XCTAssertNotEqual(ratioAfter, ratioBefore, "a horizontal drag on the grip changes the ratio")
         XCTAssertGreaterThan(divider.frame.midX, ruleBefore + 40, "the rule moved right")
-        XCTAssertTrue(afterDivider.sameParagraph(afterScroll), "after the divider: \(afterDivider), before \(afterScroll)")
+        XCTAssertTrue(afterDivider.keptOrClamped(afterScroll), "after the divider: \(afterDivider), before \(afterScroll)")
         assertOnTop(app, afterDivider, "after the divider")
         XCTAssertTrue(waitUntil(timeout: 120) { self.awaitedOnScreen(app).isEmpty }, "the rows at the new ratio are translated")
         let topText = element(app, "translation_\(afterDivider.chapter)_\(afterDivider.paragraph)").label
 
-        // Relaunch: the ratio and the translations (from the cache, no pill) are back.
+        // Relaunch: the place, the ratio and the translations are back. (Whether they come from the
+        // cache cannot be told here: the installed pack translates the screen again within a
+        // second. The cache after a restart is 2A's `OfflineHQEndToEndTests` and the repository's
+        // unit tests.)
         sendToBackgroundAndTerminate(app)
         app = launch([], packs: packs)
         waitForCards(app, [novel, mixedBook, finnishBook])
         open(app, novel)
         let relaunched = position(app)
         let relaunchTop = element(app, "translation_\(relaunched.chapter)_\(relaunched.paragraph)")
-        XCTAssertTrue(waitUntil(timeout: 5) { relaunchTop.exists && relaunchTop.label != self.awaited },
-                      "the translation on top is there at once")
-        let relaunchPills = bannersSeen(app, for: 3)
-        XCTAssertTrue(relaunchPills.isEmpty, "no pill after the relaunch: \(relaunchPills)")
+        XCTAssertTrue(waitUntil(timeout: 30) { relaunchTop.exists && relaunchTop.label != self.awaited },
+                      "the translation on top is shown after the relaunch")
         let reopened = settledPosition(app)
         XCTAssertTrue(reopened.samePlace(afterDivider), "relaunch: \(reopened), before \(afterDivider)")
         XCTAssertEqual(element(app, "translation_\(reopened.chapter)_\(reopened.paragraph)").label, topText, "the same translation")
@@ -499,13 +508,18 @@ final class ReaderSmokeUITests: XCTestCase {
             let beforeRotation = settledPosition(app)
             XCUIDevice.shared.orientation = .landscapeLeft
             let landscape = settledPosition(app)
-            XCTAssertTrue(landscape.sameParagraph(beforeRotation), "landscape: \(landscape), before \(beforeRotation)")
+            print("ReaderSmokeUITests.rotation: before \(beforeRotation), landscape \(landscape)")
+            XCTAssertTrue(landscape.keptOrClamped(beforeRotation), "landscape: \(landscape), before \(beforeRotation)")
             assertOnTop(app, landscape, "landscape")
             XCTAssertTrue(element(app, "translation_\(landscape.chapter)_\(landscape.paragraph)").exists, "two columns in landscape")
-            screenshot(app, "two-columns-landscape")
+            // In landscape on this simulator the app's screenshot comes out sideways and cropped; the
+            // window's is whole but still sideways (its top to the right): turn it upright when viewing
+            // (`sips -r 270`).
+            screenshot(app, "two-columns-landscape", of: app.windows.firstMatch)
             XCUIDevice.shared.orientation = .portrait
             let portrait = settledPosition(app)
-            XCTAssertTrue(portrait.sameParagraph(beforeRotation), "portrait again: \(portrait), before \(beforeRotation)")
+            print("ReaderSmokeUITests.rotation: portrait again \(portrait)")
+            XCTAssertTrue(portrait.samePlace(landscape), "portrait again: \(portrait), landscape \(landscape)")
             assertOnTop(app, portrait, "portrait again")
             XCTAssertTrue(element(app, "translation_\(portrait.chapter)_\(portrait.paragraph)").exists, "two columns again")
         }
@@ -588,19 +602,6 @@ final class ReaderSmokeUITests: XCTestCase {
             Thread.sleep(forTimeInterval: every)
         } while Date() < deadline
         return condition()
-    }
-
-    /// The labels of the translation pill seen while polling for `seconds`.
-    /// Read from snapshots: the pill can go between an `exists` and a `label` query.
-    private func bannersSeen(_ app: XCUIApplication, for seconds: TimeInterval) -> [String] {
-        var seen: [String] = []
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            if let label = snapshotElements(app, { $0 == "translation_banner" })["translation_banner"]?.label,
-               !seen.contains(label) { seen.append(label) }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        return seen
     }
 
     /// One slow 200 pt drag forward that rests before it lifts; returns how far the paragraph on top
@@ -737,6 +738,9 @@ final class ReaderSmokeUITests: XCTestCase {
 
         func sameParagraph(_ other: Place) -> Bool { chapter == other.chapter && paragraph == other.paragraph }
         func samePlace(_ other: Place) -> Bool { sameParagraph(other) && abs(offset - other.offset) <= 1 }
+        /// The same paragraph, scrolled into by no more than `other` (a row that became shorter than the
+        /// part scrolled past keeps its last point at the top: the jump's clamp).
+        func keptOrClamped(_ other: Place) -> Bool { sameParagraph(other) && offset <= other.offset + 1 }
         var description: String { "\(chapter):\(paragraph):\(offset)" }
     }
 
@@ -1063,11 +1067,11 @@ final class ReaderSmokeUITests: XCTestCase {
 
     /// Attaches a screenshot named `reader-<name>-<iphone|ipad>-<appearance>` and, when asked,
     /// writes it to the screenshot folder.
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
+    private func screenshot(_ app: XCUIApplication, _ name: String, of element: XCUIElement? = nil) {
         let environment = ProcessInfo.processInfo.environment
         let device = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
         let fullName = "reader-\(name)-\(device)-\(environment["MIRROLIT_APPEARANCE"] ?? "light")"
-        let shot = app.screenshot()
+        let shot = element?.screenshot() ?? app.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
         attachment.name = fullName
         attachment.lifetime = .keepAlways

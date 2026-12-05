@@ -15,8 +15,16 @@ import UIKit
 /// side, exist: a backing store as tall as a 50,000-character paragraph would take hundreds of MB.
 /// The bands follow the list through `updateBands()`, called from this view's layout and by the
 /// list after each of its layout passes (any change of its bounds, by a scroll or by code).
+///
+/// Justified text is justified only in a column at least `justifyMinEm` ems wide (controller ruling
+/// R11): in a narrower one TextKit 1 spreads a short line's letters, not only its word spaces, so the
+/// column falls back to the natural alignment. Decided per view from its own width and the text's
+/// font size whenever either changes; line breaking does not depend on it (TextKit 1 breaks the lines
+/// first, then justifies them), so the measured height is the same either way.
 final class TextBlockView: UIView {
     static let inkOutset: CGFloat = 4
+    /// The narrowest column, in ems of the body font, whose text is justified (ruling R11).
+    static let justifyMinEm: CGFloat = 18
     /// A paragraph view taller than this is drawn in bands.
     static let bandedAbove: CGFloat = 1_024
     static let bandHeight: CGFloat = 512
@@ -26,6 +34,9 @@ final class TextBlockView: UIView {
     private let container = NSTextContainer(size: .zero)
     /// The slices that exist, by band index (one, index 0, when not banded).
     private(set) var slices: [Int: TextSliceView] = [:]
+    /// Whether the text as set asks for justification, and its font size (the em of R11).
+    private var asksJustified = false
+    private var fontSize: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -47,7 +58,37 @@ final class TextBlockView: UIView {
     func set(_ text: NSAttributedString) {
         storage.setAttributedString(text)
         accessibilityLabel = text.string
+        let style = text.length > 0 ? text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle : nil
+        asksJustified = style?.alignment == .justified
+        fontSize = (text.length > 0 ? text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont : nil)?.pointSize ?? 0
+        applyAlignment()
         redrawSlices()
+    }
+
+    /// Ruling R11: whether text in a column `width` points wide, set in a `fontSize` point font, is
+    /// justified (when the appearance asks for it): at least `justifyMinEm` ems.
+    nonisolated static func justifies(width: CGFloat, fontSize: CGFloat) -> Bool {
+        fontSize > 0 && width >= justifyMinEm * fontSize
+    }
+
+    /// Justified or natural by R11, when the text asks for justification; nothing until the column
+    /// has a width.
+    private func applyAlignment() {
+        let width = container.size.width
+        guard asksJustified, width > 0, storage.length > 0 else { return }
+        let wanted: NSTextAlignment = Self.justifies(width: width, fontSize: fontSize) ? .justified : .natural
+        let all = NSRange(location: 0, length: storage.length)
+        var changes: [(NSRange, NSParagraphStyle)] = []
+        storage.enumerateAttribute(.paragraphStyle, in: all) { value, range, _ in
+            guard let style = value as? NSParagraphStyle, style.alignment != wanted,
+                  let changed = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+            changed.alignment = wanted
+            changes.append((range, changed))
+        }
+        guard !changes.isEmpty else { return }
+        storage.beginEditing()
+        for (range, style) in changes { storage.addAttribute(.paragraphStyle, value: style, range: range) }
+        storage.endEditing()
     }
 
     /// The height of the text laid out at `width`, rounded up to a whole point.
@@ -122,6 +163,7 @@ final class TextBlockView: UIView {
     private func setTextWidth(_ width: CGFloat) {
         guard container.size.width != width else { return }
         container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        applyAlignment()
         redrawSlices()
     }
 
