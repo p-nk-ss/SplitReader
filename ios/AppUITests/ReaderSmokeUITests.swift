@@ -508,12 +508,13 @@ final class ReaderSmokeUITests: XCTestCase {
         dismissLanguagePicker(app)
         assertTranslationsStillArrive(app, "after the language picker")
 
-        // 8. Rotation (iPad), twice: from a place deep in the top row (deeper than the row will be in
-        // landscape) and from one near its top. Landscape shows the same paragraph, scrolled into by the
-        // place's offset or, where the wider row is shorter than that, by its last point (the jump's
-        // clamp, R2 — decided from the landscape row's measured height). Back in portrait within the
-        // jump's 10 s hold, the place is the one before the rotation: the hold keeps the jump's own
-        // target (`placeBeforeChange` returns it while the hold runs) and only applies it clamped.
+        // 8. Rotation (iPad), twice: from a place deep in a long top row (deeper than the row will be in
+        // landscape) and from one about 15 pt into it (`aim` picks and places the paragraph). Landscape
+        // shows the same paragraph, scrolled into by the place's offset or, where the wider row is
+        // shorter than that, by its last point (the jump's clamp, R2 — decided from the landscape row's
+        // measured height). Back in portrait within the jump's 10 s hold, the place is the one before
+        // the rotation: the hold keeps the jump's own target (`placeBeforeChange` returns it while the
+        // hold runs) and only applies it clamped; after the hold, the place seen in landscape.
         if pad {
             var cases: [Bool] = []
             for deep in [true, false] {
@@ -691,19 +692,42 @@ final class ReaderSmokeUITests: XCTestCase {
         return next - mine
     }
 
-    /// Scrolls the paragraph on top so that it is scrolled into by about its height less 25 pt
-    /// (`deep`) or by under 10 pt, rotates to landscape and back, and checks the places (step 8).
-    /// Returns whether landscape clamped the offset.
-    private func rotateAndBack(_ app: XCUIApplication, deep: Bool) -> Bool {
-        var before = settledPosition(app)
-        let portraitRow = rowHeight(app, before)
-        let wanted = deep ? Int(portraitRow) - 25 : 5
-        let move = CGFloat(wanted - before.offset)
-        // A slow drag moves the text by the finger's travel less the 10 pt touch slop.
-        if abs(move) > 4 {
+    /// Brings a paragraph at least `minRow` pt tall (in portrait) to the top, scrolled into by
+    /// `depth(its row height)` pt within 8 pt: a shorter paragraph on top is scrolled past first, and a
+    /// drag that ends off the aim (or on another paragraph) is followed by another, up to 5 drags.
+    /// Returns the place reached and its row's height.
+    private func aim(_ app: XCUIApplication, minRow: CGFloat, depth: (CGFloat) -> Int) -> (Place, CGFloat) {
+        var place = settledPosition(app)
+        for attempt in 0..<5 {
+            let row = rowHeight(app, place)
+            if row < minRow {
+                // Past this paragraph: its rest, plus the touch slop and a little more.
+                dragText(app, by: -(row - CGFloat(place.offset) + 20), hold: true)
+                print("ReaderSmokeUITests.aim \(attempt): \(place) is \(row) pt, under \(minRow): scrolled past")
+                place = settledPosition(app)
+                continue
+            }
+            let wanted = depth(row)
+            if abs(place.offset - wanted) <= 8 { return (place, row) }
+            let move = CGFloat(wanted - place.offset)
+            // A slow drag moves the text by the finger's travel less the 10 pt touch slop.
             dragText(app, by: move > 0 ? -(move + 10) : -(move - 10), hold: true)
-            before = settledPosition(app)
+            let now = settledPosition(app)
+            print("ReaderSmokeUITests.aim \(attempt): \(place) → \(now), wanted offset \(wanted) in a \(row) pt row")
+            place = now
         }
+        let row = rowHeight(app, place)
+        XCTFail("no paragraph of at least \(minRow) pt brought to its aim within 5 drags: \(place), row \(row) pt")
+        return (place, row)
+    }
+
+    /// Step 8, once: brings a long paragraph to the top, scrolled into by its row's height less 15 pt
+    /// (`deep`: deeper than the row will be in landscape, where the wider columns take at least one
+    /// line less) or by about 15 pt, rotates to landscape and back, and checks the places. Returns
+    /// whether landscape clamped the offset.
+    private func rotateAndBack(_ app: XCUIApplication, deep: Bool) -> Bool {
+        // At least 120 pt in portrait: four lines or more, so landscape's wider columns take a line off.
+        let (before, portraitRow) = aim(app, minRow: deep ? 120 : 60) { row in deep ? Int(row) - 15 : 15 }
         let rotated = Date()
         XCUIDevice.shared.orientation = .landscapeLeft
         let landscape = settledPosition(app)
@@ -722,13 +746,21 @@ final class ReaderSmokeUITests: XCTestCase {
             // viewing (`sips -r 270`).
             screenshot(app, "two-columns-landscape", of: app.windows.firstMatch)
         }
-        // The return must come inside the landscape jump's hold (10 s) for its target to be kept.
-        let inHold = Date().timeIntervalSince(rotated) < 8
-        XCTAssertTrue(inHold, "the return to portrait comes within the landscape jump's hold")
+        // Back in portrait. Within the landscape jump's 10 s hold the hold's own target comes back: the
+        // place before the rotation. After the hold the place seen in landscape is kept. Around the
+        // deadline (the hold starts a little after `rotated`) either may come.
+        let elapsed = Date().timeIntervalSince(rotated)
         XCUIDevice.shared.orientation = .portrait
         let portrait = settledPosition(app)
-        print("ReaderSmokeUITests.rotation \(deep ? "deep" : "shallow"): portrait again \(portrait)")
-        XCTAssertTrue(portrait.samePlace(before), "portrait again: \(portrait), before the rotation \(before)")
+        print("ReaderSmokeUITests.rotation \(deep ? "deep" : "shallow"): portrait again \(portrait), \(String(format: "%.1f", elapsed)) s after the rotation")
+        if elapsed < 8.5 {
+            XCTAssertTrue(portrait.samePlace(before), "portrait again within the hold: \(portrait), before the rotation \(before)")
+        } else if elapsed > 11.5 {
+            XCTAssertTrue(portrait.samePlace(landscape), "portrait again after the hold: \(portrait), landscape \(landscape)")
+        } else {
+            XCTAssertTrue(portrait.samePlace(before) || portrait.samePlace(landscape),
+                          "portrait again near the hold's end: \(portrait), before \(before), landscape \(landscape)")
+        }
         assertOnTop(app, portrait, "portrait again")
         XCTAssertTrue(element(app, "translation_\(portrait.chapter)_\(portrait.paragraph)").exists, "two columns again")
         return clamped
