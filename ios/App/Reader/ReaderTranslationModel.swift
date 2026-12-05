@@ -112,6 +112,9 @@ final class ReaderTranslationModel {
     @ObservationIgnored private var cutByBackground = false
     /// The app came back since `cutByBackground` was set.
     @ObservationIgnored private var returnedSinceCut = false
+    /// The engine was asked to retry: its next state counts as a change even when it equals the last
+    /// one received (the same error again, the states between skipped by the newest-only stream).
+    @ObservationIgnored private var retryAsked = false
 
     /// A reset of the engine's translations (a new open, a close, another target) was asked and the
     /// engine has not answered it yet: its translations are in the old language, never shown again.
@@ -197,9 +200,20 @@ final class ReaderTranslationModel {
         if engineOpen { send { await $0.viewport(start: start, end: end) } }
     }
 
-    /// A jump (chapter picker): its paragraph is translated first.
-    func jumped(to position: ReadingPosition) {
-        visibleRange(position, position)
+    /// A jump (chapter picker): its paragraph is translated first. A jump to a paragraph inside the
+    /// range the list reported last may land on that same range, which the list does not report
+    /// again: the engine then keeps that range (it starts at or before the paragraph, so the paragraph
+    /// is on screen and translated with it); a jump that shows other paragraphs is reported at once.
+    func jumped(to target: ReadingPosition) {
+        guard let range = lastRange, Self.within(target, range) else { return visibleRange(target, target) }
+        position = target
+        if engineOpen { send { await $0.viewport(start: range.start, end: range.end) } }
+    }
+
+    /// Whether `p`'s paragraph lies in `range` (offsets ignored).
+    private static func within(_ p: ReadingPosition, _ range: (start: ReadingPosition, end: ReadingPosition)) -> Bool {
+        let at = (p.chapter, p.paragraph)
+        return (range.start.chapter, range.start.paragraph) <= at && at <= (range.end.chapter, range.end.paragraph)
     }
 
     // MARK: - Languages
@@ -372,7 +386,9 @@ final class ReaderTranslationModel {
         startFollowingEngine(afterReset: token)
     }
 
+    /// Asks the engine again; its next state counts as a change (`retryAsked`).
     private func retryEngine() {
+        retryAsked = true
         engineRetries += 1
         send { await $0.retry() }
     }
@@ -405,7 +421,10 @@ final class ReaderTranslationModel {
         if cutByBackground, Self.translatedCount(next) > Self.translatedCount(before) {
             cutByBackground = false
         }
-        if next.state != before.state { stateChanged(next.state) }
+        if next.state != before.state || retryAsked {
+            retryAsked = false
+            stateChanged(next.state)
+        }
         publish()
     }
 

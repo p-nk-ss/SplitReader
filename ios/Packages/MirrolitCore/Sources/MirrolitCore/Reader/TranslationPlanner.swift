@@ -105,10 +105,12 @@ public enum TranslationPlanner {
     }
 
     /// A (chapter, paragraph) coordinate as a flat paragraph index; the chapter is clamped, a
-    /// negative paragraph counts as 0.
+    /// negative paragraph counts as 0, a sum past `Int.max` is `Int.max` (the caller clamps it to
+    /// the last paragraph).
     private static func toGlobal(_ chapter: Int, _ para: Int, _ sizes: [Int]) -> Int {
         let ch = min(max(chapter, 0), max(sizes.count - 1, 0))
-        return sizes.prefix(ch).reduce(0, +) + max(para, 0)
+        let before = sizes.prefix(ch).reduce(0, +)
+        return before + min(max(para, 0), Int.max - before)
     }
 
     /// A flat paragraph index as a (chapter, paragraph) coordinate; past the end, the last paragraph.

@@ -124,4 +124,19 @@ import Testing
         #expect(!p.contains { $0.chapterIndex < 3 }, "must not reach back into earlier chapters")
         #expect(p.contains(seg(3, 5 - TranslationPlanner.LOOKBEHIND, 4, foreground: false)))
     }
+
+    // ── not in Kotlin ──
+
+    @Test("extreme indices do not trap: a paragraph past Int.max after the earlier chapters is the book's last")
+    func extremeIndices() {
+        #expect(plan(Int.max, Int.max, Int.max, Int.max, [3, 3], none) == [
+            seg(1, 2, 2, foreground: true),
+            seg(0, 1, 2, foreground: false),
+            seg(1, 0, 1, foreground: false),
+        ])
+        #expect(plan(Int.min, Int.min, 1, Int.max, [3, 3], none) == [
+            seg(0, 0, 2, foreground: true),
+            seg(1, 0, 2, foreground: true),
+        ])
+    }
 }

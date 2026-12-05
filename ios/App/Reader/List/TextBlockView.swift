@@ -16,15 +16,17 @@ import UIKit
 /// The bands follow the list through `updateBands()`, called from this view's layout and by the
 /// list after each of its layout passes (any change of its bounds, by a scroll or by code).
 ///
-/// Justified text is justified only in a column at least `justifyMinEm` ems wide (controller ruling
-/// R11): in a narrower one TextKit 1 spreads a short line's letters, not only its word spaces, so the
-/// column falls back to the natural alignment. Decided per view from its own width and the text's
-/// font size whenever either changes; line breaking does not depend on it (TextKit 1 breaks the lines
-/// first, then justifies them), so the measured height is the same either way.
+/// Justified text in a column of a two-column row (`isColumn`) is justified only when the column is at
+/// least `justifyMinEm` ems wide (controller ruling R11): in a narrower one TextKit 1 spreads a short
+/// line's letters, not only its word spaces, so the column falls back to the natural alignment. The
+/// text of a one-column row is always justified, as in 1C (ruling R11a). Decided per view from
+/// `isColumn`, its own width and the text's font size whenever any of them changes; line breaking does
+/// not depend on it (TextKit 1 breaks the lines first, then justifies them), so the measured height is
+/// the same either way.
 final class TextBlockView: UIView {
     static let inkOutset: CGFloat = 4
     /// The narrowest column, in ems of the body font, whose text is justified (ruling R11).
-    static let justifyMinEm: CGFloat = 18
+    nonisolated static let justifyMinEm: CGFloat = 18
     /// A paragraph view taller than this is drawn in bands.
     static let bandedAbove: CGFloat = 1_024
     static let bandHeight: CGFloat = 512
@@ -37,6 +39,15 @@ final class TextBlockView: UIView {
     /// Whether the text as set asks for justification, and its font size (the em of R11).
     private var asksJustified = false
     private var fontSize: CGFloat = 0
+    /// The view is a column of a two-column row: only then does R11's threshold apply (ruling R11a).
+    /// Set by its cell on every configure.
+    var isColumn = false {
+        didSet {
+            guard isColumn != oldValue else { return }
+            applyAlignment()
+            redrawSlices()
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -71,12 +82,12 @@ final class TextBlockView: UIView {
         fontSize > 0 && width >= justifyMinEm * fontSize
     }
 
-    /// Justified or natural by R11, when the text asks for justification; nothing until the column
-    /// has a width.
+    /// Justified or natural by R11 and R11a, when the text asks for justification; nothing until the
+    /// view has a width.
     private func applyAlignment() {
         let width = container.size.width
         guard asksJustified, width > 0, storage.length > 0 else { return }
-        let wanted: NSTextAlignment = Self.justifies(width: width, fontSize: fontSize) ? .justified : .natural
+        let wanted: NSTextAlignment = !isColumn || Self.justifies(width: width, fontSize: fontSize) ? .justified : .natural
         let all = NSRange(location: 0, length: storage.length)
         var changes: [(NSRange, NSParagraphStyle)] = []
         storage.enumerateAttribute(.paragraphStyle, in: all) { value, range, _ in

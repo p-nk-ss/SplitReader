@@ -63,6 +63,7 @@ final class ParagraphCell: ReaderRowCell {
         contentView.addSubview(textBlock)
         contentView.addSubview(rule)
         contentView.addSubview(translationColumn)
+        translationBlock.isColumn = true
         translationColumn.clipsToBounds = false
         for view in [translationBlock, placeholder, noteView] as [UIView] { translationColumn.addSubview(view) }
         noteView.onTap = { [weak self] language in self?.onDownload?(language) }
@@ -82,6 +83,8 @@ final class ParagraphCell: ReaderRowCell {
     ) {
         self.margin = margin
         self.spacing = spacing
+        // R11a: the 18 em threshold only in the columns of a two-column row.
+        textBlock.isColumn = translation != nil
         textBlock.set(text)
         textBlock.accessibilityIdentifier = "original_\(chapter)_\(paragraph)"
         let wasPlaceholder = shown.map { $0.chapter == chapter && $0.paragraph == paragraph && $0.placeholder } ?? false

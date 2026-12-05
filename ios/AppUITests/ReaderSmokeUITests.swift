@@ -427,7 +427,11 @@ final class ReaderSmokeUITests: XCTestCase {
         setTheme(app, "theme_PAPER")
 
         // 5. The divider: a vertical drag that starts on its strip scrolls the list and leaves the
-        // ratio; a horizontal drag on the grip moves the rule, the paragraph on top stays.
+        // ratio; a horizontal drag on the grip changes the ratio and moves the rule, and the same
+        // paragraph is on top (its offset into it is not checked: this step passed with the re-jump
+        // removed, controller ruling R13). The relaunch below brings the ratio back. That a ratio
+        // change re-jumps to the place shown is pinned by ReaderListTranslationTests' "a change of
+        // the ratio, of shown or of the target re-lays every row out through the place-kept path".
         let divider = element(app, "split_divider")
         XCTAssertTrue(divider.waitForExistence(timeout: 5), "the divider")
         let ratioBefore = divider.value as? String
@@ -447,6 +451,7 @@ final class ReaderSmokeUITests: XCTestCase {
         print("ReaderSmokeUITests.divider: \(ratioBefore ?? "nil") → \(ratioAfter ?? "nil"), rule \(ruleBefore) → \(divider.frame.midX), place \(afterScroll) → \(afterDivider)")
         XCTAssertNotEqual(ratioAfter, ratioBefore, "a horizontal drag on the grip changes the ratio")
         XCTAssertGreaterThan(divider.frame.midX, ruleBefore + 40, "the rule moved right")
+        // The same paragraph on top; the offset check is one-sided and cannot fail here (R13).
         XCTAssertTrue(afterDivider.keptOrClamped(afterScroll), "after the divider: \(afterDivider), before \(afterScroll)")
         assertOnTop(app, afterDivider, "after the divider")
         XCTAssertTrue(waitUntil(timeout: 120) { self.awaitedOnScreen(app).isEmpty }, "the rows at the new ratio are translated")

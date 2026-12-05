@@ -160,6 +160,21 @@ struct ReaderTranslationModelTests {
         }
     }
 
+    /// The chapter picked is the one on screen: the jump lands on the range the list reported last,
+    /// which it does not report again. The engine must keep that range, not the one paragraph
+    /// (paragraphs 9–12 are past the look-ahead of 8).
+    @Test("a jump to a chapter whose start is already on screen keeps the whole visible range translated")
+    func jumpWithinTheReportedRange() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await rig.opened(TranslationBooks.numbered(30, 30))
+            model.visibleRange(Self.at(1, 0), Self.at(1, 12))
+
+            model.jumped(to: Self.at(1, 0))
+
+            await eventually { (0...12).allSatisfy { model.snapshot.text(1, $0) == "[en-de]c1p\($0)" } }
+        }
+    }
+
     // MARK: - The reader's view model
 
     @Test("the reader's view model opens the translation with the book, forwards a chapter jump, and closes it when it leaves")
@@ -406,6 +421,29 @@ struct ReaderTranslationModelTests {
             model.receive(TranslationUpdate(state: .transientError("Translation failed")))
             #expect(model.banner == .failed("Translation failed"))
             #expect(model.engineRetries == retries + 2, "a retry loop")
+        }
+    }
+
+    @Test("a hidden failure retried, then the identical failure with no state between (the newest-only stream skipped them): shown")
+    func identicalFailureAfterSilentRetry() async throws {
+        try await withTranslationRig { rig in
+            let model = rig.model()
+            model.receive(TranslationUpdate(state: .translating(0)))
+            model.backgrounded()
+            model.foregrounded()
+            let retries = model.engineRetries
+
+            model.receive(TranslationUpdate(state: .transientError("Translation failed")))
+            #expect(model.banner == .none)
+            #expect(model.engineRetries == retries + 1, "the hidden failure is retried")
+
+            model.receive(TranslationUpdate(state: .transientError("Translation failed")))
+            #expect(model.banner == .failed("Translation failed"), "no banner and no Retry")
+
+            // Retry, and the engine's next value is idle (nothing left to translate): the failure goes.
+            model.retry()
+            model.receive(TranslationUpdate(state: .idle))
+            #expect(model.banner == .none, "the failure stayed after a retry that ended idle")
         }
     }
 

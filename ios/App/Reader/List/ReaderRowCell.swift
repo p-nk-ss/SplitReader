@@ -63,20 +63,26 @@ final class RowHeights {
     private var values: [ReaderRow: [Key: CGFloat]] = [:]
     /// How many heights were measured (not answered from the cache); for tests.
     private(set) var measurements = 0
-    /// How many times each kept (row, width, variant) was measured since it was last forgotten (tests).
+    #if DEBUG
+    /// How many times each kept (row, width, variant) was measured since it was last forgotten (tests;
+    /// Debug only, like `measuredCounts`: they grow with every measurement).
     private var counts: [ReaderRow: [Key: Int]] = [:]
+    #endif
 
     func height(_ row: ReaderRow, width: CGFloat, variant: Int = 0, measure: () -> CGFloat) -> CGFloat {
         let key = Key(width: width, variant: variant)
         if let value = values[row]?[key] { return value }
         measurements += 1
+        #if DEBUG
         counts[row, default: [:]][key, default: 0] += 1
         measuredCounts[Entry(row: row, width: width, variant: variant), default: 0] += 1
+        #endif
         let value = measure()
         values[row, default: [:]][key] = value
         return value
     }
 
+    #if DEBUG
     /// The most times one (row, width, variant) was measured while it was not forgotten (tests): more
     /// than 1 means the cache did not answer a height it had.
     var mostMeasurementsOfOneKey: Int {
@@ -93,10 +99,13 @@ final class RowHeights {
     /// How many times each (row, width, variant) was ever measured, forgotten or not (tests): a key
     /// whose count grows was measured again.
     private(set) var measuredCounts: [Entry: Int] = [:]
+    #endif
 
     func removeAll() {
         values.removeAll()
+        #if DEBUG
         counts.removeAll()
+        #endif
     }
 
     /// Forgets the heights of `rows` at every width (their content changed; the next layout
@@ -104,7 +113,9 @@ final class RowHeights {
     func remove(_ rows: Set<ReaderRow>) {
         for row in rows {
             values[row] = nil
+            #if DEBUG
             counts[row] = nil
+            #endif
         }
     }
 }

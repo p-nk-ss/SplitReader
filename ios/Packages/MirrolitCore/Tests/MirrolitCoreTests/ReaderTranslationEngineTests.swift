@@ -606,6 +606,31 @@ private func isError(_ state: TranslationState) -> Bool { state.isError }
         #expect(await text(e, 0, 0) == "de:c0p0")
     }
 
+    /// In Swift a segment task suspended at its `await send(.partial…)` delivers after the reset that
+    /// cancelled it; cancellation cannot stop it, only the epoch. The partial is handed over directly:
+    /// the race that produces it cannot be ordered from a test.
+    @Test("a partial of an old epoch arriving after a reset never reaches the published state")
+    func staleEpochPartialDropped() async {
+        let repo = EngineRepo()
+        let e = engine(repo)
+        await e.open(book: book(3), source: .english, target: .russian, provider: NETWORK, paneVisible: true)
+        await e.viewport(start: p(0, 0), end: p(0, 0))
+        await e.whenIdle()
+        #expect(await text(e, 0, 0) == "ru:c0p0", "precondition")
+        let old = await e.epoch
+        let successor = repo.hold("c0p0")
+
+        await e.settingsChanged(target: .german, provider: NETWORK, paneVisible: true)
+        await waitUnlessTimedOut(successor.arrived) // the German segment runs; nothing translated yet
+        await e.send(.partial(epoch: old, chapter: 0, index: 0, text: "ru:c0p0", note: nil))
+
+        let now = await current(e)
+        #expect(now.translations.values.flatMap { $0 }.allSatisfy { $0.isEmpty }, "old-language text published: \(now.translations)")
+        successor.release.open()
+        await e.whenIdle()
+        #expect(await text(e, 0, 0) == "de:c0p0")
+    }
+
     @Test("languageReady translates the paragraphs that waited for that language's pack")
     func languageReadyRetranslates() async {
         let german = "de: " + String(repeating: "Wort ", count: 20)

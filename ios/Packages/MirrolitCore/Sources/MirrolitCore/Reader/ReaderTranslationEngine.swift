@@ -110,7 +110,9 @@ public actor ReaderTranslationEngine {
 
     // MARK: - Events
 
-    private enum Event {
+    /// Internal, not private, for tests only: they hand the engine a partial of an old epoch (a
+    /// segment's `send` already on its way when a reset ran) through `send`.
+    enum Event {
         case open(Book, Language, Language, TranslationProvider, Bool, ReadingPosition, String?)
         case close
         case viewport(ReadingPosition, ReadingPosition)
@@ -161,7 +163,8 @@ public actor ReaderTranslationEngine {
     private var backgroundPaused = false
     private var banner = TranslationState.idle
     private var notice: TranslationState?
-    private var epoch = 0
+    /// Every reset of the translations moves it on; a partial of an older one is dropped. Readable by tests.
+    private(set) var epoch = 0
     private var seq = 0
     private var running: Task<Void, Never>?
     private var current: Work?
@@ -169,8 +172,8 @@ public actor ReaderTranslationEngine {
     private var isShutDown = false
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
-    /// Kotlin's `handle(event); step()`, with no suspension in between.
-    private func send(_ event: Event) {
+    /// Kotlin's `handle(event); step()`, with no suspension in between. Internal for tests (see `Event`).
+    func send(_ event: Event) {
         guard !isShutDown else { return }
         handle(event)
         step()
