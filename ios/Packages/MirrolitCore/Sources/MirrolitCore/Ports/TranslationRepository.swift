@@ -7,6 +7,9 @@ public protocol TranslationRepository: Sendable {
     /// Who will translate `s` → `t` for a reader who chose `p`.
     func resolve(_ p: TranslationProvider, _ s: Language, _ t: Language) -> Resolution
     /// Translates with exactly `p` (the provider that serves), through the cache.
+    /// Never downloads: an Offline HQ pack that is missing or damaged throws
+    /// `OfflinePackRepairNeededError`. `TranslateTextUseCase` is the only caller and must stay so: it
+    /// answers that error with `prepare` (its progress shown, in background work) and asks again.
     func translate(_ text: String, _ s: Language, _ t: Language, _ p: TranslationProvider) async throws -> String
     /// Gets `p` ready for the pair (on-device: downloads its models), progress 0…1.
     func prepare(_ s: Language, _ t: Language, _ p: TranslationProvider) -> AsyncThrowingStream<Float, any Error>

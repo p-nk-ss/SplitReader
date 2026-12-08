@@ -12,9 +12,10 @@ private final class Hold: Sendable {
 
 /// `ReaderTranslationEngineTest.kt`'s `FakeRepo`: translates to "<target code>:<text>", can fail,
 /// throw a stray `CancellationError`, or hold chosen calls; records every call, how many run at once,
-/// and whether a call returned into a cancelled task. `prepare` yields `prepareProgress`; a text in
-/// `repairOnce` throws `OfflinePackRepairNeededError` at its first call, and the next `prepare` (the
-/// repair) yields `repairProgress` instead, held after its first value by `holdRepairPrepare`.
+/// and whether a call returned into a cancelled task. `prepare` yields `prepareProgress`, the first
+/// value of a `prepare` started while `ready` says false held by `holdFetch`; a text in `repairOnce`
+/// throws `OfflinePackRepairNeededError` at its first call, and the next `prepare` (the repair)
+/// yields `repairProgress` instead, held after its first value by `holdRepairPrepare`.
 private final class EngineRepo: TranslationRepository, @unchecked Sendable {
     private let lock = NSLock()
     private var _resolution: @Sendable (TranslationProvider) -> Resolution = { .ready($0) }
@@ -33,6 +34,7 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
     private var _repairOnce: Set<String> = []
     private var repairPending = false
     private var repairHold: Hold?
+    private var fetchHold: Hold?
 
     /// Far above any test's legitimate call count: past it the engine re-plans forever.
     private static let RUNAWAY_LIMIT = 3_000
@@ -66,6 +68,13 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
         set { lock.withLock { _repairOnce = newValue } }
     }
     var resolveCalls: Int { lock.withLock { _resolveCalls } }
+
+    /// Holds the next `prepare` of a language `ready` says is missing, after its first value.
+    func holdFetch() -> Hold {
+        let h = Hold()
+        lock.withLock { fetchHold = h }
+        return h
+    }
 
     /// Holds the repair's `prepare` after its first value.
     func holdRepairPrepare() -> Hold {
@@ -142,8 +151,13 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
     }
 
     func prepare(_ s: Language, _ t: Language, _ p: TranslationProvider) -> AsyncThrowingStream<Float, any Error> {
+        let missing = !ready(s)
         let (values, held) = lock.withLock { () -> ([Float], Hold?) in
-            guard repairPending else { return (_prepareProgress, nil) }
+            guard repairPending else {
+                guard missing, let held = fetchHold else { return (_prepareProgress, nil) }
+                fetchHold = nil
+                return (_prepareProgress, held)
+            }
             repairPending = false
             defer { repairHold = nil }
             return (_repairProgress, repairHold)
@@ -733,7 +747,7 @@ private func waitForState(_ e: ReaderTranslationEngine, _ expected: TranslationS
         #expect(now.state == .idle)
     }
 
-    @Test("a repair found by the look-ahead shows its progress; the look-ahead's own pack check shows nothing")
+    @Test("a look-ahead's check of an installed pack shows nothing; a repair it finds shows its progress")
     func lookAheadRepairShowsProgress() async {
         let repo = EngineRepo()
         repo.prepareProgress = [0.4, 1]
@@ -746,13 +760,13 @@ private func waitForState(_ e: ReaderTranslationEngine, _ expected: TranslationS
         await e.open(book: book(30), source: .english, target: .russian, provider: ON_DEVICE, paneVisible: true)
         await e.viewport(start: p(0, 10), end: p(0, 14))
 
-        await waitUnlessTimedOut(first.arrived)  // the look-ahead ran its own prepare (0.4, 1)
+        await waitUnlessTimedOut(first.arrived)  // the look-ahead ran its own prepare (0.4, 1): installed
         var seen: [TranslationState] = []
-        for _ in 0..<100 {
+        for _ in 0..<100 {  // the check's states are on their way to the engine: give them time to land
             seen.append(await current(e).state)
             try? await Task.sleep(for: .milliseconds(1))
         }
-        #expect(seen.allSatisfy { $0 == .idle }, "the look-ahead's own pack check is silent: \(Set(seen.map { "\($0)" }))")
+        #expect(seen.allSatisfy { $0 == .idle }, "an installed pack's check in a look-ahead is silent: \(Set(seen.map { "\($0)" }))")
 
         first.release.open()
         await waitUnlessTimedOut(repair.arrived)
@@ -764,6 +778,30 @@ private func waitForState(_ e: ReaderTranslationEngine, _ expected: TranslationS
         next.release.open()
         await e.whenIdle()
         #expect(await text(e, 0, 15) == "ru:c0p15")
+    }
+
+    @Test("a look-ahead whose pack is missing shows its download")
+    func lookAheadFetchShowsProgress() async {
+        let repo = EngineRepo()
+        repo.prepareProgress = [0.4, 1]
+        let e = engine(repo)
+        await e.open(book: book(30), source: .english, target: .russian, provider: ON_DEVICE, paneVisible: true)
+        await e.viewport(start: p(0, 10), end: p(0, 14))
+        await e.whenIdle()  // the window and its look-ahead, with the pack installed
+        #expect(await current(e).state == .idle)
+
+        // The pack is deleted while the reader is open; the next window's visible paragraphs were
+        // translated already, so only a look-ahead (23..30) asks for it.
+        repo.ready = { _ in false }
+        let fetch = repo.holdFetch()
+        await e.viewport(start: p(0, 15), end: p(0, 22))
+        await waitUnlessTimedOut(fetch.arrived)
+        #expect(await waitForState(e, .downloadingModel(0.4)), "the look-ahead's download is shown")
+        repo.ready = { _ in true }
+        fetch.release.open()
+        await e.whenIdle()
+        #expect(await current(e).state == .idle)
+        #expect(await text(e, 0, 23) == "ru:c0p23")
     }
 
     // MARK: - updates()

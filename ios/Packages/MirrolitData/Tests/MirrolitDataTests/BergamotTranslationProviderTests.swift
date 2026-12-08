@@ -6,10 +6,10 @@ import Testing
 
 /// Provider = route × store × engine. Port of `BergamotTranslationProviderTest.kt`: direct pairs
 /// use one model, others two; `prepare` averages progress; only a terminal failure retires the
-/// provider. Plus the iOS rules: a leg found corrupt throws `OfflinePackRepairNeededError` and is
-/// not downloaded here (the use case repairs it with its progress shown, Plan 2C "Differs" 7), and
-/// never retires the provider; the pack's install generation is read after `ensure` and before the
-/// engine runs.
+/// provider. Plus the iOS rules: `translate` never downloads — a leg not installed or found corrupt
+/// throws `OfflinePackRepairNeededError` (the use case repairs it with its progress shown, Plan 2C
+/// "Differs" 7), which never retires the provider; the pack's install generation is read right
+/// before the engine runs.
 @Suite(.timeLimit(.minutes(1)))
 struct BergamotTranslationProviderTests {
     static let enRu = ModelPair(source: .english, target: .russian)!
@@ -129,7 +129,7 @@ struct BergamotTranslationProviderTests {
             try await p.translate("hello", .english, .russian)
         }
         #expect(p.isConfigured(), "one bad call must not retire a healthy engine")
-        #expect(store.ensured == [Self.enRu], "an unavailable engine is not a damaged pack: nothing is downloaded again")
+        #expect(store.ensured == [], "translate downloads nothing")
         #expect(try await p.translate("hello", .english, .russian) == "[en-ru]hello")
     }
 
@@ -156,7 +156,7 @@ struct BergamotTranslationProviderTests {
         #expect(store.ensured == [])
     }
 
-    @Test("translate ensures each leg, then notes it, then runs the engine, leg by leg")
+    @Test("translate notes each leg, then runs the engine, leg by leg; nothing is ensured")
     func order() async throws {
         let events = EventLog<String>()
         let store = FakeStore(events: events)
@@ -164,8 +164,8 @@ struct BergamotTranslationProviderTests {
                               willTranslate: { events.add("note \($0.id)") })
 
         #expect(try await p.translate("привет", .russian, .german) == "[en-de][ru-en]привет")
-        #expect(events.all == ["ensure ru-en", "note ru-en", "load ru-en", "translate ru-en",
-                               "ensure en-de", "note en-de", "load en-de", "translate en-de"])
+        #expect(events.all == ["note ru-en", "load ru-en", "translate ru-en",
+                               "note en-de", "load en-de", "translate en-de"])
     }
 
     @Test("a corrupt leg throws repair-needed and downloads nothing itself; the next call translates")
@@ -182,7 +182,7 @@ struct BergamotTranslationProviderTests {
         await #expect(throws: OfflinePackRepairNeededError(pair: Self.enRu)) {
             try await p.translate("hello", .english, .russian)
         }
-        #expect(store.ensured == [Self.enRu], "no second ensure: the caller downloads it where it can be seen")
+        #expect(store.ensured == [], "nothing downloaded: the caller does it where it can be seen")
         #expect(corrupt.all == ["en-ru"])
         #expect(p.isConfigured(), "a damaged pack is not a broken engine")
         #expect(p.supports(.english, .russian))
@@ -201,18 +201,20 @@ struct BergamotTranslationProviderTests {
         await #expect(throws: OfflinePackRepairNeededError(pair: enDe)) {
             try await p.translate("привет", .russian, .german)
         }
-        #expect(store.ensured == [ModelPair(source: .russian, target: .english)!, enDe])
+        #expect(store.ensured == [])
     }
 
-    @Test("a failed download ends the call before the engine runs")
-    func ensureFails() async throws {
-        struct Offline: Error {}
+    @Test("a leg not installed throws repair-needed before the engine runs, and nothing is downloaded")
+    func missingLegNeedsRepair() async throws {
+        let enDe = ModelPair(source: .english, target: .german)!
+        let store = FakeStore(installed: [ModelPair(source: .russian, target: .english)!])
         let bridge = EchoBridge()
-        let p = Self.provider(store: FakeStore(failure: Offline()), bridge: bridge)
-        await #expect(throws: Offline.self) {
-            try await p.translate("hello", .english, .russian)
+        let p = Self.provider(store: store, bridge: bridge)
+        await #expect(throws: OfflinePackRepairNeededError(pair: enDe)) {
+            try await p.translate("привет", .russian, .german)
         }
-        #expect(bridge.configs == [])
+        #expect(store.ensured == [])
+        #expect(bridge.configs.count == 1, "only the installed first leg ran")
         #expect(p.isConfigured())
     }
 }

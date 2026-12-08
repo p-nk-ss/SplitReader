@@ -32,8 +32,15 @@ public enum ParagraphNote: Equatable, Sendable {
 /// `domain/model/TranslationState.kt`.
 public enum TranslationState: Equatable, Sendable {
     case idle
-    /// Progress 0…1, or nil when unknown.
+    /// Progress 0…1, or nil when unknown: the model's `prepare`, which for an installed pack is only
+    /// a check (every Offline HQ segment starts with one).
     case downloadingModel(Float?)
+    /// Progress 0…1, or nil when unknown: a pack that was not installed when the use case asked is
+    /// really being downloaded (a first download, or the repair of a damaged or deleted pack). The
+    /// reader shows it whatever segment asked (Plan 2C "Differs" 7); `ReaderTranslationEngine`
+    /// publishes it as `downloadingModel`, so `TranslationUpdate.state` never holds it. Any other
+    /// consumer of the use case's stream reads it as `downloadingModel`.
+    case fetchingModel(Float?)
     case translating(Int)
     /// Paragraph `index`'s translation; `note` says when it is not an ordinary one.
     case partial(index: Int, text: String, note: ParagraphNote?)

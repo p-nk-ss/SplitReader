@@ -164,8 +164,8 @@ struct TranslationCompositionTests {
 
             #expect(states.last == .partial(index: 0, text: "[en-de]Hello.", note: nil), "\(states)")
             let repair = states.drop { $0 != .downloadingModel(1) }.dropFirst()
-            #expect(repair.first == .downloadingModel(nil), "the repair starts its own prepare: \(states)")
-            #expect(repair.contains { if case .downloadingModel(let p?) = $0 { p < 1 } else { false } }, "with its progress: \(states)")
+            #expect(repair.first == .fetchingModel(nil), "the repair starts its own prepare, as a fetch: \(states)")
+            #expect(repair.contains { if case .fetchingModel(let p?) = $0 { p < 1 } else { false } }, "with its progress: \(states)")
             #expect(work(rig.log) == ["begin Offline HQ en→de", "end Offline HQ en→de",
                                       "begin Offline HQ en→de", "end Offline HQ en→de"])
         }
@@ -284,6 +284,7 @@ struct TranslationCompositionTests {
             let provider = composition!.offlineHQ.provider
             weak let released = composition
 
+            for try await _ in provider.prepare(.english, .german) {}  // translate never downloads
             _ = try await provider.translate("Hello.", .english, .german)
             #expect(await engine.loadedKeys == ["en-de"])
             center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)

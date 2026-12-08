@@ -410,7 +410,7 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
 
         #expect(states == [
             .downloadingModel(nil), .downloadingModel(0.3), .downloadingModel(1),
-            .downloadingModel(nil), .downloadingModel(0.3), .downloadingModel(1),
+            .fetchingModel(nil), .fetchingModel(0.3), .fetchingModel(1),
             .partial(index: 0, text: "t:a", note: nil),
             .partial(index: 1, text: "t:b", note: nil),
         ])
@@ -468,6 +468,17 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         #expect(repo.prepared.count == 2)
         #expect(repo.calls == ["a"], "the paragraph is not asked again without its pack")
         #expect(singleError(states)?.message == packFailureText)
+    }
+
+    @Test("a pack not installed when the segment starts is shown as a fetch; an installed one as a check")
+    func fetchOrCheck() async {
+        let missing = ScriptedTranslationRepository(prepareProgress: [0.4, 1], ready: { _ in false })
+        #expect(Array(await run(missing, ["a"], .bergamot, 0, 0).prefix(3))
+                == [.fetchingModel(nil), .fetchingModel(0.4), .fetchingModel(1)])
+
+        let installed = ScriptedTranslationRepository(prepareProgress: [1])
+        #expect(Array(await run(installed, ["a"], .bergamot, 0, 0).prefix(2))
+                == [.downloadingModel(nil), .downloadingModel(1)])
     }
 
     @Test("no paragraphs: nothing is translated and nothing fails")
@@ -659,7 +670,8 @@ final class StateLog: @unchecked Sendable {
             paragraphs: ["a", "b"], sourceLanguage: .english, targetLanguage: .russian, provider: .bergamot
         ))
 
-        #expect(states == [.downloadingModel(nil), .transientError("Offline HQ isn't available on this device.")])
+        // Nothing installed for a missing engine: its prepare reads as a fetch, and fails at once.
+        #expect(states == [.fetchingModel(nil), .transientError("Offline HQ isn't available on this device.")])
     }
 
     @Test("DeepL without Hindi falls back to Offline HQ, announced once, cached under Offline HQ's key")

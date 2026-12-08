@@ -123,7 +123,8 @@ public struct TranslateTextUseCase: Sendable {
         // and a failure here is the reader's to see (an unreported pack download looks like a hang).
         if served.usesModelPacks {
             do {
-                try await prepareShowingProgress(sourceLanguage, targetLanguage, served, emit)
+                let fetching = await !repository.isReady(sourceLanguage, targetLanguage, served)
+                try await prepareShowingProgress(sourceLanguage, targetLanguage, served, fetching: fetching, emit)
             } catch {
                 if Self.isCancellation(error) { return }
                 emit(Self.friendlyError(error, served))
@@ -146,8 +147,8 @@ public struct TranslateTextUseCase: Sendable {
                 ))
                 consecutiveFailures = 0
             } catch let e as RepairDidNotCure {
-                // Asking the next paragraph would download the pack once more (the provider's own
-                // `ensure`), with no progress shown: the segment stops here.
+                // The pack is still damaged or missing: asking the next paragraph could only end in
+                // another download. The segment stops here; Retry starts a fresh one.
                 if Self.isCancellation(e.cause) { return }
                 emit(Self.friendlyError(e.cause, served))
                 return
@@ -217,14 +218,19 @@ public struct TranslateTextUseCase: Sendable {
         }
     }
 
-    /// Runs `provider`'s `prepare` for `source` → `target`, showing it as `.downloadingModel`: first
-    /// without a progress, then each progress it reports.
+    /// Runs `provider`'s `prepare` for `source` → `target`, showing it first without a progress, then
+    /// with each progress it reports. The contract with `ReaderTranslationEngine`: `fetching` (the
+    /// pack was not installed when asked, or a repair) is emitted as `.fetchingModel`, which the
+    /// engine shows for every kind of segment; an installed pack's check is `.downloadingModel`,
+    /// which a look-ahead segment keeps silent.
     private func prepareShowingProgress(
-        _ source: Language, _ target: Language, _ provider: TranslationProvider, _ emit: (TranslationState) -> Void
+        _ source: Language, _ target: Language, _ provider: TranslationProvider, fetching: Bool,
+        _ emit: (TranslationState) -> Void
     ) async throws {
-        emit(.downloadingModel(nil))
+        let state: (Float?) -> TranslationState = fetching ? { .fetchingModel($0) } : { .downloadingModel($0) }
+        emit(state(nil))
         for try await progress in repository.prepare(source, target, provider) {
-            emit(.downloadingModel(progress))
+            emit(state(progress))
         }
     }
 
@@ -254,7 +260,7 @@ public struct TranslateTextUseCase: Sendable {
             if repair.used { throw RepairDidNotCure(cause: OfflinePackCorruptError(pair: needed.pair)) }
             repair.used = true
             do {
-                try await prepareShowingProgress(source, target, provider, emit)
+                try await prepareShowingProgress(source, target, provider, fetching: true, emit)
             } catch {
                 throw RepairDidNotCure(cause: error)
             }

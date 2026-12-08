@@ -35,7 +35,7 @@ public struct OfflineHQ: Sendable {
              bridge: bridge, crashReporter: crashReporter, beforeEngine: { _ in })
     }
 
-    /// `beforeEngine` (tests): runs for each leg after its `ensure`, right before the engine.
+    /// `beforeEngine` (tests): runs for each leg after its installed check, right before the engine.
     static func make(
         rootDir: URL,
         manifest: BergamotManifest,
@@ -75,9 +75,9 @@ public struct OfflineHQ: Sendable {
 
     /// Deletes `pair`'s pack (Settings, `android-offline-hq.md` §7): the engine unloads it and
     /// forgets it was verified, then the store deletes it under the pair's lock (after a running
-    /// download of it) and publishes the shorter installed list. A translate of that pair running
-    /// meanwhile ends with `OfflinePackRepairNeededError` (the use case downloads it again, shown);
-    /// the next one downloads it through `ensure`. The engine is not degraded, the provider not retired.
+    /// download of it) and publishes the shorter installed list. A translate of that pair, running
+    /// meanwhile or later, ends with `OfflinePackRepairNeededError`: the use case downloads it again
+    /// (`prepare`, shown). The engine is not degraded, the provider not retired.
     public func delete(_ pair: ModelPair) async {
         let store = store
         await engine.delete(pair.id) { await store.delete(pair) }

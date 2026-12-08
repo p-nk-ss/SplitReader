@@ -85,17 +85,28 @@ struct OfflineHQEndToEndTests {
         }
     }
 
-    /// The download states, then one translated partial per paragraph in order, and nothing else.
-    static func expectTranslated(_ states: [TranslationState], _ paragraphs: [String],
+    /// The progress a download state carries: `.fetchingModel` when `fetching` (a pack really being
+    /// downloaded), else `.downloadingModel` (an installed pack's check); nil for any other state.
+    static func progress(_ state: TranslationState, fetching: Bool) -> Float?? {
+        switch state {
+        case .fetchingModel(let p) where fetching: p
+        case .downloadingModel(let p) where !fetching: p
+        default: nil
+        }
+    }
+
+    /// The download states (all fetches, or all checks), then one translated partial per paragraph in
+    /// order, and nothing else.
+    static func expectTranslated(_ states: [TranslationState], _ paragraphs: [String], fetching: Bool,
                                  progress expectProgress: ([Float]) -> Void) {
-        let downloads = states.prefix { if case .downloadingModel = $0 { true } else { false } }
-        #expect(downloads.first == .downloadingModel(nil))
-        let progress = downloads.dropFirst().compactMap { state -> Float? in
-            if case .downloadingModel(let p?) = state { return p }
-            Issue.record("a second downloadingModel(nil)")
+        let downloads = states.prefix { Self.progress($0, fetching: fetching) != nil }
+        #expect(downloads.first.flatMap { Self.progress($0, fetching: fetching) } == .some(nil), "\(states.prefix(3))")
+        let values = downloads.dropFirst().compactMap { state -> Float? in
+            if case let p?? = Self.progress(state, fetching: fetching) { return p }
+            Issue.record("a second download state without a progress")
             return nil
         }
-        expectProgress(progress)
+        expectProgress(values)
         let rest = Array(states.dropFirst(downloads.count))
         #expect(rest.count == paragraphs.count, "\(rest.filter { if case .partial = $0 { false } else { true } })")
         for (i, state) in rest.enumerated() {
@@ -125,7 +136,7 @@ struct OfflineHQEndToEndTests {
             // 1. First run: the pack is downloaded with rising progress, then every paragraph translated.
             let session = Session(root: root, manifest: manifest, fetcher: fetcher, cache: cache)
             let first = await session.run(paragraphs)
-            Self.expectTranslated(first.states, paragraphs) { progress in
+            Self.expectTranslated(first.states, paragraphs, fetching: true) { progress in
                 #expect(progress.count > 2, "\(progress)")
                 #expect(zip(progress, progress.dropFirst()).allSatisfy { $0 <= $1 }, "\(progress)")
                 #expect(progress.last == 1)
@@ -139,13 +150,13 @@ struct OfflineHQEndToEndTests {
             #expect(split.map { $0.original.unicodeScalars.elementsEqual(long.unicodeScalars) } == true)
             #expect(await cache.cached(key) == nil)
             let progressValues = first.states.compactMap { state -> Float? in
-                if case .downloadingModel(let p?) = state { p } else { nil }
+                if case .fetchingModel(let p?) = state { p } else { nil }
             }
             print("OfflineHQEndToEnd run 1 (download + \(paragraphs.count) paragraphs): \(first.seconds) s, \(firstBytes) bytes served, \(translateCalls) engine calls, \(progressValues.count) progress values from \(progressValues.first ?? -1) to \(progressValues.last ?? -1)")
 
             // 2. Second run: nothing downloaded, the engine not called (the cache serves it all).
             let second = await session.run(paragraphs)
-            Self.expectTranslated(second.states, paragraphs) { #expect($0 == [1]) }
+            Self.expectTranslated(second.states, paragraphs, fetching: false) { #expect($0 == [1]) }
             #expect(fetcher.fetchCount == 3)
             #expect(session.bridge.translateCalls == translateCalls)
             #expect(Self.partials(second.states) == Self.partials(first.states), "the cache serves the first run's translations")
@@ -160,9 +171,9 @@ struct OfflineHQEndToEndTests {
             await cache.clearAll()
             let restarted = Session(root: root, manifest: manifest, fetcher: fetcher, cache: cache)
             let third = await restarted.run(paragraphs)
-            #expect(Array(third.states.prefix(3)) == [.downloadingModel(nil), .downloadingModel(1), .downloadingModel(nil)],
-                    "the segment's own check, then the repair's prepare")
-            Self.expectTranslated(Array(third.states.dropFirst(2)), paragraphs) { progress in
+            #expect(Array(third.states.prefix(3)) == [.downloadingModel(nil), .downloadingModel(1), .fetchingModel(nil)],
+                    "the segment's own check, then the repair's prepare, as a fetch")
+            Self.expectTranslated(Array(third.states.dropFirst(2)), paragraphs, fetching: true) { progress in
                 #expect(progress.count > 2, "the repair's progress: \(progress)")
                 #expect(zip(progress, progress.dropFirst()).allSatisfy { $0 <= $1 }, "\(progress)")
                 #expect(progress.last == 1)

@@ -48,12 +48,12 @@ public struct TranslationUpdate: Equatable, Sendable {
 /// languages not downloaded) is a persistent error: work stops until `retry`, `languageReady` or a
 /// reset.
 ///
-/// Downloads: the look-ahead/behind shows no banner of its own, so its segment's own pack check
-/// (`.downloadingModel`, every segment of an on-device engine starts with one) stays silent. A repair
-/// of a damaged pack is shown whatever segment found the damage (nothing is downloaded silently,
-/// Plan 2C "Differs" 7): every `prepare` the use case runs starts with `.downloadingModel(nil)`, so a
-/// segment's second one is a repair; its progress is the banner until the segment's next paragraph
-/// arrives or it ends.
+/// Downloads: the look-ahead/behind shows no banner of its own, so its segment's check of an
+/// installed pack (`.downloadingModel`, every segment of an on-device engine starts with one) stays
+/// silent. A pack really being downloaded (`.fetchingModel`: a first download, or a repair) is shown
+/// whatever segment asked for it (nothing is downloaded silently, Plan 2C "Differs" 7), published as
+/// `.downloadingModel`; in a look-ahead it is the banner until the segment's next paragraph arrives
+/// or the segment ends.
 public actor ReaderTranslationEngine {
     private let translateText: TranslateTextUseCase
     private let output = TranslationUpdates(TranslationUpdate())
@@ -132,7 +132,8 @@ public actor ReaderTranslationEngine {
         case invalidate
         case languageReady(Language)
         case partial(epoch: Int, chapter: Int, index: Int, text: String, note: ParagraphNote?)
-        case downloading(seq: Int, progress: Float?)
+        /// `fetching`: a pack really being downloaded (`.fetchingModel`), shown for every segment.
+        case downloading(seq: Int, progress: Float?, fetching: Bool)
         case notice(epoch: Int, value: TranslationState)
         /// `error` is the segment's `.error` (or `.needsDownload`) state, nil when it ended well.
         case segmentDone(seq: Int, error: TranslationState?)
@@ -179,8 +180,6 @@ public actor ReaderTranslationEngine {
     private var running: Task<Void, Never>?
     private var current: Work?
     private var doneInSegment = 0
-    /// The `prepare`s the running segment has started (each opens with `.downloadingModel(nil)`).
-    private var preparesInSegment = 0
     private var isShutDown = false
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -265,7 +264,7 @@ public actor ReaderTranslationEngine {
                 doneInSegment += 1
                 banner = .translating(progressOf(work))
             } else if case .downloadingModel = banner {
-                banner = .idle  // a look-ahead's repair is over
+                banner = .idle  // a look-ahead's download is over
             }
             publish()
         case let .languageReady(language):
@@ -282,10 +281,9 @@ public actor ReaderTranslationEngine {
             foregroundError = nil
             foregroundErrorPersistent = false
             backgroundPaused = false
-        case let .downloading(seq, progress):
+        case let .downloading(seq, progress, fetching):
             if seq != self.seq { return }
-            if progress == nil { preparesInSegment += 1 }
-            if current?.kind != .background || preparesInSegment > 1 { setBanner(.downloadingModel(progress)) }
+            if current?.kind != .background || fetching { setBanner(.downloadingModel(progress)) }
         case let .notice(epoch, value):
             if epoch != self.epoch { return }
             notice = value
@@ -371,7 +369,6 @@ public actor ReaderTranslationEngine {
         let myEpoch = epoch
         current = work
         doneInSegment = 0
-        preparesInSegment = 0
         if work.kind != .background { setBanner(.translating(progressOf(work))) }
         let segment = work.segment
         let paragraphs = book.chapters[segment.chapterIndex].paragraphs
@@ -390,7 +387,9 @@ public actor ReaderTranslationEngine {
                     answered.insert(index)
                     await self.send(.partial(epoch: myEpoch, chapter: segment.chapterIndex, index: index, text: text, note: note))
                 case let .downloadingModel(progress):
-                    await self.send(.downloading(seq: mySeq, progress: progress))
+                    await self.send(.downloading(seq: mySeq, progress: progress, fetching: false))
+                case let .fetchingModel(progress):
+                    await self.send(.downloading(seq: mySeq, progress: progress, fetching: true))
                 case .fallbackNotice:
                     await self.send(.notice(epoch: myEpoch, value: state))
                 case .error, .needsDownload:

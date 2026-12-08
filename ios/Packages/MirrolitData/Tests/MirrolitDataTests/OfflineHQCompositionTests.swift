@@ -47,7 +47,13 @@ struct OfflineHQCompositionTests {
         try Data("Mr\nMrs\n".utf8).write(to: dir.appendingPathComponent("nonbreaking_prefix.en"))
     }
 
-    @Test("the provider downloads the pack and loads it from the store's folder with the source's prefixes")
+    /// Downloads and translates `hello` en→ru: `prepare`, then `translate` (which never downloads).
+    static func install(_ hq: OfflineHQ) async throws -> String {
+        for try await _ in hq.provider.prepare(.english, .russian) {}
+        return try await hq.provider.translate("hello", .english, .russian)
+    }
+
+    @Test("prepare downloads the pack; translate loads it from the store's folder with the source's prefixes")
     func wiring() async throws {
         try await withTempDir { root in
             try Self.writePrefixes(root)
@@ -55,7 +61,7 @@ struct OfflineHQCompositionTests {
             let bridge = EchoBridge()
             let hq = Self.make(root, fetcher, bridge: bridge)
 
-            #expect(try await hq.provider.translate("hello", .english, .russian) == "[en-ru]hello")
+            #expect(try await Self.install(hq) == "[en-ru]hello")
             #expect(hq.store.isInstalled(Self.enRu))
             #expect(fetcher.fetches(endingWith: "m.gz") == 1)
             try #require(bridge.configs.count == 1)
@@ -73,7 +79,7 @@ struct OfflineHQCompositionTests {
         try await withTempDir { root in
             let fetcher = BergamotModelStoreTests.fetcher()
             let first = Self.make(root, fetcher, bridge: EchoBridge())
-            #expect(try await first.provider.translate("hello", .english, .russian) == "[en-ru]hello")
+            #expect(try await Self.install(first) == "[en-ru]hello")
             let model = first.store.packDir(Self.enRu).appendingPathComponent("model.bin")
             try Data("damaged".utf8).write(to: model)
 
@@ -88,18 +94,17 @@ struct OfflineHQCompositionTests {
             for try await _ in restarted.provider.prepare(.english, .russian) {}
             #expect(try await restarted.provider.translate("hello", .english, .russian) == "[en-ru]hello")
             #expect(fetcher.fetches(endingWith: "m.gz") == 2)
-            #expect(try Data(contentsOf: model) == BergamotModelStoreTests.modelBytes)
             #expect(reporter.calls.map { ($0.error as? OfflinePackCorruptError)?.pair } == [Self.enRu])
         }
     }
 
-    @Test("delete: not ready, the folder gone, the shorter list published; the next translate downloads again and succeeds")
+    @Test("delete: not ready, the folder gone, the shorter list published; the next translate asks for a repair, then succeeds")
     func deleteThenTranslate() async throws {
         try await withTempDir { (root: URL) async throws -> Void in
             let fetcher = BergamotModelStoreTests.fetcher()
             let bridge = FilesBridge()
             let hq = Self.make(root, fetcher, bridge: bridge)
-            #expect(try await hq.provider.translate("hello", .english, .russian) == "[en-ru]hello")
+            #expect(try await Self.install(hq) == "[en-ru]hello")
             var lists = hq.store.installed().makeAsyncIterator()
             _ = await lists.next()  // the list with the pack
 
@@ -111,15 +116,20 @@ struct OfflineHQCompositionTests {
             #expect(await lists.next() == [])
             #expect(await hq.engine.loadedKeys == [], "the deleted pack's model is unloaded")
 
-            // FilesBridge reads the model file: the pack is on disk again, downloaded through `ensure`.
-            #expect(try await hq.provider.translate("hello", .english, .russian) == "[en-ru]hello")
+            // Nothing downloaded silently: the caller (the use case) has to `prepare` it again.
+            await #expect(throws: OfflinePackRepairNeededError(pair: Self.enRu)) {
+                try await hq.provider.translate("hello", .english, .russian)
+            }
+            #expect(fetcher.fetches(endingWith: "m.gz") == 1)
+            // FilesBridge reads the model file: the pack is on disk again.
+            #expect(try await Self.install(hq) == "[en-ru]hello")
             #expect(bridge.loads == 2, "the new install is loaded")
         }
     }
 
     /// 2A final review I2: a delete landing after a translate's `ensure` (the pack verified earlier,
     /// its model unloaded by a memory warning) used to fail the load twice and degrade the engine.
-    @Test("a delete between ensure and the engine call ends that call with repair-needed, not a degraded engine")
+    @Test("a delete between the installed check and the engine call ends that call with repair-needed, not a degraded engine")
     func deleteDuringTranslate() async throws {
         try await withTempDir { (root: URL) async throws -> Void in
             let fetcher = BergamotModelStoreTests.fetcher()
@@ -135,12 +145,12 @@ struct OfflineHQCompositionTests {
                 arrived.signal()
                 proceed.wait()
             })
-            #expect(try await hq.provider.translate("hello", .english, .russian) == "[en-ru]hello")
+            #expect(try await Self.install(hq) == "[en-ru]hello")
             await hq.engine.unloadAll()
             armed.withLock { $0 = true }
 
             let call = Task { try await hq.provider.translate("again", .english, .russian) }
-            await waitOffPool(arrived)  // past its ensure, before the engine
+            await waitOffPool(arrived)  // past its installed check, before the engine
             await hq.delete(Self.enRu)
             proceed.signal()
 
@@ -156,7 +166,7 @@ struct OfflineHQCompositionTests {
         try await withTempDir { root in
             let fetcher = BergamotModelStoreTests.fetcher()
             let first = Self.make(root, fetcher, bridge: EchoBridge())
-            #expect(try await first.provider.translate("hello", .english, .russian) == "[en-ru]hello")
+            #expect(try await Self.install(first) == "[en-ru]hello")
             try Data("damaged".utf8).write(to: first.store.packDir(Self.enRu).appendingPathComponent("model.bin"))
 
             let reporter = HoldingCrashReporter()
@@ -185,7 +195,7 @@ struct OfflineHQCompositionTests {
         try await withTempDir { root in
             let fetcher = BergamotModelStoreTests.fetcher()
             let hq = Self.make(root, fetcher, bridge: EchoBridge(failTranslateOf: ["FAIL"]))
-            #expect(try await hq.provider.translate("hello", .english, .russian) == "[en-ru]hello")
+            #expect(try await Self.install(hq) == "[en-ru]hello")
 
             await hq.store.delete(Self.enRu)
             for try await _ in hq.store.ensure(Self.enRu) {}

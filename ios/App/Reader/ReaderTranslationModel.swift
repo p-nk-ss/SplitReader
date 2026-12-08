@@ -434,7 +434,8 @@ final class ReaderTranslationModel {
             setBanner(.none)
         case .translating(let progress):
             setBanner(.translating(progress))
-        case .downloadingModel(let progress):
+        // The engine publishes a fetch as `downloadingModel`; `fetchingModel` is read the same way.
+        case .downloadingModel(let progress), .fetchingModel(let progress):
             if let progress, progress.isFinite, progress < 1 {
                 setBanner(.preparing(Int(max(progress, 0) * 100)))
             } else if preparingTimer == nil {
