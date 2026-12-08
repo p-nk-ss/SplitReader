@@ -29,16 +29,29 @@ public protocol SystemTranslationBackend: Sendable {
 public final class SystemTranslationProvider: TranslationProviderApi {
     public let id: TranslationProvider = .system
     private let backend: any SystemTranslationBackend
-    private let languages = Mutex<Set<Language>>([])
+    /// How long `refresh` waits for the system's languages before keeping the snapshot it has.
+    static let refreshDeadline: Duration = .seconds(10)
 
-    public init(backend: any SystemTranslationBackend) {
+    private let languages = Mutex<Set<Language>>([])
+    private let sleep: DeadlineSleep
+
+    public convenience init(backend: any SystemTranslationBackend) {
+        self.init(backend: backend, sleep: taskSleep)
+    }
+
+    init(backend: any SystemTranslationBackend, sleep: @escaping DeadlineSleep) {
         self.backend = backend
+        self.sleep = sleep
     }
 
     /// Reads the system's languages once; `supports` and `isConfigured` answer from them until the
-    /// next refresh. Until it returns, the previous snapshot stands.
+    /// next refresh. Until it returns, the previous snapshot stands; when the system does not answer
+    /// within `refreshDeadline` it stays (a late answer is dropped).
     public func refresh() async {
-        let supported = await backend.supportedLanguages()
+        let backend = self.backend
+        guard let supported = await firstWithin(Self.refreshDeadline, sleep: sleep, { await backend.supportedLanguages() }) else {
+            return
+        }
         languages.withLock { $0 = supported }
     }
 

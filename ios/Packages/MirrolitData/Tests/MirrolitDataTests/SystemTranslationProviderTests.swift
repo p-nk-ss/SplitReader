@@ -140,4 +140,30 @@ struct SystemTranslationProviderTests {
         #expect(provider.supports(.french, .italian))
         #expect(!provider.supports(.english, .german))
     }
+
+    @Test("a supportedLanguages that does not answer within 10 s ends the refresh and leaves the snapshot; a late answer is dropped")
+    func refreshDeadline() async throws {
+        let backend = FakeSystemBackend(languages: [.english, .german])
+        let sleeper = FakeSleeper()
+        let provider = SystemTranslationProvider(backend: backend, sleep: { try await sleeper.sleep($0) })
+        await provider.refresh()
+
+        backend.holdLanguages()
+        var asked = backend.languagesAsked.makeAsyncIterator()
+        let refreshing = Task { await provider.refresh() }
+        _ = await asked.next()
+        let waitedFor = ContinuousClock.now
+        while sleeper.pendingCount == 0, ContinuousClock.now < waitedFor + .seconds(5) { await Task.yield() }
+        #expect(sleeper.pendingCount == 1)  // the refresh is waiting on its deadline
+        sleeper.fireAll()
+
+        #expect(await settled(refreshing) != nil)  // ended by the deadline, not by the answer
+        #expect(sleeper.durations.last == .seconds(10))
+        #expect(provider.supports(.english, .german))
+
+        backend.releaseLanguages([.french, .italian])
+        for _ in 0..<100 { await Task.yield() }
+        #expect(!provider.supports(.french, .italian))
+        #expect(provider.supports(.english, .german))
+    }
 }

@@ -66,6 +66,12 @@ struct AppleTranslationBackendMappingTests {
         #expect(locale.maximalIdentifier == "zh-Hans-CN")
     }
 
+    @Test("a translation may run 60 s from its start; the language list may take 10 s (controller's ruling)")
+    func deadlines() {
+        #expect(AppleTranslationBackend.translateDeadline == .seconds(60))
+        #expect(AppleTranslationBackend.listDeadline == .seconds(10))
+    }
+
     @Test("Apple's three statuses map one to one")
     func statuses() {
         #expect(AppleTranslationBackend.pairStatus(.installed) == .installed)
