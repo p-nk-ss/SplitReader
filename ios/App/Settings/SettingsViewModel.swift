@@ -1,0 +1,183 @@
+import MirrolitCore
+import Observation
+import Synchronization
+
+/// What Settings uses of the translation composition: the app passes `TranslationComposition`;
+/// tests pass a fake (a held delete, a count stream that ends).
+@MainActor
+protocol SettingsTranslation: AnyObject {
+    /// The one `TranslatorSettings` (built off the main actor; it reads the Keychain).
+    var settings: any TranslatorSettings { get async }
+    /// Offline HQ's installed packs now, then after every change.
+    var installedPacks: AsyncStream<[InstalledPack]> { get }
+    /// The app's one way to delete a pack.
+    func deletePack(_ pair: ModelPair) async
+    /// The number of cached translations now, then after every change; ends after a read error.
+    func cachedCount() -> AsyncStream<Int>
+    func clearCache() async
+    /// The system lists at least two languages (System (Apple) can translate some pair).
+    var systemConfigured: Bool { get }
+}
+
+extension TranslationComposition: SettingsTranslation {
+    func cachedCount() -> AsyncStream<Int> { repository.cachedCount() }
+    func clearCache() async { await repository.clearCache() }
+    var systemConfigured: Bool { systemProvider.isConfigured() }
+}
+
+/// Settings' translation sections (`SettingsViewModel.kt`'s translator, language-pack, storage and
+/// default-language parts): the settings' config, the installed packs and the cache count, each
+/// followed while the screen shows; the translator commands go to `TranslatorSettings` (the only
+/// writer of the provider), a pack is deleted only through the composition, the default target is
+/// the reader's own global preference.
+///
+/// The streams are followed inside the task that calls `appeared()` and end with it. A stream that
+/// ends by itself (the cache count after a read error) leaves its last value and is followed again
+/// at the next `appeared()`; one still followed is never followed twice.
+@MainActor
+@Observable
+final class SettingsViewModel {
+    /// The settings' last value; nil until the first one.
+    private(set) var config: TranslatorConfigState?
+    private(set) var packs: [InstalledPack] = []
+    private(set) var cachedCount = 0
+    /// The default translation language (`target_language`, shared with the reader).
+    private(set) var target: Language
+    /// The packs whose delete is running (it waits for a running download of that pair).
+    private(set) var deleting: Set<ModelPair> = []
+    /// The picker lists System (Apple): the system can translate some pair ("Differs" 1).
+    private(set) var systemListed = false
+
+    /// The streams `appeared()` follows.
+    enum Feed: CaseIterable, Sendable {
+        case config, packs, cachedCount
+    }
+
+    @ObservationIgnored private let translation: any SettingsTranslation
+    @ObservationIgnored private let preferences: any ReadingPreferences
+    /// Who follows each stream now: the `appeared()` call that started it.
+    @ObservationIgnored private var followers: [Feed: Lease] = [:]
+
+    init(translation: any SettingsTranslation, preferences: any ReadingPreferences) {
+        self.translation = translation
+        self.preferences = preferences
+        target = preferences.getTargetLanguage()
+    }
+
+    /// The streams followed now by an `appeared()` that has not been cancelled.
+    var following: Set<Feed> {
+        Set(followers.filter { !$0.value.cancelled }.map(\.key))
+    }
+
+    /// The screen shows: the target and the settings are read again (keys and usage: `refresh`),
+    /// then the config, the packs and the cache count are followed until this task is cancelled.
+    func appeared() async {
+        target = preferences.getTargetLanguage()
+        let settings = await translation.settings
+        guard !Task.isCancelled else { return }
+        systemListed = translation.systemConfigured
+        let lease = Lease()
+        let feeds = Feed.allCases.filter { followers[$0].map(\.cancelled) ?? true }
+        for feed in feeds { followers[feed] = lease }
+        await withTaskCancellationHandler {
+            await withDiscardingTaskGroup { group in
+                group.addTask { await settings.refresh() }
+                for feed in feeds {
+                    group.addTask {
+                        await self.follow(feed, settings)
+                        await self.ended(feed, lease)
+                    }
+                }
+            }
+        } onCancel: {
+            lease.cancel()
+        }
+    }
+
+    // MARK: Translator (the settings are the only writer; the change comes back as a config)
+
+    func select(_ p: TranslationProvider) async {
+        await translation.settings.select(p)
+    }
+
+    /// The key sheet's Save: the key goes straight to the settings and is never kept here.
+    func configure(_ p: TranslationProvider, key: String?, secondary: String?) async {
+        await translation.settings.saveKey(p, key: key, secondary: secondary)
+    }
+
+    func clear(_ p: TranslationProvider) async {
+        await translation.settings.clear(p)
+    }
+
+    func resetUsage(_ p: TranslationProvider) async {
+        await translation.settings.resetUsage(p)
+    }
+
+    /// The picker opens: keys and usage are read again, and whether the system lists languages.
+    func refreshConfig() async {
+        await translation.settings.refresh()
+        systemListed = translation.systemConfigured
+    }
+
+    // MARK: Language packs and the cache
+
+    /// "Delete": immediate. The pair shows as deleting until the delete returns (it waits for a
+    /// running download of that pair); a second delete of it meanwhile is ignored. The row leaves
+    /// when the store publishes the shorter list.
+    func deletePack(_ pair: ModelPair) async {
+        guard !deleting.contains(pair) else { return }
+        deleting.insert(pair)
+        await translation.deletePack(pair)
+        deleting.remove(pair)
+    }
+
+    /// The count follows through the cache-count stream.
+    func clearCache() async {
+        await translation.clearCache()
+    }
+
+    // MARK: Default translation language
+
+    /// The reader's own global target (no source == target guard here, as on Android).
+    func setTarget(_ language: Language) {
+        preferences.setTargetLanguage(language)
+        target = language
+    }
+
+    // MARK: Texts
+
+    /// "EN → DE · 31 MB" (whole megabytes, cut).
+    nonisolated static func packRow(_ pack: InstalledPack) -> String {
+        "\(pack.pair.source.badge) → \(pack.pair.target.badge) · \(pack.bytes / 1_000_000) MB"
+    }
+
+    nonisolated static func packsFooter(_ packs: [InstalledPack]) -> String {
+        "Total \(packs.reduce(Int64(0)) { $0 + $1.bytes } / 1_000_000) MB · Models by Mozilla (MPL-2.0)"
+    }
+
+    // MARK: Following
+
+    private func follow(_ feed: Feed, _ settings: any TranslatorSettings) async {
+        switch feed {
+        case .config:
+            for await value in settings.configUpdates() { config = value }
+        case .packs:
+            for await value in translation.installedPacks { packs = value }
+        case .cachedCount:
+            for await value in translation.cachedCount() { cachedCount = value }
+        }
+    }
+
+    /// `feed` stopped (cancelled, or its stream ended): the next `appeared()` follows it again.
+    private func ended(_ feed: Feed, _ lease: Lease) {
+        if followers[feed] === lease { followers[feed] = nil }
+    }
+
+    /// One `appeared()` call's hold on the streams it follows; cancelled with its task.
+    private final class Lease: Sendable {
+        private let flag = Mutex(false)
+
+        var cancelled: Bool { flag.withLock { $0 } }
+        func cancel() { flag.withLock { $0 = true } }
+    }
+}

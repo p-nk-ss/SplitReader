@@ -99,6 +99,10 @@ final class AppContainer {
         library: library, preferences: preferences, importBook: importBook, deleteBook: deleteBook,
         startupSweep: startupSweep, crashReporter: crashReporter)
 
+    /// The Settings screen's view model: one for the app's life (its streams are followed only
+    /// while the screen shows).
+    private(set) lazy var settingsViewModel = SettingsViewModel(translation: translation, preferences: preferences)
+
     /// The reader's view model for the book `uri`: one per opened reader.
     func makeReaderViewModel(uri: String) -> ReaderViewModel {
         ReaderViewModel(

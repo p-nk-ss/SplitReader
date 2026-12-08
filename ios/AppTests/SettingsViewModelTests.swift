@@ -1,0 +1,346 @@
+import Foundation
+import MirrolitCore
+import MirrolitData
+import Synchronization
+import Testing
+@testable import Mirrolit
+
+/// A value with subscribers (Kotlin's `MutableStateFlow` in the fakes): a stream yields the value
+/// now, then every new one; `finishAll` ends every stream (a read error). Counts subscriptions.
+final class TestFlow<T: Sendable>: Sendable {
+    private struct State {
+        var value: T
+        var next = 0
+        var subscribers: [Int: AsyncStream<T>.Continuation] = [:]
+        var subscriptions = 0
+    }
+
+    private let state: Mutex<State>
+
+    init(_ value: T) {
+        state = Mutex(State(value: value))
+    }
+
+    var value: T {
+        get { state.withLock { $0.value } }
+        set {
+            let subscribers = state.withLock { state in
+                state.value = newValue
+                return Array(state.subscribers.values)
+            }
+            subscribers.forEach { $0.yield(newValue) }
+        }
+    }
+
+    /// Streams ever asked for.
+    var subscriptions: Int { state.withLock { $0.subscriptions } }
+    /// Streams not ended yet.
+    var active: Int { state.withLock { $0.subscribers.count } }
+
+    func stream() -> AsyncStream<T> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let id = state.withLock { state in
+                state.next += 1
+                state.subscriptions += 1
+                state.subscribers[state.next] = continuation
+                continuation.yield(state.value)
+                return state.next
+            }
+            continuation.onTermination = { [weak self] _ in
+                _ = self?.state.withLock { $0.subscribers.removeValue(forKey: id) }
+            }
+        }
+    }
+
+    func finishAll() {
+        let subscribers = state.withLock { state in
+            let all = Array(state.subscribers.values)
+            state.subscribers = [:]
+            return all
+        }
+        subscribers.forEach { $0.finish() }
+    }
+}
+
+/// Kotlin `FakeTranslatorSettings`: logs every command ("select AZURE", "saveKey DEEPL" — never the
+/// key), its config a `TestFlow`.
+final class RecordingSettings: TranslatorSettings {
+    let flow: TestFlow<TranslatorConfigState>
+    let log = EventLog()
+
+    init(current: TranslationProvider) {
+        flow = TestFlow(TranslatorConfigState(current: current, configs: [:]))
+    }
+
+    var config: TranslatorConfigState { flow.value }
+    func configUpdates() -> AsyncStream<TranslatorConfigState> { flow.stream() }
+    func select(_ p: TranslationProvider) async { log.add("select \(p.rawValue)") }
+    func saveKey(_ p: TranslationProvider, key: String?, secondary: String?) async { log.add("saveKey \(p.rawValue)") }
+    func clear(_ p: TranslationProvider) async { log.add("clear \(p.rawValue)") }
+    func resetUsage(_ p: TranslationProvider) async { log.add("resetUsage \(p.rawValue)") }
+    func refresh() async { log.add("refresh") }
+}
+
+/// The composition as Settings sees it: packs and the cache count as `TestFlow`s; a delete logs the
+/// pair, waits at `deleteGate` (when set), then publishes the list without the pack; a clear sets
+/// the count to 0 (Kotlin `FakeTranslationRepository`).
+@MainActor
+final class FakeSettingsTranslation: SettingsTranslation {
+    let recording = RecordingSettings(current: .quickTranslate)
+    let packs = TestFlow<[InstalledPack]>([])
+    let cache = TestFlow(0)
+    var deleteGate: AsyncGate?
+    private(set) var deletes: [ModelPair] = []
+    var systemConfigured = false
+
+    var settings: any TranslatorSettings { get async { recording } }
+    var installedPacks: AsyncStream<[InstalledPack]> { packs.stream() }
+
+    func deletePack(_ pair: ModelPair) async {
+        deletes.append(pair)
+        await deleteGate?.wait()
+        packs.value = packs.value.filter { $0.pair != pair }
+    }
+
+    func cachedCount() -> AsyncStream<Int> { cache.stream() }
+    func clearCache() async { cache.value = 0 }
+}
+
+/// `SettingsViewModel` (Kotlin `SettingsViewModelTest`): the translator commands go to the settings,
+/// the config, packs and cache count follow their streams while the screen shows, a pack is deleted
+/// through the composition, and the default target is the reader's own preference.
+@MainActor
+struct SettingsViewModelTests {
+    private static let enDe = ModelPair(source: .english, target: .german)!
+    private static let enFr = ModelPair(source: .english, target: .french)!
+    private static let ukEn = ModelPair(source: .ukrainian, target: .english)!
+
+    private func make(_ fake: FakeSettingsTranslation, prefs: FakeReadingPreferences = FakeReadingPreferences()) -> SettingsViewModel {
+        SettingsViewModel(translation: fake, preferences: prefs)
+    }
+
+    /// Runs `appeared()` as the screen's task, and the body while it runs; then cancels it.
+    private func shown(_ vm: SettingsViewModel, _ body: () async throws -> Void) async rethrows {
+        let task = Task { await vm.appeared() }
+        defer { task.cancel() }
+        try await body()
+        task.cancel()
+        await task.value
+    }
+
+    @Test("translator commands are delegated")
+    func translatorCommandsAreDelegated() async {
+        let fake = FakeSettingsTranslation()
+        let vm = make(fake)
+
+        await vm.select(.azure)
+        await vm.configure(.deepl, key: "k", secondary: nil)
+        await vm.clear(.deepl)
+        await vm.resetUsage(.azure)
+
+        #expect(fake.recording.log.all == ["select AZURE", "saveKey DEEPL", "clear DEEPL", "resetUsage AZURE"])
+    }
+
+    @Test("config reaches the UI state")
+    func configReachesTheUIState() async {
+        let fake = FakeSettingsTranslation()
+        let vm = make(fake)
+        await shown(vm) {
+            await eventually { vm.config?.current == .quickTranslate }
+            let next = TranslatorConfigState(current: .deepl, configs: [.deepl: ProviderConfig(configured: true)])
+
+            fake.recording.flow.value = next
+
+            await eventually { vm.config == next }
+            #expect(SettingsContent(vm).translatorName == "DeepL")
+        }
+    }
+
+    /// "Cached translations: N" was read once on Android at first: translations cached while
+    /// reading afterwards showed only after a restart.
+    @Test("the cached translation count follows the cache")
+    func theCachedTranslationCountFollowsTheCache() async {
+        let fake = FakeSettingsTranslation()
+        fake.cache.value = 3
+        let vm = make(fake)
+        await shown(vm) {
+            await eventually { vm.cachedCount == 3 }
+
+            fake.cache.value = 7  // the reader cached more
+            await eventually { vm.cachedCount == 7 }
+
+            await vm.clearCache()
+            await eventually { vm.cachedCount == 0 }
+            #expect(SettingsContent(vm).cacheLabel == "Cached translations: 0")
+
+            fake.cache.value = 2  // counts again after the clear
+            await eventually { vm.cachedCount == 2 }
+        }
+    }
+
+    @Test("a pack row and the footer: badges, whole megabytes cut")
+    func packTexts() {
+        let one = InstalledPack(pair: Self.enDe, bytes: 31_400_000)
+        #expect(SettingsViewModel.packRow(one) == "EN → DE · 31 MB")
+        #expect(SettingsViewModel.packRow(InstalledPack(pair: Self.ukEn, bytes: 999_999)) == "UA → EN · 0 MB")
+        #expect(SettingsViewModel.packsFooter([]) == "Total 0 MB · Models by Mozilla (MPL-2.0)")
+        #expect(SettingsViewModel.packsFooter([one]) == "Total 31 MB · Models by Mozilla (MPL-2.0)")
+        // The sum is cut once, not each pack: 31.4 + 25.7 + 0.9 = 58.0.
+        let several = [one, InstalledPack(pair: Self.enFr, bytes: 25_700_000), InstalledPack(pair: Self.ukEn, bytes: 900_000)]
+        #expect(SettingsViewModel.packsFooter(several) == "Total 58 MB · Models by Mozilla (MPL-2.0)")
+    }
+
+    @Test("Delete goes to the composition at once; while it waits the row says Deleting…, a second tap is ignored; the row leaves when the list is published")
+    func heldDelete() async {
+        let fake = FakeSettingsTranslation()
+        fake.packs.value = [InstalledPack(pair: Self.enDe, bytes: 31_400_000), InstalledPack(pair: Self.enFr, bytes: 25_000_000)]
+        let gate = AsyncGate()
+        fake.deleteGate = gate
+        let vm = make(fake)
+        await shown(vm) {
+            await eventually { vm.packs.count == 2 }
+
+            let first = Task { await vm.deletePack(Self.enDe) }
+            await eventually { fake.deletes == [Self.enDe] }
+            // The main actor is free while the delete waits: the row reads as deleting, disabled.
+            #expect(vm.deleting == [Self.enDe])
+            let row = SettingsContent(vm).packRows.first { $0.pair == Self.enDe }
+            #expect(row?.deleting == true)
+            #expect(row?.action == "Deleting…")
+            #expect(SettingsContent(vm).packRows.first { $0.pair == Self.enFr }?.action == "Delete")
+
+            // A second tap (in a task of its own: a second delete would wait at the gate too).
+            let second = Task { await vm.deletePack(Self.enDe) }
+            await settle(.milliseconds(100))
+            #expect(fake.deletes == [Self.enDe])
+            #expect(vm.packs.count == 2)
+
+            gate.open()
+            await first.value
+            await second.value
+            #expect(vm.deleting.isEmpty)
+            await eventually { vm.packs.map(\.pair) == [Self.enFr] }
+            #expect(SettingsContent(vm).packRows.map(\.label) == ["EN → FR · 25 MB"])
+        }
+    }
+
+    @Test("Settings deletes a pack through the composition: the real store's list loses it")
+    func deleteThroughTheComposition() async throws {
+        try await withTranslationRig { rig in
+            for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {}
+            let vm = SettingsViewModel(translation: rig.composition, preferences: rig.preferences)
+            await shown(vm) {
+                await eventually { vm.packs.map(\.pair) == [Self.enDe] }
+                #expect(vm.systemListed)  // the fake system lists English, German and Russian
+                #expect(vm.config?.current == .bergamot)
+
+                await vm.deletePack(Self.enDe)
+
+                await eventually { vm.packs.isEmpty }
+                #expect(!rig.composition.offlineHQ.store.isInstalled(Self.enDe))
+            }
+        }
+    }
+
+    @Test("when the count stream ends the last count stays, and the next appearance follows it again (the others are not doubled)")
+    func countStreamEnds() async {
+        let fake = FakeSettingsTranslation()
+        fake.cache.value = 4
+        let vm = make(fake)
+        let first = Task { await vm.appeared() }
+        await eventually { vm.cachedCount == 4 && vm.following == Set(SettingsViewModel.Feed.allCases) }
+
+        fake.cache.finishAll()  // a read error
+        await eventually { !vm.following.contains(.cachedCount) }
+        #expect(vm.cachedCount == 4)
+
+        fake.cache.value = 9
+        let second = Task { await vm.appeared() }
+        await eventually { vm.cachedCount == 9 }
+        #expect(fake.cache.subscriptions == 2)
+        #expect(fake.recording.flow.subscriptions == 1)
+        #expect(fake.packs.subscriptions == 1)
+
+        first.cancel()
+        second.cancel()
+        await first.value
+        await second.value
+    }
+
+    @Test("the streams end when the screen goes; the next appearance follows them again")
+    func subscriptionsEndWithTheScreen() async {
+        let fake = FakeSettingsTranslation()
+        let vm = make(fake)
+        let task = Task { await vm.appeared() }
+        await eventually { fake.recording.flow.active == 1 && fake.packs.active == 1 && fake.cache.active == 1 }
+
+        task.cancel()
+        await task.value
+
+        #expect(fake.recording.flow.active == 0)
+        #expect(fake.packs.active == 0)
+        #expect(fake.cache.active == 0)
+        #expect(vm.following.isEmpty)
+
+        await shown(vm) {
+            await eventually { fake.recording.flow.active == 1 && fake.packs.active == 1 && fake.cache.active == 1 }
+        }
+    }
+
+    @Test("appeared twice does not follow anything twice, and each appearance refreshes the settings")
+    func appearedTwice() async {
+        let fake = FakeSettingsTranslation()
+        let vm = make(fake)
+        let first = Task { await vm.appeared() }
+        await eventually { fake.recording.flow.active == 1 && fake.packs.active == 1 && fake.cache.active == 1 }
+        let second = Task { await vm.appeared() }
+        await eventually { fake.recording.log.all.count { $0 == "refresh" } == 2 }
+        await settle(.milliseconds(100))
+
+        #expect(fake.recording.flow.subscriptions == 1)
+        #expect(fake.packs.subscriptions == 1)
+        #expect(fake.cache.subscriptions == 1)
+
+        first.cancel()
+        second.cancel()
+        await first.value
+        await second.value
+    }
+
+    @Test("System is listed when the system lists languages, read at each appearance and when the picker opens")
+    func systemListed() async {
+        let fake = FakeSettingsTranslation()
+        let vm = make(fake)
+        await shown(vm) {
+            await eventually { vm.config != nil }
+            #expect(!vm.systemListed)
+            fake.systemConfigured = true
+            await vm.refreshConfig()
+            #expect(vm.systemListed)
+        }
+        fake.systemConfigured = false
+        await shown(vm) {
+            await eventually { !vm.systemListed }
+        }
+    }
+
+    @Test("the default language is the reader's own target: stored, and read by a reader model; a target the reader set is shown at the next appearance")
+    func targetIsTheReadersPreference() async throws {
+        try await withTranslationRig { rig in
+            let vm = SettingsViewModel(translation: rig.composition, preferences: rig.preferences)
+            #expect(vm.target == .english)
+
+            vm.setTarget(.german)
+
+            #expect(vm.target == .german)
+            #expect(rig.preferences.getTargetLanguage() == .german)
+            #expect(SettingsContent(vm).targetName == "Deutsch")
+            #expect(rig.model().target == .german)
+
+            rig.preferences.setTargetLanguage(.russian)  // the reader's picker
+            await shown(vm) {
+                await eventually { vm.target == .russian }
+            }
+        }
+    }
+}

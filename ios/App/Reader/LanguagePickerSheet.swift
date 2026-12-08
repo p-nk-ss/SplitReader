@@ -120,7 +120,8 @@ struct LanguagePickerContent: Equatable {
         dismiss()
     }
 
-    private static func grid(selected: Language?) -> [LanguagePickerTile] {
+    /// Every language as a tile, `selected` marked (the TO tab's grid; Settings' default language).
+    static func grid(selected: Language?) -> [LanguagePickerTile] {
         Language.allCases.map { language in
             LanguagePickerTile(
                 choice: language, badge: language.badge, title: language.displayName, subtitle: language.displayName,
@@ -242,40 +243,10 @@ struct LanguagePickerSheet: View {
     }
 
     private func tileView(_ tile: LanguagePickerTile) -> some View {
-        Button {
+        LanguageTileButton(tile: tile, palette: palette) {
             LanguagePickerContent.pick(
                 tile, on: tab, selectSource: onSelectSource, selectTarget: onSelectTarget, dismiss: { dismiss() })
-        } label: {
-            VStack(spacing: 6) {
-                Text(tile.badge)
-                    .font(ChromeFonts.mono(11, weight: .semibold, dynamicType: dynamicType))
-                    .foregroundStyle(Color(tile.selected ? palette.bg : palette.ink))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(tile.selected ? Color(palette.bg).opacity(0.22) : Color(palette.bg3)))
-                Text(tile.title)
-                    .font(ChromeFonts.serif(14, dynamicType: dynamicType))
-                    .foregroundStyle(Color(tile.selected ? palette.bg : palette.ink))
-                Text(tile.subtitle)
-                    .font(ChromeFonts.serif(11, italic: true, dynamicType: dynamicType))
-                    .foregroundStyle(tile.selected ? Color(palette.bg).opacity(0.8) : Color(palette.ink3))
-            }
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .padding(.horizontal, 8)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(tile.selected ? palette.ink : palette.bg2)))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(tile.selected ? palette.ink : palette.edge), lineWidth: 1))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(tile.choice == nil ? "\(tile.title), \(tile.subtitle)" : tile.title)
-        .accessibilityAddTraits(tile.selected ? [.isButton, .isSelected] : [.isButton])
-        .accessibilityIdentifier(tile.id)
     }
 
     /// "On-device translation · " with "no cloud calls" in italics, or where an online translator
@@ -321,5 +292,49 @@ struct LanguagePickerSheet: View {
         .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(palette.bg2)))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(palette.edge), lineWidth: 1))
+    }
+}
+
+/// One language tile (badge, name, subtitle; ink-filled when selected): the reader's picker and
+/// Settings' default-language grid draw the same tile.
+struct LanguageTileButton: View {
+    let tile: LanguagePickerTile
+    let palette: ReaderPalette
+    let action: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Text(tile.badge)
+                    .font(ChromeFonts.mono(11, weight: .semibold, dynamicType: dynamicType))
+                    .foregroundStyle(Color(tile.selected ? palette.bg : palette.ink))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(tile.selected ? Color(palette.bg).opacity(0.22) : Color(palette.bg3)))
+                Text(tile.title)
+                    .font(ChromeFonts.serif(14, dynamicType: dynamicType))
+                    .foregroundStyle(Color(tile.selected ? palette.bg : palette.ink))
+                Text(tile.subtitle)
+                    .font(ChromeFonts.serif(11, italic: true, dynamicType: dynamicType))
+                    .foregroundStyle(tile.selected ? Color(palette.bg).opacity(0.8) : Color(palette.ink3))
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .padding(.horizontal, 8)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color(tile.selected ? palette.ink : palette.bg2)))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(tile.selected ? palette.ink : palette.edge), lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tile.choice == nil ? "\(tile.title), \(tile.subtitle)" : tile.title)
+        .accessibilityAddTraits(tile.selected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityIdentifier(tile.id)
     }
 }
