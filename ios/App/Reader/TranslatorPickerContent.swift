@@ -17,6 +17,8 @@ struct TranslatorPickerContent: Equatable {
     static let resetCounter = "Reset counter"
     static let reset = "Reset"
     static let cancel = "Cancel"
+    /// System's note when it is the current translator but the device lacks the book's pair.
+    static let systemUnavailableNote = "Not available for this book's languages"
 
     /// The reset confirmation's body (`ResetUsageDialog`).
     static func resetMessage(_ provider: TranslationProvider) -> String {
@@ -46,7 +48,8 @@ struct TranslatorPickerContent: Equatable {
         let stars: Float?
         /// Only for a provider that tracks usage, once it counted a character this month.
         let usage: UsageLine?
-        /// The stability note (Quick Translate's unofficial endpoint).
+        /// The stability note (Quick Translate's unofficial endpoint), or System's "not available"
+        /// note when it is current without the book's pair.
         let note: String?
 
         var id: TranslationProvider { provider }
@@ -59,26 +62,34 @@ struct TranslatorPickerContent: Equatable {
     /// "Translate the rest of this chapter" (the reader only, for a key provider with the pane shown).
     let showsFillChapter: Bool
 
-    /// The picker for `state`. System is listed only when `systemSupportsPair` ("Differs" 1: the
-    /// device translates the reader's pair — in Settings, any pair); Offline HQ always is.
+    /// The picker for `state`. System is listed when `systemSupportsPair` ("Differs" 1: the device
+    /// translates the reader's pair — in Settings, any pair) or when it is the current translator
+    /// (the choice is always shown, and selected); listed for that reason alone, with a book's pair
+    /// (`hasPair`: the reader, not Settings), its row says it is not available. Offline HQ is always
+    /// listed.
     static func make(
-        _ state: TranslatorConfigState, systemSupportsPair: Bool, canFillChapter: Bool
+        _ state: TranslatorConfigState, systemSupportsPair: Bool, hasPair: Bool, canFillChapter: Bool
     ) -> TranslatorPickerContent {
-        let rows = TranslationProvider.allCases.map { row($0, state) }
+        let unavailable = hasPair && state.current == .system && !systemSupportsPair
+        let rows = TranslationProvider.allCases.map { row($0, state, systemUnavailable: unavailable) }
+        let listsSystem = systemSupportsPair || state.current == .system
         return TranslatorPickerContent(
-            free: rows.filter { $0.provider.category == .free && ($0.provider != .system || systemSupportsPair) },
+            free: rows.filter { $0.provider.category == .free && ($0.provider != .system || listsSystem) },
             advanced: rows.filter { $0.provider.category == .advanced },
             showsFillChapter: canFillChapter)
     }
 
-    private static func row(_ provider: TranslationProvider, _ state: TranslatorConfigState) -> Row {
+    private static func row(
+        _ provider: TranslationProvider, _ state: TranslatorConfigState, systemUnavailable: Bool
+    ) -> Row {
         let usage = state.usage[provider].flatMap { usage in
             provider.tracksUsage && usage.charactersThisMonth > 0 ? usageLine(usage) : nil
         }
+        let note = provider == .system && systemUnavailable ? systemUnavailableNote : provider.stabilityNote
         return Row(
             provider: provider, selected: provider == state.current,
             keyLine: provider.requiresApiKey ? (configured(provider, state) ? keyConfigured : tapToAddKey) : nil,
-            stars: provider.qualityStars, usage: usage, note: provider.stabilityNote)
+            stars: provider.qualityStars, usage: usage, note: note)
     }
 
     /// A key is stored (Kotlin: an unknown config is "not configured" for a key provider).

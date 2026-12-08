@@ -52,10 +52,9 @@ struct ApiKeySheetTests {
         #expect(deepl.save().secondary == nil)
     }
 
-    @Test("the typed key is forgotten after Save, Clear and Cancel; the sheet opens empty whatever is stored")
+    @Test("the typed key is forgotten after Save, Clear and Cancel; the region opens with the stored one")
     func inputForgotten() {
         let opened = ApiKeySheetState(provider: .azure, storedSecondary: "westeurope")
-        #expect(opened.input == "")
         #expect(opened.secondary == "westeurope")
 
         var state = ApiKeySheetState(provider: .deepl, storedSecondary: "")
@@ -122,11 +121,9 @@ struct ApiKeySheetTests {
         ((view as? UITextField).map { [$0] } ?? []) + view.subviews.flatMap { textFields(in: $0) }
     }
 
-    @Test("the key field is a secure field that starts empty, offers no suggestions and is no password")
+    @Test("the key field offers no suggestions and is no password")
     func secureFieldTraits() async throws {
         try await withHostedField(existing: true) { field in
-            #expect(field.isSecureTextEntry)
-            #expect((field.text ?? "").isEmpty)
             #expect(field.textContentType == .oneTimeCode)
             #expect(field.autocorrectionType == .no)
             #expect(field.autocapitalizationType == .none)

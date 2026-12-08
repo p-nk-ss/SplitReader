@@ -278,8 +278,10 @@ private struct LanguagePickerHost: View {
 }
 
 /// The translator picker over the book's translation model: reading the model here keeps the open
-/// sheet on the settings as they are now (a key saved elsewhere, usage counted by a running segment).
-/// Opening it reads the keys and usage again (`refreshConfig`).
+/// sheet on the settings' last published value (a key saved or cleared elsewhere, a provider
+/// selected). Usage counted by a running segment is not published by itself: it shows at the next
+/// publication — opening the picker reads the keys and usage again (`refreshConfig`), as does any
+/// command.
 struct TranslatorPickerHost: View {
     let translation: ReaderTranslationModel
     let palette: ReaderPalette
@@ -291,7 +293,7 @@ struct TranslatorPickerHost: View {
 
     static func content(_ translation: ReaderTranslationModel) -> TranslatorPickerContent {
         TranslatorPickerContent.make(
-            config(translation), systemSupportsPair: translation.systemSupportsPair,
+            config(translation), systemSupportsPair: translation.systemSupportsPair, hasPair: true,
             canFillChapter: translation.canFillChapter)
     }
 
