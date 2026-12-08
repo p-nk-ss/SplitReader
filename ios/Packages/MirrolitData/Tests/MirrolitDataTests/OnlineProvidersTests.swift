@@ -486,10 +486,11 @@ struct URLSessionTransportTests {
         #expect(error is CancellationError)
     }
 
-    @Test("the production session: ephemeral, no cache, no cookies, a 30 s request timeout")
+    @Test("the production session: ephemeral, no cache, no cookies, a 30 s idle timeout, 120 s for a whole request")
     func production() {
         let configuration = URLSessionTransport.productionSession().configuration
         #expect(configuration.timeoutIntervalForRequest == 30)
+        #expect(configuration.timeoutIntervalForResource == 120, "a trickling answer must not hold a paragraph for days")
         #expect(configuration.urlCache == nil)
         #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
         #expect(configuration.httpCookieStorage == nil)

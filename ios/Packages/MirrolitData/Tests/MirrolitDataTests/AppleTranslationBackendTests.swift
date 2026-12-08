@@ -89,10 +89,41 @@ struct AppleTranslationBackendMappingTests {
     @available(iOS 26.0, macOS 26.0, *)
     @Test("every other TranslationError becomes SystemTranslationUnavailableError",
           arguments: [TranslationError.unsupportedSourceLanguage, .unsupportedTargetLanguage, .unsupportedLanguagePairing,
-                      .unableToIdentifyLanguage, .nothingToTranslate, .alreadyCancelled, .internalError])
+                      .unableToIdentifyLanguage, .alreadyCancelled, .internalError])
     func otherTranslationErrors(_ error: TranslationError) {
         let mapped = AppleTranslationBackend.mapped(error, .english, .japanese, cancelled: false)
         #expect(mapped is SystemTranslationUnavailableError)
+        #expect(AppleTranslationBackend.unchanged("* * *", after: error, cancelled: false) == nil)
+    }
+
+    /// Final review M4: a scene break ("* * *"), a bare number or a blank paragraph may be "nothing to
+    /// translate" for Apple; it is shown as it is, never as "System translation isn't available".
+    @available(iOS 26.0, macOS 26.0, *)
+    @Test("TranslationError.nothingToTranslate gives the text back unchanged, unless the task was cancelled")
+    func nothingToTranslate() {
+        #expect(AppleTranslationBackend.unchanged("* * *", after: TranslationError.nothingToTranslate, cancelled: false) == "* * *")
+        #expect(AppleTranslationBackend.unchanged(" ", after: TranslationError.nothingToTranslate, cancelled: false) == " ")
+        #expect(AppleTranslationBackend.unchanged("* * *", after: TranslationError.nothingToTranslate, cancelled: true) == nil)
+        #expect(AppleTranslationBackend.unchanged("* * *", after: URLError(.timedOut), cancelled: false) == nil)
+    }
+
+    /// Final review M1: every System segment starts with a status query; one that never answers
+    /// must not leave "Translating…" for ever. Past the list's deadline it reads as unsupported.
+    @Test("a status query that does not answer within the list deadline reads as unsupported")
+    func statusTimeLimit() async {
+        let never = Gate()
+        let asked = Mutex<[Duration]>([])
+        let late = await AppleTranslationBackend.boundedStatus(
+            sleep: { limit in asked.withLock { $0.append(limit) } },  // the limit passes at once
+            { await never.reach(); return .installed })
+        #expect(late == .unsupported)
+        #expect(asked.withLock { $0 } == [AppleTranslationBackend.listDeadline])
+        never.open()
+
+        let prompt = await AppleTranslationBackend.boundedStatus(
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) },  // the limit never passes
+            { .installed })
+        #expect(prompt == .installed)
     }
 
     @Test("any other error (transport-like, Cocoa, a raw domain error) becomes SystemTranslationUnavailableError",

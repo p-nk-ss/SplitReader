@@ -48,9 +48,16 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
     public func status(_ source: Language, _ target: Language) async -> SystemPairStatus {
         guard #available(iOS 26.0, macOS 26.0, *) else { return .unsupported }
         let list = await knownList()
-        let status = await LanguageAvailability().status(
-            from: Self.locale(for: source, in: list), to: Self.locale(for: target, in: list))
-        return Self.pairStatus(status)
+        let from = Self.locale(for: source, in: list), to = Self.locale(for: target, in: list)
+        return await Self.boundedStatus { Self.pairStatus(await LanguageAvailability().status(from: from, to: to)) }
+    }
+
+    /// `query`'s answer, or `.unsupported` when it has not answered within `listDeadline` (the
+    /// persistent "doesn't support" banner, never a segment left "Translating…" for ever).
+    static func boundedStatus(
+        sleep: @escaping DeadlineSleep = taskSleep, _ query: @escaping @Sendable () async -> SystemPairStatus
+    ) async -> SystemPairStatus {
+        await firstWithin(listDeadline, sleep: sleep, query) ?? .unsupported
     }
 
     public func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {
@@ -63,6 +70,7 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
             try Task.checkCancellation()
             return translated
         } catch {
+            if let unchanged = Self.unchanged(text, after: error, cancelled: Task.isCancelled) { return unchanged }
             throw Self.mapped(error, source, target, cancelled: Task.isCancelled)
         }
     }
@@ -115,9 +123,19 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
         }
     }
 
+    /// `text` itself when Apple found nothing to translate in it (a scene break, a bare number, a
+    /// blank paragraph): shown as it is, not as a failure. Nil for any other error, and for any
+    /// error of a cancelled task.
+    static func unchanged(_ text: String, after error: any Error, cancelled: Bool) -> String? {
+        if cancelled || error is CancellationError { return nil }
+        if #available(iOS 26.0, macOS 26.0, *), TranslationError.nothingToTranslate ~= error { return text }
+        return nil
+    }
+
     /// The only errors that leave this backend: `CancellationError` for a cancelled task,
     /// `SystemLanguagesNotInstalledError` for `TranslationError.notInstalled`, and
-    /// `SystemTranslationUnavailableError` for anything else.
+    /// `SystemTranslationUnavailableError` for anything else (`translate` asks `unchanged` first, so
+    /// `nothingToTranslate` is no error).
     static func mapped(_ error: any Error, _ source: Language, _ target: Language, cancelled: Bool) -> any Error {
         if cancelled || error is CancellationError { return CancellationError() }
         if #available(iOS 26.0, macOS 26.0, *), TranslationError.notInstalled ~= error {

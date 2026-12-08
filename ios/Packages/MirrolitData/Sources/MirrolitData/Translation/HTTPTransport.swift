@@ -34,10 +34,13 @@ public struct URLSessionTransport: HTTPTransport {
 
     /// Ephemeral (nothing written to disk by the session), no cache, no cookies, a 30 s request
     /// timeout. `URLSession` has no separate connect timeout: the 30 s idle timeout bounds the connect
-    /// too (Android: connect 15 s, read 30 s).
+    /// too (Android: connect 15 s, read 30 s). The idle timeout restarts with every byte, so a whole
+    /// request is also limited to 120 s (`URLSession`'s own default is seven days): a server that
+    /// trickles its answer cannot hold a paragraph for longer.
     public static func productionSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 120
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
