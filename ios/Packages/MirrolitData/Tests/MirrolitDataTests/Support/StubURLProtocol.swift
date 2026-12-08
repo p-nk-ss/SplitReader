@@ -12,8 +12,13 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         /// A pause on the stub's own thread, so the client sees a body arrive in parts.
         case pause(milliseconds: Int)
         case fail(URLError.Code)
+        /// Fails as a real connection does: the error names the request's URL in its userInfo.
+        case failNamingURL(URLError.Code)
         /// Keeps the connection open without sending anything until the client cancels.
         case hang
+        /// Answers with a redirect to `location`; if the client follows it, the request goes to that
+        /// URL's host (its own script), and this script ends here.
+        case redirect(status: Int, location: URL)
     }
 
     private static let scripts = Mutex<[String: [Step]]>([:])
@@ -74,9 +79,21 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             case .fail(let code):
                 client?.urlProtocol(self, didFailWithError: URLError(code))
                 return
+            case .failNamingURL(let code):
+                let url = request.url!
+                let userInfo: [String: Any] = [NSURLErrorFailingURLErrorKey: url,
+                                               NSURLErrorFailingURLStringErrorKey: url.absoluteString]
+                client?.urlProtocol(self, didFailWithError: URLError(code, userInfo: userInfo))
+                return
             case .hang:
                 while !isStopped { Thread.sleep(forTimeInterval: 0.01) }
                 return
+            case .redirect(let status, let location):
+                let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                                               headerFields: ["Location": location.absoluteString])!
+                var next = request
+                next.url = location
+                client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
             }
         }
         if !isStopped { client?.urlProtocolDidFinishLoading(self) }
