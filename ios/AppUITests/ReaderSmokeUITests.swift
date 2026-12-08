@@ -629,6 +629,9 @@ final class ReaderSmokeUITests: XCTestCase {
         _ = waitForFailure(app)
         showBars(app)
         XCTAssertTrue(app.staticTexts[invalid].waitForExistence(timeout: 5), "the persistent failure's card: \(invalid)")
+        // The failure (card or pill) never shows the key. While a sheet is open the banners are not in
+        // the tree, so this is the place the search can reach them.
+        assertNothingShows(app, "bad", "the persistent failure")
         screenshot(app, "translator-invalid-key")
         app.buttons["translation_switch"].firstMatch.tap()
         XCTAssertTrue(translatorRow(app, "deepl").waitForExistence(timeout: 5), "Switch translator opens the picker")
@@ -803,7 +806,9 @@ final class ReaderSmokeUITests: XCTestCase {
         var shown: [String] = []
         func visit(_ node: any XCUIElementSnapshot) {
             // The book's own text (behind the sheets) may hold a short key such as `bad`.
-            if node.identifier.hasPrefix("original_") || node.identifier.hasPrefix("translation_") { return }
+            // Only the paragraph cells (`original_<c>_<p>`, `translation_<c>_<p>`): the banners
+            // (`translation_error_banner`, …) are searched.
+            if node.identifier.wholeMatch(of: /(original|translation)_\d+_\d+/) != nil { return }
             let value = node.value as? String ?? ""
             if node.label.contains(text) || value.contains(text) { shown.append(node.identifier) }
             for child in node.children { visit(child) }
