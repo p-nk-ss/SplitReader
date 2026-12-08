@@ -533,7 +533,7 @@ final class ReaderTranslationModel {
         downloads[language] = .running(nil)
         cutDownloads.remove(language)
         publish()
-        let stream = composition.download(language, target)
+        let stream = composition.download(language, target, provider: .bergamot)
         let task = Task { [weak self] in
             do {
                 for try await progress in stream {

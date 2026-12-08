@@ -2,6 +2,7 @@
 import Foundation
 import MirrolitCore
 import MirrolitData
+import Synchronization
 import Testing
 import UIKit
 @testable import Mirrolit
@@ -22,6 +23,13 @@ struct TranslationCompositionTests {
         /// The fake system, when the rig runs the app's own `ApplicationBackgroundWork`.
         let host: FakeHost?
         let bergamotDir: URL
+        let transport: RecordingTransport
+        let keyItems: FakeKeychainItems
+        let system: FakeSystemBackend
+        /// Every suite store the composition was given, by name.
+        let suites: SuiteStores
+        /// The store under the preferences the settings write the choice to.
+        let preferencesStore: InMemoryKeyValueStore
     }
 
     struct Options {
@@ -31,6 +39,12 @@ struct TranslationCompositionTests {
         var appBackground = false
         var beforeModel: AsyncGate?
         var afterModelChunk: AsyncGate?
+        /// The Keychain; a fresh one by default.
+        var keyItems = FakeKeychainItems()
+        /// The suites; fresh ones by default (pass the same to play a second launch).
+        var suites = SuiteStores()
+        /// Shared by the Keychain and the System backend: the order they were asked in.
+        var order = EventLog()
     }
 
     private func withRig(_ options: Options = Options(), _ body: (Rig) async throws -> Void) async throws {
@@ -50,16 +64,22 @@ struct TranslationCompositionTests {
             let fetcher = RecordingFetcher(
                 wrapped: DebugPackFetcher(folder: folder), log: log,
                 beforeModel: options.beforeModel, afterModelChunk: options.afterModelChunk)
+            let transport = RecordingTransport()
+            let system = FakeSystemBackend(log: options.order)
+            let suites = options.suites
+            let preferencesStore = InMemoryKeyValueStore()
             let composition = TranslationComposition(
                 paths: paths, database: database,
-                preferences: ReadingProgressManager(store: InMemoryKeyValueStore()),
-                stores: { _ in InMemoryKeyValueStore() }, crashReporter: FakeCrashReporter(),
+                preferences: ReadingProgressManager(store: preferencesStore),
+                stores: { suites.store($0) }, crashReporter: FakeCrashReporter(),
                 manifest: manifest, prefixDirectory: try TranslationAssets.bundled().prefixDirectory,
-                fetcher: fetcher, background: background, bridge: options.library ? bridge : nil,
+                fetcher: fetcher, background: background, transport: transport, keyItems: options.keyItems,
+                systemBackend: system, bridge: options.library ? bridge : nil,
                 detector: detector, notifications: NotificationCenter())
             try await body(Rig(
                 composition: composition, bridge: bridge, detector: detector, log: log, host: host,
-                bergamotDir: paths.bergamotDir))
+                bergamotDir: paths.bergamotDir, transport: transport, keyItems: options.keyItems, system: system,
+                suites: suites, preferencesStore: preferencesStore))
         }
     }
 
@@ -152,7 +172,7 @@ struct TranslationCompositionTests {
     @Test("a damaged pack is downloaded again inside background work, its progress shown, then translated")
     func repairInsideBackgroundWork() async throws {
         try await withRig { rig in
-            for try await _ in rig.composition.download(.english, .german) {}
+            for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {}
             let model = rig.composition.offlineHQ.store.packDir(TestPacks.enDe).appendingPathComponent("model.bin")
             try Data("damaged".utf8).write(to: model)
             let useCase = rig.composition.makeEngine().useCase
@@ -175,7 +195,7 @@ struct TranslationCompositionTests {
     func downloadInsideBackgroundWork() async throws {
         try await withRig { rig in
             var progress: [Float] = []
-            for try await value in rig.composition.download(.english, .german) { progress.append(value) }
+            for try await value in rig.composition.download(.english, .german, provider: .bergamot) { progress.append(value) }
 
             #expect(progress.last == 1)
             let log = rig.log.all
@@ -189,7 +209,7 @@ struct TranslationCompositionTests {
     @Test("a pivot downloads both legs inside one piece of background work")
     func pivotInOneBackgroundWork() async throws {
         try await withRig { rig in
-            for try await _ in rig.composition.download(.german, .french) {}
+            for try await _ in rig.composition.download(.german, .french, provider: .bergamot) {}
             #expect(work(rig.log) == ["begin Offline HQ de→fr", "end Offline HQ de→fr"])
             #expect(rig.log.all.contains("fetch model.deen.intgemm.alphas.bin.gz"))
             #expect(rig.log.all.contains("fetch model.enfr.intgemm.alphas.bin.gz"))
@@ -202,7 +222,7 @@ struct TranslationCompositionTests {
     func concurrentAsksDownloadOnce() async throws {
         let gate = AsyncGate()
         try await withRig(Options(beforeModel: gate)) { rig in
-            let download = Task { for try await _ in rig.composition.download(.english, .german) {} }
+            let download = Task { for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {} }
             let useCase = rig.composition.makeEngine().useCase
             let segment = Task { await translate(useCase, ["Hello."]) }
             await eventually { work(rig.log).filter { $0 == "begin Offline HQ en→de" }.count == 2 }
@@ -222,7 +242,7 @@ struct TranslationCompositionTests {
             let host = try #require(rig.host)
             let consumer = Task { () -> (any Error)? in
                 do {
-                    for try await _ in rig.composition.download(.english, .german) {}
+                    for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {}
                     return nil
                 } catch {
                     return error
@@ -244,7 +264,7 @@ struct TranslationCompositionTests {
             #expect(!partFiles(in: rig.bergamotDir).isEmpty, "the .part stays for the resume")
 
             gate.open()
-            for try await _ in rig.composition.download(.english, .german) {}
+            for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {}
             #expect(rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
         }
     }
@@ -254,7 +274,7 @@ struct TranslationCompositionTests {
         try await withRig { rig in
             var failure: (any Error)?
             do {
-                for try await _ in rig.composition.download(.english, .italian) {}
+                for try await _ in rig.composition.download(.english, .italian, provider: .bergamot) {}
             } catch {
                 failure = error
             }
@@ -279,6 +299,7 @@ struct TranslationCompositionTests {
                 stores: { _ in InMemoryKeyValueStore() }, crashReporter: FakeCrashReporter(),
                 manifest: manifest, prefixDirectory: try TranslationAssets.bundled().prefixDirectory,
                 fetcher: DebugPackFetcher(folder: folder), background: RecordingBackgroundWork(log: EventLog()),
+                transport: RecordingTransport(), keyItems: FakeKeychainItems(), systemBackend: FakeSystemBackend(),
                 bridge: EchoBridge(), detector: CountingDetector(), notifications: center)
             let engine = composition!.offlineHQ.engine
             let provider = composition!.offlineHQ.provider
@@ -311,11 +332,163 @@ struct TranslationCompositionTests {
         }
     }
 
-    @Test("the key store holds nothing until the Keychain arrives")
-    func noKeys() {
-        let keys = NoKeys()
-        keys.setKey(.deepl, "secret")
-        #expect(keys.getKey(.deepl) == nil)
+    // MARK: Every engine, the keys (Plan 2C Task 6)
+
+    @Test("the repository and the settings share the six engines: each translates, each is judged by itself")
+    func sixEngines() async throws {
+        try await withRig { rig in
+            let settings = await rig.composition.settings
+            #expect(Set(settings.config.configs.keys) == Set(TranslationProvider.allCases))
+            #expect(settings.config.configs.mapValues(\.configured) == [
+                .bergamot: true, .system: true, .quickTranslate: true, .googleCloud: false, .deepl: false, .azure: false,
+            ])
+            await settings.saveKey(.googleCloud, key: "g-key", secondary: nil)
+            await settings.saveKey(.deepl, key: "d-key:fx", secondary: nil)
+            await settings.saveKey(.azure, key: "a-key", secondary: nil)
+            #expect(settings.config.configs.values.allSatisfy { $0.configured })
+
+            for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {}
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+            let repository = rig.composition.repository
+            var answers: [TranslationProvider: String] = [:]
+            for p in TranslationProvider.allCases {
+                answers[p] = try await repository.translate("Hello.", .english, .german, p)
+            }
+            #expect(answers == [
+                .bergamot: "[en-de]Hello.", .system: "[SYSTEM] Hello.", .quickTranslate: "[QUICK_TRANSLATE] Hello.",
+                .googleCloud: "[GOOGLE_CLOUD] Hello.", .deepl: "[DEEPL] Hello.", .azure: "[AZURE] Hello.",
+            ])
+            // The four online engines went through the one transport the composition was given.
+            #expect(Set(rig.transport.sent.compactMap { $0.url?.host() }) == [
+                "translate.googleapis.com", "translation.googleapis.com", "api-free.deepl.com",
+                "api.cognitive.microsofttranslator.com",
+            ])
+        }
+    }
+
+    @Test("a key saved through the settings is the key the engine sends, also when only the key store's memory holds it")
+    func savedKeyIsSent() async throws {
+        for refuses in [false, true] {
+            try await withRig(Options(keyItems: FakeKeychainItems(refusesWrites: refuses))) { rig in
+                let settings = await rig.composition.settings
+                await settings.saveKey(.deepl, key: "d-secret", secondary: nil)
+                await settings.saveKey(.azure, key: "a-secret", secondary: nil)
+                await settings.saveKey(.googleCloud, key: "g-secret", secondary: nil)
+                let repository = rig.composition.repository
+                _ = try await repository.translate("One.", .english, .german, .deepl)
+                _ = try await repository.translate("Two.", .english, .german, .azure)
+                _ = try await repository.translate("Three.", .english, .german, .googleCloud)
+
+                let sent = rig.transport.sent
+                #expect(sent.count == 3)
+                #expect(sent.first?.value(forHTTPHeaderField: "Authorization") == "DeepL-Auth-Key d-secret", "refuses: \(refuses)")
+                #expect(sent.dropFirst().first?.value(forHTTPHeaderField: "Ocp-Apim-Subscription-Key") == "a-secret", "refuses: \(refuses)")
+                let query = sent.last?.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
+                #expect(query?.first { $0.name == "key" }?.value == "g-secret", "refuses: \(refuses)")
+            }
+        }
+    }
+
+    @Test("the settings are built after the earlier install's keys are removed and after System's refresh")
+    func settingsAfterWipeAndRefresh() async throws {
+        let order = EventLog()
+        try await withRig(Options(keyItems: FakeKeychainItems(log: order), order: order)) { rig in
+            let settings = await rig.composition.settings
+            #expect(settings.config.configs[.system]?.configured == true, "System judged after its refresh")
+            let log = order.all
+            let wipe = try #require(log.firstIndex(of: "deleteAll \(KeychainKeyStore.service)"), "\(log)")
+            let refresh = try #require(log.firstIndex(of: "languages"), "\(log)")
+            let firstRead = try #require(log.firstIndex { $0.hasPrefix("read ") }, "\(log)")
+            #expect(wipe < refresh && refresh < firstRead, "\(log)")
+        }
+    }
+
+    @Test("the first launch of an install removes the keys an earlier install left; the next launch keeps them")
+    func freshInstallWipesOnce() async throws {
+        let items = FakeKeychainItems()
+        let suites = SuiteStores()
+        let left = Data("left-by-an-earlier-install".utf8)
+        try items.write(service: KeychainKeyStore.service, account: "deepl_key", left)
+        try await withRig(Options(keyItems: items, suites: suites)) { rig in
+            #expect(await rig.composition.settings.config.configs[.deepl]?.configured == false)
+            #expect(items.value(service: KeychainKeyStore.service, account: "deepl_key") == nil)
+            #expect(suites.store(TranslationComposition.keysCheckSuiteName).object(forKey: "keys_checked_v1") as? Bool == true)
+        }
+        try items.write(service: KeychainKeyStore.service, account: "deepl_key", Data("kept".utf8))
+        try await withRig(Options(keyItems: items, suites: suites)) { rig in
+            #expect(await rig.composition.settings.config.configs[.deepl]?.configured == true)
+            #expect(items.value(service: KeychainKeyStore.service, account: "deepl_key") == Data("kept".utf8))
+        }
+        #expect(items.log.all.filter { $0.hasPrefix("deleteAll") } == ["deleteAll \(KeychainKeyStore.service)"])
+    }
+
+    @Test("no key ever reaches UserDefaults: every store the composition was given, after a save, holds none")
+    func noKeyInUserDefaults() async throws {
+        let keys = ["g-UNIQUE-7f3a", "d-UNIQUE-7f3a:fx", "a-UNIQUE-7f3a"]
+        try await withRig { rig in
+            let settings = await rig.composition.settings
+            await settings.saveKey(.googleCloud, key: keys[0], secondary: nil)
+            await settings.saveKey(.deepl, key: keys[1], secondary: nil)
+            await settings.saveKey(.azure, key: keys[2], secondary: "westeurope")
+            _ = try await rig.composition.repository.translate("Hello.", .english, .german, .azure)
+
+            var dump: [String] = []
+            for (name, store) in rig.suites.all {
+                for key in store.storedKeys { dump.append("\(name) \(key)=\(String(describing: store.object(forKey: key)!))") }
+            }
+            for key in rig.preferencesStore.storedKeys {
+                dump.append("prefs \(key)=\(String(describing: rig.preferencesStore.object(forKey: key)!))")
+            }
+            dump.append(String(describing: UserDefaults.standard.dictionaryRepresentation()))
+            #expect(dump.contains { $0.contains("westeurope") }, "the dump sees what the settings stored: \(dump)")
+            #expect(!dump.contains { line in keys.contains { line.contains($0) } }, "\(dump)")
+            #expect(rig.keyItems.value(service: KeychainKeyStore.service, account: "azure_key") == Data(keys[2].utf8))
+        }
+    }
+
+    @Test("download for a provider without packs finishes at once: no request, no fetch, no background work")
+    func downloadWithoutPacks() async throws {
+        try await withRig { rig in
+            for p in TranslationProvider.allCases where p != .bergamot {
+                var progress: [Float] = []
+                for try await value in rig.composition.download(.english, .german, provider: p) { progress.append(value) }
+                #expect(progress.isEmpty, "\(p)")
+            }
+            #expect(rig.transport.sent.isEmpty)
+            #expect(rig.log.all.isEmpty, "\(rig.log.all)")
+            #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
+        }
+    }
+
+    @Test("deletePack removes an installed pack through Offline HQ and the installed list follows")
+    func deletePack() async throws {
+        try await withRig { rig in
+            for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {}
+            _ = try await rig.composition.repository.translate("Hello.", .english, .german, .bergamot)
+            #expect(await rig.composition.offlineHQ.engine.loadedKeys == ["en-de"])
+            var updates = rig.composition.installedPacks.makeAsyncIterator()
+            #expect(await updates.next()?.map(\.pair) == [TestPacks.enDe])
+
+            await rig.composition.deletePack(TestPacks.enDe)
+
+            #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
+            #expect(await rig.composition.offlineHQ.engine.loadedKeys.isEmpty, "the engine unloaded it first")
+            #expect(await updates.next()?.isEmpty == true)
+        }
+    }
+
+    @Test("systemStatus asks the backend live: listed but unsupported, supported, installed")
+    func systemStatus() async throws {
+        try await withRig { rig in
+            let composition = rig.composition
+            _ = await composition.settings
+            #expect(composition.systemProvider.supports(.english, .german))
+            #expect(await composition.systemStatus(.english, .german) == .supported)
+            #expect(await composition.systemStatus(.english, .french) == .unsupported)
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+            #expect(await composition.systemStatus(.english, .german) == .installed)
+            #expect(await composition.systemProvider.isReady(.english, .german))
+        }
     }
 
     /// Non-empty `*.part` files anywhere under `folder`.
@@ -335,6 +508,23 @@ struct TranslationCompositionTests {
         }
         return await condition()
     }
+}
+
+/// In-memory suite stores by name, made on first ask (pass the same object to two compositions to
+/// play a relaunch).
+final class SuiteStores: Sendable {
+    private let stores = Mutex<[String: InMemoryKeyValueStore]>([:])
+
+    func store(_ name: String) -> InMemoryKeyValueStore {
+        stores.withLock { stores in
+            if let store = stores[name] { return store }
+            let store = InMemoryKeyValueStore()
+            stores[name] = store
+            return store
+        }
+    }
+
+    var all: [(String, InMemoryKeyValueStore)] { stores.withLock { $0.map { ($0.key, $0.value) } } }
 }
 
 /// The bundled assets Offline HQ reads, and the launch error when they are not there.

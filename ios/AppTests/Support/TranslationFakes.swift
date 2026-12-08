@@ -411,7 +411,8 @@ final class TranslationRig {
             paths: paths, database: database, preferences: preferences,
             stores: { _ in InMemoryKeyValueStore() }, crashReporter: FakeCrashReporter(),
             manifest: manifest, prefixDirectory: try TranslationAssets.bundled().prefixDirectory,
-            fetcher: fetcher, background: background, bridge: bridge, detector: detector,
+            fetcher: fetcher, background: background, transport: RecordingTransport(),
+            keyItems: FakeKeychainItems(), systemBackend: FakeSystemBackend(), bridge: bridge, detector: detector,
             notifications: NotificationCenter())
         self.preferences = preferences
         live = LiveAppearance(preferences: preferences)
@@ -499,5 +500,78 @@ enum TranslationBooks {
                     Chapter(index: i + 1, title: "C\(i + 1)", paragraphs: runs.flatMap { m, k in (0..<k).map { paragraph(m, $0) } })
                 },
             filePath: "book")
+    }
+}
+
+/// The Keychain played by a dictionary keyed by (service, account). `refusesWrites`: every write
+/// fails (the key store then keeps the key in its own memory only). Logs every read and every
+/// delete of a whole service to `log` ("read <account>", "deleteAll <service>").
+final class FakeKeychainItems: KeychainItems {
+    private let items = Mutex<[String: Data]>([:])
+    private let refusesWrites: Bool
+    let log: EventLog
+
+    init(refusesWrites: Bool = false, log: EventLog = EventLog()) {
+        self.refusesWrites = refusesWrites
+        self.log = log
+    }
+
+    /// The value stored for (service, account).
+    func value(service: String, account: String) -> Data? { items.withLock { $0[service + "/" + account] } }
+
+    func read(service: String, account: String) throws -> Data? {
+        log.add("read \(account)")
+        return value(service: service, account: account)
+    }
+
+    func write(service: String, account: String, _ value: Data) throws {
+        if refusesWrites { throw KeychainError(status: -25308) }
+        items.withLock { $0[service + "/" + account] = value }
+    }
+
+    func delete(service: String, account: String) throws {
+        _ = items.withLock { $0.removeValue(forKey: service + "/" + account) }
+    }
+
+    func deleteAll(service: String) throws {
+        log.add("deleteAll \(service)")
+        items.withLock { items in items = items.filter { !$0.key.hasPrefix(service + "/") } }
+    }
+}
+
+/// The online engines' transport: records every request and answers through the debug transport
+/// (each engine's own format, `[<PROVIDER>] <text>`, a 401 for the key `bad`). No network.
+final class RecordingTransport: HTTPTransport {
+    private let requests = Mutex<[URLRequest]>([])
+
+    var sent: [URLRequest] { requests.withLock { $0 } }
+
+    func send(_ request: URLRequest) async throws -> Data {
+        requests.withLock { $0.append(request) }
+        return try await DebugTranslationTransport().send(request)
+    }
+}
+
+/// Apple's translation played by the debug backend over a private downloads object; logs
+/// "languages" to `log` on every list read.
+struct FakeSystemBackend: SystemTranslationBackend {
+    let log: EventLog
+    let downloads = DebugSystemDownloads()
+
+    init(log: EventLog = EventLog()) {
+        self.log = log
+    }
+
+    func supportedLanguages() async -> Set<Language> {
+        log.add("languages")
+        return DebugSystemBackend.languages
+    }
+
+    func status(_ source: Language, _ target: Language) async -> SystemPairStatus {
+        await DebugSystemBackend(downloads: downloads).status(source, target)
+    }
+
+    func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {
+        try await DebugSystemBackend(downloads: downloads).translate(text, source, target)
     }
 }

@@ -1,15 +1,19 @@
 #if DEBUG
 import Foundation
+import MirrolitCore
+import MirrolitData
 import Testing
 @testable import Mirrolit
 
 /// The debug builds' launch arguments (the UI smoke test's and the screenshots' way in).
 struct DebugLaunchTests {
-    @Test("no arguments: nothing erased, nothing imported")
+    @Test("no arguments: nothing erased, nothing imported, the production translators")
     func none() {
         let launch = DebugLaunch(arguments: ["/path/Mirrolit"])
         #expect(!launch.freshData)
         #expect(launch.imports.isEmpty)
+        #expect(!launch.translators)
+        #expect(launch.translatorBackends() == nil)
     }
 
     @Test("-debugImport takes comma-separated paths, -debugFreshData stands alone")
@@ -25,6 +29,114 @@ struct DebugLaunchTests {
     func importWithoutValue() {
         #expect(DebugLaunch(arguments: ["/path/Mirrolit", "-debugImport"]).imports.isEmpty)
         #expect(DebugLaunch(arguments: ["/path/Mirrolit", "-debugImport", ""]).imports.isEmpty)
+    }
+
+    @Test("-debugTranslators: the debug transport and System backend over the real Keychain")
+    func translators() throws {
+        let launch = DebugLaunch(arguments: ["/path/Mirrolit", "-debugFreshData", "-debugTranslators"])
+        #expect(launch.translators)
+        let backends = try #require(launch.translatorBackends())
+        #expect(backends.transport is DebugTranslationTransport)
+        #expect(backends.systemBackend is DebugSystemBackend)
+        #expect(backends.keyItems is SecItemKeychain)
+    }
+
+    @Test("production: the network transport, the real Keychain, Apple's translation")
+    func production() {
+        let backends = TranslatorBackends.production()
+        #expect(backends.transport is URLSessionTransport)
+        #expect(backends.keyItems is SecItemKeychain)
+        #expect(backends.systemBackend is AppleTranslationBackend)
+    }
+
+    @Test("-debugFreshData empties every suite the container opens, the keys-check one included (so the keys go too)")
+    func freshDataSuites() {
+        #expect(Set(DebugLaunch.erasedSuites) == [
+            ReadingProgressManager.suiteName, EntitlementRepositoryImpl.suiteName,
+            TranslationComposition.usageSuiteName, TranslationComposition.endpointsSuiteName,
+            TranslationComposition.keysCheckSuiteName,
+        ])
+    }
+}
+
+/// `-debugTranslators`' doubles, driven through the real engines (their parsing runs).
+struct DebugTranslatorsTests {
+    private let transport = DebugTranslationTransport()
+
+    private struct Keys: TranslatorKeyStore {
+        let key: String
+        func getKey(_ p: TranslationProvider) -> String? { key }
+        func setKey(_ p: TranslationProvider, _ value: String?) {}
+    }
+
+    private struct Region: TranslatorEndpointStore {
+        func getSecondary(_ p: TranslationProvider) -> String { p == .azure ? "westeurope" : "" }
+        func setSecondary(_ p: TranslationProvider, _ value: String?) {}
+    }
+
+    private func engines(key: String) -> [any TranslationProviderApi] {
+        [
+            QuickTranslateProvider(transport: transport),
+            GoogleCloudTranslationProvider(transport: transport, keys: Keys(key: key)),
+            DeepLTranslationProvider(transport: transport, keys: Keys(key: key)),
+            DeepLTranslationProvider(transport: transport, keys: Keys(key: key + ":fx")),
+            AzureTranslationProvider(transport: transport, keys: Keys(key: key), endpoints: Region()),
+        ]
+    }
+
+    @Test("every online engine reads its own answer: [<PROVIDER>] and the text, special characters kept")
+    func answers() async throws {
+        let text = "Tom & Jerry: 1+1=2 — \"ok\"?"
+        for engine in engines(key: "good") {
+            #expect(try await engine.translate(text, .english, .german) == "[\(engine.id.rawValue)] \(text)")
+        }
+    }
+
+    @Test("the key bad is refused with a 401 by every key engine")
+    func badKey() async {
+        let keys = Keys(key: "bad")
+        let engines: [any TranslationProviderApi] = [
+            GoogleCloudTranslationProvider(transport: transport, keys: keys),
+            DeepLTranslationProvider(transport: transport, keys: keys),
+            AzureTranslationProvider(transport: transport, keys: keys, endpoints: Region()),
+        ]
+        for engine in engines {
+            await #expect(throws: TranslationHTTPError(status: 401, reason: "Unauthorized"), "\(engine.id)") {
+                try await engine.translate("Hi.", .english, .german)
+            }
+        }
+    }
+
+    @Test("an unknown host fails as an unreachable one")
+    func unknownHost() async {
+        await #expect(throws: URLError.self) {
+            try await transport.send(URLRequest(url: URL(string: "https://example.test/x")!))
+        }
+    }
+
+    @Test("the System double: en, de, ru; supported until installed, then [SYSTEM]; other pairs unsupported")
+    func system() async throws {
+        let downloads = DebugSystemDownloads()
+        let backend = DebugSystemBackend(downloads: downloads)
+        #expect(await backend.supportedLanguages() == [.english, .german, .russian])
+        #expect(await backend.status(.english, .german) == .supported)
+        #expect(await backend.status(.german, .russian) == .supported)
+        #expect(await backend.status(.english, .french) == .unsupported)
+        #expect(await backend.status(.english, .english) == .unsupported)
+        await #expect(throws: SystemLanguagesNotInstalledError(source: .english, target: .german)) {
+            try await backend.translate("Hi.", .english, .german)
+        }
+
+        downloads.markInstalled(source: .english, target: .german)
+
+        #expect(await backend.status(.english, .german) == .installed)
+        #expect(await backend.status(.german, .english) == .installed)
+        #expect(await backend.status(.english, .russian) == .supported)
+        #expect(try await backend.translate("Hi.", .english, .german) == "[SYSTEM] Hi.")
+        await #expect(throws: SystemTranslationUnavailableError()) {
+            try await backend.translate("Hi.", .english, .french)
+        }
+        #expect(DebugSystemBackend().downloads === DebugSystemDownloads.shared)
     }
 }
 #endif

@@ -265,7 +265,7 @@ struct ReaderTranslationModelTests {
     @Test("an installed pack never shows Preparing translation…")
     func installedPackNoPreparing() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
-            for try await _ in rig.composition.download(.english, .german) {}
+            for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {}
             let model = rig.model(clock: TestClock())
             var banners: [ReaderTranslationModel.Banner] = []
             model.didChangeBanner = { banners.append($0) }
