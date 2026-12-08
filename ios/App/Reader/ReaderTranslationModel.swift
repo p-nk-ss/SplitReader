@@ -213,6 +213,9 @@ final class ReaderTranslationModel {
     @ObservationIgnored var didPublish: ((TranslationSnapshot) -> Void)?
     /// Called with every banner set.
     @ObservationIgnored var didChangeBanner: ((Banner) -> Void)?
+    /// Called once a new provider of an open book has reached the engine and the snapshot (in the same
+    /// main-actor turn: what is shown at that moment is what the reader sees with the new provider).
+    @ObservationIgnored var didChangeProvider: ((TranslationProvider) -> Void)?
     var isClosed: Bool { closed }
     /// The engine's snapshots (they end once the engine has shut down).
     var engineUpdates: AsyncStream<TranslationUpdate> { engine.updates() }
@@ -523,6 +526,7 @@ final class ReaderTranslationModel {
         let target = target, provider = provider, visible = paneVisible
         sendReset { await $0.settingsChanged(target: target, provider: provider, paneVisible: visible) }
         publish()
+        didChangeProvider?(provider)
     }
 
     /// Returns once the settings' first value is here (or the model closed).
@@ -795,8 +799,11 @@ final class ReaderTranslationModel {
         send { await $0.languageReady(language) }
     }
 
+    /// The languages by their English names, as the untranslated banner names them ("German", not
+    /// the endonym `displayName`).
     static func needsDownloadText(_ source: Language, _ target: Language) -> String {
-        "System translation needs the \(source.displayName) and \(target.displayName) languages — tap Download"
+        let names = (ParagraphNoteView.languageName(source.code), ParagraphNoteView.languageName(target.code))
+        return "System translation needs the \(names.0) and \(names.1) languages — tap Download"
     }
 
     /// The fallback strip's text (`ReaderChrome.kt` `fallbackNoticeText`): language codes upper-cased,

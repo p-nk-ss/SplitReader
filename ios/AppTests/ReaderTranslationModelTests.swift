@@ -748,7 +748,7 @@ struct ReaderTranslatorTests {
     }
 
     private static let enDeNeedsDownload = Banner.needsDownload(
-        message: "System translation needs the English and Deutsch languages — tap Download")
+        message: "System translation needs the English and German languages — tap Download")
     private static let deeplNotSet = Banner.failed(
         message: "DeepL API key isn't set — tap Switch translator to add it", short: "DeepL API key isn't set",
         persistent: true)
@@ -913,14 +913,20 @@ struct ReaderTranslatorTests {
             await eventually { rig.transport.sent.contains { $0.url?.query()?.contains("q=c0p15") == true } }
             var seen: [TranslationSnapshot] = []
             model.didPublish = { seen.append($0) }
+            // What the list shows in the turn the new provider is taken, before the engine answers.
+            var atSwitch: [(shown: TranslationSnapshot, lastPublished: TranslationSnapshot?)] = []
+            model.didChangeProvider = { [weak model] _ in if let model { atSwitch.append((model.snapshot, seen.last)) } }
 
             await model.selectProvider(.azure)
             await eventually { model.provider == .azure }
+            #expect(atSwitch.count == 1)
+            #expect(atSwitch.allSatisfy { $0.shown.translations.isEmpty }, "the old provider's text shown with the new one")
+            #expect(atSwitch.allSatisfy { $0.lastPublished?.translations.isEmpty == true },
+                    "the switch published no emptied snapshot")
             gate.open()  // Quick Translate's answer for c0p15 arrives late
 
             await eventually { Self.screen(model, "[AZURE] ", 15...19) }
             await settle(.milliseconds(100))
-            #expect(!seen.isEmpty)
             let leaked = (seen + [model.snapshot]).flatMap { $0.translations.values.flatMap { $0 } }
                 .filter { $0.hasPrefix("[QUICK_TRANSLATE]") }
             #expect(leaked.isEmpty, "the old provider's text after the change: \(Set(leaked))")
@@ -936,7 +942,20 @@ struct ReaderTranslatorTests {
             model.visibleRange(Self.at(0, 0), Self.at(0, 4))
 
             await eventually { Self.screen(model, "[en-fr]") }
-            #expect(model.notice == "System (Apple) doesn't support EN→FR — translated by Offline HQ")
+            let fallback = "System (Apple) doesn't support EN→FR — translated by Offline HQ"
+            #expect(model.notice == fallback)
+
+            // Another translator: the notice goes in the turn the switch is taken.
+            var noticeAtSwitch: [String?] = []
+            model.didChangeProvider = { [weak model] _ in noticeAtSwitch.append(model?.notice) }
+            await model.selectProvider(.quickTranslate)
+            await eventually { model.provider == .quickTranslate }
+            #expect(noticeAtSwitch == [nil], "the old provider's notice outlived the switch")
+            await eventually { Self.screen(model, "[QUICK_TRANSLATE] ") }
+            #expect(model.notice == nil)
+            model.didChangeProvider = nil
+            await model.selectProvider(.system)
+            await eventually { model.notice == fallback }
 
             model.setTargetLanguage(.german)  // a pair System takes: its notice goes with the old text
             #expect(model.notice == nil, "the old pair's notice outlived the change")
