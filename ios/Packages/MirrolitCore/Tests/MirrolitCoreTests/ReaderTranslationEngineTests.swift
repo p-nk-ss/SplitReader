@@ -651,6 +651,32 @@ private func isError(_ state: TranslationState) -> Bool { state.isError }
         #expect(now.notes == [0: [1: .translatedFrom(.german)]])
     }
 
+    @Test("System's languages not downloaded stop the work until languageReady, then it resumes")
+    func needsDownloadStopsUntilLanguageReady() async {
+        let repo = EngineRepo()
+        repo.ready = { _ in false }
+        let e = engine(repo)
+        await e.open(book: book(30), source: .english, target: .russian, provider: .system, paneVisible: true)
+        await e.viewport(start: p(0, 0), end: p(0, 4))
+        await e.whenIdle()
+        #expect(await current(e).state == .needsDownload(source: .english, target: .russian, provider: .system))
+        let afterFirst = repo.resolveCalls
+
+        await e.viewport(start: p(0, 10), end: p(0, 14))
+        await e.whenIdle()
+        #expect(await current(e).state == .needsDownload(source: .english, target: .russian, provider: .system),
+                "kept like a persistent error")
+        #expect(repo.resolveCalls == afterFirst, "no segment launched while it waits")
+        #expect(repo.texts.isEmpty)
+
+        repo.ready = { _ in true }
+        await e.languageReady(.english)
+        await e.whenIdle()
+        let now = await current(e)
+        #expect(now.translations[0]?[10] == "ru:c0p10")
+        #expect(now.state == .idle)
+    }
+
     // MARK: - updates()
 
     @Test("updates gives the current value first, then only the newest to a slow consumer")

@@ -43,6 +43,10 @@ public enum TranslationState: Equatable, Sendable {
     case error(message: String, persistent: Bool = false, short: String)
     /// The chosen provider cannot serve this segment; `servedBy` translated it instead.
     case fallbackNotice(requested: TranslationProvider, servedBy: TranslationProvider, reason: FallbackReason)
+    /// `provider` (System) can translate `source` → `target`, but iOS has not downloaded those
+    /// languages: nothing is translated until the reader downloads them (iOS's own sheet, opened only
+    /// by a button the reader taps). An iOS state, not Android's: handled as a persistent error.
+    case needsDownload(source: Language, target: Language, provider: TranslationProvider)
 
     /// A transient error whose popup text is the banner's (Kotlin's `Error(message)` defaults).
     public static func transientError(_ message: String) -> TranslationState {

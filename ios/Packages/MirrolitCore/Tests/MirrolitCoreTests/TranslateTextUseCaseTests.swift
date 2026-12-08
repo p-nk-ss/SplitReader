@@ -344,6 +344,89 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         #expect(TranslateTextUseCase.message(of: InsufficientStorageError(neededBytes: 42)) == "Need 42 bytes free")
         #expect(TranslateTextUseCase.message(of: OfflineEngineUnavailableError(detail: "dlopen")) == "Offline HQ engine unavailable: dlopen")
         #expect(TranslateTextUseCase.message(of: TranslationHTTPError(status: 502, reason: "Bad Gateway")) == "HTTP 502 Bad Gateway")
+        #expect(TranslateTextUseCase.message(of: OfflinePackRepairNeededError(pair: pair)) == "Offline pack en-ru needs to be downloaded again")
+        #expect(TranslateTextUseCase.message(of: SystemLanguagesNotInstalledError(source: .english, target: .german))
+            == "System languages en-de are not downloaded")
+        #expect(TranslateTextUseCase.message(of: SystemTranslationUnavailableError()) == "System translation isn't available on this device.")
+    }
+
+    // ── System (Apple): its languages are downloaded by iOS, never by a segment ──────────────────
+
+    @Test("System without its languages asks for the download once and neither prepares nor translates")
+    func systemNotInstalled() async {
+        let repo = ScriptedTranslationRepository(prepareProgress: [0.5], ready: { _ in false })
+        let states = await run(repo, ["a", "b"], .system, 0, 1)
+
+        #expect(states == [.needsDownload(source: .english, target: .russian, provider: .system)])
+        #expect(repo.prepared.isEmpty)
+        #expect(repo.calls.isEmpty)
+    }
+
+    @Test("System with its languages translates and prepares nothing")
+    func systemInstalled() async {
+        let repo = ScriptedTranslationRepository(prepareProgress: [0.5])
+        let states = await run(repo, ["a", "b"], .system, 0, 1)
+
+        #expect(states == [.partial(index: 0, text: "t:a", note: nil), .partial(index: 1, text: "t:b", note: nil)])
+        #expect(repo.prepared.isEmpty)
+        #expect(repo.served == [.system, .system])
+    }
+
+    @Test("System's languages found missing by a translate end the segment asking for the download")
+    func systemNotInstalledOnTranslate() async {
+        let repo = ScriptedTranslationRepository(
+            failOn: ["b"], error: { _ in SystemLanguagesNotInstalledError(source: .english, target: .russian) }
+        )
+        let states = await run(repo, ["a", "b", "c"], .system, 0, 2)
+
+        #expect(states == [
+            .partial(index: 0, text: "t:a", note: nil),
+            .needsDownload(source: .english, target: .russian, provider: .system),
+        ])
+        #expect(repo.calls == ["a", "b"], "no paragraph after it is tried")
+    }
+
+    @Test("System unavailable reads as its own sentence; a network error never sends it to Offline HQ")
+    func systemErrors() {
+        struct Transport: TranslationNetworkFailure, LocalizedError {
+            var errorDescription: String? { "The connection went away" }
+        }
+        #expect(TranslateTextUseCase.friendlyError(SystemTranslationUnavailableError(), .system)
+            == .transientError("System translation isn't available on this device."))
+        #expect(TranslateTextUseCase.friendlyError(Transport(), .system) == .transientError("The connection went away"))
+    }
+
+    // ── A damaged Offline HQ pack is downloaded again and the paragraph asked once more ──────────
+
+    private let repairNeeded = OfflinePackRepairNeededError(pair: ModelPair(source: .english, target: .russian)!)
+
+    @Test("a damaged pack is downloaded again with its progress shown, and the paragraph translated after it")
+    func repair() async {
+        let needed = repairNeeded
+        let repo = ScriptedTranslationRepository(
+            transientFailures: ["a": 1], error: { _ in needed }, prepareProgress: [0.3, 1]
+        )
+        let states = await run(repo, ["a", "b"], .bergamot, 0, 1)
+
+        #expect(states == [
+            .downloadingModel(nil), .downloadingModel(0.3), .downloadingModel(1),
+            .downloadingModel(nil), .downloadingModel(0.3), .downloadingModel(1),
+            .partial(index: 0, text: "t:a", note: nil),
+            .partial(index: 1, text: "t:b", note: nil),
+        ])
+        #expect(repo.calls == ["a", "a", "b"], "translated once more after the repair, and only that paragraph")
+        #expect(repo.prepared == [.bergamot, .bergamot])
+    }
+
+    @Test("a pack still damaged after its repair is the corrupt-pack error")
+    func repairFailsTwice() async {
+        let needed = repairNeeded
+        let repo = ScriptedTranslationRepository(transientFailures: ["a": 2], error: { _ in needed }, prepareProgress: [1])
+        let states = await run(repo, ["a"], .bergamot)
+
+        #expect(singleError(states)?.message == "The Offline HQ pack was corrupted and could not be re-downloaded.")
+        #expect(repo.calls == ["a", "a"])
+        #expect(repo.prepared.count == 2, "one repair, not a loop")
     }
 
     @Test("no paragraphs: nothing is translated and nothing fails")

@@ -48,10 +48,10 @@ public final class TranslationRepositoryImpl: TranslationRepository {
 
     public func translate(_ text: String, _ s: Language, _ t: Language, _ p: TranslationProvider) async throws -> String {
         let api = try provider(p)
-        // On-device engines take Chinese/Japanese (and overlong paragraphs) a sentence at a time;
-        // online engines handle a paragraph whole. The cache keys the whole paragraph — under its
-        // own key when split, so a glued translation cached before splitting is never served.
-        let split = !p.requiresNetwork && Sentences.needsSplitting(text, s)
+        // Offline HQ takes Chinese/Japanese (and overlong paragraphs) a sentence at a time; System
+        // and the online engines handle a paragraph whole. The cache keys the whole paragraph — under
+        // its own key when split, so a glued translation cached before splitting is never served.
+        let split = p.splitsSentences && Sentences.needsSplitting(text, s)
         let cacheKey = TranslationCacheKey.compute(p, text, s, t) + (split ? Self.SPLIT_KEY : "")
         if let hit = await cache.cached(cacheKey), scalarsEqual(hit.original, text) {
             return hit.translated

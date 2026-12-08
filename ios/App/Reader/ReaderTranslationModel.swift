@@ -476,6 +476,11 @@ final class ReaderTranslationModel {
             }
             cutByBackground = false
             setBanner(.failed(message))
+        case let .needsDownload(source, target, _):
+            // System's languages are not downloaded: shown as a failure until Plan 2C Task 7 gives it
+            // its own banner and the button that opens iOS's download sheet. Never retried by itself,
+            // and the background flag is left alone (no cut download to account for).
+            setBanner(.failed("System translation needs the \(source.displayName) and \(target.displayName) languages"))
         case .partial, .fallbackNotice:
             break
         }

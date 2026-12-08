@@ -38,7 +38,7 @@ public final class TranslationUsageTracker: TranslationUsageStats, TranslationUs
         switch p {
         case .googleCloud, .deepl: 500_000
         case .azure: 2_000_000
-        case .bergamot, .quickTranslate: nil
+        case .bergamot, .system, .quickTranslate: nil
         }
     }
 

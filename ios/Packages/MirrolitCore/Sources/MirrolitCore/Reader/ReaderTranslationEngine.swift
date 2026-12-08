@@ -4,7 +4,8 @@ import Foundation
 /// (`presentation/reader/ReaderTranslationEngine.kt`'s `TranslationUpdate`). `notice` is a
 /// `.fallbackNotice` while the chosen provider cannot serve the pair or the device and another engine
 /// translates instead; a reset (a target or provider change, `invalidate`, a new `open`) clears it.
-/// An `.error` in `state` keeps its `persistent` and `short` (Android drops them).
+/// An `.error` in `state` keeps its `persistent` and `short` (Android drops them); a `.needsDownload`
+/// reaches it unchanged.
 public struct TranslationUpdate: Equatable, Sendable {
     /// Chapter → its paragraphs' translations; "" = not translated (yet).
     public var translations: [Int: [String]]
@@ -43,7 +44,9 @@ public struct TranslationUpdate: Equatable, Sendable {
 ///
 /// Errors: a failure in the visible window or a chapter fill shows in the banner and stops work until
 /// `retry` or a new `viewport` (a persistent one only until `retry`). A failure in the silent
-/// look-ahead/behind pauses only background work until the next event.
+/// look-ahead/behind pauses only background work until the next event. A `.needsDownload` (System's
+/// languages not downloaded) is a persistent error: work stops until `retry`, `languageReady` or a
+/// reset.
 public actor ReaderTranslationEngine {
     private let translateText: TranslateTextUseCase
     private let output = TranslationUpdates(TranslationUpdate())
@@ -124,7 +127,7 @@ public actor ReaderTranslationEngine {
         case partial(epoch: Int, chapter: Int, index: Int, text: String, note: ParagraphNote?)
         case downloading(seq: Int, progress: Float?)
         case notice(epoch: Int, value: TranslationState)
-        /// `error` is the segment's `.error` state, nil when it ended well.
+        /// `error` is the segment's `.error` (or `.needsDownload`) state, nil when it ended well.
         case segmentDone(seq: Int, error: TranslationState?)
     }
 
@@ -285,7 +288,11 @@ public actor ReaderTranslationEngine {
                     backgroundPaused = true
                 } else {
                     foregroundError = error
-                    if case .error(_, let persistent, _) = error { foregroundErrorPersistent = persistent }
+                    switch error {
+                    case .error(_, let persistent, _): foregroundErrorPersistent = persistent
+                    case .needsDownload: foregroundErrorPersistent = true
+                    default: break
+                    }
                     setBanner(error)
                 }
             }
@@ -373,7 +380,7 @@ public actor ReaderTranslationEngine {
                     await self.send(.downloading(seq: mySeq, progress: progress))
                 case .fallbackNotice:
                     await self.send(.notice(epoch: myEpoch, value: state))
-                case .error:
+                case .error, .needsDownload:
                     error = state
                 default:
                     break
