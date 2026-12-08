@@ -11,9 +11,11 @@ import UIKit
 struct LanguagePickerTests {
     private static func content(
         _ tab: LanguagePickerTab, detection: SourceDetection = .supported(.german), chosen: Language? = nil,
-        target: Language = .russian, status: ReaderTranslationModel.ModelStatus = .unknown
+        target: Language = .russian, provider: TranslationProvider = .bergamot,
+        status: ReaderTranslationModel.ModelStatus = .unknown
     ) -> LanguagePickerContent {
-        LanguagePickerContent(tab: tab, detection: detection, chosenSource: chosen, target: target, modelStatus: status)
+        LanguagePickerContent(
+            tab: tab, detection: detection, chosenSource: chosen, target: target, provider: provider, modelStatus: status)
     }
 
     private static func tile(_ language: Language, in content: LanguagePickerContent) -> LanguagePickerTile {
@@ -118,19 +120,62 @@ struct LanguagePickerTests {
         #expect(LanguagePickerContent.tabLabel(.target) == "TO")
     }
 
-    @Test("an on-device translator keeps the on-device line; the source strip says the choice is remembered")
-    func infoStrips() {
-        #expect(LanguagePickerContent.onDeviceInfo == "On-device translation · ")
-        #expect(LanguagePickerContent.noCloudCalls == "no cloud calls")
+    @Test("the source strip says the choice is remembered and makes no claim about the translator")
+    func sourceStrip() {
         #expect(LanguagePickerContent.sourceInfo
             == "Detected from the book's text. Choose a language if it's wrong; it's remembered for this book.")
+        #expect(Self.content(.source, provider: .deepl).privacy == nil)
     }
 
-    @Test("the pack's state shows on TO only when it is known")
+    // MARK: `TranslationPrivacyLineTest.kt` (its four tests, under their names)
+
+    @Test("an online translator does not claim no cloud calls and says where the text goes")
+    func onlineTranslatorSaysWhereTextGoes() {
+        let text = Self.content(.target, provider: .deepl).privacy?.text
+        #expect(text?.contains("no cloud calls") == false)
+        #expect(text?.contains("On-device translation") == false)
+        #expect(text == "Online translation · text is sent to DeepL")
+    }
+
+    @Test("Quick Translate names Google, where its text actually goes")
+    func quickTranslateNamesGoogle() {
+        let text = Self.content(.target, provider: .quickTranslate).privacy?.text
+        #expect(text?.contains("no cloud calls") == false)
+        #expect(text == "Online translation · text is sent to Google")
+    }
+
+    @Test("an on-device translator keeps the on-device line", arguments: [TranslationProvider.bergamot, .system])
+    func onDeviceTranslatorKeepsLine(provider: TranslationProvider) {
+        let privacy = Self.content(.target, provider: provider).privacy
+        #expect(privacy == .onDevice)
+        #expect(LanguagePickerContent.onDeviceInfo == "On-device translation · ")
+        #expect(LanguagePickerContent.noCloudCalls == "no cloud calls")
+        #expect(privacy?.text == "On-device translation · no cloud calls")
+        #expect(privacy?.text.contains("text is sent to") == false)
+    }
+
+    @Test("every online translator names who receives the text, and no on-device one does",
+          arguments: TranslationProvider.allCases)
+    func everyOnlineTranslatorNamesReceiver(provider: TranslationProvider) {
+        #expect(provider.requiresNetwork == (provider.sendsTextTo != nil))
+        let privacy = Self.content(.target, provider: provider).privacy
+        if let to = provider.sendsTextTo {
+            #expect(privacy == .online(sendsTextTo: to))
+            #expect(privacy?.text == "Online translation · text is sent to \(to)")
+        } else {
+            #expect(privacy == .onDevice)
+        }
+    }
+
+    @Test("the on-device translator's state shows on TO only when it is known, under its own name")
     func statusLine() {
         #expect(Self.content(.target, status: .unknown).statusLine == nil)
         #expect(Self.content(.target, status: .downloaded).statusLine == "OFFLINE HQ · DOWNLOADED")
         #expect(Self.content(.target, status: .notDownloaded).statusLine == "OFFLINE HQ · NOT DOWNLOADED")
+        #expect(Self.content(.target, provider: .system, status: .downloaded).statusLine == "SYSTEM · DOWNLOADED")
+        #expect(Self.content(.target, provider: .system, status: .notDownloaded).statusLine == "SYSTEM · NOT DOWNLOADED")
+        // An online translator has nothing to download.
+        #expect(Self.content(.target, provider: .deepl, status: .downloaded).statusLine == nil)
         #expect(Self.content(.source, status: .downloaded).statusLine == nil)
     }
 
@@ -149,7 +194,8 @@ struct LanguagePickerTests {
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
         let host = UIHostingController(rootView: LanguagePickerSheet(
-            tab: .target, detection: .supported(.english), chosenSource: nil, target: .russian, modelStatus: .unknown,
+            tab: .target, detection: .supported(.english), chosenSource: nil, target: .russian, provider: .bergamot,
+            modelStatus: .unknown,
             palette: ReaderPalette.of(.PAPER), onSelectSource: { _ in }, onSelectTarget: { _ in },
             onOpen: { checks += 1 }))
         window.rootViewController = host

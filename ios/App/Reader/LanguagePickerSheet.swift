@@ -24,9 +24,33 @@ struct LanguagePickerTile: Identifiable, Equatable {
 struct LanguagePickerContent: Equatable {
     static let eyebrow = "Languages"
     static let sourceInfo = "Detected from the book's text. Choose a language if it's wrong; it's remembered for this book."
-    /// The TARGET strip: Offline HQ is the only engine, always on the device ("Differs" 9).
+    /// The TARGET strip for an on-device translator (Offline HQ, System): "On-device translation · "
+    /// and, in italics, "no cloud calls".
     static let onDeviceInfo = "On-device translation · "
     static let noCloudCalls = "no cloud calls"
+
+    /// The TARGET strip for an online translator: who receives the text.
+    static func onlineInfo(sendsTextTo: String) -> String {
+        "Online translation · text is sent to \(sendsTextTo)"
+    }
+
+    /// What the TARGET strip says about where the text goes (Kotlin `TranslationPrivacyLineTest`).
+    enum Privacy: Equatable {
+        case onDevice
+        case online(sendsTextTo: String)
+
+        static func of(_ provider: TranslationProvider) -> Privacy {
+            provider.sendsTextTo.map { .online(sendsTextTo: $0) } ?? .onDevice
+        }
+
+        /// The strip's whole text.
+        var text: String {
+            switch self {
+            case .onDevice: LanguagePickerContent.onDeviceInfo + LanguagePickerContent.noCloudCalls
+            case .online(let to): LanguagePickerContent.onlineInfo(sendsTextTo: to)
+            }
+        }
+    }
 
     let tab: LanguagePickerTab
     let title: String
@@ -34,12 +58,14 @@ struct LanguagePickerContent: Equatable {
     let automatic: LanguagePickerTile?
     /// The languages in `Language.allCases` order.
     let tiles: [LanguagePickerTile]
-    /// The pack's state on the TO tab, only when known.
+    /// Where the translator sends the text, on the TO tab; nil on FROM.
+    let privacy: Privacy?
+    /// The on-device translator's state on the TO tab, only when known.
     let statusLine: String?
 
     init(
         tab: LanguagePickerTab, detection: SourceDetection, chosenSource: Language?, target: Language,
-        modelStatus: ReaderTranslationModel.ModelStatus
+        provider: TranslationProvider, modelStatus: ReaderTranslationModel.ModelStatus
     ) {
         self.tab = tab
         switch tab {
@@ -49,12 +75,14 @@ struct LanguagePickerContent: Equatable {
                 choice: nil, badge: "AUTO", title: "Automatic", subtitle: Self.detected(detection),
                 selected: chosenSource == nil)
             tiles = Self.grid(selected: chosenSource)
+            privacy = nil
             statusLine = nil
         case .target:
             title = "Translate into"
             automatic = nil
             tiles = Self.grid(selected: target)
-            statusLine = modelStatus.line
+            privacy = Privacy.of(provider)
+            statusLine = modelStatus.label(provider)
         }
     }
 
@@ -108,6 +136,8 @@ struct LanguagePickerSheet: View {
     let detection: SourceDetection
     let chosenSource: Language?
     let target: Language
+    /// The translator in use: the TO strip's privacy line and status line.
+    let provider: TranslationProvider
     let modelStatus: ReaderTranslationModel.ModelStatus
     let palette: ReaderPalette
     let onSelectSource: (Language?) -> Void
@@ -120,7 +150,7 @@ struct LanguagePickerSheet: View {
 
     init(
         tab: LanguagePickerTab, detection: SourceDetection, chosenSource: Language?, target: Language,
-        modelStatus: ReaderTranslationModel.ModelStatus, palette: ReaderPalette,
+        provider: TranslationProvider, modelStatus: ReaderTranslationModel.ModelStatus, palette: ReaderPalette,
         onSelectSource: @escaping (Language?) -> Void, onSelectTarget: @escaping (Language) -> Void,
         onOpen: @escaping () async -> Void
     ) {
@@ -128,6 +158,7 @@ struct LanguagePickerSheet: View {
         self.detection = detection
         self.chosenSource = chosenSource
         self.target = target
+        self.provider = provider
         self.modelStatus = modelStatus
         self.palette = palette
         self.onSelectSource = onSelectSource
@@ -137,7 +168,8 @@ struct LanguagePickerSheet: View {
 
     private var content: LanguagePickerContent {
         LanguagePickerContent(
-            tab: tab, detection: detection, chosenSource: chosenSource, target: target, modelStatus: modelStatus)
+            tab: tab, detection: detection, chosenSource: chosenSource, target: target, provider: provider,
+            modelStatus: modelStatus)
     }
 
     var body: some View {
@@ -246,6 +278,17 @@ struct LanguagePickerSheet: View {
         .accessibilityIdentifier(tile.id)
     }
 
+    /// "On-device translation · " with "no cloud calls" in italics, or where an online translator
+    /// sends the text.
+    private func privacyLine(_ privacy: LanguagePickerContent.Privacy) -> Text {
+        switch privacy {
+        case .onDevice:
+            Text("\(Text(LanguagePickerContent.onDeviceInfo))\(Text(LanguagePickerContent.noCloudCalls).font(ChromeFonts.serif(12, italic: true, dynamicType: dynamicType)))")
+        case .online:
+            Text(privacy.text)
+        }
+    }
+
     private func infoStrip(_ content: LanguagePickerContent) -> some View {
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: "globe")
@@ -258,8 +301,9 @@ struct LanguagePickerSheet: View {
                     Text(LanguagePickerContent.sourceInfo)
                         .font(ChromeFonts.serif(12, dynamicType: dynamicType))
                 case .target:
-                    Text("\(Text(LanguagePickerContent.onDeviceInfo))\(Text(LanguagePickerContent.noCloudCalls).font(ChromeFonts.serif(12, italic: true, dynamicType: dynamicType)))")
+                    privacyLine(content.privacy ?? .onDevice)
                         .font(ChromeFonts.serif(12, dynamicType: dynamicType))
+                        .accessibilityIdentifier("language_privacy_line")
                     if let line = content.statusLine {
                         Text(line)
                             .font(ChromeFonts.mono(11, dynamicType: dynamicType))

@@ -104,12 +104,5 @@ struct ModelStatusTests {
         #expect(Status.notDownloaded.label(provider) == name.map { "\($0) · NOT DOWNLOADED" })
         #expect(Status.unknown.label(provider) == nil)
     }
-
-    @Test("the picker's line, until it is given the provider, is Offline HQ's")
-    func line() {
-        #expect(ReaderTranslationModel.ModelStatus.notDownloaded.line == "OFFLINE HQ · NOT DOWNLOADED")
-        #expect(ReaderTranslationModel.ModelStatus.downloaded.line == "OFFLINE HQ · DOWNLOADED")
-        #expect(ReaderTranslationModel.ModelStatus.unknown.line == nil)
-    }
 }
 #endif

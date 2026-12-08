@@ -1,8 +1,8 @@
 import MirrolitCore
 import SwiftUI
 
-/// The reader's top bar (`ReaderChrome.kt:66-143`, without the translator, bookmark buttons): Back,
-/// the title chain "title · author · CH n" on one truncating line, the language chip, Display and
+/// The reader's top bar (`ReaderChrome.kt:66-143`, without the bookmark button): Back, the title
+/// chain "title · author · CH n" on one truncating line, the language chip, Translator, Display and
 /// Chapters. At least 48 pt high (it grows with the chip at a large text size), `bg2`, a 1 pt `edge`
 /// line below.
 struct ReaderTopBar: View {
@@ -13,6 +13,8 @@ struct ReaderTopBar: View {
     /// The language chip's "SRC → TGT"; nil without a translation model (tests only).
     var languages: LanguageBadges? = nil
     var onLanguages: () -> Void = {}
+    /// Translator: the translator picker.
+    var onTranslator: () -> Void = {}
     let onBack: () -> Void
     let onDisplay: () -> Void
     let onChapters: () -> Void
@@ -57,6 +59,7 @@ struct ReaderTopBar: View {
                 .padding(.horizontal, 4)
                 .accessibilityIdentifier("reader_title")
             chip()
+            ReaderBarButton.translator(palette: palette, action: onTranslator)
             ReaderBarButton(
                 symbol: "textformat.size", label: "Display", id: "reader:displaySettingsButton", palette: palette,
                 action: onDisplay)
@@ -89,6 +92,12 @@ struct ReaderBarButton: View {
     /// book loads: the navigation bar and its edge swipe are hidden).
     static func back(palette: ReaderPalette, action: @escaping () -> Void) -> ReaderBarButton {
         ReaderBarButton(symbol: "chevron.backward", label: "Back", id: "reader:backButton", palette: palette, action: action)
+    }
+
+    /// The top bar's Translator, between the language chip and Display: the translator picker.
+    static func translator(palette: ReaderPalette, action: @escaping () -> Void) -> ReaderBarButton {
+        ReaderBarButton(
+            symbol: "translate", label: "Translator", id: "reader:translatorPickerButton", palette: palette, action: action)
     }
 
     var body: some View {

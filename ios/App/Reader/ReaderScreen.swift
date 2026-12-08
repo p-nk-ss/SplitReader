@@ -103,6 +103,9 @@ private struct ReaderReady: View {
     @State private var showChapters = false
     /// The language picker, open on this tab.
     @State private var languagePicker: LanguagePickerTab?
+    /// The translator picker: set by the top bar's Translator and the banners' Switch translator.
+    /// Nothing presents it yet (Plan 2C Task 9 does).
+    @State private var showTranslatorPicker = false
     @State private var flushToken = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -144,13 +147,15 @@ private struct ReaderReady: View {
                         onLanguages: {
                             languagePicker = LanguageBadges.pickerTab(translatable: translation?.translatable ?? true)
                         },
+                        onTranslator: { showTranslatorPicker = true },
                         onBack: onBack, onDisplay: { showDisplay = true }, onChapters: { showChapters = true })
                     .transition(barTransition(edge: .top))
                 }
                 if let translation {
                     TranslationBanners(
-                        translation: translation, barsVisible: bars.visible, palette: palette,
-                        onChooseLanguage: { languagePicker = .source })
+                        translation: translation, barsVisible: bars.visible, paneShown: appearance.showTranslation,
+                        palette: palette, onSwitchTranslator: { showTranslatorPicker = true },
+                        onShowBars: { bars.show() }, onChooseLanguage: { languagePicker = .source })
                 }
             }
         }
@@ -180,14 +185,14 @@ private struct ReaderReady: View {
             }
         }
         // iOS's own sheet for System's languages, asked for by a tap (the paragraph's "Download and
-        // translate"; the banner's Download from Task 8); when it is done the model asks again.
+        // translate", the banner's Download); when it is done the model asks again.
         .systemLanguageDownload(systemDownloadRequest) { request in
             Task { await translation?.systemDownloadFinished(request.source, request.target) }
         }
         .onChange(of: showDisplay || showChapters || languagePicker != nil) { _, open in bars.sheetChanged(open: open) }
         .onChange(of: translation?.banner) { old, new in
-            // With VoiceOver a new failure is said once (a failure hidden after the background never
-            // becomes `.failed`).
+            // With VoiceOver a new failure or needs-download banner is said once (a failure hidden
+            // after the background never becomes `.failed`).
             if let text = TranslationBannerText.announcement(from: old, to: new) {
                 UIAccessibility.post(notification: .announcement, argument: text)
             }
@@ -255,7 +260,8 @@ private struct LanguagePickerHost: View {
     var body: some View {
         LanguagePickerSheet(
             tab: tab, detection: translation.detection, chosenSource: translation.chosenSource,
-            target: translation.target, modelStatus: translation.modelStatus, palette: palette,
+            target: translation.target, provider: translation.provider, modelStatus: translation.modelStatus,
+            palette: palette,
             onSelectSource: { translation.setSourceLanguage($0) },
             onSelectTarget: { translation.setTargetLanguage($0) },
             onOpen: { await translation.checkModel() })
@@ -303,6 +309,12 @@ final class ReaderBars {
     func toggle() {
         visible.toggle()
         restartTimer()
+    }
+
+    /// Shown by a control (the needs-download pill), with the full delay; nothing when already shown.
+    func show() {
+        guard !visible else { return }
+        toggle()
     }
 
     /// A sheet opened (`true`) or every sheet closed.

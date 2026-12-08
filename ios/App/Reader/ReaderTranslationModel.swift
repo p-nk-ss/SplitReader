@@ -94,9 +94,6 @@ final class ReaderTranslationModel {
             case .notDownloaded: return "\(name) · NOT DOWNLOADED"
             }
         }
-
-        /// Offline HQ's line: the language picker's until it is given the provider (Plan 2C Task 8).
-        var line: String? { label(.bergamot) }
     }
 
     /// How long a `downloadingModel` state without a progress below 1 must last before the banner
