@@ -509,6 +509,8 @@ enum TranslationBooks {
 final class FakeKeychainItems: KeychainItems {
     private let items = Mutex<[String: Data]>([:])
     private let refusesWrites: Bool
+    /// When true, `deleteAll` throws (and removes nothing).
+    let refusesDeleteAll = Mutex(false)
     let log: EventLog
 
     init(refusesWrites: Bool = false, log: EventLog = EventLog()) {
@@ -535,6 +537,7 @@ final class FakeKeychainItems: KeychainItems {
 
     func deleteAll(service: String) throws {
         log.add("deleteAll \(service)")
+        if refusesDeleteAll.withLock({ $0 }) { throw KeychainError(status: -25308) }
         items.withLock { items in items = items.filter { !$0.key.hasPrefix(service + "/") } }
     }
 }

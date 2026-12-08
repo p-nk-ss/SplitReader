@@ -136,11 +136,13 @@ public final class KeychainKeyStore: TranslatorKeyStore, CustomStringConvertible
     }
 
     /// Removes every item of this service, whatever its account, and the memory copies (a fresh
-    /// install clears what an earlier install left: Keychain items outlive an uninstall).
-    public func removeAll() {
+    /// install clears what an earlier install left: Keychain items outlive an uninstall). Returns
+    /// whether the Keychain delete succeeded; the memory copies are dropped either way.
+    @discardableResult
+    public func removeAll() -> Bool {
         memory.withLock { memory in
             memory.removeAll()
-            try? items.deleteAll(service: service)
+            return (try? items.deleteAll(service: service)) != nil
         }
     }
 

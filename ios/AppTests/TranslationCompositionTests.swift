@@ -399,8 +399,31 @@ struct TranslationCompositionTests {
             let wipe = try #require(log.firstIndex(of: "deleteAll \(KeychainKeyStore.service)"), "\(log)")
             let refresh = try #require(log.firstIndex(of: "languages"), "\(log)")
             let firstRead = try #require(log.firstIndex { $0.hasPrefix("read ") }, "\(log)")
-            #expect(wipe < refresh && refresh < firstRead, "\(log)")
+            #expect(wipe < firstRead, "no key is read before the earlier install's are removed: \(log)")
+            #expect(refresh < firstRead, "the settings are built after System's refresh: \(log)")
         }
+    }
+
+    @Test("a wipe the Keychain refuses leaves the flag unset; the settings still resolve; the next launch wipes and sets it")
+    func failedWipeIsRetried() async throws {
+        let items = FakeKeychainItems()
+        let suites = SuiteStores()
+        try items.write(service: KeychainKeyStore.service, account: "deepl_key", Data("left".utf8))
+        items.refusesDeleteAll.withLock { $0 = true }
+        try await withRig(Options(keyItems: items, suites: suites)) { rig in
+            #expect(await rig.composition.settings.config.current == .bergamot)
+            #expect(suites.store(TranslationComposition.keysCheckSuiteName).object(forKey: "keys_checked_v1") == nil)
+        }
+        items.refusesDeleteAll.withLock { $0 = false }
+        try await withRig(Options(keyItems: items, suites: suites)) { rig in
+            #expect(await rig.composition.settings.config.configs[.deepl]?.configured == false)
+            #expect(items.value(service: KeychainKeyStore.service, account: "deepl_key") == nil)
+            #expect(suites.store(TranslationComposition.keysCheckSuiteName).object(forKey: "keys_checked_v1") as? Bool == true)
+        }
+        try await withRig(Options(keyItems: items, suites: suites)) { rig in
+            _ = await rig.composition.settings
+        }
+        #expect(items.log.all.filter { $0.hasPrefix("deleteAll") }.count == 2, "the refused one and the one that worked, no third")
     }
 
     @Test("the first launch of an install removes the keys an earlier install left; the next launch keeps them")

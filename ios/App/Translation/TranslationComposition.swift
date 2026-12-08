@@ -160,10 +160,13 @@ final class TranslationComposition {
     }
 
     /// The first launch of an install removes every key an earlier install left, then sets the flag;
-    /// later launches do nothing. Runs before the settings first read a key.
+    /// later launches do nothing. A wipe the Keychain refused leaves the flag unset, so the next
+    /// launch tries again. Runs before the settings first read a key.
     nonisolated static func removeKeysOfEarlierInstall(keys: KeychainKeyStore, flags: any KeyValueStore) {
         guard flags.object(forKey: keysCheckedFlag) as? Bool != true else { return }
-        keys.removeAll()
+        // Accepted cost: a key saved in a session whose wipe failed is removed by the next launch's
+        // successful wipe (the earlier install's keys must not survive for good).
+        guard keys.removeAll() else { return }
         flags.set(true, forKey: keysCheckedFlag)
     }
 }

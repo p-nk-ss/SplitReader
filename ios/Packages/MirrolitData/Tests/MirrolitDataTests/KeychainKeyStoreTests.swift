@@ -173,7 +173,7 @@ struct KeychainKeyStoreTests {
         store.setKey(.deepl, "memory-only")
         items.set { $0.failWrite = false }
 
-        store.removeAll()
+        #expect(store.removeAll(), "the Keychain delete succeeded")
 
         for (p, account) in Self.keyProviders {
             #expect(store.getKey(p) == nil)
@@ -183,14 +183,14 @@ struct KeychainKeyStoreTests {
         #expect(items.stored("deepl_key", service: "other.service") == "y")
     }
 
-    @Test("removeAll drops the memory copies even when the Keychain refuses the delete")
+    @Test("removeAll drops the memory copies even when the Keychain refuses the delete, and says it failed")
     func removeAllFailingDelete() {
         let items = FakeKeychainItems()
         let store = KeychainKeyStore(items: items)
         items.set { $0.failWrite = true }
         store.setKey(.azure, "memory-only")
         items.set { $0.failDelete = true }
-        store.removeAll()
+        #expect(!store.removeAll(), "the Keychain delete failed")
         #expect(store.getKey(.azure) == nil)
     }
 
