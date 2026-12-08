@@ -11,6 +11,10 @@ import UIKit
 struct TranslationBannersTests {
     private typealias Banner = ReaderTranslationModel.Banner
     private static let palette = ReaderPalette.of(.PAPER)
+    /// A failure Retry may cure, its short text the message.
+    private static func transient(_ message: String) -> Banner {
+        .failed(message: message, short: message, persistent: false)
+    }
     /// The largest chrome text size.
     static let largest = DynamicTypeSize.accessibility5
 
@@ -31,7 +35,7 @@ struct TranslationBannersTests {
     @Test("no banner and a failure draw no pill")
     func noPill() {
         #expect(TranslationBannerText.pill(.none) == nil)
-        #expect(TranslationBannerText.pill(.failed("No network")) == nil)
+        #expect(TranslationBannerText.pill(Self.transient("No network")) == nil)
     }
 
     @Test("a download at 0.126 reads Preparing translation… 12%")
@@ -80,7 +84,10 @@ struct TranslationBannersTests {
                 palette: Self.palette, onRetry: {}, onChooseLanguage: {})
         }
         #expect(banners(.translating(5), translatable: true, bars: false).pill?.label == "Translating… 5%")
-        #expect(banners(.failed("x"), translatable: true, bars: false).failure == "x")
+        #expect(banners(Self.transient("x"), translatable: true, bars: false).failure == "x")
+        // Until Task 8 draws it, System's needs-download banner shows as a failure; it has no pill.
+        #expect(banners(.needsDownload(message: "n"), translatable: true, bars: true).failure == "n")
+        #expect(TranslationBannerText.pill(.needsDownload(message: "n")) == nil)
         #expect(banners(.none, translatable: false, bars: true).showsUntranslated)
         #expect(!banners(.none, translatable: false, bars: false).showsUntranslated)
         #expect(!banners(.none, translatable: true, bars: true).showsUntranslated)
@@ -105,11 +112,11 @@ struct TranslationBannersTests {
 
     @Test("with VoiceOver a new failure is announced once")
     func announcement() {
-        #expect(TranslationBannerText.announcement(from: Banner.none, to: .failed("No network")) == "Translation failed. No network")
-        #expect(TranslationBannerText.announcement(from: .translating(4), to: .failed("No network")) != nil)
-        #expect(TranslationBannerText.announcement(from: .failed("No network"), to: .failed("No network")) == nil)
-        #expect(TranslationBannerText.announcement(from: .failed("No network"), to: .failed("Disk full")) != nil)
-        #expect(TranslationBannerText.announcement(from: .failed("No network"), to: Banner.none) == nil)
+        #expect(TranslationBannerText.announcement(from: Banner.none, to: Self.transient("No network")) == "Translation failed. No network")
+        #expect(TranslationBannerText.announcement(from: .translating(4), to: Self.transient("No network")) != nil)
+        #expect(TranslationBannerText.announcement(from: Self.transient("No network"), to: Self.transient("No network")) == nil)
+        #expect(TranslationBannerText.announcement(from: Self.transient("No network"), to: Self.transient("Disk full")) != nil)
+        #expect(TranslationBannerText.announcement(from: Self.transient("No network"), to: Banner.none) == nil)
         #expect(TranslationBannerText.announcement(from: Banner.none, to: .translating(10)) == nil)
         #expect(TranslationBannerText.announcement(from: Banner.none, to: .preparing(nil)) == nil)
     }

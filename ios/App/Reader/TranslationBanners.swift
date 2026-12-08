@@ -29,7 +29,7 @@ enum TranslationBannerText {
         case .preparing(let percent?): Pill(label: "Preparing translation… \(percent)%", progress: nil)
         case .translating(let progress) where progress <= 0: Pill(label: "Translating…", progress: nil)
         case .translating(let progress): Pill(label: "Translating… \(progress)%", progress: progress)
-        case .none, .failed: nil
+        case .none, .failed, .needsDownload: nil
         }
     }
 
@@ -44,7 +44,7 @@ enum TranslationBannerText {
     /// What VoiceOver says when the banner changes from `old` to `new`: a new failure once, nothing
     /// else (the pill's percentages would talk over the reading).
     static func announcement(from old: ReaderTranslationModel.Banner?, to new: ReaderTranslationModel.Banner?) -> String? {
-        guard case .failed(let message) = new, new != old else { return nil }
+        guard case .failed(let message, _, _) = new, new != old else { return nil }
         return failureValue(message)
     }
 }
@@ -126,10 +126,13 @@ struct TranslationBanners: View {
     var showsUntranslated: Bool { !translatable && barsVisible }
     /// The progress pill, whatever the bars do.
     var pill: TranslationBannerText.Pill? { TranslationBannerText.pill(banner) }
-    /// The failure's message, whatever the bars do.
+    /// The failure's message, whatever the bars do. Until Plan 2C Task 8 draws them, System's
+    /// needs-download banner shows as a failure too (its Retry asks the system again).
     var failure: String? {
-        if case .failed(let message) = banner { return message }
-        return nil
+        switch banner {
+        case .failed(let message, _, _), .needsDownload(let message): message
+        case .none, .preparing, .translating: nil
+        }
     }
 
     /// The failure's full card, while the bars show.

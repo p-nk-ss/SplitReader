@@ -392,6 +392,8 @@ final class TranslationRig {
     let fetcher: ControlledFetcher
     let host: FakeHost?
     let database: AppDatabase
+    let transport = RecordingTransport()
+    let system = FakeSystemBackend()
     private var models: [ReaderTranslationModel] = []
 
     init(root: URL, detector: any LanguageDetector, preferences: FakeReadingPreferences, appBackground: Bool) throws {
@@ -411,8 +413,8 @@ final class TranslationRig {
             paths: paths, database: database, preferences: preferences,
             stores: { _ in InMemoryKeyValueStore() }, crashReporter: FakeCrashReporter(),
             manifest: manifest, prefixDirectory: try TranslationAssets.bundled().prefixDirectory,
-            fetcher: fetcher, background: background, transport: RecordingTransport(),
-            keyItems: FakeKeychainItems(), systemBackend: FakeSystemBackend(), bridge: bridge, detector: detector,
+            fetcher: fetcher, background: background, transport: transport,
+            keyItems: FakeKeychainItems(), systemBackend: system, bridge: bridge, detector: detector,
             notifications: NotificationCenter())
         self.preferences = preferences
         live = LiveAppearance(preferences: preferences)
@@ -422,17 +424,24 @@ final class TranslationRig {
         self.host = host
     }
 
-    /// A reader's model for the book `uri`, closed with the rig.
-    func model(_ uri: String = "book", clock: any Clock<Duration> = ContinuousClock()) -> ReaderTranslationModel {
+    /// A reader's model for the book `uri`, closed with the rig; `settings` in place of the
+    /// composition's.
+    func model(
+        _ uri: String = "book", clock: any Clock<Duration> = ContinuousClock(), settings: (any TranslatorSettings)? = nil
+    ) -> ReaderTranslationModel {
         let model = ReaderTranslationModel(
-            uri: uri, composition: composition, preferences: preferences, appearance: live, clock: clock)
+            uri: uri, composition: composition, preferences: preferences, appearance: live, clock: clock,
+            settings: settings)
         models.append(model)
         return model
     }
 
     /// A model with `book` loaded at its start.
-    func opened(_ book: Book, uri: String = "book", clock: any Clock<Duration> = ContinuousClock()) async -> ReaderTranslationModel {
-        let model = model(uri, clock: clock)
+    func opened(
+        _ book: Book, uri: String = "book", clock: any Clock<Duration> = ContinuousClock(),
+        settings: (any TranslatorSettings)? = nil
+    ) async -> ReaderTranslationModel {
+        let model = model(uri, clock: clock, settings: settings)
         await model.bookLoaded(book, at: .START)
         return model
     }
@@ -546,23 +555,65 @@ final class FakeKeychainItems: KeychainItems {
 /// (each engine's own format, `[<PROVIDER>] <text>`, a 401 for the key `bad`). No network.
 final class RecordingTransport: HTTPTransport {
     private let requests = Mutex<[URLRequest]>([])
+    private let holds = Mutex<[String: AsyncGate]>([:])
 
     var sent: [URLRequest] { requests.withLock { $0 } }
 
+    /// Every request to `host` waits at `gate` after it was recorded, before it is answered; nil
+    /// lets them through again.
+    func hold(_ host: String, at gate: AsyncGate?) {
+        holds.withLock { $0[host] = gate }
+    }
+
     func send(_ request: URLRequest) async throws -> Data {
         requests.withLock { $0.append(request) }
+        if let host = request.url?.host(), let gate = holds.withLock({ $0[host] }) { await gate.wait() }
+        try Task.checkCancellation()
         return try await DebugTranslationTransport().send(request)
     }
+
+    /// The texts sent to DeepL (its form's `text` field) with the key each went with, in order.
+    var deeplRequests: [(text: String, key: String)] {
+        sent.compactMap { request in
+            guard request.url?.host()?.hasSuffix("deepl.com") == true else { return nil }
+            let header = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+            for field in body.split(separator: "&") {
+                let parts = field.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard parts.count == 2, parts[0] == "text" else { continue }
+                return (parts[1].removingPercentEncoding ?? "", String(header.dropFirst("DeepL-Auth-Key ".count)))
+            }
+            return nil
+        }
+    }
+
+    /// How many requests were sent to `host`.
+    func count(_ host: String) -> Int { sent.count { $0.url?.host() == host } }
 }
 
-/// Apple's translation played by the debug backend over a private downloads object; logs
-/// "languages" to `log` on every list read.
-struct FakeSystemBackend: SystemTranslationBackend {
+/// Apple's translation played by the debug backend over a private downloads object (English,
+/// German and Russian; a pair of them "supported" until `downloads` has both its languages); logs
+/// "languages" to `log` on every list read and counts every status asked. `unsupported`: every
+/// status answers `.unsupported` while the languages stay listed (a device that lists a pair it
+/// cannot translate).
+final class FakeSystemBackend: SystemTranslationBackend {
     let log: EventLog
     let downloads = DebugSystemDownloads()
+    private let state = Mutex((unsupported: false, statuses: [String]()))
 
     init(log: EventLog = EventLog()) {
         self.log = log
+    }
+
+    var unsupported: Bool {
+        get { state.withLock { $0.unsupported } }
+        set { state.withLock { $0.unsupported = newValue } }
+    }
+
+    /// How many times `status` was asked for `source` → `target`.
+    func statusCalls(_ source: Language, _ target: Language) -> Int {
+        let pair = "\(source.code)>\(target.code)"
+        return state.withLock { $0.statuses.count { $0 == pair } }
     }
 
     func supportedLanguages() async -> Set<Language> {
@@ -571,10 +622,73 @@ struct FakeSystemBackend: SystemTranslationBackend {
     }
 
     func status(_ source: Language, _ target: Language) async -> SystemPairStatus {
-        await DebugSystemBackend(downloads: downloads).status(source, target)
+        let unsupported = state.withLock { state in
+            state.statuses.append("\(source.code)>\(target.code)")
+            return state.unsupported
+        }
+        if unsupported { return .unsupported }
+        return await DebugSystemBackend(downloads: downloads).status(source, target)
     }
 
     func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {
-        try await DebugSystemBackend(downloads: downloads).translate(text, source, target)
+        if unsupported { throw SystemTranslationUnavailableError() }
+        return try await DebugSystemBackend(downloads: downloads).translate(text, source, target)
     }
+}
+
+/// The real settings with their writes held: `saveKey`, `clear` and `select` wait at `gate` (when
+/// set) before they reach the settings (Kotlin `FakeTranslatorSettings.writeDelay`).
+final class HeldSettings: TranslatorSettings {
+    let inner: any TranslatorSettings
+    private let held = Mutex<AsyncGate?>(nil)
+
+    init(_ inner: any TranslatorSettings) {
+        self.inner = inner
+    }
+
+    var gate: AsyncGate? {
+        get { held.withLock { $0 } }
+        set { held.withLock { $0 = newValue } }
+    }
+
+    /// When set before a subscription, its values are passed on only once the gate opens (settings
+    /// slow to be read).
+    var updatesGate: AsyncGate? {
+        get { heldUpdates.withLock { $0 } }
+        set { heldUpdates.withLock { $0 = newValue } }
+    }
+    private let heldUpdates = Mutex<AsyncGate?>(nil)
+
+    var config: TranslatorConfigState { inner.config }
+
+    func configUpdates() -> AsyncStream<TranslatorConfigState> {
+        guard let gate = updatesGate else { return inner.configUpdates() }
+        let inner = inner.configUpdates()
+        return AsyncStream { continuation in
+            let forward = Task {
+                await gate.wait()
+                for await value in inner { continuation.yield(value) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in forward.cancel() }
+        }
+    }
+
+    func select(_ p: TranslationProvider) async {
+        await gate?.wait()
+        await inner.select(p)
+    }
+
+    func saveKey(_ p: TranslationProvider, key: String?, secondary: String?) async {
+        await gate?.wait()
+        await inner.saveKey(p, key: key, secondary: secondary)
+    }
+
+    func clear(_ p: TranslationProvider) async {
+        await gate?.wait()
+        await inner.clear(p)
+    }
+
+    func resetUsage(_ p: TranslationProvider) async { await inner.resetUsage(p) }
+    func refresh() async { await inner.refresh() }
 }

@@ -77,14 +77,38 @@ struct ModelStatusTests {
         }
     }
 
-    @Test("the strip names Offline HQ and its state")
-    func lineNotDownloaded() {
-        #expect(ReaderTranslationModel.ModelStatus.notDownloaded.line == "OFFLINE HQ · NOT DOWNLOADED")
-        #expect(ReaderTranslationModel.ModelStatus.downloaded.line == "OFFLINE HQ · DOWNLOADED")
+    @Test("System without its languages reads as not downloaded, with them as downloaded")
+    func systemLanguages() async throws {
+        try await withTranslationRig(preferences: preferences(.german)) { rig in
+            await rig.composition.settings.select(.system)
+            let model = await rig.opened(TranslationBooks.numbered(3))
+
+            await model.checkModel()
+            #expect(model.modelStatus == .notDownloaded)
+
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+            await model.checkModel()
+            #expect(model.modelStatus == .downloaded)
+        }
     }
 
-    @Test("an unknown state makes no claim")
-    func lineUnknown() {
+    @Test("the strip names the on-device engine and its state; an online engine has none", arguments: TranslationProvider.allCases)
+    func label(provider: TranslationProvider) {
+        typealias Status = ReaderTranslationModel.ModelStatus
+        let name: String? = switch provider {
+        case .bergamot: "OFFLINE HQ"
+        case .system: "SYSTEM"
+        case .quickTranslate, .googleCloud, .deepl, .azure: nil
+        }
+        #expect(Status.downloaded.label(provider) == name.map { "\($0) · DOWNLOADED" })
+        #expect(Status.notDownloaded.label(provider) == name.map { "\($0) · NOT DOWNLOADED" })
+        #expect(Status.unknown.label(provider) == nil)
+    }
+
+    @Test("the picker's line, until it is given the provider, is Offline HQ's")
+    func line() {
+        #expect(ReaderTranslationModel.ModelStatus.notDownloaded.line == "OFFLINE HQ · NOT DOWNLOADED")
+        #expect(ReaderTranslationModel.ModelStatus.downloaded.line == "OFFLINE HQ · DOWNLOADED")
         #expect(ReaderTranslationModel.ModelStatus.unknown.line == nil)
     }
 }

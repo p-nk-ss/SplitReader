@@ -179,6 +179,11 @@ private struct ReaderReady: View {
                 LanguagePickerHost(translation: translation, tab: tab, palette: palette)
             }
         }
+        // iOS's own sheet for System's languages, asked for by a tap (the paragraph's "Download and
+        // translate"; the banner's Download from Task 8); when it is done the model asks again.
+        .systemLanguageDownload(systemDownloadRequest) { request in
+            Task { await translation?.systemDownloadFinished(request.source, request.target) }
+        }
         .onChange(of: showDisplay || showChapters || languagePicker != nil) { _, open in bars.sheetChanged(open: open) }
         .onChange(of: translation?.banner) { old, new in
             // With VoiceOver a new failure is said once (a failure hidden after the background never
@@ -200,6 +205,11 @@ private struct ReaderReady: View {
             flushToken += 1
             viewModel.didLeave()
         }
+    }
+
+    /// The model's request for iOS's download sheet; the sheet's host sets it back to nil.
+    private var systemDownloadRequest: Binding<SystemDownloadRequest?> {
+        Binding(get: { translation?.systemDownloadRequest }, set: { translation?.systemDownloadRequest = $0 })
     }
 
     /// Slide and fade; fade only with Reduce Motion.
