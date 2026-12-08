@@ -1040,6 +1040,25 @@ struct ReaderTranslatorTests {
         }
     }
 
+    /// Final review M3: a reset (a target A → B → A, System → another → System) clears the banner's
+    /// pair, and the new subscription's first value can already be the same `.needsDownload` as the
+    /// last one seen (the engine checked before the model followed it). That value must still ask
+    /// the system about its pair, which gives the banner its pair back; else Download does nothing.
+    @Test("after a reset, the same needs-download state as before asks about its pair again")
+    func resetThenTheSameNeedsDownload() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = rig.model()
+            model.receive(TranslationUpdate(state: Self.needsEnDe))
+            await eventually { model.banner == Self.enDeNeedsDownload }
+            let statuses = rig.system.statusCalls(.english, .german)
+
+            model.setTargetLanguage(.french)  // a reset: the banner's pair is forgotten
+            model.receive(TranslationUpdate(state: Self.needsEnDe))  // the same state, first after it
+
+            await eventually { rig.system.statusCalls(.english, .german) == statuses + 1 }
+        }
+    }
+
     @Test("System without its languages: the needs-download banner; the sheet done and the pair installed, the book translates with no second tap")
     func systemNeedsDownloadThenInstalled() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in

@@ -635,6 +635,10 @@ final class ReaderTranslationModel {
         systemRetrySpent = false
         needsDownloadPair = nil
         systemCheck?.cancel()
+        // The first state after the reset can equal the last one seen (the engine got there before
+        // the new subscription started): it must still be handled, or a needs-download banner would
+        // keep showing with no pair for its Download.
+        retryAsked = true
         let token = resetToken
         send { [weak self] engine in
             await call(engine)
