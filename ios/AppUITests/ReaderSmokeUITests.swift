@@ -31,6 +31,8 @@ final class ReaderSmokeUITests: XCTestCase {
     private static let noPacks = "/var/empty/mirrolit-ui-test-no-packs"
     /// A paragraph's translation column while its translation is awaited (the shimmer's label).
     private let awaited = "Translating"
+    /// `testTranslators`' `-debugPackDelay`: a pack's download lasts at least this long.
+    private static let packDelaySeconds = 5
 
     override func setUp() {
         continueAfterFailure = false
@@ -570,7 +572,8 @@ final class ReaderSmokeUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
         var app = launch(
-            ["-debugFreshData", "-debugImport", books("en-novel.epub"), "-debugTarget", "de", "-debugTranslators"],
+            ["-debugFreshData", "-debugImport", books("en-novel.epub"), "-debugTarget", "de", "-debugTranslators",
+             "-debugPackDelay", "\(Self.packDelaySeconds)"],
             packs: packs)
         waitForCards(app, [novel])
 
@@ -718,19 +721,13 @@ final class ReaderSmokeUITests: XCTestCase {
         let reopened = settledPosition(app)
         XCTAssertTrue(reopened.samePlace(top), "the book reopens at its place: \(reopened), before \(top)")
         openTranslatorPicker(app)
-        // The pill's labels as they go, read every 0.1 s from the tap on (XCUITest's wait for the app
-        // to go idle after a tap would outlast the local pack's install) until the translation is back.
-        let topID = "translation_\(top.chapter)_\(top.paragraph)"
-        var pillLabels: [String] = []
-        let bergamot = translatorRow(app, "bergamot").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        withoutIdleWait { bergamot.tap() }
-        _ = waitUntil(timeout: 240, every: 0.1) {
-            let found = self.snapshotElements(app) { $0 == "translation_banner" || $0 == topID }
-            if let label = found["translation_banner"]?.label, !pillLabels.contains(label) { pillLabels.append(label) }
-            return found[topID]?.label == offlineText
-        }
-        print("ReaderSmokeUITests.translators: pill after the pack's delete \(pillLabels)")
-        XCTAssertTrue(pillLabels.contains { $0.hasPrefix("Preparing translation") }, "the deleted pack is prepared again: \(pillLabels)")
+        // The pack is fetched again; `-debugPackDelay` holds its model file back for
+        // `packDelaySeconds`, so "Preparing translation…" lasts long enough for ordinary waits.
+        translatorRow(app, "bergamot").tap()
+        XCTAssertTrue(waitForAbsence(translatorRow(app, "bergamot"), timeout: 5), "the tap on Offline HQ landed: the picker closed")
+        let pill = element(app, "translation_banner")
+        XCTAssertTrue(waitUntil(timeout: 10) { pill.exists && pill.label.hasPrefix("Preparing translation") },
+                      "the deleted pack is prepared again: \(pill.exists ? pill.label : "no pill")")
         XCTAssertTrue(waitUntil(timeout: 240) { topTranslation.label == offlineText },
                       "Offline HQ's text returns: \(topTranslation.label.prefix(80))")
         showBars(app)
@@ -800,11 +797,13 @@ final class ReaderSmokeUITests: XCTestCase {
         app.buttons["api_key_save"].tap()
     }
 
-    /// No element's label or value holds `text`.
+    /// No element's label or value holds `text`, the book's paragraphs aside.
     private func assertNothingShows(_ app: XCUIApplication, _ text: String, _ what: String) {
         guard let root = try? app.snapshot() else { return XCTFail("\(what): no snapshot") }
         var shown: [String] = []
         func visit(_ node: any XCUIElementSnapshot) {
+            // The book's own text (behind the sheets) may hold a short key such as `bad`.
+            if node.identifier.hasPrefix("original_") || node.identifier.hasPrefix("translation_") { return }
             let value = node.value as? String ?? ""
             if node.label.contains(text) || value.contains(text) { shown.append(node.identifier) }
             for child in node.children { visit(child) }

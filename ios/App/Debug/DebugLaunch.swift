@@ -14,6 +14,9 @@ import MirrolitData
 ///   The simulator reads the host's paths.
 /// - `-debugPacks <folder>` serves Offline HQ's packs from a local folder (`DebugPackFetcher`):
 ///   the app translates without the network.
+/// - `-debugPackDelay <seconds>` makes that local fetcher wait so long before it serves a pack's model
+///   file, so a pack's download ("Preparing translation…") lasts long enough to be seen; absent, not a
+///   number or negative: no delay.
 /// - `-debugTarget <language code>` sets the target language at launch; an unknown code is ignored.
 /// - `-debugTranslators` replaces the online engines' transport (`DebugTranslationTransport`) and
 ///   Apple's translation (`DebugSystemBackend`): nothing reaches the network or the Translation
@@ -25,6 +28,8 @@ struct DebugLaunch {
     /// `-debugPacks`: an absolute folder, or nil (no flag, no value, a relative path).
     let packs: URL?
     let target: Language?
+    /// `-debugPackDelay`: the wait before a pack's model file is served; nil without a valid value.
+    let packDelay: Duration?
 
     init(arguments: [String]) {
         freshData = arguments.contains("-debugFreshData")
@@ -36,6 +41,9 @@ struct DebugLaunch {
         }
         (packs, packsProblem) = Self.packs(arguments)
         target = Self.value(of: "-debugTarget", in: arguments).flatMap { Language.fromCodeOrNull($0) }
+        packDelay = Self.value(of: "-debugPackDelay", in: arguments).flatMap(Double.init).flatMap { seconds in
+            seconds.isFinite && seconds >= 0 ? .milliseconds(Int((seconds * 1000).rounded())) : nil
+        }
     }
 
     /// Why `-debugPacks` will not do what was asked, logged at launch: no folder given or a relative
@@ -97,7 +105,7 @@ struct DebugLaunch {
 
     /// `-debugPacks`: the local fetcher, or nil for the network.
     func packFetcher() -> (any PackFetcher)? {
-        packs.map { DebugPackFetcher(folder: $0) }
+        packs.map { DebugPackFetcher(folder: $0, delay: packDelay ?? .zero) }
     }
 
     /// `-debugTarget`: stores the target language (before any screen reads it).
