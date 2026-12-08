@@ -6,9 +6,32 @@ import Synchronization
 
 // `-debugTranslators` (Debug builds only): every translation engine answers without the network and
 // without Apple's Translation framework, so the UI smoke test can drive the picker, the keys and the
-// System banner in the simulator. The Keychain stays real (the keys go through the composition's one
-// key store as in production); `-debugFreshData` removes them. Nothing here logs a request, a URL or
-// a key.
+// System banner in the simulator. The keys go through the composition's one key store as in
+// production, but its items are `DebugKeychainItems`, held in this process's memory: nothing is ever
+// written to the Keychain, and the keys are gone when the process ends. Nothing here logs a request,
+// a URL or a key.
+
+/// The key store's items under `-debugTranslators`: in memory, for this process only. Never the
+/// Keychain (no UI test may write to it).
+final class DebugKeychainItems: KeychainItems {
+    private let items = Mutex<[String: [String: Data]]>([:])
+
+    func read(service: String, account: String) throws -> Data? {
+        items.withLock { $0[service]?[account] }
+    }
+
+    func write(service: String, account: String, _ value: Data) throws {
+        items.withLock { $0[service, default: [:]][account] = value }
+    }
+
+    func delete(service: String, account: String) throws {
+        _ = items.withLock { $0[service]?.removeValue(forKey: account) }
+    }
+
+    func deleteAll(service: String) throws {
+        _ = items.withLock { $0.removeValue(forKey: service) }
+    }
+}
 
 /// The online engines' transport, answering each engine in that engine's own response format (so its
 /// real parsing runs) with the translation `"[<PROVIDER raw value>] <original text>"`. A key engine

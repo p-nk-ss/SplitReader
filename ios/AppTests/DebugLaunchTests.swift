@@ -31,17 +31,37 @@ struct DebugLaunchTests {
         #expect(DebugLaunch(arguments: ["/path/Mirrolit", "-debugImport", ""]).imports.isEmpty)
     }
 
-    @Test("-debugTranslators: the debug transport and System backend over the real Keychain")
+    @Test("-debugTranslators: the debug transport and System backend, the keys in memory and never the Keychain")
     func translators() throws {
         let launch = DebugLaunch(arguments: ["/path/Mirrolit", "-debugFreshData", "-debugTranslators"])
         #expect(launch.translators)
         let backends = try #require(launch.translatorBackends())
         #expect(backends.transport is DebugTranslationTransport)
         #expect(backends.systemBackend is DebugSystemBackend)
-        #expect(backends.keyItems is SecItemKeychain)
+        #expect(backends.keyItems is DebugKeychainItems)
+        #expect(!(backends.keyItems is SecItemKeychain))
     }
 
-    @Test("production: the network transport, the real Keychain, Apple's translation")
+    @Test("-debugTranslators' items keep each service's accounts apart, delete one or all of a service")
+    func debugItems() throws {
+        let items = DebugKeychainItems()
+        #expect(try items.read(service: "s", account: "a") == nil)
+        try items.write(service: "s", account: "a", Data("one".utf8))
+        try items.write(service: "s", account: "b", Data("two".utf8))
+        try items.write(service: "other", account: "a", Data("kept".utf8))
+        try items.write(service: "s", account: "a", Data("three".utf8))
+        #expect(try items.read(service: "s", account: "a") == Data("three".utf8))
+        #expect(try items.read(service: "s", account: "b") == Data("two".utf8))
+        try items.delete(service: "s", account: "b")
+        #expect(try items.read(service: "s", account: "b") == nil)
+        try items.delete(service: "s", account: "missing")
+        try items.deleteAll(service: "s")
+        #expect(try items.read(service: "s", account: "a") == nil)
+        #expect(try items.read(service: "other", account: "a") == Data("kept".utf8))
+        try items.deleteAll(service: "none")
+    }
+
+    @Test("production (no -debugTranslators): the network transport, the real Keychain, Apple's translation")
     func production() {
         let backends = TranslatorBackends.production()
         #expect(backends.transport is URLSessionTransport)

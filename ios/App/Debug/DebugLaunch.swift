@@ -17,7 +17,7 @@ import MirrolitData
 /// - `-debugTarget <language code>` sets the target language at launch; an unknown code is ignored.
 /// - `-debugTranslators` replaces the online engines' transport (`DebugTranslationTransport`) and
 ///   Apple's translation (`DebugSystemBackend`): nothing reaches the network or the Translation
-///   framework. The Keychain stays the real one.
+///   framework. The keys are kept in memory (`DebugKeychainItems`), never in the Keychain.
 struct DebugLaunch {
     let freshData: Bool
     let translators: Bool
@@ -87,12 +87,12 @@ struct DebugLaunch {
         }
     }
 
-    /// `-debugTranslators`: the debug transport and System backend over the real Keychain; nil for
-    /// production.
+    /// `-debugTranslators`: the debug transport and System backend, the keys in memory (never the
+    /// Keychain); nil for production.
     func translatorBackends() -> TranslatorBackends? {
         guard translators else { return nil }
         return TranslatorBackends(
-            transport: DebugTranslationTransport(), keyItems: SecItemKeychain(), systemBackend: DebugSystemBackend())
+            transport: DebugTranslationTransport(), keyItems: DebugKeychainItems(), systemBackend: DebugSystemBackend())
     }
 
     /// `-debugPacks`: the local fetcher, or nil for the network.
