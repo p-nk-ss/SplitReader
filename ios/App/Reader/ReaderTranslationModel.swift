@@ -135,6 +135,14 @@ final class ReaderTranslationModel {
     /// the translation shown.
     var canFillChapter: Bool { provider.requiresApiKey && snapshot.shown }
 
+    /// System (Apple) lists the reader's pair (`systemProvider.supports`, from the languages its last
+    /// refresh read): the only thing that lists the System row in the reader's picker. False while
+    /// the book is untranslatable (no `source` then).
+    var systemSupportsPair: Bool {
+        guard let source else { return false }
+        return composition.systemProvider.supports(source, target)
+    }
+
     @ObservationIgnored let uri: String
     @ObservationIgnored private let composition: TranslationComposition
     /// The translator settings, asked of the composition once.

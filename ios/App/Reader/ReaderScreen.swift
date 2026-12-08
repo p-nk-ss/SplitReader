@@ -103,8 +103,8 @@ private struct ReaderReady: View {
     @State private var showChapters = false
     /// The language picker, open on this tab.
     @State private var languagePicker: LanguagePickerTab?
-    /// The translator picker: set by the top bar's Translator and the banners' Switch translator.
-    /// Nothing presents it yet (Plan 2C Task 9 does).
+    /// The translator picker: set by the top bar's Translator and the banners' Switch translator;
+    /// set back by the sheet's dismissal.
     @State private var showTranslatorPicker = false
     @State private var flushToken = 0
     @Environment(\.scenePhase) private var scenePhase
@@ -189,7 +189,16 @@ private struct ReaderReady: View {
         .systemLanguageDownload(systemDownloadRequest) { request in
             Task { await translation?.systemDownloadFinished(request.source, request.target) }
         }
-        .onChange(of: showDisplay || showChapters || languagePicker != nil) { _, open in bars.sheetChanged(open: open) }
+        // The translator picker (and the key sheet over it).
+        .sheet(isPresented: $showTranslatorPicker) {
+            if let translation {
+                TranslatorPickerHost(translation: translation, palette: palette)
+            }
+        }
+        // The key sheet is only ever over the picker: the picker's flag covers both.
+        .onChange(of: showDisplay || showChapters || languagePicker != nil || showTranslatorPicker) { _, open in
+            bars.sheetChanged(open: open)
+        }
         .onChange(of: translation?.banner) { old, new in
             // With VoiceOver a new failure or needs-download banner is said once (a failure hidden
             // after the background never becomes `.failed`).
@@ -265,6 +274,39 @@ private struct LanguagePickerHost: View {
             onSelectSource: { translation.setSourceLanguage($0) },
             onSelectTarget: { translation.setTargetLanguage($0) },
             onOpen: { await translation.checkModel() })
+    }
+}
+
+/// The translator picker over the book's translation model: reading the model here keeps the open
+/// sheet on the settings as they are now (a key saved elsewhere, usage counted by a running segment).
+/// Opening it reads the keys and usage again (`refreshConfig`).
+struct TranslatorPickerHost: View {
+    let translation: ReaderTranslationModel
+    let palette: ReaderPalette
+
+    /// The settings now; before their first value (never seen once a book shows), the provider alone.
+    static func config(_ translation: ReaderTranslationModel) -> TranslatorConfigState {
+        translation.config ?? TranslatorConfigState(current: translation.provider, configs: [:])
+    }
+
+    static func content(_ translation: ReaderTranslationModel) -> TranslatorPickerContent {
+        TranslatorPickerContent.make(
+            config(translation), systemSupportsPair: translation.systemSupportsPair,
+            canFillChapter: translation.canFillChapter)
+    }
+
+    var body: some View {
+        let translation = translation
+        TranslatorPickerSheet(
+            content: Self.content(translation), config: Self.config(translation), palette: palette,
+            onSelect: { p in Task { await translation.selectProvider(p) } },
+            onConfigure: { p, key, secondary in
+                Task { await translation.configureProvider(p, key: key, secondary: secondary) }
+            },
+            onClear: { p in Task { await translation.clearProvider(p) } },
+            onResetUsage: { p in Task { await translation.resetUsage(p) } },
+            onFillChapter: { translation.fillChapter() })
+        .task { await translation.refreshConfig() }
     }
 }
 
