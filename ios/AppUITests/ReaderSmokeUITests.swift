@@ -585,6 +585,7 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 120) { self.awaitedOnScreen(app).isEmpty }, "the first screen is translated")
         dragText(app, by: -200, hold: true)
         let top = settledPosition(app)
+        XCTAssertGreaterThan(top.offset, 0, "the drag left the place inside a paragraph: \(top)")
         let topOriginal = element(app, "original_\(top.chapter)_\(top.paragraph)")
         let topTranslation = element(app, "translation_\(top.chapter)_\(top.paragraph)")
         XCTAssertTrue(waitUntil(timeout: 60) { topTranslation.exists && topTranslation.label != self.awaited },
