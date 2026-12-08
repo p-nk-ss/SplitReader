@@ -62,6 +62,13 @@ final class TestFlow<T: Sendable>: Sendable {
     }
 }
 
+/// A flag set from a task and read from the test.
+final class Flag: Sendable {
+    private let value = Mutex(false)
+    var isSet: Bool { value.withLock { $0 } }
+    func set() { value.withLock { $0 = true } }
+}
+
 /// Kotlin `FakeTranslatorSettings`: logs every command ("select AZURE", "saveKey DEEPL" — never the
 /// key), its config a `TestFlow`.
 final class RecordingSettings: TranslatorSettings {
@@ -90,10 +97,17 @@ final class FakeSettingsTranslation: SettingsTranslation {
     let packs = TestFlow<[InstalledPack]>([])
     let cache = TestFlow(0)
     var deleteGate: AsyncGate?
+    /// When set, the settings are built only once it opens (System's language list is slow).
+    var settingsGate: AsyncGate?
     private(set) var deletes: [ModelPair] = []
     var systemConfigured = false
 
-    var settings: any TranslatorSettings { get async { recording } }
+    var settings: any TranslatorSettings {
+        get async {
+            await settingsGate?.wait()
+            return recording
+        }
+    }
     var installedPacks: AsyncStream<[InstalledPack]> { packs.stream() }
 
     func deletePack(_ pair: ModelPair) async {
@@ -110,6 +124,7 @@ final class FakeSettingsTranslation: SettingsTranslation {
 /// the config, packs and cache count follow their streams while the screen shows, a pack is deleted
 /// through the composition, and the default target is the reader's own preference.
 @MainActor
+@Suite(.timeLimit(.minutes(1)))
 struct SettingsViewModelTests {
     private static let enDe = ModelPair(source: .english, target: .german)!
     private static let enFr = ModelPair(source: .english, target: .french)!
@@ -209,9 +224,15 @@ struct SettingsViewModelTests {
             #expect(row?.action == "Deleting…")
             #expect(SettingsContent(vm).packRows.first { $0.pair == Self.enFr }?.action == "Delete")
 
-            // A second tap (in a task of its own: a second delete would wait at the gate too).
-            let second = Task { await vm.deletePack(Self.enDe) }
-            await settle(.milliseconds(100))
+            // A second tap (in a task of its own: a second delete would wait at the gate too). An
+            // ignored tap returns at once; one that went through reaches the composition.
+            let secondDone = Flag()
+            let second = Task {
+                await vm.deletePack(Self.enDe)
+                secondDone.set()
+            }
+            await eventually { secondDone.isSet || fake.deletes.count > 1 }
+            #expect(secondDone.isSet, "the second tap waits like a delete")
             #expect(fake.deletes == [Self.enDe])
             #expect(vm.packs.count == 2)
 
@@ -293,10 +314,18 @@ struct SettingsViewModelTests {
         let vm = make(fake)
         let first = Task { await vm.appeared() }
         await eventually { fake.recording.flow.active == 1 && fake.packs.active == 1 && fake.cache.active == 1 }
-        let second = Task { await vm.appeared() }
-        await eventually { fake.recording.log.all.count { $0 == "refresh" } == 2 }
-        await settle(.milliseconds(100))
-
+        // With everything followed already, the second appearance only refreshes and returns; one
+        // that follows a stream again never returns by itself.
+        let secondDone = Flag()
+        let second = Task {
+            await vm.appeared()
+            secondDone.set()
+        }
+        await eventually {
+            secondDone.isSet || fake.recording.flow.subscriptions > 1 || fake.packs.subscriptions > 1
+                || fake.cache.subscriptions > 1
+        }
+        #expect(fake.recording.log.all.count { $0 == "refresh" } == 2)
         #expect(fake.recording.flow.subscriptions == 1)
         #expect(fake.packs.subscriptions == 1)
         #expect(fake.cache.subscriptions == 1)
@@ -305,6 +334,25 @@ struct SettingsViewModelTests {
         second.cancel()
         await first.value
         await second.value
+    }
+
+    /// The settings are built once System's language list is read (up to 10 s): the packs and the
+    /// cache count do not wait for them ("No Offline HQ packs downloaded yet" would be false meanwhile).
+    @Test("the packs and the cache count show before the settings are built")
+    func feedsBeforeTheSettings() async {
+        let fake = FakeSettingsTranslation()
+        fake.packs.value = [InstalledPack(pair: Self.enDe, bytes: 31_400_000)]
+        fake.cache.value = 5
+        let gate = AsyncGate()
+        fake.settingsGate = gate
+        let vm = make(fake)
+        await shown(vm) {
+            await eventually { vm.packs.map(\.pair) == [Self.enDe] && vm.cachedCount == 5 }
+
+            gate.open()  // then the config follows, and the keys and usage are read again
+            await eventually { vm.config?.current == .quickTranslate }
+            await eventually { fake.recording.log.all == ["refresh"] }
+        }
     }
 
     @Test("System is listed when the system lists languages, read at each appearance and when the picker opens")

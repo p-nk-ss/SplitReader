@@ -69,23 +69,33 @@ final class SettingsViewModel {
         Set(followers.filter { !$0.value.cancelled }.map(\.key))
     }
 
-    /// The screen shows: the target and the settings are read again (keys and usage: `refresh`),
-    /// then the config, the packs and the cache count are followed until this task is cancelled.
+    /// The screen shows: the packs and the cache count are followed at once; the target and the
+    /// settings are read again (keys and usage: `refresh`) and the config is followed once the
+    /// settings are built (they wait for System's language list); all until this task is cancelled.
     func appeared() async {
         target = preferences.getTargetLanguage()
-        let settings = await translation.settings
-        guard !Task.isCancelled else { return }
-        systemListed = translation.systemConfigured
         let lease = Lease()
         let feeds = Feed.allCases.filter { followers[$0].map(\.cancelled) ?? true }
         for feed in feeds { followers[feed] = lease }
         await withTaskCancellationHandler {
             await withDiscardingTaskGroup { group in
-                group.addTask { await settings.refresh() }
-                for feed in feeds {
+                for feed in feeds where feed != .config {
                     group.addTask {
-                        await self.follow(feed, settings)
+                        await self.follow(feed, nil)
                         await self.ended(feed, lease)
+                    }
+                }
+                let settings = await translation.settings
+                guard !Task.isCancelled else {
+                    ended(.config, lease)  // never started
+                    return
+                }
+                systemListed = translation.systemConfigured
+                group.addTask { await settings.refresh() }
+                if feeds.contains(.config) {
+                    group.addTask {
+                        await self.follow(.config, settings)
+                        await self.ended(.config, lease)
                     }
                 }
             }
@@ -157,9 +167,11 @@ final class SettingsViewModel {
 
     // MARK: Following
 
-    private func follow(_ feed: Feed, _ settings: any TranslatorSettings) async {
+    /// `settings`: the config's source (nil for the other feeds, which do not need it).
+    private func follow(_ feed: Feed, _ settings: (any TranslatorSettings)?) async {
         switch feed {
         case .config:
+            guard let settings else { return }
             for await value in settings.configUpdates() { config = value }
         case .packs:
             for await value in translation.installedPacks { packs = value }
