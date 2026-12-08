@@ -418,11 +418,11 @@ import Testing
     /// "Привет", 0x98 (U+FFFD in Java's table, U+0098 in iconv's) and a raw form feed, in windows-1251.
     private let privet: [UInt8] = [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2, 0x98, 0x0C]
 
-    /// What an Android device reads as windows-1251: the three charset probes of 2026-12-08
+    /// What an Android device reads as windows-1251: the four charset probes of 2026-12-08
     /// (`Charset.forName` and a KXmlParser parse on Android emulators -- the first on API 26, 30, 33,
-    /// 35 and 37, the second and third on API 26 and 37 -- identical on every level). ICU's rule: the
-    /// name's ASCII letters and digits, lower-cased, leading zeros of a digit run dropped, is an alias
-    /// of windows-1251; or the name starts with a literal lower-case "x-" and the rest is one.
+    /// 35 and 37, the others on API 26 and 37 -- identical on every level). The rule: the name's ASCII
+    /// letters and digits, lower-cased, leading zeros of a digit run dropped, is an alias of
+    /// windows-1251; or it is one after at most two literal lower-case "x-" prefixes are taken off.
     @Test("every name the probes saw a device read as windows-1251 is decoded with Java's table")
     func androidWindows1251Spellings() throws {
         let expected = ["S FictionBook", "S p", "T \u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}\u{FFFD}\u{0C}", "E p", "E FictionBook"]
@@ -439,7 +439,9 @@ import Testing
             "ansi1251", "IBM5347", "Windows_1251", "ibm5347p1001998", "IBM-5347_p100-1998", "x-CP1251",
             "x-ibm-5347", "x-cp01251", "x--cp1251", "x-windows1251", "x-ANSI_1251", "x-x-cp1251",
         ]
-        for name in firstProbe + laterProbes {
+        // Fourth probe: two "x-" prefixes.
+        let fourthProbe = ["x-x-cp1251", "x-x-windows-1251", "x-x-CP_1251", "x-x-ibm-05347"]
+        for name in firstProbe + laterProbes + fourthProbe {
             expectEvents(try events(cp1251("", privet, encoding: name)), expected)
         }
     }
@@ -454,11 +456,42 @@ import Testing
             "X-cp1251", "X-CP1251", "X-CP_1251", "X-WINDOWS-1251", "x_cp1251", "xcp1251", "x.cp:1251",
             "CP5347", "cp-5347", "x-cp5347", "cp1251_P100", "0cp1251", "cp1251-0", "cp12510", "cp0", "x-",
         ]
+        // Fourth probe: a third "x-" prefix, an upper-case one, nothing after the prefixes.
+        let fourthProbe = ["x-x-x-cp1251", "x-x-x-x-x-x-cp1251", "x-x-cp5347", "x-X-cp1251", "x-x-", "x-win1251"]
         // Other spellings of refused names, and one on the refused list before the probes.
         let others = ["MS-CYRL", "MS_CP1251", "WIN_1251", "CP-5347", "X-ANSI-1251"]
-        for name in firstProbe + laterProbes + others {
+        for name in firstProbe + laterProbes + fourthProbe + others {
             #expect(throws: XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: \(name)")) {
                 try events(cp1251("", privet, encoding: name))
+            }
+        }
+    }
+
+    /// Not probed: a hostile chain of "x-" prefixes fails at once with the device's message (a device
+    /// takes off at most two -- fourth probe), and past the declaration's 8,192 chars as KXmlParser does.
+    @Test("a declaration of thousands of x- prefixes fails quickly with a thrown error")
+    func longChainOfXPrefixes() throws {
+        let inCap = String(repeating: "x-", count: 4_000) + "cp1251"
+        #expect(throws: XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: \(inCap)")) {
+            try events(cp1251("", privet, encoding: inCap))
+        }
+        let pastCap = String(repeating: "x-", count: 4_100) + "cp1251"
+        #expect(throws: XmlPullParserException(message: "Invalid stream or encoding: java.lang.ArrayIndexOutOfBoundsException")) {
+            try events(cp1251("", privet, encoding: pastCap))
+        }
+    }
+
+    /// Real charsets whose names start with "x-" are not spellings of windows-1251: they go to
+    /// libxml2, whatever it then makes of them -- never the device's refusal made here.
+    @Test("x-mac-cyrillic and x-sjis are left to libxml2, not refused as spellings of windows-1251")
+    func otherXCharsetsGoToLibxml2() {
+        for name in ["x-mac-cyrillic", "x-sjis", "x-x-mac-cyrillic"] {
+            do {
+                _ = try events(cp1251("", [0x41], encoding: name))
+            } catch let error as XmlPullParserException {
+                #expect(!error.message.hasPrefix("Invalid stream or encoding:"), "\(name): \(error.message)")
+            } catch {
+                Issue.record("\(name): \(error)")
             }
         }
     }
