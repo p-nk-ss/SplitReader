@@ -12,7 +12,9 @@ private final class Hold: Sendable {
 
 /// `ReaderTranslationEngineTest.kt`'s `FakeRepo`: translates to "<target code>:<text>", can fail,
 /// throw a stray `CancellationError`, or hold chosen calls; records every call, how many run at once,
-/// and whether a call returned into a cancelled task.
+/// and whether a call returned into a cancelled task. `prepare` yields `prepareProgress`; a text in
+/// `repairOnce` throws `OfflinePackRepairNeededError` at its first call, and the next `prepare` (the
+/// repair) yields `repairProgress` instead, held after its first value by `holdRepairPrepare`.
 private final class EngineRepo: TranslationRepository, @unchecked Sendable {
     private let lock = NSLock()
     private var _resolution: @Sendable (TranslationProvider) -> Resolution = { .ready($0) }
@@ -26,6 +28,11 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
     private var _returnedCancelled: [String: Bool] = [:]
     private var returnGates: [String: Gate] = [:]
     private var _ready: @Sendable (Language) -> Bool = { _ in true }
+    private var _prepareProgress: [Float] = []
+    private var _repairProgress: [Float] = []
+    private var _repairOnce: Set<String> = []
+    private var repairPending = false
+    private var repairHold: Hold?
 
     /// Far above any test's legitimate call count: past it the engine re-plans forever.
     private static let RUNAWAY_LIMIT = 3_000
@@ -46,7 +53,26 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
         get { lock.withLock { _ready } }
         set { lock.withLock { _ready = newValue } }
     }
+    var prepareProgress: [Float] {
+        get { lock.withLock { _prepareProgress } }
+        set { lock.withLock { _prepareProgress = newValue } }
+    }
+    var repairProgress: [Float] {
+        get { lock.withLock { _repairProgress } }
+        set { lock.withLock { _repairProgress = newValue } }
+    }
+    var repairOnce: Set<String> {
+        get { lock.withLock { _repairOnce } }
+        set { lock.withLock { _repairOnce = newValue } }
+    }
     var resolveCalls: Int { lock.withLock { _resolveCalls } }
+
+    /// Holds the repair's `prepare` after its first value.
+    func holdRepairPrepare() -> Hold {
+        let h = Hold()
+        lock.withLock { repairHold = h }
+        return h
+    }
     var texts: [String] { lock.withLock { _calls.map(\.text) } }
     var maxInFlight: Int { lock.withLock { _maxInFlight } }
     var counts: [String: Int] { texts.reduce(into: [:]) { $0[$1, default: 0] += 1 } }
@@ -84,12 +110,14 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
     }
 
     func translate(_ text: String, _ s: Language, _ t: Language, _ p: TranslationProvider) async throws -> String {
-        let (held, fails, strayCancel, count) = lock.withLock { () -> (Hold?, Bool, Bool, Int) in
+        let (held, fails, strayCancel, repair, count) = lock.withLock { () -> (Hold?, Bool, Bool, Bool, Int) in
             _calls.append((text, t))
             inFlight += 1
             _maxInFlight = max(_maxInFlight, inFlight)
             let held = holds[text]?.isEmpty == false ? holds[text]!.removeFirst() : nil
-            return (held, _failOn.contains(text), _cancelOn.contains(text), _calls.count)
+            let repair = _repairOnce.remove(text) != nil
+            if repair { repairPending = true }
+            return (held, _failOn.contains(text), _cancelOn.contains(text), repair, _calls.count)
         }
         if count > Self.RUNAWAY_LIMIT {
             if count == Self.RUNAWAY_LIMIT + 1 { Issue.record("runaway engine: >\(Self.RUNAWAY_LIMIT) calls, last=\(text)") }
@@ -107,13 +135,32 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
         }
         returnGate(key).open()
         if fails { throw URLError(.notConnectedToInternet) }
+        if repair { throw OfflinePackRepairNeededError(pair: ModelPair(source: s, target: t)!) }
         // What a provider's own timeout or a cancelled inner task throws while the caller is active.
         if strayCancel { throw CancellationError() }
         return "\(t.rawValue):\(text)"
     }
 
     func prepare(_ s: Language, _ t: Language, _ p: TranslationProvider) -> AsyncThrowingStream<Float, any Error> {
-        AsyncThrowingStream { $0.finish() }
+        let (values, held) = lock.withLock { () -> ([Float], Hold?) in
+            guard repairPending else { return (_prepareProgress, nil) }
+            repairPending = false
+            defer { repairHold = nil }
+            return (_repairProgress, repairHold)
+        }
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                for (i, value) in values.enumerated() {
+                    continuation.yield(value)
+                    if i == 0, let held {
+                        held.arrived.open()
+                        await waitUnlessTimedOut(held.release)
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool { ready(s) }
@@ -170,6 +217,15 @@ private func text(_ e: ReaderTranslationEngine, _ chapter: Int, _ paragraph: Int
 }
 
 private func isError(_ state: TranslationState) -> Bool { state.isError }
+
+/// Polls the engine's state (about 2 s) until it is `expected`.
+private func waitForState(_ e: ReaderTranslationEngine, _ expected: TranslationState) async -> Bool {
+    for _ in 0..<2_000 {
+        if await current(e).state == expected { return true }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return false
+}
 
 /// `ReaderTranslationEngineTest.kt`, E1–E16 under their Kotlin names (`settle()` is `whenIdle()`:
 /// it returns once no segment runs), then the cases of the plan's Review Focus 2.
@@ -675,6 +731,39 @@ private func isError(_ state: TranslationState) -> Bool { state.isError }
         let now = await current(e)
         #expect(now.translations[0]?[10] == "ru:c0p10")
         #expect(now.state == .idle)
+    }
+
+    @Test("a repair found by the look-ahead shows its progress; the look-ahead's own pack check shows nothing")
+    func lookAheadRepairShowsProgress() async {
+        let repo = EngineRepo()
+        repo.prepareProgress = [0.4, 1]
+        repo.repairProgress = [0.7, 1]
+        repo.repairOnce = ["c0p15"]  // the look-ahead of window 10..14 is 15..22, one segment
+        let first = repo.hold("c0p15")
+        let repair = repo.holdRepairPrepare()
+        let next = repo.hold("c0p16")
+        let e = engine(repo)
+        await e.open(book: book(30), source: .english, target: .russian, provider: ON_DEVICE, paneVisible: true)
+        await e.viewport(start: p(0, 10), end: p(0, 14))
+
+        await waitUnlessTimedOut(first.arrived)  // the look-ahead ran its own prepare (0.4, 1)
+        var seen: [TranslationState] = []
+        for _ in 0..<100 {
+            seen.append(await current(e).state)
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(seen.allSatisfy { $0 == .idle }, "the look-ahead's own pack check is silent: \(Set(seen.map { "\($0)" }))")
+
+        first.release.open()
+        await waitUnlessTimedOut(repair.arrived)
+        #expect(await waitForState(e, .downloadingModel(0.7)), "the repair's progress is the banner")
+
+        repair.release.open()
+        await waitUnlessTimedOut(next.arrived)  // c0p15 translated after its repair
+        #expect(await waitForState(e, .idle), "the banner goes when the repaired paragraph arrives")
+        next.release.open()
+        await e.whenIdle()
+        #expect(await text(e, 0, 15) == "ru:c0p15")
     }
 
     // MARK: - updates()

@@ -6,7 +6,8 @@ import Testing
 
 /// Provider = route × store × engine. Port of `BergamotTranslationProviderTest.kt`: direct pairs
 /// use one model, others two; `prepare` averages progress; only a terminal failure retires the
-/// provider. Plus the iOS rules: a corrupt pack is downloaded again once per call (ruling P2) and
+/// provider. Plus the iOS rules: a leg found corrupt throws `OfflinePackRepairNeededError` and is
+/// not downloaded here (the use case repairs it with its progress shown, Plan 2C "Differs" 7), and
 /// never retires the provider; the pack's install generation is read after `ensure` and before the
 /// engine runs.
 @Suite(.timeLimit(.minutes(1)))
@@ -167,8 +168,8 @@ struct BergamotTranslationProviderTests {
                                "ensure en-de", "note en-de", "load en-de", "translate en-de"])
     }
 
-    @Test("a corrupt pack is downloaded again once and the call translates")
-    func repairOnce() async throws {
+    @Test("a corrupt leg throws repair-needed and downloads nothing itself; the next call translates")
+    func corruptLegNeedsRepair() async throws {
         let store = FakeStore()
         let verifies = EventLog<String>()
         let corrupt = EventLog<String>()
@@ -178,27 +179,29 @@ struct BergamotTranslationProviderTests {
             if verifies.all.count == 1 { throw OfflinePackCorruptError(pair: Self.enRu) }
         }, onCorrupt: { corrupt.add($0) }, willTranslate: { notes.add($0.id) })
 
-        #expect(try await p.translate("hello", .english, .russian) == "[en-ru]hello")
-        #expect(store.ensured == [Self.enRu, Self.enRu])
-        #expect(corrupt.all == ["en-ru"])
-        #expect(notes.all == ["en-ru", "en-ru"], "the generation is read again after the repair's ensure")
-        #expect(p.isConfigured())
-    }
-
-    @Test("a pack still corrupt after its repair fails the call and leaves the provider in service")
-    func repairFails() async throws {
-        let store = FakeStore()
-        let corrupt = EventLog<String>()
-        let p = Self.provider(store: store, verify: { _, _ in throw OfflinePackCorruptError(pair: Self.enRu) },
-                              onCorrupt: { corrupt.add($0) })
-
-        await #expect(throws: OfflinePackCorruptError(pair: Self.enRu)) {
+        await #expect(throws: OfflinePackRepairNeededError(pair: Self.enRu)) {
             try await p.translate("hello", .english, .russian)
         }
-        #expect(store.ensured == [Self.enRu, Self.enRu], "one repair per call, no loop")
-        #expect(corrupt.all == ["en-ru", "en-ru"])
+        #expect(store.ensured == [Self.enRu], "no second ensure: the caller downloads it where it can be seen")
+        #expect(corrupt.all == ["en-ru"])
         #expect(p.isConfigured(), "a damaged pack is not a broken engine")
         #expect(p.supports(.english, .russian))
+
+        #expect(try await p.translate("hello", .english, .russian) == "[en-ru]hello")
+        #expect(notes.all == ["en-ru", "en-ru"], "the generation is read again before each engine call")
+    }
+
+    @Test("a corrupt second leg of a pivot names that leg")
+    func corruptPivotLeg() async throws {
+        let store = FakeStore()
+        let enDe = ModelPair(source: .english, target: .german)!
+        let p = Self.provider(store: store, verify: { _, key in
+            if key == "en-de" { throw OfflinePackCorruptError(pair: enDe) }
+        })
+        await #expect(throws: OfflinePackRepairNeededError(pair: enDe)) {
+            try await p.translate("привет", .russian, .german)
+        }
+        #expect(store.ensured == [ModelPair(source: .russian, target: .english)!, enDe])
     }
 
     @Test("a failed download ends the call before the engine runs")

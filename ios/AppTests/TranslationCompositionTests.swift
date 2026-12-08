@@ -149,6 +149,28 @@ struct TranslationCompositionTests {
         }
     }
 
+    @Test("a damaged pack is downloaded again inside background work, its progress shown, then translated")
+    func repairInsideBackgroundWork() async throws {
+        try await withRig { rig in
+            for try await _ in rig.composition.download(.english, .german) {}
+            let model = rig.composition.offlineHQ.store.packDir(TestPacks.enDe).appendingPathComponent("model.bin")
+            try Data("damaged".utf8).write(to: model)
+            let useCase = rig.composition.makeEngine().useCase
+
+            var states: [TranslationState] = []
+            for await state in useCase(paragraphs: ["Hello."], sourceLanguage: .english, targetLanguage: .german, provider: .bergamot) {
+                states.append(state)
+            }
+
+            #expect(states.last == .partial(index: 0, text: "[en-de]Hello.", note: nil), "\(states)")
+            let repair = states.drop { $0 != .downloadingModel(1) }.dropFirst()
+            #expect(repair.first == .downloadingModel(nil), "the repair starts its own prepare: \(states)")
+            #expect(repair.contains { if case .downloadingModel(let p?) = $0 { p < 1 } else { false } }, "with its progress: \(states)")
+            #expect(work(rig.log) == ["begin Offline HQ en→de", "end Offline HQ en→de",
+                                      "begin Offline HQ en→de", "end Offline HQ en→de"])
+        }
+    }
+
     @Test("download runs inside background work; its progress reaches 1")
     func downloadInsideBackgroundWork() async throws {
         try await withRig { rig in

@@ -11,6 +11,7 @@ import Synchronization
 ///   generation, so a pack installed again since (another caller's repair) is not deleted.
 /// - The provider reads `prefixes.fileFor` and the store's pack folders; give `prefixes` to the
 ///   repository as its `AbbreviationSource`, so both splitters read the same lists.
+/// - A pack is deleted only through `delete` (Settings), never `store.delete` alone.
 public struct OfflineHQ: Sendable {
     public let store: BergamotModelStore
     public let engine: BergamotEngine
@@ -29,6 +30,20 @@ public struct OfflineHQ: Sendable {
         prefixDirectory: URL,
         bridge: (any NativeBridge)? = BergamotEngine.linkedBridge,
         crashReporter: any CrashReporter = .none
+    ) -> OfflineHQ {
+        make(rootDir: rootDir, manifest: manifest, fetcher: fetcher, prefixDirectory: prefixDirectory,
+             bridge: bridge, crashReporter: crashReporter, beforeEngine: { _ in })
+    }
+
+    /// `beforeEngine` (tests): runs for each leg after its `ensure`, right before the engine.
+    static func make(
+        rootDir: URL,
+        manifest: BergamotManifest,
+        fetcher: any PackFetcher,
+        prefixDirectory: URL,
+        bridge: (any NativeBridge)?,
+        crashReporter: any CrashReporter,
+        beforeEngine: @escaping @Sendable (ModelPair) -> Void
     ) -> OfflineHQ {
         let store = BergamotModelStore(rootDir: rootDir, manifest: manifest, fetcher: fetcher)
         let seen = SeenGenerations()
@@ -50,9 +65,22 @@ public struct OfflineHQ: Sendable {
             store: store, engine: engine, manifest: manifest,
             prefixFor: { prefixes.fileFor($0) },
             packDir: { store.packDir($0) },
-            willTranslate: { pair in seen[pair] = store.installGeneration(pair) }
+            willTranslate: { pair in
+                seen[pair] = store.installGeneration(pair)
+                beforeEngine(pair)
+            }
         )
         return OfflineHQ(store: store, engine: engine, prefixes: prefixes, provider: provider)
+    }
+
+    /// Deletes `pair`'s pack (Settings, `android-offline-hq.md` §7): the engine unloads it and
+    /// forgets it was verified, then the store deletes it under the pair's lock (after a running
+    /// download of it) and publishes the shorter installed list. A translate of that pair running
+    /// meanwhile ends with `OfflinePackRepairNeededError` (the use case downloads it again, shown);
+    /// the next one downloads it through `ensure`. The engine is not degraded, the provider not retired.
+    public func delete(_ pair: ModelPair) async {
+        let store = store
+        await engine.delete(pair.id) { await store.delete(pair) }
     }
 }
 

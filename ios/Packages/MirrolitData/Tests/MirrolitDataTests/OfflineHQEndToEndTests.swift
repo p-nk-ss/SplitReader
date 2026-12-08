@@ -114,7 +114,7 @@ struct OfflineHQEndToEndTests {
         states.filter { if case .partial = $0 { true } else { false } }
     }
 
-    @Test("en→de: download, translate a chapter, serve it again from the cache, repair a damaged pack")
+    @Test("en→de: download, translate a chapter, serve it again from the cache, repair a damaged pack with its progress shown")
     func endToEnd() async throws {
         try await withTempDir { root in
             let (paragraphs, long) = try Self.paragraphs()
@@ -151,14 +151,22 @@ struct OfflineHQEndToEndTests {
             #expect(Self.partials(second.states) == Self.partials(first.states), "the cache serves the first run's translations")
             print("OfflineHQEndToEnd run 2 (cache): \(second.seconds) s")
 
-            // 3. Restart with lex.s2t.bin deleted and the cache cleared: the pack fails its hash check,
-            // is deleted and downloaded again, and the run still translates everything.
+            // 3. Restart with lex.s2t.bin deleted (in this test's own copy of the pack) and the cache
+            // cleared: the segment's check finds the pack installed; the first paragraph finds it
+            // damaged, it is deleted and downloaded again with its progress shown (Plan 2C "Differs"
+            // 7), and the run still translates everything.
             let pack = session.hq.store.packDir(Self.enDe)
             try FileManager.default.removeItem(at: pack.appendingPathComponent(BergamotModelStore.shortlist))
             await cache.clearAll()
             let restarted = Session(root: root, manifest: manifest, fetcher: fetcher, cache: cache)
             let third = await restarted.run(paragraphs)
-            Self.expectTranslated(third.states, paragraphs) { #expect($0 == [1]) }
+            #expect(Array(third.states.prefix(3)) == [.downloadingModel(nil), .downloadingModel(1), .downloadingModel(nil)],
+                    "the segment's own check, then the repair's prepare")
+            Self.expectTranslated(Array(third.states.dropFirst(2)), paragraphs) { progress in
+                #expect(progress.count > 2, "the repair's progress: \(progress)")
+                #expect(zip(progress, progress.dropFirst()).allSatisfy { $0 <= $1 }, "\(progress)")
+                #expect(progress.last == 1)
+            }
             #expect(fetcher.fetchCount == 6, "the whole pack is downloaded again")
             #expect(restarted.hq.store.isInstalled(Self.enDe))
             #expect(FileManager.default.fileExists(atPath: pack.appendingPathComponent(BergamotModelStore.shortlist).path))

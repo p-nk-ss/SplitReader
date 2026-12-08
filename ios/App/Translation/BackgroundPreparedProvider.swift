@@ -11,8 +11,10 @@ import MirrolitCore
 /// work (both legs of a pivot), its progress forwarded, and ends with a cancellation check: a
 /// download the system cut (expiry cancels the body; the store ends quietly and keeps its `.part`)
 /// ends the stream with `CancellationError`, never as a silent finish. Ending the iteration cancels
-/// the work. Every other member forwards unchanged (a repair re-download inside `translate` stays
-/// as it is).
+/// the work. Every other member forwards unchanged. A damaged pack is repaired through `prepare`
+/// too: the inner `translate` throws `OfflinePackRepairNeededError` instead of downloading, and the
+/// use case calls `prepare` again (its progress shown, inside background work: the pack is no
+/// longer installed).
 struct BackgroundPreparedProvider: TranslationProviderApi {
     let inner: any TranslationProviderApi
     let background: any BackgroundWork

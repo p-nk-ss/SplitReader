@@ -15,9 +15,15 @@ import MirrolitCore
 /// - A pack is verified (`verify(packDir, key)`) before its first load in this engine; only a
 ///   successful verify is remembered. A verify that throws → `onCorrupt(key)` is awaited and the
 ///   error rethrown as it is; nothing is loaded.
-/// - While `onCorrupt(key)` is awaited the key is condemned: every call for it throws
-///   `OfflinePackCorruptError` at once (no verify, no load, no second `onCorrupt`), so nothing loads
-///   a pack that is being deleted. Afterwards the key is verified again before its next load.
+/// - While `onCorrupt(key)` is awaited, or `delete(key)` removes the pack, the key is blocked: a
+///   call for it waits until the removal ends, then throws `OfflinePackCorruptError` (no verify, no
+///   load, no second `onCorrupt`), so nothing loads a pack that is being deleted and a second caller
+///   during a repair hears "download it again" only once the pack is really gone (2A follow-ups
+///   §2.5). The wait does not end early on cancellation. Afterwards the key is verified again before
+///   its next load.
+/// - `delete(key)` (a pack the reader deleted) unloads the key's model and forgets it was verified
+///   before the files go, so the next call verifies and loads the new install: a delete never reads
+///   as a failed load (which would degrade the engine).
 /// - A failed load unloads every model, drops the ceiling to one for the rest of the session, sets
 ///   `degraded` and retries once; a second failure throws `OfflineEngineUnavailableError("load <key>: …")`.
 /// - A failed translate retires the model (the iOS bridge's contract): it is unloaded and dropped
@@ -46,8 +52,10 @@ public actor BergamotEngine {
     private var verified: Set<String> = []
     /// Keys whose most recent call failed at the first translate after a fresh load.
     private var failedAfterFreshLoad: Set<String> = []
-    /// Keys whose `onCorrupt` is being awaited.
-    private var condemned: Set<String> = []
+    /// Keys whose pack is being removed (`onCorrupt`, or `delete`'s removal).
+    private var blocked: Set<String> = []
+    /// Calls waiting for a key's removal to end.
+    private var removalWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     /// True once a load has failed and the ceiling dropped to one model.
     public private(set) var degraded = false
@@ -97,7 +105,10 @@ public actor BergamotEngine {
         guard let bridge else { throw OfflineEngineUnavailableError(detail: "native library not loaded") }
         guard let pair = Self.pair(key) else { throw OfflineEngineUnavailableError(detail: "\(key) is not a model pair") }
         if text.isEmpty { return "" }
-        if condemned.contains(key) { throw OfflinePackCorruptError(pair: pair) }
+        if blocked.contains(key) {
+            await untilRemoved(key)
+            throw OfflinePackCorruptError(pair: pair)
+        }
 
         let handle: Int64
         let fresh: Bool
@@ -150,11 +161,36 @@ public actor BergamotEngine {
     /// Awaits `onCorrupt(key)` with the key blocked (nothing can verify or load it meanwhile);
     /// afterwards the key is verified again before its next load (a downloaded replacement).
     private func condemn(_ key: String) async {
-        condemned.insert(key)
-        await onCorrupt(key)
-        verified.remove(key)
-        condemned.remove(key)
+        await removing(key) { await self.onCorrupt(key) }
     }
+
+    /// Deletes a key's pack: its model is unloaded and `remove` (the store's delete) runs with the
+    /// key blocked; afterwards the key is verified again before its next load.
+    public func delete(_ key: String, remove: @escaping @Sendable () async -> Void) async {
+        await removing(key, remove)
+    }
+
+    /// Runs `remove` with `key` blocked, after any removal of it already running; the key's model is
+    /// unloaded first and its failure count dropped. Then the waiting calls go on.
+    private func removing(_ key: String, _ remove: () async -> Void) async {
+        while blocked.contains(key) { await untilRemoved(key) }
+        blocked.insert(key)
+        if let bridge, let index = loaded.firstIndex(where: { $0.key == key }) {
+            bridge.unload(handle: loaded.remove(at: index).handle)
+        }
+        failedAfterFreshLoad.remove(key)
+        await remove()
+        verified.remove(key)
+        blocked.remove(key)
+        for waiter in removalWaiters.removeValue(forKey: key) ?? [] { waiter.resume() }
+    }
+
+    private func untilRemoved(_ key: String) async {
+        await withCheckedContinuation { removalWaiters[key, default: []].append($0) }
+    }
+
+    /// Calls waiting for `key`'s removal to end (tests).
+    func waitingForRemoval(_ key: String) -> Int { removalWaiters[key]?.count ?? 0 }
 
     /// Unloads every model; the next call loads again (memory warnings).
     public func unloadAll() {

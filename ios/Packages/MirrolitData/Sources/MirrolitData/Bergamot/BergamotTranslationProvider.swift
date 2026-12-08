@@ -10,9 +10,10 @@ import Synchronization
 /// - `translate` runs each leg in order: `ensure` (downloads silently when `prepare` was skipped),
 ///   `willTranslate(leg)` (the composition reads the pack's install generation there), then the
 ///   engine, with the prefix list of the language the leg reads. Leg 1's output is leg 2's input.
-/// - A leg the engine finds corrupt (the pack was deleted) is downloaded again with `ensure` and
-///   translated once more; a second corrupt, or any other error, ends the call (ruling P2: once
-///   per call, no loop).
+/// - A leg the engine finds corrupt (it deleted the pack, or the pack is being deleted) is not
+///   downloaded here: the call throws `OfflinePackRepairNeededError` for that leg, and the use case
+///   runs `prepare` — its progress shown, inside background work — and asks once more (Plan 2C
+///   "Differs from Android" 7; 2A's silent repair, ruling P2, is gone).
 /// - Only a terminal failure retires the provider for the process: `OfflineEngineUnavailableError`
 ///   when the library is missing or the engine is already `degraded`. A failure on a healthy
 ///   engine, and a corrupt pack, cost only that call.
@@ -95,9 +96,8 @@ public final class BergamotTranslationProvider: TranslationProviderApi {
         do {
             return try await runEngine(pair, text)
         } catch is OfflinePackCorruptError {
-            // The engine deleted the pack: download it again and try once more.
-            try await ensure(pair)
-            return try await runEngine(pair, text)
+            // The pack is gone: the caller downloads it again where the reader can see it.
+            throw OfflinePackRepairNeededError(pair: pair)
         }
     }
 

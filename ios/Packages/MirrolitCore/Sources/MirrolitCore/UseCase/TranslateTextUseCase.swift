@@ -17,7 +17,8 @@ extension URLError: TranslationNetworkFailure {}
 /// that serves decides whether its model packs are prepared first (Offline HQ), whether its languages
 /// must be downloaded by iOS first (System: `.needsDownload`, nothing translated), which provider
 /// translates, and how errors are worded. A damaged Offline HQ pack is downloaded again (`prepare`,
-/// its progress shown) and the paragraph asked once more.
+/// its progress shown) and the paragraph asked once more — at most once per segment: a repair that
+/// did not cure the pack ends the segment (Retry starts a fresh one).
 ///
 /// A cancelled segment ends its stream without an `.error`. `sleep` is the only clock (the 429
 /// backoff), injected so tests never wait.
@@ -135,13 +136,21 @@ public struct TranslateTextUseCase: Sendable {
         // consecutive failures means the provider is down: give up rather than serially time out.
         var firstError: (any Error)?
         var consecutiveFailures = 0
+        var repair = RepairBudget()
         for index in Self.order(count: paragraphs.count, startIndex: startIndex, endIndex: endIndex) {
             if Task.isCancelled { return }
             do {
                 emit(try await translateParagraph(
-                    index, paragraphs[index], sourceLanguage, targetLanguage, served, detectParagraphs, bookDetectedAs, emit
+                    index, paragraphs[index], sourceLanguage, targetLanguage, served, detectParagraphs, bookDetectedAs,
+                    &repair, emit
                 ))
                 consecutiveFailures = 0
+            } catch let e as RepairDidNotCure {
+                // Asking the next paragraph would download the pack once more (the provider's own
+                // `ensure`), with no progress shown: the segment stops here.
+                if Self.isCancellation(e.cause) { return }
+                emit(Self.friendlyError(e.cause, served))
+                return
             } catch let e as SystemLanguagesNotInstalledError {
                 // The languages went away (or were never checked for this pair): no other paragraph
                 // can be translated either.
@@ -182,6 +191,7 @@ public struct TranslateTextUseCase: Sendable {
         _ served: TranslationProvider,
         _ detect: Bool,
         _ bookDetectedAs: String?,
+        _ repair: inout RepairBudget,
         _ emit: (TranslationState) -> Void
     ) async throws -> TranslationState {
         let decision: ParagraphLanguage.Decision = detect
@@ -189,7 +199,7 @@ public struct TranslateTextUseCase: Sendable {
             : .book
         switch decision {
         case .book:
-            return .partial(index: index, text: try await translateRepairing(paragraph, source, target, served, emit), note: nil)
+            return .partial(index: index, text: try await translateRepairing(paragraph, source, target, served, &repair, emit), note: nil)
         case .keep(let code):
             return .partial(index: index, text: paragraph, note: .original(code))
         case .other(let language):
@@ -201,7 +211,7 @@ public struct TranslateTextUseCase: Sendable {
             }
             return .partial(
                 index: index,
-                text: try await translateRepairing(paragraph, language, target, served, emit),
+                text: try await translateRepairing(paragraph, language, target, served, &repair, emit),
                 note: .translatedFrom(language)
             )
         }
@@ -218,21 +228,40 @@ public struct TranslateTextUseCase: Sendable {
         }
     }
 
+    /// A segment's one repair of a damaged pack.
+    struct RepairBudget {
+        var used = false
+    }
+
+    /// The segment's repair did not cure the pack (or it was already used): `cause` is what the
+    /// segment ends with — the corrupt-pack error, or the repair download's own failure.
+    private struct RepairDidNotCure: Error {
+        let cause: any Error
+    }
+
     /// A translate whose pack turned out damaged (`OfflinePackRepairNeededError`) is asked once more
-    /// after the pack was downloaded again, its progress shown as a first download's. A second
-    /// damaged answer for the same paragraph is the corrupt-pack error.
+    /// after the pack was downloaded again (`prepare`, the language it was asked in), its progress
+    /// shown as a first download's. One repair per segment: a second damaged answer — for this
+    /// paragraph or a later one — or a failed repair download throws `RepairDidNotCure`, which ends
+    /// the segment without another download.
     private func translateRepairing(
         _ text: String, _ source: Language, _ target: Language, _ provider: TranslationProvider,
-        _ emit: (TranslationState) -> Void
+        _ repair: inout RepairBudget, _ emit: (TranslationState) -> Void
     ) async throws -> String {
         do {
             return try await translateWithRateLimitRetry(text, source, target, provider)
-        } catch is OfflinePackRepairNeededError {
-            try await prepareShowingProgress(source, target, provider, emit)
+        } catch let needed as OfflinePackRepairNeededError {
+            if repair.used { throw RepairDidNotCure(cause: OfflinePackCorruptError(pair: needed.pair)) }
+            repair.used = true
+            do {
+                try await prepareShowingProgress(source, target, provider, emit)
+            } catch {
+                throw RepairDidNotCure(cause: error)
+            }
             do {
                 return try await translateWithRateLimitRetry(text, source, target, provider)
             } catch let again as OfflinePackRepairNeededError {
-                throw OfflinePackCorruptError(pair: again.pair)
+                throw RepairDidNotCure(cause: OfflinePackCorruptError(pair: again.pair))
             }
         }
     }

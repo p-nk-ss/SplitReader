@@ -429,6 +429,47 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         #expect(repo.prepared.count == 2, "one repair, not a loop")
     }
 
+    @Test("a repair that did not cure the pack ends the segment: one repair per segment, no download for the next paragraph")
+    func oneRepairPerSegment() async {
+        let needed = repairNeeded
+        let repo = ScriptedTranslationRepository(failOn: ["a", "b", "c"], error: { _ in needed }, prepareProgress: [1])
+        let states = await run(repo, ["a", "b", "c"], .bergamot, 0, 2)
+
+        #expect(repo.prepared.count == 2, "the segment's own prepare and one repair")
+        #expect(repo.calls == ["a", "a"], "no paragraph after the failed repair is asked")
+        #expect(singleError(states)?.message == "The Offline HQ pack was corrupted and could not be re-downloaded.")
+        #expect(states.last?.isError == true)
+
+        // Retry: a fresh segment starts a fresh repair.
+        _ = await run(repo, ["a", "b", "c"], .bergamot, 0, 2)
+        #expect(repo.prepared.count == 4)
+    }
+
+    @Test("a damaged pack found again after a cured repair is not repaired twice in one segment")
+    func secondDamageInSegment() async {
+        let needed = repairNeeded
+        let repo = ScriptedTranslationRepository(transientFailures: ["a": 1, "b": 1], error: { _ in needed }, prepareProgress: [1])
+        let states = await run(repo, ["a", "b", "c"], .bergamot, 0, 2)
+
+        #expect(repo.prepared.count == 2)
+        #expect(repo.calls == ["a", "a", "b"])
+        #expect(states.compactMap(\.partial).map(\.index) == [0])
+        #expect(singleError(states)?.message == "The Offline HQ pack was corrupted and could not be re-downloaded.")
+    }
+
+    @Test("a repair whose download fails ends the segment with that failure, and nothing more is downloaded")
+    func repairDownloadFails() async {
+        let needed = repairNeeded
+        let repo = ScriptedTranslationRepository(
+            failOn: ["a", "b"], error: { _ in needed }, prepareProgress: [0.2], prepareErrorOnCall: [2: packFailure]
+        )
+        let states = await run(repo, ["a", "b", "c"], .bergamot, 0, 2)
+
+        #expect(repo.prepared.count == 2)
+        #expect(repo.calls == ["a"], "the paragraph is not asked again without its pack")
+        #expect(singleError(states)?.message == packFailureText)
+    }
+
     @Test("no paragraphs: nothing is translated and nothing fails")
     func noParagraphs() async {
         let repo = ScriptedTranslationRepository()
