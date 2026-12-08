@@ -140,19 +140,55 @@ struct TranslationBannersTests {
         typealias Text = TranslationBannerText
         #expect(Text.notDownloadedPill == "LANGUAGES NOT DOWNLOADED")
         #expect(Text.compactPill(Self.transient("No network"))
-            == .init(label: "TRANSLATION FAILED", chip: "Retry", action: .retry,
+            == .init(label: "TRANSLATION FAILED", chip: "Retry", chevron: false, action: .retry,
                      accessibilityValue: "Translation failed. No network"))
+        // A persistent failure: its short text and a chevron, at every width (no chip that rarely fits).
         #expect(Text.compactPill(Self.persistent)
-            == .init(label: "DeepL API key isn't set", chip: "Switch translator", action: .switchTranslator,
+            == .init(label: "DeepL API key isn't set", chip: nil, chevron: true, action: .switchTranslator,
                      accessibilityValue: "Translation failed. DeepL API key isn't set — tap Switch translator to add it"))
         #expect(Text.compactPill(Self.needsDownload)
-            == .init(label: "LANGUAGES NOT DOWNLOADED", chip: nil, action: .showBars,
+            == .init(label: "LANGUAGES NOT DOWNLOADED", chip: nil, chevron: false, action: .showBars,
                      accessibilityValue: "System translation needs the English and German languages — tap Download"))
         // The retry identifier stays on the control that retries.
         #expect(TranslationErrorPill.control(.retry) == ("Retry", "translation_retry"))
         #expect(TranslationErrorPill.control(.switchTranslator) == ("Switch translator", "translation_switch"))
         #expect(TranslationErrorPill.control(.showBars) == ("Show controls", "translation_show_bars"))
     }
+
+    @Test("the card's buttons: Retry and Download filled, Switch translator outlined, each with its own identifier")
+    func cardButtons() {
+        #expect(TranslationErrorBanner.button(.retry) == ("Retry", "translation_retry", .filled))
+        #expect(TranslationErrorBanner.button(.download) == ("Download", "translation_system_download", .filled))
+        #expect(TranslationErrorBanner.button(.switchTranslator) == ("Switch translator", "translation_switch", .outlined))
+    }
+
+    @Test("the persistent pill's chevron is on screen at 320 pt at the largest text size with the longest short text")
+    func persistentPillChevronOnScreen() async throws {
+        let width: CGFloat = 320
+        let pill = try #require(TranslationBannerText.compactPill(Self.longestPersistent))
+        #expect(pill.chevron)
+        var frames: [CGRect] = []
+        let view = TranslationErrorPill(pill: pill, palette: Self.palette, onTap: {}, onChevronFrame: { frames.append($0) })
+            .frame(width: width)
+            .environment(\.dynamicTypeSize, Self.largest)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: width, height: 400)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.isHidden = false  // shown, not made key over the host app's window
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for _ in 0..<400 where frames.isEmpty {
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        let chevron = try #require(frames.last, "the chevron was never laid out")
+        #expect(chevron.width > 4, "\(chevron)")
+        #expect(chevron.minX >= 0 && chevron.maxX <= width - TranslationBannerMetrics.pillHorizontal + 1, "\(chevron)")
+    }
+
+    private static let longestPersistent = Banner.failed(
+        message: "System (Apple) doesn't support HI-LATN→ZH on this device — tap Switch translator",
+        short: "System (Apple) doesn't support HI-LATN→ZH", persistent: true)
 
     @Test("each control does its own thing: card and pill, with and without the bars")
     func controlsReachTheirCallbacks() throws {

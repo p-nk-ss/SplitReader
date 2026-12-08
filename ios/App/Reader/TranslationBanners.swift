@@ -50,12 +50,14 @@ enum TranslationBannerText {
         case showBars
     }
 
-    /// The one-line pill, shown while the bars are hidden: its label, its chip (drawn only when it
-    /// fits beside the whole label, except Retry, which stays alone when the label does not fit),
-    /// its one action and what VoiceOver reads besides that action.
+    /// The one-line pill, shown while the bars are hidden: its label; its Retry chip (beside the
+    /// label when both fit, else alone); a trailing chevron, always drawn, that shows the tap opens
+    /// something (the label truncates before it); its one action and what VoiceOver reads besides
+    /// that action.
     struct CompactPill: Equatable {
         let label: String
         let chip: String?
+        let chevron: Bool
         let action: PillAction
         let accessibilityValue: String
     }
@@ -74,18 +76,21 @@ enum TranslationBannerText {
     }
 
     /// The compact pill for `banner`, or nil when it shows none: "TRANSLATION FAILED" + Retry for a
-    /// failure Retry may cure (R10a); the short text for a persistent one, its tap the picker;
-    /// "LANGUAGES NOT DOWNLOADED" for System's languages, its tap the bars.
+    /// failure Retry may cure (R10a); the short text and a chevron for a persistent one, its tap the
+    /// picker; "LANGUAGES NOT DOWNLOADED" for System's languages, its tap the bars.
     static func compactPill(_ banner: ReaderTranslationModel.Banner) -> CompactPill? {
         switch banner {
         case .failed(let message, _, false):
-            CompactPill(label: failedEyebrow, chip: retry, action: .retry, accessibilityValue: failureValue(message))
+            CompactPill(
+                label: failedEyebrow, chip: retry, chevron: false, action: .retry,
+                accessibilityValue: failureValue(message))
         case .failed(let message, let short, true):
             CompactPill(
-                label: short, chip: switchTranslator, action: .switchTranslator,
+                label: short, chip: nil, chevron: true, action: .switchTranslator,
                 accessibilityValue: failureValue(message))
         case .needsDownload(let message):
-            CompactPill(label: notDownloadedPill, chip: nil, action: .showBars, accessibilityValue: message)
+            CompactPill(
+                label: notDownloadedPill, chip: nil, chevron: false, action: .showBars, accessibilityValue: message)
         case .none, .preparing, .translating:
             nil
         }
@@ -360,16 +365,20 @@ struct TranslationPillView: View {
 /// a Mono 11 line plus 4 pt; the progress pill's track adds 8). The whole pill is one button with one
 /// action (`TranslationBannerText.compactPill`): "TRANSLATION FAILED" and a Retry chip, the chip
 /// alone when both do not fit (an accessibility size on a phone); a persistent failure's short text
-/// (its "Switch translator" chip only when it fits beside the whole text), truncated at its end
-/// rather than wrapped when it does not fit; "LANGUAGES NOT DOWNLOADED", which shows the bars.
-/// VoiceOver reads the action and the full message.
+/// and a chevron that is always drawn (the text truncates at its end before it, never wraps), the
+/// same at every width; "LANGUAGES NOT DOWNLOADED", which shows the bars. VoiceOver reads the action
+/// and the full message.
 struct TranslationErrorPill: View {
     static let chipHorizontal: CGFloat = 8
     static let chipVertical: CGFloat = 2
+    /// Between the persistent failure's text and its chevron.
+    static let chevronGap: CGFloat = 6
 
     let pill: TranslationBannerText.CompactPill
     let palette: ReaderPalette
     let onTap: () -> Void
+    /// Tests: the chevron's frame in the window, after each layout.
+    var onChevronFrame: ((CGRect) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -409,21 +418,33 @@ struct TranslationErrorPill: View {
     @ViewBuilder
     private var content: some View {
         if let chipText = pill.chip {
+            // Retry is what the pill is for: alone when the text does not fit beside it.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     label.fixedSize()
                     chip(chipText)
                 }
-                // Retry is what the pill is for; otherwise the text is.
-                if pill.action == .retry {
-                    chip(chipText)
-                } else {
-                    label
-                }
+                chip(chipText)
+            }
+        } else if pill.chevron {
+            HStack(spacing: Self.chevronGap) {
+                label
+                chevron
             }
         } else {
             label
         }
+    }
+
+    /// Shows that the tap opens something; never squeezed out by the text.
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(ChromeFonts.mono(TranslationBannerMetrics.labelSize, weight: .medium, dynamicType: dynamicType))
+            .foregroundStyle(Color(palette.ink3))
+            .fixedSize()
+            .layoutPriority(1)
+            .accessibilityHidden(true)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onChevronFrame?($0) }
     }
 
     private var label: some View {
@@ -466,23 +487,19 @@ struct TranslationErrorBanner: View {
         .accessibilityIdentifier("translation_error_banner")
     }
 
+    /// The button drawn for `action`: its title, identifier and style.
+    static func button(_ action: TranslationBannerText.CardAction) -> (title: String, id: String, style: BannerButtonStyle) {
+        switch action {
+        case .retry: (TranslationBannerText.retry, "translation_retry", .filled)
+        case .download: (TranslationBannerText.download, "translation_system_download", .filled)
+        case .switchTranslator: (TranslationBannerText.switchTranslator, "translation_switch", .outlined)
+        }
+    }
+
     private var buttons: some View {
         ForEach(card.actions, id: \.self) { action in
-            switch action {
-            case .retry:
-                BannerButton(title: TranslationBannerText.retry, id: "translation_retry", palette: palette) {
-                    onAction(.retry)
-                }
-            case .download:
-                BannerButton(title: TranslationBannerText.download, id: "translation_system_download", palette: palette) {
-                    onAction(.download)
-                }
-            case .switchTranslator:
-                BannerButton(
-                    title: TranslationBannerText.switchTranslator, id: "translation_switch", style: .outlined,
-                    palette: palette
-                ) { onAction(.switchTranslator) }
-            }
+            let button = Self.button(action)
+            BannerButton(title: button.title, id: button.id, style: button.style, palette: palette) { onAction(action) }
         }
     }
 }
@@ -543,18 +560,18 @@ private struct BannerCard<Button: View>: View {
     }
 }
 
-/// A banner button, radius 8, padding 16 × 7: filled (Retry, Download, Choose language: Mono Medium 12
-/// in `bg` on `accent`) or outlined (Switch translator: Mono 12 in `ink2`, a 1 pt `edge` line). Its
-/// label is never cut: it wraps between words when a large text size leaves no room ("Choose
-/// language" on a narrow phone).
-private struct BannerButton: View {
-    enum Style {
-        case filled, outlined
-    }
+/// A banner button's look: filled (Retry, Download, Choose language) or outlined (Switch translator).
+enum BannerButtonStyle: Equatable {
+    case filled, outlined
+}
 
+/// A banner button, radius 8, padding 16 × 7: filled (Mono Medium 12 in `bg` on `accent`) or
+/// outlined (Mono 12 in `ink2`, a 1 pt `edge` line). Its label is never cut: it wraps between words
+/// when a large text size leaves no room ("Choose language" on a narrow phone).
+private struct BannerButton: View {
     let title: String
     let id: String
-    var style = Style.filled
+    var style = BannerButtonStyle.filled
     let palette: ReaderPalette
     let action: () -> Void
 
