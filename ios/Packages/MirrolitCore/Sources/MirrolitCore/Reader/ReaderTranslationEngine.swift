@@ -131,7 +131,8 @@ public actor ReaderTranslationEngine {
         case retry
         case invalidate
         case languageReady(Language)
-        case partial(epoch: Int, chapter: Int, index: Int, text: String, note: ParagraphNote?)
+        /// `seq`: the segment that translated it (a partial's note is weighed against `readyAt`).
+        case partial(epoch: Int, seq: Int, chapter: Int, index: Int, text: String, note: ParagraphNote?)
         /// `fetching`: a pack really being downloaded (`.fetchingModel`), shown for every segment.
         case downloading(seq: Int, progress: Float?, fetching: Bool)
         case notice(epoch: Int, value: TranslationState)
@@ -166,8 +167,9 @@ public actor ReaderTranslationEngine {
     private var snapshot: [Int: [String]] = [:]
     private var notes: [Int: [Int: ParagraphNote]] = [:]
     private var bookDetectedAs: String?
-    /// Languages whose pack arrived (`languageReady`) since the last reset.
-    private var readyLanguages: Set<Language> = []
+    /// Languages whose pack arrived (`languageReady`) since the last reset, with the `seq` then: a
+    /// segment of that `seq` or older was launched before the pack was there.
+    private var readyAt: [Language: Int] = [:]
     private var fill: Int?
     private var foregroundError: TranslationState?
     private var foregroundErrorPersistent = false
@@ -244,11 +246,13 @@ public actor ReaderTranslationEngine {
             if book == nil { return }
             cancelRunning()
             discardTranslations()
-        case let .partial(epoch, chapter, index, text, note):
+        case let .partial(epoch, seq, chapter, index, text, note):
             if epoch != self.epoch { return }
-            // Checked for the pack just before it arrived: not an answer any more. Left
-            // untranslated, the paragraph is planned again and translated with the pack.
-            if case .needsModel(let language, _) = note, readyLanguages.contains(language) { return }
+            // From a segment launched before the pack arrived: checked for it just before, not an
+            // answer any more. Left untranslated, the paragraph is planned again and translated with
+            // the pack. A later segment's "needs model" is an answer (the language was removed
+            // again): the paragraph keeps its note and its button, and is not planned again.
+            if case .needsModel(let language, _) = note, let ready = readyAt[language], seq <= ready { return }
             guard let book, book.chapters.indices.contains(chapter) else { return }
             let size = book.chapters[chapter].paragraphs.count
             var list = results[chapter] ?? Array(repeating: "", count: size)
@@ -268,7 +272,7 @@ public actor ReaderTranslationEngine {
             }
             publish()
         case let .languageReady(language):
-            readyLanguages.insert(language)
+            readyAt[language] = seq
             // Only the waiting paragraphs become untranslated again: the planner asks for them again
             // (on screen first). Their original stays in place until the translation replaces it.
             for (chapter, chapterNotes) in notes {
@@ -385,7 +389,8 @@ public actor ReaderTranslationEngine {
                 switch state {
                 case let .partial(index, text, note):
                     answered.insert(index)
-                    await self.send(.partial(epoch: myEpoch, chapter: segment.chapterIndex, index: index, text: text, note: note))
+                    await self.send(.partial(
+                        epoch: myEpoch, seq: mySeq, chapter: segment.chapterIndex, index: index, text: text, note: note))
                 case let .downloadingModel(progress):
                     await self.send(.downloading(seq: mySeq, progress: progress, fetching: false))
                 case let .fetchingModel(progress):
@@ -423,7 +428,7 @@ public actor ReaderTranslationEngine {
         translated = [:]
         snapshot = [:]
         notes = [:]
-        readyLanguages = []
+        readyAt = [:]
         fill = nil
         foregroundError = nil
         foregroundErrorPersistent = false

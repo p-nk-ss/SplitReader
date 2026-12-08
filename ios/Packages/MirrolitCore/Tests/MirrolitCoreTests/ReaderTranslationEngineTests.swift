@@ -10,6 +10,15 @@ private final class Hold: Sendable {
     let release = Gate()
 }
 
+/// A count shared with a `@Sendable` closure.
+private final class CallCounter: Sendable {
+    private let value = Mutex(0)
+    var count: Int { value.withLock { $0 } }
+    /// Counts one more and returns the new count.
+    func next() -> Int { value.withLock { $0 += 1; return $0 } }
+    func reset() { value.withLock { $0 = 0 } }
+}
+
 /// `ReaderTranslationEngineTest.kt`'s `FakeRepo`: translates to "<target code>:<text>", can fail,
 /// throw a stray `CancellationError`, or hold chosen calls; records every call, how many run at once,
 /// and whether a call returned into a cancelled task. `prepare` yields `prepareProgress`, the first
@@ -35,6 +44,7 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
     private var repairPending = false
     private var repairHold: Hold?
     private var fetchHold: Hold?
+    private var readyHolds: [Language: Hold] = [:]
 
     /// Far above any test's legitimate call count: past it the engine re-plans forever.
     private static let RUNAWAY_LIMIT = 3_000
@@ -73,6 +83,13 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
     func holdFetch() -> Hold {
         let h = Hold()
         lock.withLock { fetchHold = h }
+        return h
+    }
+
+    /// Holds the next `isReady` of `language` after its answer was read, before it returns.
+    func holdReady(_ language: Language) -> Hold {
+        let h = Hold()
+        lock.withLock { readyHolds[language] = h }
         return h
     }
 
@@ -177,7 +194,14 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
         }
     }
 
-    func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool { ready(s) }
+    func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool {
+        let answer = ready(s)
+        if let held = lock.withLock({ readyHolds.removeValue(forKey: s) }) {
+            held.arrived.open()
+            await waitUnlessTimedOut(held.release)
+        }
+        return answer
+    }
 
     func cachedCount() -> AsyncStream<Int> { AsyncStream { $0.yield(0); $0.finish() } }
 
@@ -692,7 +716,7 @@ private func waitForState(_ e: ReaderTranslationEngine, _ expected: TranslationS
 
         await e.settingsChanged(target: .german, provider: NETWORK, paneVisible: true)
         await waitUnlessTimedOut(successor.arrived) // the German segment runs; nothing translated yet
-        await e.send(.partial(epoch: old, chapter: 0, index: 0, text: "ru:c0p0", note: nil))
+        await e.send(.partial(epoch: old, seq: 0, chapter: 0, index: 0, text: "ru:c0p0", note: nil))
 
         let now = await current(e)
         #expect(now.translations.values.flatMap { $0 }.allSatisfy { $0.isEmpty }, "old-language text published: \(now.translations)")
@@ -719,6 +743,71 @@ private func waitForState(_ e: ReaderTranslationEngine, _ expected: TranslationS
         let now = await current(e)
         #expect(now.translations[0]?[1] == "ru:\(german)")
         #expect(now.notes == [0: [1: .translatedFrom(.german)]])
+    }
+
+    /// 2B: the pack arrives while a segment that has just found it missing is still running. That
+    /// segment's "needs model" is stale: dropped, the paragraph is planned again and translated.
+    @Test("a needs-model answer from a segment launched before languageReady is dropped and the paragraph translated")
+    func languageReadyDuringTheSegment() async {
+        let german = "de: " + String(repeating: "Wort ", count: 20)
+        let repo = EngineRepo()
+        repo.ready = { $0 != .german }
+        let checked = repo.holdReady(.german)
+        let e = engine(repo, detector: ByPrefixDetector())
+        let book = Book(title: "T", author: "A", chapters: [Chapter(index: 0, title: "C0", paragraphs: ["c0p0", german, "c0p2"])], filePath: "b")
+        await e.open(book: book, source: .english, target: .russian, provider: ON_DEVICE, paneVisible: true)
+        await waitUnlessTimedOut(checked.arrived)  // the segment found German missing
+
+        repo.ready = { _ in true }
+        await e.languageReady(.german)
+        checked.release.open()  // its "needs model" reaches the engine after the pack
+        await e.whenIdle()
+
+        let now = await current(e)
+        #expect(now.translations[0]?[1] == "ru:\(german)")
+        #expect(now.notes == [0: [1: .translatedFrom(.german)]])
+    }
+
+    /// Final review I1: a language that was ready and is no longer (System's language removed in iOS
+    /// Settings while the reader is open; an Offline HQ pack deleted after a failed repair). A
+    /// segment launched after `languageReady` that finds the model missing again has its answer: the
+    /// paragraph's note (and its download button) comes back, and the planner moves on.
+    @Test("a language that stops being ready after languageReady gives its paragraphs their note back, no re-plan loop")
+    func languageNoLongerReady() async {
+        let german = { (n: Int) in "de: \(n) " + String(repeating: "Wort ", count: 20) }
+        var paragraphs = (0..<40).map { "c0p\($0)" }
+        paragraphs[1] = german(1)
+        paragraphs[30] = german(30)
+        let checks = CallCounter()
+        let germanReady = CallCounter()  // 0: missing, 1: installed
+        let repo = EngineRepo()
+        repo.ready = { language in
+            guard language == .german else { return true }
+            // Far above the bounded count below: past it the engine re-plans for ever, and the
+            // model is "found" so the test ends (with its expectations failing) instead of hanging.
+            if checks.next() > 50 { return true }
+            return germanReady.count > 0
+        }
+        let e = engine(repo, detector: ByPrefixDetector())
+        let book = Book(title: "T", author: "A", chapters: [Chapter(index: 0, title: "C0", paragraphs: paragraphs)], filePath: "b")
+        await e.open(book: book, source: .english, target: .russian, provider: ON_DEVICE, paneVisible: true)
+        await e.whenIdle()
+        #expect(await current(e).notes == [0: [1: .needsModel(.german, ON_DEVICE)]], "precondition")
+
+        _ = germanReady.next()  // downloaded at the reader's request
+        await e.languageReady(.german)
+        await e.whenIdle()
+        #expect(await current(e).notes[0]?[1] == .translatedFrom(.german), "precondition")
+
+        germanReady.reset()  // removed again
+        let before = checks.count
+        await e.viewport(start: p(0, 30), end: p(0, 30))
+        await e.whenIdle()
+
+        let now = await current(e)
+        #expect(now.notes[0]?[30] == .needsModel(.german, ON_DEVICE), "the paragraph's note is back: \(now.notes)")
+        #expect(now.translations[0]?[30] == german(30), "shown as it is")
+        #expect(checks.count - before == 1, "asked once, not re-planned: \(checks.count - before) checks")
     }
 
     @Test("System's languages not downloaded stop the work until languageReady, then it resumes")
