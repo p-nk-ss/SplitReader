@@ -405,47 +405,58 @@ import Testing
         // KXmlParser: T "П�\u000C!" and END_DOCUMENT despite the 4 NULs (round-2 probe).
         expectEvents(try events(cp1251("", [0xCF, 0x98, 0x0C, 0x21]) + [0, 0, 0, 0]),
                      ["S FictionBook", "S p", "T \u{41F}\u{FFFD}\u{0C}!", "E p", "E FictionBook"])
-        // Java's spellings of the name, any case (round-2 probe and jshell).
-        for name in ["windows-1251", "Windows-1251", "WINDOWS-1251", "cp1251", "CP1251", "Cp1251", "cp5347", "ansi-1251"] {
+        // Java's spellings of the name, any case (round-2 probe and jshell), but cp5347, which a
+        // device refuses (charset probes of 2026-12-08): the device's rule, not the JDK's.
+        for name in ["windows-1251", "Windows-1251", "WINDOWS-1251", "cp1251", "CP1251", "Cp1251", "ansi-1251"] {
             expectEvents(try events(cp1251("", [0xCF], encoding: name)), ["S FictionBook", "S p", "T \u{41F}", "E p", "E FictionBook"])
+        }
+        #expect(throws: XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: cp5347")) {
+            try events(cp1251("", [0xCF], encoding: "cp5347"))
         }
     }
 
     /// "Привет", 0x98 (U+FFFD in Java's table, U+0098 in iconv's) and a raw form feed, in windows-1251.
     private let privet: [UInt8] = [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2, 0x98, 0x0C]
 
-    /// What an Android device reads as windows-1251 (charset probe of 2026-12-08: `Charset.forName`
-    /// and a KXmlParser parse on emulators of API 26, 30, 33, 35 and 37, identical on all five):
-    /// ICU's aliases, which the JDK does not all know.
-    @Test("every spelling an Android device reads as windows-1251 is decoded with Java's table")
+    /// What an Android device reads as windows-1251: the three charset probes of 2026-12-08
+    /// (`Charset.forName` and a KXmlParser parse on Android emulators -- the first on API 26, 30, 33,
+    /// 35 and 37, the second and third on API 26 and 37 -- identical on every level). ICU's rule: the
+    /// name's ASCII letters and digits, lower-cased, leading zeros of a digit run dropped, is an alias
+    /// of windows-1251; or the name starts with a literal lower-case "x-" and the rest is one.
+    @Test("every name the probes saw a device read as windows-1251 is decoded with Java's table")
     func androidWindows1251Spellings() throws {
         let expected = ["S FictionBook", "S p", "T \u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}\u{FFFD}\u{0C}", "E p", "E FictionBook"]
         expectEvents(try events(cp1251("", privet)), expected)
-        for name in [
+        let firstProbe = [
             "windows-1251", "WINDOWS-1251", "cp1251", "windows1251", "cp-1251", "CP_1251", "x-cp1251",
             "x-windows-1251", "ansi-1251", "x-ansi-1251", "ibm-5347", "ibm-5347_P100-1998",
-        ] {
-            expectEvents(try events(cp1251("", privet, encoding: name)), expected)
-        }
-        // Not in the probe, but the same name to ICU, which compares aliases on their letters and
-        // digits only, any case (the probe: "CP_1251" and "cp-1251" read, "win-1251" refused).
-        for name in ["X-CP_1251", "Windows_1251", "IBM5347", "ansi1251"] {
+        ]
+        // Second and third probes: no Java name check (a space, a leading dash, a non-ASCII letter),
+        // leading zeros dropped, the "x-" prefix repeated.
+        let laterProbes = [
+            "cp01251", "cp001251", "windows-01251", "ibm-05347", "cp.1251", "cp:1251", "cp+1251", "cp 1251",
+            "-cp1251", "windows-1251 ", "windows-1251_", "cp1251.", "cp1251\u{E9}", "c-p-1-2-5-1", "cp12-51",
+            "ansi1251", "IBM5347", "Windows_1251", "ibm5347p1001998", "IBM-5347_p100-1998", "x-CP1251",
+            "x-ibm-5347", "x-cp01251", "x--cp1251", "x-windows1251", "x-ANSI_1251", "x-x-cp1251",
+        ]
+        for name in firstProbe + laterProbes {
             expectEvents(try events(cp1251("", privet, encoding: name)), expected)
         }
     }
 
-    /// What an Android device refuses (same probe): KXmlParser's InputStreamReader throws and the book
-    /// does not open, though libxml2 alone may read some of these.
-    @Test("every spelling of windows-1251 an Android device refuses fails as on the device")
+    /// What a device refuses (same probes): KXmlParser's InputStreamReader throws and the book does
+    /// not open, though libxml2 alone may read some of these. `cp5347` is among them, though the JDK
+    /// (and so the Robolectric golden run) reads it.
+    @Test("every name the probes saw a device refuse fails as on the device, cp5347 included")
     func refusedWindows1251Spellings() throws {
-        // The probe's refused names, then other spellings of them, then names a device would read
-        // but for a character Java does not allow in a charset name (IllegalCharsetNameException,
-        // which InputStreamReader reports as UnsupportedEncodingException).
-        for name in [
-            "ms-cp1251", "mscyrl", "win-1251", "win1251", "1251",
-            "MS-CYRL", "MS_CP1251", "WIN_1251", "CP-5347",
-            "cp 1251", "-cp1251", "windows-1251 ",
-        ] {
+        let firstProbe = ["ms-cp1251", "mscyrl", "cp5347", "win-1251", "win1251", "1251"]
+        let laterProbes = [
+            "X-cp1251", "X-CP1251", "X-CP_1251", "X-WINDOWS-1251", "x_cp1251", "xcp1251", "x.cp:1251",
+            "CP5347", "cp-5347", "x-cp5347", "cp1251_P100", "0cp1251", "cp1251-0", "cp12510", "cp0", "x-",
+        ]
+        // Other spellings of refused names, and one on the refused list before the probes.
+        let others = ["MS-CYRL", "MS_CP1251", "WIN_1251", "CP-5347", "X-ANSI-1251"]
+        for name in firstProbe + laterProbes + others {
             #expect(throws: XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: \(name)")) {
                 try events(cp1251("", privet, encoding: name))
             }

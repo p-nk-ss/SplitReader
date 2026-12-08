@@ -16,10 +16,11 @@ import Foundation
 //   declaration naming another charset. The bytes it reads before it knows the charset (up to the
 //   declaration's `>`, or the first four) are taken one byte per char. `KXmlInput` reproduces this
 //   for every input KXmlParser reads as UTF-8 or windows-1251 (Java's own table, `javaWindows1251`,
-//   under every name an Android device reads as windows-1251 -- ICU's aliases such as `x-cp1251` or
-//   `CP_1251`, beyond the JDK's; the names a device refuses, such as `win-1251`, fail as on the
-//   device; both decided by a fixed list from the charset probe of 2026-12-08 on Android emulators of
-//   API 26-37, not by the platform's charset table)
+//   under every name an Android device reads as windows-1251, by ICU's rule as the charset probes of
+//   2026-12-08 on Android emulators of API 26-37 showed it (`cp 1251`, `x-CP1251`, `cp01251`; not the
+//   JDK's rule: the JDK name `cp5347` is refused, as on a device); the names near windows-1251 a
+//   device refuses (`win-1251`, `X-CP1251`, `cp5347`) fail with its message; both decided by a fixed
+//   list of alias keys, not by the platform's charset table)
 //   and hands `XMLParser` UTF-8 with the declaration's encoding rewritten to "UTF-8"; any other
 //   charset is left to libxml2 (see KXmlCompat+Markup.swift for what each charset gets).
 // - End of input: KXmlParser ends the document without an error when the input stops inside text or
@@ -391,12 +392,12 @@ final class KXmlInput: InputStream {
                 }
             }
         }
-        if let name, isJavaWindows1251(name) || Self.isAndroidWindows1251(name) {
+        if let name, Self.isAndroidWindows1251(name) {
             // windows-1251, the common legacy FB2 charset: decoded here with Java's own table, so it
             // gets everything a UTF-8 book gets (the declaration's encoding is rewritten to UTF-8).
             windows1251 = true
         } else if let name, !Self.isJavaUTF8(name), Self.isRefusedWindows1251Spelling(name) {
-            // A spelling of windows-1251 an Android device does not know (win-1251, ms-cp1251, …):
+            // A name near windows-1251 a device refuses (win-1251, X-CP1251, cp5347, cp12510, …):
             // KXmlParser's InputStreamReader throws, where libxml2 might read the book.
             fail(XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: \(name)"))
             return
@@ -427,51 +428,63 @@ final class KXmlInput: InputStream {
         return .success(latin1String(Data(decl[i0..<i1])))
     }
 
-    /// A charset name compared as ICU compares aliases: its ASCII letters and digits, lower-cased.
+    /// A charset name as ICU compares aliases (`ucnv_io_stripASCIIForCompare`): every character that
+    /// is not an ASCII letter or digit dropped (punctuation, spaces, any non-ASCII char), letters
+    /// lower-cased, and a `0` dropped when it starts a run of digits and the very next char is a digit
+    /// (`cp01251` is `cp1251`; `cp12510`, `cp1251-0`, `0cp1251` and `cp0` keep theirs).
     private static func charsetKey(_ name: String) -> String {
-        String(String.UnicodeScalarView(name.unicodeScalars.filter { isASCIILetterOrDigit($0) })).asciiLowercased()
+        let scalars = Array(name.unicodeScalars)
+        var key = String.UnicodeScalarView()
+        var afterDigit = false
+        for (i, scalar) in scalars.enumerated() {
+            if ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) {
+                key.append(scalar)
+                afterDigit = false
+            } else if scalar == "0" {
+                if !afterDigit, i + 1 < scalars.count, ("0"..."9").contains(scalars[i + 1]) { continue }
+                key.append(scalar)
+            } else if ("1"..."9").contains(scalar) {
+                key.append(scalar)
+                afterDigit = true
+            } else {
+                afterDigit = false
+            }
+        }
+        return String(key).asciiLowercased()
     }
 
-    private static func isASCIILetterOrDigit(_ scalar: Unicode.Scalar) -> Bool {
-        ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar)
-    }
+    /// The keys of ICU's aliases of windows-1251 on an Android device.
+    private static let androidWindows1251Keys = ["windows1251", "cp1251", "ansi1251", "ibm5347", "ibm5347p1001998"]
 
-    /// The names an Android device reads as windows-1251 beyond the JDK's (`isJavaWindows1251`), as
-    /// keys: the charset probe of 2026-12-08 (`Charset.forName` and a KXmlParser parse, on emulators
-    /// of API 26, 30, 33, 35 and 37, identical on all) read `windows1251`, `cp-1251`, `CP_1251`,
-    /// `x-cp1251`, `x-windows-1251`, `x-ansi-1251`, `ibm-5347` and `ibm-5347_P100-1998`. Another
-    /// spelling with the same key (`Windows_1251`) is the same alias to ICU, which ignores case and
-    /// punctuation (the probe: `CP_1251` and `cp-1251` read, `win-1251` refused).
-    private static let androidWindows1251Keys = [
-        "windows1251", "cp1251", "ansi1251", "xcp1251", "xwindows1251", "xansi1251", "ibm5347", "ibm5347p1001998",
-    ]
-
-    /// The keys of names an Android device refuses (same probe: `ms-cp1251`, `mscyrl`, `cp5347`,
-    /// `win-1251`, `win1251`, `1251`), though libxml2 on an Apple platform may read some of them.
-    /// `cp5347` itself is a JDK name and stays read (`isJavaWindows1251`); its other spellings fail.
-    private static let refusedWindows1251Keys = ["cp5347", "mscp1251", "mscyrl", "win1251", "1251"]
-
-    /// A spelling of windows-1251 an Android device reads: a key on the fixed list, in a name Java
-    /// takes at all (`Charset.checkName`: a letter or digit, then letters, digits and `-+:_.`; any
-    /// other name is an IllegalCharsetNameException, which InputStreamReader reports as an
-    /// UnsupportedEncodingException).
+    /// The names an Android device reads as windows-1251. The charset probes of 2026-12-08
+    /// (`Charset.forName` and a KXmlParser parse on Android emulators; API 26, 30, 33, 35 and 37 for
+    /// the first, API 26 and 37 for the second and third; identical on every level) show ICU's rule,
+    /// with no Java name check: the name's key (`charsetKey`) is an alias's key, or the name starts
+    /// with the literal, lower-case `x-` and the rest passes the same test (`x-x-cp1251` is read;
+    /// `X-CP1251`, `x_cp1251` and `xcp1251` are not). The JDK's names are all among them but `cp5347`,
+    /// which a device refuses and so is refused here.
     private static func isAndroidWindows1251(_ name: String) -> Bool {
         let key = charsetKey(name)
-        return isLegalJavaCharsetName(name) && androidWindows1251Keys.contains { scalarsEqual(key, $0) }
+        if androidWindows1251Keys.contains(where: { scalarsEqual(key, $0) }) { return true }
+        let scalars = name.unicodeScalars
+        guard scalars.count > 2, scalars.first == "x", scalars.dropFirst().first == "-" else { return false }
+        return isAndroidWindows1251(String(String.UnicodeScalarView(scalars.dropFirst(2))))
     }
 
-    /// A spelling of windows-1251 that fails as on an Android device (checked after the names it
-    /// reads): a refused key, or a read key in a name Java does not take. A fixed list, so iOS and
-    /// macOS refuse the same names, whatever each platform's charset tables say.
+    /// The keys of names near windows-1251 that a device refuses, so they fail here with its message
+    /// whatever libxml2 would make of them: the probes' refused names (`ms-cp1251`, `mscyrl`,
+    /// `cp5347`, `win-1251`, `1251`, `x-cp5347`, `cp1251_P100`, `0cp1251`, `cp12510`, `cp0`, `x-`) and
+    /// an alias's key behind an `x` that is not the literal `x-` prefix (`X-CP1251`, `x_cp1251`,
+    /// `x.cp:1251`, `X-WINDOWS-1251`). A fixed list, so iOS and macOS refuse the same names whatever
+    /// each platform's charset tables say; any other name (`koi8-r`, …) is left to libxml2.
+    private static let refusedWindows1251Keys =
+        ["cp5347", "xcp5347", "mscp1251", "mscyrl", "win1251", "1251", "cp1251p100", "0cp1251", "cp12510", "cp0", "x"]
+        + androidWindows1251Keys.map { "x" + $0 }
+
+    /// A name near windows-1251 that fails as on a device (checked after the names it reads).
     private static func isRefusedWindows1251Spelling(_ name: String) -> Bool {
         let key = charsetKey(name)
-        return (androidWindows1251Keys + refusedWindows1251Keys).contains { scalarsEqual(key, $0) }
-    }
-
-    /// Java's `Charset.checkName`: a letter or digit first, then letters, digits and `-+:_.`.
-    private static func isLegalJavaCharsetName(_ name: String) -> Bool {
-        guard let first = name.unicodeScalars.first, isASCIILetterOrDigit(first) else { return false }
-        return name.unicodeScalars.dropFirst().allSatisfy { isASCIILetterOrDigit($0) || "-+:_.".unicodeScalars.contains($0) }
+        return refusedWindows1251Keys.contains { scalarsEqual(key, $0) }
     }
 
     /// Java's names for UTF-8 (`Charset.forName`, case-insensitive): "UTF-8", "UTF8", "unicode-1-1-utf-8".

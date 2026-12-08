@@ -268,12 +268,6 @@ func javaUSASCIIString(_ data: Data) -> String {
     return String(scalars)
 }
 
-/// The names Java's `Charset.forName` takes for windows-1251 (its name and aliases `cp1251`,
-/// `cp5347`, `ansi-1251`; case-insensitive -- jshell; `x-cp1251` and `win-1251` are unknown to Java).
-func isJavaWindows1251(_ name: String) -> Bool {
-    ["windows-1251", "cp1251", "cp5347", "ansi-1251"].contains { scalarsEqual(name.asciiLowercased(), $0) }
-}
-
 /// `javaDecodeUTF8` for input that arrives in chunks (what `InputStreamReader` sees): `feed` returns
 /// the text of every complete sequence so far, `finish` the rest. Splitting the input anywhere gives
 /// the same text as one `javaDecodeUTF8` of all of it: a chunk is cut only before a byte that is not
