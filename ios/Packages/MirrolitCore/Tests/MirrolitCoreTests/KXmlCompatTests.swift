@@ -409,19 +409,45 @@ import Testing
         for name in ["windows-1251", "Windows-1251", "WINDOWS-1251", "cp1251", "CP1251", "Cp1251", "cp5347", "ansi-1251"] {
             expectEvents(try events(cp1251("", [0xCF], encoding: name)), ["S FictionBook", "S p", "T \u{41F}", "E p", "E FictionBook"])
         }
-        // "x-cp1251" is not a Java name: KXmlParser fails; libxml2 alone would read it as windows-1251.
-        #expect(throws: XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: x-cp1251")) {
-            try events(cp1251("", [0xCF], encoding: "x-cp1251"))
+    }
+
+    /// "Привет", 0x98 (U+FFFD in Java's table, U+0098 in iconv's) and a raw form feed, in windows-1251.
+    private let privet: [UInt8] = [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2, 0x98, 0x0C]
+
+    /// What an Android device reads as windows-1251 (charset probe of 2026-12-08: `Charset.forName`
+    /// and a KXmlParser parse on emulators of API 26, 30, 33, 35 and 37, identical on all five):
+    /// ICU's aliases, which the JDK does not all know.
+    @Test("every spelling an Android device reads as windows-1251 is decoded with Java's table")
+    func androidWindows1251Spellings() throws {
+        let expected = ["S FictionBook", "S p", "T \u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}\u{FFFD}\u{0C}", "E p", "E FictionBook"]
+        expectEvents(try events(cp1251("", privet)), expected)
+        for name in [
+            "windows-1251", "WINDOWS-1251", "cp1251", "windows1251", "cp-1251", "CP_1251", "x-cp1251",
+            "x-windows-1251", "ansi-1251", "x-ansi-1251", "ibm-5347", "ibm-5347_P100-1998",
+        ] {
+            expectEvents(try events(cp1251("", privet, encoding: name)), expected)
+        }
+        // Not in the probe, but the same name to ICU, which compares aliases on their letters and
+        // digits only, any case (the probe: "CP_1251" and "cp-1251" read, "win-1251" refused).
+        for name in ["X-CP_1251", "Windows_1251", "IBM5347", "ansi1251"] {
+            expectEvents(try events(cp1251("", privet, encoding: name)), expected)
         }
     }
 
-    /// Java knows none of these; libxml2 reads some of them as windows-1251 on one platform or
-    /// another. The list is fixed, so iOS and macOS refuse the same names.
-    @Test("other spellings of windows-1251 fail as in Java, on every platform")
-    func otherWindows1251Spellings() throws {
-        for name in ["X-CP1251", "CP_1251", "cp-1251", "windows1251", "x-windows-1251", "ansi1251", "ibm-5347", "MS-CYRL"] {
+    /// What an Android device refuses (same probe): KXmlParser's InputStreamReader throws and the book
+    /// does not open, though libxml2 alone may read some of these.
+    @Test("every spelling of windows-1251 an Android device refuses fails as on the device")
+    func refusedWindows1251Spellings() throws {
+        // The probe's refused names, then other spellings of them, then names a device would read
+        // but for a character Java does not allow in a charset name (IllegalCharsetNameException,
+        // which InputStreamReader reports as UnsupportedEncodingException).
+        for name in [
+            "ms-cp1251", "mscyrl", "win-1251", "win1251", "1251",
+            "MS-CYRL", "MS_CP1251", "WIN_1251", "CP-5347",
+            "cp 1251", "-cp1251", "windows-1251 ",
+        ] {
             #expect(throws: XmlPullParserException(message: "Invalid stream or encoding: java.io.UnsupportedEncodingException: \(name)")) {
-                try events(cp1251("", [0xCF], encoding: name))
+                try events(cp1251("", privet, encoding: name))
             }
         }
     }
