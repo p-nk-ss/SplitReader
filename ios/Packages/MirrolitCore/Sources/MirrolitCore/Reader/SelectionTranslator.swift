@@ -1,0 +1,159 @@
+import Foundation
+
+/// Translates the reader's word/sentence selection (`presentation/reader/SelectionTranslator.kt`).
+/// One request per long press and one per handle release (never per drag step); an answer is
+/// applied only to the selection that asked for it. Main-actor API (UI callbacks): one task and a
+/// request number, no actor of its own.
+@MainActor public final class SelectionTranslator {
+    /// A selection's text when its language can't be translated and the caller gave no reason.
+    static let untranslatableText = "This book's language can't be translated yet — choose it in the language menu"
+    /// The request ended with neither an answer nor an error, and not because this translator
+    /// cancelled it.
+    static let interruptedText = "Translation was interrupted — tap the word again"
+
+    /// What the bubble says for a System pair whose languages iOS has not downloaded (an iOS state:
+    /// Android has none). The download itself is the reader banner's, never the bubble's.
+    static func needsDownloadText(_ provider: TranslationProvider, _ source: Language, _ target: Language) -> String {
+        "\(provider.displayName) needs the \(englishName(source)) and \(englishName(target)) languages — "
+            + "download them from the reader's banner"
+    }
+
+    /// The language's English name ("German"), as the reader's banners name languages.
+    private static func englishName(_ language: Language) -> String {
+        guard let name = Locale(identifier: "en").localizedString(forLanguageCode: language.code), !name.isEmpty
+        else { return language.code.uppercased() }
+        return name.prefix(1).uppercased() + name.dropFirst()
+    }
+
+    private let translateText: TranslateTextUseCase
+
+    /// The selection, nil when there is none. Every change (and only a change) calls `onChange`.
+    public private(set) var state: WordSelection? {
+        didSet { if state != oldValue { onChange?(state) } }
+    }
+
+    public var onChange: ((WordSelection?) -> Void)?
+
+    /// The current request's task (tests await it).
+    private(set) var requestTask: Task<Void, Never>?
+    private var request = 0
+    /// Nil for a selection whose language can't be translated: it then says so instead of asking a
+    /// translator.
+    private var source: Language? = .english
+    /// What a selection says when `source` is nil; nil = the generic `untranslatableText`.
+    private var untranslatable: String?
+    private var target: Language = .english
+    private var provider: TranslationProvider = .bergamot
+
+    public init(translateText: TranslateTextUseCase) {
+        self.translateText = translateText
+    }
+
+    /// Selects `word` and translates it at once. `source`/`target`/`provider` are remembered for the
+    /// next `dragEnd`; the caller must `clear` when any of them changes, so a selection never
+    /// outlives what it was translated with. `type` is the caller's: a long-pressed selection is a
+    /// word whatever its text.
+    public func select(
+        word: String, chapter: Int, paragraph: Int, start: Int, end: Int, source: Language?,
+        target: Language, provider: TranslationProvider, type: SelectionType = .word,
+        untranslatable: String? = nil
+    ) {
+        self.source = source
+        self.untranslatable = untranslatable
+        self.target = target
+        self.provider = provider
+        let selection = WordSelection(
+            word: word, chapter: chapter, paragraph: paragraph, start: start, end: end, type: type,
+            translation: .translating(downloadProgress: nil)
+        )
+        state = selection
+        launch(selection)
+    }
+
+    /// A handle moved: cancels any request and shows the new range as `.pending`.
+    public func dragTo(text: String, start: Int, end: Int, type: SelectionType) {
+        guard var current = state else { return }
+        requestTask?.cancel()
+        request += 1
+        current.word = text
+        current.start = start
+        current.end = end
+        current.type = type
+        current.translation = .pending
+        state = current
+    }
+
+    /// The handle was released: translates the range once. Only a `.pending` selection is translated
+    /// — `dragTo` is the only way into it, so a release with no drag since the last result requests
+    /// nothing.
+    public func dragEnd() {
+        guard var current = state, current.translation == .pending else { return }
+        current.translation = .translating(downloadProgress: nil)
+        state = current
+        launch(current)
+    }
+
+    /// Cancels any request and drops the selection.
+    public func clear() {
+        requestTask?.cancel()
+        request += 1
+        state = nil
+    }
+
+    private func launch(_ selection: WordSelection) {
+        requestTask?.cancel()
+        request += 1
+        let mine = request
+        guard let source else {
+            apply(mine, selection, .failed(untranslatable ?? Self.untranslatableText))
+            return
+        }
+        let (translateText, target, provider) = (translateText, target, provider)
+        requestTask = Task { [weak self] in
+            // Created here, not before the task: the stream's work starts with it, and only a stream
+            // this task iterates is cancelled by cancelling the task (created earlier, its work would
+            // run on after a cancel that lands before the task's first iteration).
+            let stream = translateText(
+                paragraphs: [selection.word], sourceLanguage: source, targetLanguage: target, provider: provider,
+                startIndex: 0, endIndex: 0, detectParagraphs: false
+            )
+            var notice: FallbackNote?
+            var ended = false
+            for await update in stream {
+                guard let self else { return }
+                switch update {
+                // A finished download (1) means the translation itself is now running: "Translating…",
+                // not a "100%" that would sit there until the answer arrives.
+                case .downloadingModel(let progress), .fetchingModel(let progress):
+                    self.apply(mine, selection, .translating(downloadProgress: progress.flatMap { $0 < 1 ? $0 : nil }))
+                case let .fallbackNotice(requested, servedBy, reason):
+                    notice = FallbackNote(requested: requested, servedBy: servedBy, reason: reason)
+                case .partial(_, let text, _):
+                    ended = true
+                    self.apply(mine, selection, .ready(text: text, notice: notice))
+                case .error(_, _, let short):
+                    if !ended { self.apply(mine, selection, .failed(short)) }
+                    ended = true
+                case let .needsDownload(source, target, provider):
+                    ended = true
+                    self.apply(mine, selection, .failed(Self.needsDownloadText(provider, source, target)))
+                case .idle, .translating:
+                    break
+                }
+            }
+            // Ours (clear, drag, a new selection) ends quietly. A stream that ended with neither an
+            // answer nor an error was cancelled by someone else: say so instead of Translating forever.
+            if Task.isCancelled || ended { return }
+            self?.apply(mine, selection, .failed(Self.interruptedText))
+        }
+    }
+
+    /// Applies `translation` only if this is still the current request for the same selection.
+    private func apply(_ mine: Int, _ selection: WordSelection, _ translation: SelectionTranslation) {
+        guard var current = state, mine == request else { return }
+        guard current.chapter == selection.chapter, current.paragraph == selection.paragraph,
+              current.start == selection.start, current.end == selection.end else { return }
+        current.translation = translation
+        state = current
+    }
+}
