@@ -253,7 +253,9 @@ text.
 
 In the reader, the top bar's Translator button opens the picker (`TranslatorPickerSheet`, a sheet;
 the bars do not hide while it is open); a key provider without a key opens the key sheet
-(`ApiKeySheet`) over it, and Save stores the key, selects the provider and closes both. Clear forgets
+(`ApiKeySheet`) over it, and Save stores the key, selects the provider and closes both. Save needs a
+key: one typed, or one already stored (then only Azure's region is saved); a region typed without a
+key cannot be saved (Android saves Azure keyless then). Clear forgets
 the key at once; when that provider was the current one no choice is left and Offline HQ serves. A
 bad key is a persistent failure ("Invalid DeepL API key — tap Switch translator to update it"), and
 so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — try a different provider", the pill

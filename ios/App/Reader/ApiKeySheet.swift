@@ -43,9 +43,11 @@ struct ApiKeySheetState: CustomStringConvertible, CustomDebugStringConvertible, 
         secondary = storedSecondary
     }
 
-    /// Kotlin's Save enabling: a key typed, or one stored, or (with a secondary field) a region typed.
-    static func canSave(input: String, secondary: String?, existing: Bool) -> Bool {
-        !isBlank(input) || existing || secondary.map { !isBlank($0) } == true
+    /// Save needs a key: one typed, or one already stored (Save then keeps it and stores the region:
+    /// how Azure's region alone is changed). A region typed without a key is not enough (user's
+    /// decision of 2026-12-11; Kotlin enables Save for it and stores the provider keyless).
+    static func canSave(input: String, existing: Bool) -> Bool {
+        !isBlank(input) || existing
     }
 
     /// What Save sends: the key trimmed, nil when blank (the stored key is kept); the region trimmed
@@ -56,11 +58,13 @@ struct ApiKeySheetState: CustomStringConvertible, CustomDebugStringConvertible, 
     }
 
     func canSave(existing: Bool) -> Bool {
-        Self.canSave(input: input, secondary: secondaryInput, existing: existing)
+        Self.canSave(input: input, existing: existing)
     }
 
-    /// Save: what to send, and the typed key is forgotten.
-    mutating func save() -> (key: String?, secondary: String?) {
+    /// Save: what to send, and the typed key is forgotten; nil (nothing to send) when Save is not
+    /// available (`canSave`).
+    mutating func save(existing: Bool) -> (key: String?, secondary: String?)? {
+        guard canSave(existing: existing) else { return nil }
         let result = Self.saved(key: input, secondary: secondaryInput)
         input = ""
         return result
@@ -204,7 +208,7 @@ struct ApiKeySheet: View {
         SheetButton(
             title: ApiKeySheetState.save, primary: true, enabled: state.canSave(existing: existing), palette: palette
         ) {
-            let saved = state.save()
+            guard let saved = state.save(existing: existing) else { return }
             onSave(saved.key, saved.secondary)
         }
         .accessibilityIdentifier("api_key_save")

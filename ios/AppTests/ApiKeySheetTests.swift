@@ -11,25 +11,51 @@ import UIKit
 struct ApiKeySheetTests {
     private static let secret = "sk-SECRET-0123456789"
 
-    @Test("Save is enabled by a typed key, a stored key, or a typed region; not by blanks")
+    /// Question 4 (2026-12-11): a translator cannot be saved without a key (differs from Kotlin,
+    /// which saves Azure keyless with a region alone).
+    @Test("Save is enabled by a typed key or a stored key; not by blanks, not by a region alone")
     func canSave() {
         // Blank, nothing stored.
-        #expect(!ApiKeySheetState.canSave(input: "", secondary: nil, existing: false))
-        #expect(!ApiKeySheetState.canSave(input: "  \n", secondary: "   ", existing: false))
+        #expect(!ApiKeySheetState.canSave(input: "", existing: false))
+        #expect(!ApiKeySheetState.canSave(input: "  \n", existing: false))
         // A key stored.
-        #expect(ApiKeySheetState.canSave(input: "", secondary: nil, existing: true))
-        // A region alone (Azure).
-        #expect(ApiKeySheetState.canSave(input: "", secondary: "westeurope", existing: false))
-        // Both.
-        #expect(ApiKeySheetState.canSave(input: "k", secondary: "westeurope", existing: false))
-        #expect(ApiKeySheetState.canSave(input: "k", secondary: nil, existing: false))
-        // The state asks with the region only for a provider that has one.
-        var deepl = ApiKeySheetState(provider: .deepl, storedSecondary: "")
-        deepl.secondary = "westeurope"
-        #expect(!deepl.canSave(existing: false))
+        #expect(ApiKeySheetState.canSave(input: "", existing: true))
+        // A key typed.
+        #expect(ApiKeySheetState.canSave(input: "k", existing: false))
+        // A region alone (Azure) is no key.
         var azure = ApiKeySheetState(provider: .azure, storedSecondary: "")
         azure.secondary = "westeurope"
+        #expect(!azure.canSave(existing: false))
+        azure.input = "k"
         #expect(azure.canSave(existing: false))
+        for provider in TranslationProvider.allCases where provider.requiresApiKey {
+            var state = ApiKeySheetState(provider: provider, storedSecondary: "westeurope")
+            #expect(!state.canSave(existing: false), "\(provider)")
+            state.input = "   "
+            #expect(!state.canSave(existing: false), "\(provider)")
+        }
+    }
+
+    @Test("without a key the state refuses Save: nothing is sent")
+    func saveRefused() {
+        var azure = ApiKeySheetState(provider: .azure, storedSecondary: "")
+        azure.secondary = "westeurope"
+        let azureSent = azure.save(existing: false)
+        #expect(azureSent == nil)
+        var deepl = ApiKeySheetState(provider: .deepl, storedSecondary: "")
+        deepl.input = "  "
+        let deeplSent = deepl.save(existing: false)
+        #expect(deeplSent == nil)
+    }
+
+    @Test("a stored Azure key: Save with only the region changed keeps the key and sends the region")
+    func regionOnlyChange() throws {
+        var azure = ApiKeySheetState(provider: .azure, storedSecondary: "westeurope")
+        azure.secondary = " eastus "
+        let saved = azure.save(existing: true)
+        let sent = try #require(saved)
+        #expect(sent.key == nil, "nil keeps the stored key")
+        #expect(sent.secondary == "eastus")
     }
 
     @Test("Save sends the key trimmed, or nil to keep the stored one, and the region trimmed")
@@ -44,12 +70,14 @@ struct ApiKeySheetTests {
 
         var azure = ApiKeySheetState(provider: .azure, storedSecondary: "global")
         azure.input = " k "
-        let sent = azure.save()
-        #expect(sent.key == "k")
-        #expect(sent.secondary == "global")
+        let sent = azure.save(existing: false)
+        #expect(sent?.key == "k")
+        #expect(sent?.secondary == "global")
         var deepl = ApiKeySheetState(provider: .deepl, storedSecondary: "ignored")
         deepl.input = "k"
-        #expect(deepl.save().secondary == nil)
+        let deeplSent = deepl.save(existing: false)
+        #expect(deeplSent != nil)
+        #expect(deeplSent?.secondary == nil)
     }
 
     @Test("the typed key is forgotten after Save, Clear and Cancel; the region opens with the stored one")
@@ -59,7 +87,7 @@ struct ApiKeySheetTests {
 
         var state = ApiKeySheetState(provider: .deepl, storedSecondary: "")
         state.input = Self.secret
-        _ = state.save()
+        _ = state.save(existing: false)
         #expect(state.input == "")
         state.input = Self.secret
         state.forget()
