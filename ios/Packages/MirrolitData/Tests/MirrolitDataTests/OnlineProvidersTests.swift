@@ -233,6 +233,27 @@ struct QuickTranslatePiecesTests {
         #expect(transport.requests.isEmpty)
     }
 
+    @Test("only white space, too long for one URL: the text comes back as it is, nothing is sent")
+    func blankOverCap() async throws {
+        let transport = EchoQuickTransport()
+        let text = String(repeating: " ", count: 6_000)  // %20 each: 18,000 bytes
+        #expect(try await translate(text, transport) == text)
+        #expect(transport.requests.isEmpty)
+    }
+
+    @Test("a run of spaces longer than a piece inside a sentence makes no blank request")
+    func longSpaceRun() async throws {
+        let transport = EchoQuickTransport()
+        // 36,000 bytes of spaces: more than two pieces' worth, so one cut part is only spaces.
+        let text = "Слово" + String(repeating: " ", count: 12_000) + "слово."
+        let result = try await translate(text, transport)
+        #expect(transport.queries.count == 2)
+        #expect(transport.queries.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty }, "\(transport.queries.map(\.count))")
+        #expect(transport.requests.allSatisfy { urlBytes($0) <= 16_000 })
+        #expect(result == transport.queries.map { ("T:" + $0).trimmingCharacters(in: .whitespaces) }.joined(separator: " "))
+        #expect(result.hasPrefix("T:Слово ") && result.hasSuffix("слово."))
+    }
+
     /// Chinese has no spaces: Core's splitter ends a sentence at "。" with nothing after it.
     @Test("Chinese: pieces end at 。, the answers into English are spaced, into Japanese not")
     func chinese() async throws {

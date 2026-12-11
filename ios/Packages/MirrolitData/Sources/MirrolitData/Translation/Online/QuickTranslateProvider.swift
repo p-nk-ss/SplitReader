@@ -35,8 +35,12 @@ public struct QuickTranslateProvider: TranslationProviderApi {
         if let request = Self.request(text, source, target) {
             return try Self.parseTranslation(try await send(request))
         }
+        let pieces = try Self.pieces(text, source, target)
+        // Only white space, too long for one URL: nothing to translate, the text stays as it is
+        // (never a blank request, never "" as a translation).
+        if pieces.isEmpty { return text }
         var answers: [String] = []
-        for piece in try Self.pieces(text, source, target) {
+        for piece in pieces {
             try Task.checkCancellation()
             guard let request = Self.request(piece, source, target) else { throw Self.tooLong }
             answers.append(try Self.parseTranslation(try await send(request)))
@@ -63,7 +67,8 @@ public struct QuickTranslateProvider: TranslationProviderApi {
     /// splits Chinese and Japanese at "。" with no space after it) are packed into a piece while it
     /// fits; a sentence that alone does not fit is cut after the last whitespace — or, for text
     /// written without spaces, after a full-width comma or clause mark ("，、；：") — that keeps the
-    /// part under the cap. A run with no such break that does not fit throws `tooLong`.
+    /// part under the cap. A run with no such break that does not fit throws `tooLong`. A part of
+    /// white space only (a run of spaces longer than a piece) is dropped: no piece is blank.
     static func pieces(_ text: String, _ source: Language, _ target: Language) throws -> [String] {
         let budget = maxURLLength - address("", source, target).utf8.count
         var parts: [(text: String, cost: Int)] = []
@@ -72,7 +77,7 @@ public struct QuickTranslateProvider: TranslationProviderApi {
             if cost <= budget {
                 parts.append((sentence, cost))
             } else {
-                parts += try cut(sentence, budget: budget)
+                parts += try cut(sentence, budget: budget).filter { !isBlank($0.text) }
             }
         }
         var pieces: [String] = []
@@ -88,6 +93,10 @@ public struct QuickTranslateProvider: TranslationProviderApi {
         }
         if !current.isEmpty { pieces.append(current) }
         return pieces
+    }
+
+    private static func isBlank(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy(\.properties.isWhitespace)
     }
 
     /// Where a sentence too long for one URL may be cut: after whitespace, or after one of the
