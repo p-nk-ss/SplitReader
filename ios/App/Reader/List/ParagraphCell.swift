@@ -288,6 +288,11 @@ final class ParagraphCell: ReaderRowCell {
             updateAccessibilityElements()
             return
         }
+        // The same selection again (every configure re-applies it): nothing to edit or place.
+        if let selection, selection.range == range, selection.palette == palette, selection.chapter == shown.chapter,
+           selection.paragraph == shown.paragraph, textBlock.highlight == range {
+            return
+        }
         textBlock.setHighlight(range, palette: palette)
         guard textBlock.highlight != nil else {
             dropSelection()

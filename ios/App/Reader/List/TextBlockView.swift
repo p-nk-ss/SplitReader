@@ -43,6 +43,8 @@ final class TextBlockView: UIView {
     private var plain = NSAttributedString()
     /// The highlighted range (UTF-16), nil when none; `set(_:)` drops it.
     private(set) var highlight: Range<Int>?
+    /// The palette the highlight is drawn in.
+    private var highlightPalette: ReaderThemeKey?
     /// Whether the text as set asks for justification, and its font size (the em of R11).
     private var asksJustified = false
     private var fontSize: CGFloat = 0
@@ -77,6 +79,7 @@ final class TextBlockView: UIView {
     func set(_ text: NSAttributedString) {
         plain = NSAttributedString(attributedString: text)
         highlight = nil
+        highlightPalette = nil
         storage.setAttributedString(text)
         accessibilityLabel = text.string
         let style = text.length > 0 ? text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle : nil
@@ -192,6 +195,9 @@ final class TextBlockView: UIView {
         slices.values.forEach { $0.setNeedsDisplay() }
     }
 
+    /// The storage itself (tests count its edits).
+    var storageForTests: NSTextStorage { storage }
+
     /// The paragraph as set (tests read its attributes back).
     var attributedText: NSAttributedString {
         NSAttributedString(attributedString: storage)
@@ -214,8 +220,11 @@ final class TextBlockView: UIView {
 /// UTF-16, as `NSLayoutManager`'s. Glyphs and characters are converted only through the layout
 /// manager: hyphenation inserts a hyphen glyph that has no character.
 extension TextBlockView {
-    /// The UTF-16 index of the character under `point`; nil outside every line's ink (the first-line
-    /// indent, the gap after a short last line, above or below the text).
+    /// The UTF-16 index of the character under `point` — the start of its whole character (a surrogate
+    /// pair, a letter with its combining marks); nil outside every line's ink (the first-line indent,
+    /// the gap after a short last line, above or below the text). A glyph's box is half-open: a point
+    /// on the edge two glyphs share is the right-hand glyph's; a point between two boxes is the
+    /// nearer glyph's. The hyphen hyphenation inserts reads as the letter before it.
     func characterIndex(at point: CGPoint) -> Int? {
         guard layOutForQuery() else { return nil }
         let p = CGPoint(x: point.x - Self.inkOutset, y: point.y - Self.inkOutset)
@@ -232,17 +241,21 @@ extension TextBlockView {
             let box = rect(ofGlyphs: NSRange(location: g, length: 1))
             guard !box.isNull, box.width > 0 else { continue }
             ink = ink.union(box)
-            let distance = p.x < box.minX ? box.minX - p.x : p.x >= box.maxX ? p.x - box.maxX : 0
+            // Inside the half-open box first; otherwise the distance to it.
+            let distance = p.x >= box.minX && p.x < box.maxX ? -1 : p.x < box.minX ? box.minX - p.x : p.x - box.maxX
             if nearest == nil || distance < nearest!.distance { nearest = (g, distance) }
         }
-        guard let nearest, p.x >= ink.minX, p.x < ink.maxX else { return nil }
-        return character(ofGlyph: nearest.glyph)
+        guard let nearest, p.x >= ink.minX, p.x < ink.maxX, let index = character(ofGlyph: nearest.glyph) else {
+            return nil
+        }
+        return (storage.string as NSString).rangeOfComposedCharacterSequence(at: index).location
     }
 
     /// Where a selection of `range` starts and ends: the bottom of the line of its first character at
     /// that character's leading edge, and the bottom of the line of its last character at that
-    /// character's trailing edge — left and right in a left-to-right paragraph, mirrored in a
-    /// right-to-left one. Whole characters (a surrogate pair or a combining sequence at an end counts
+    /// character's trailing edge — left and right in a left-to-right run, mirrored in a right-to-left
+    /// one (the edge glyph's own bidi level, not the paragraph's direction: a number or a Latin name in
+    /// Hebrew text runs left to right). Whole characters (a surrogate pair or a combining sequence at an end counts
     /// as one). Nil for an empty range or one outside the text.
     func edgeAnchors(for range: Range<Int>) -> (start: CGPoint, end: CGPoint)? {
         guard let range = validRange(range), layOutForQuery() else { return nil }
@@ -250,18 +263,20 @@ extension TextBlockView {
         let first = text.rangeOfComposedCharacterSequence(at: range.lowerBound)
         let last = text.rangeOfComposedCharacterSequence(at: range.upperBound - 1)
         guard let a = box(of: first), let b = box(of: last) else { return nil }
-        let start = CGPoint(x: isRightToLeft(at: first.location) ? a.glyphs.maxX : a.glyphs.minX, y: a.lineBottom)
-        let end = CGPoint(x: isRightToLeft(at: last.location) ? b.glyphs.minX : b.glyphs.maxX, y: b.lineBottom)
+        let start = CGPoint(x: a.rightToLeft ? a.glyphs.maxX : a.glyphs.minX, y: a.lineBottom)
+        let end = CGPoint(x: b.rightToLeft ? b.glyphs.minX : b.glyphs.maxX, y: b.lineBottom)
         return (start.offsetBy(Self.inkOutset), end.offsetBy(Self.inkOutset))
     }
 
     /// Android's selected span (ReaderPane.kt:814-850): `accentSoft` behind the range, the text in
     /// `accent`, its first and last characters underlined. Nil (or an empty range, or one outside the
     /// text) removes it. Colour only: nothing that changes a glyph's size, so no line break and no
-    /// height changes. `set(_:)` drops it.
+    /// height changes. `set(_:)` drops it. The same range in the same palette again changes nothing
+    /// (every edit of the storage makes TextKit lay the paragraph out again).
     func setHighlight(_ range: Range<Int>?, palette: ReaderThemeKey) {
         let wanted = range.flatMap(validRange)
         guard wanted != nil || highlight != nil else { return }
+        guard wanted != highlight || (wanted != nil && palette != highlightPalette) else { return }
         let colours = ReaderPalette.of(palette)
         storage.beginEditing()
         if let old = highlight { removeHighlight(old) }
@@ -277,6 +292,7 @@ extension TextBlockView {
         }
         storage.endEditing()
         highlight = wanted
+        highlightPalette = wanted == nil ? nil : palette
         redrawSlices()
     }
 
@@ -291,14 +307,14 @@ extension TextBlockView {
         return lines
     }
 
-    /// The text's attributes back to the paragraph's own over `range`.
+    /// The three attributes the highlight sets back to the paragraph's own over `range`.
     private func removeHighlight(_ range: Range<Int>) {
         let r = NSRange(location: range.lowerBound, length: range.count)
-        storage.removeAttribute(.backgroundColor, range: r)
-        storage.removeAttribute(.underlineStyle, range: r)
-        storage.removeAttribute(.foregroundColor, range: r)
-        plain.enumerateAttribute(.foregroundColor, in: r) { value, sub, _ in
-            if let value { storage.addAttribute(.foregroundColor, value: value, range: sub) }
+        for key in [NSAttributedString.Key.backgroundColor, .underlineStyle, .foregroundColor] {
+            storage.removeAttribute(key, range: r)
+            plain.enumerateAttribute(key, in: r) { value, sub, _ in
+                if let value { storage.addAttribute(key, value: value, range: sub) }
+            }
         }
     }
 
@@ -322,14 +338,19 @@ extension TextBlockView {
         return storage.length > 0 ? min(max(0, index), storage.length - 1) : nil
     }
 
-    /// The glyphs' box of a character range and the bottom of the line it is on, in text coordinates.
-    private func box(of characters: NSRange) -> (glyphs: CGRect, lineBottom: CGFloat)? {
+    /// The glyphs' box of a character range, the bottom of the line it is on (text coordinates), and
+    /// whether its first glyph runs right to left (an odd bidi level).
+    private func box(of characters: NSRange) -> (glyphs: CGRect, lineBottom: CGFloat, rightToLeft: Bool)? {
         let glyphs = layout.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
         guard glyphs.length > 0, glyphs.location < layout.numberOfGlyphs else { return nil }
         let rect = rect(ofGlyphs: glyphs)
         guard !rect.isNull else { return nil }
         let line = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-        return (rect, line.maxY)
+        var level: UInt8 = 0
+        _ = layout.getGlyphs(
+            in: NSRange(location: glyphs.location, length: 1), glyphs: nil, properties: nil, characterIndexes: nil,
+            bidiLevels: &level)
+        return (rect, line.maxY, level % 2 == 1)
     }
 
     /// The box `glyphs` take on their line (one line's glyphs), as a selection of them would be
@@ -340,12 +361,6 @@ extension TextBlockView {
             forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
         ) { rect, _ in union = union.union(rect) }
         return union
-    }
-
-    /// The paragraph's direction at `index` (`ParagraphLayout` sets it from its first strong letter).
-    private func isRightToLeft(at index: Int) -> Bool {
-        (storage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?
-            .baseWritingDirection == .rightToLeft
     }
 }
 

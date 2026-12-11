@@ -189,7 +189,7 @@ struct TextSelectionGeometryTests {
     }
 
     @Test("off the text gives nil: the first-line indent, the gap after a short last line, above the first line, below the last, the margin, the translation column")
-    func offTheText() async {
+    func offTheText() async throws {
         var a = ReadingAppearance.defaults
         a.textIndent = 40
         a.justify = true
@@ -200,7 +200,7 @@ struct TextSelectionGeometryTests {
         let lines = oracle.lines
         let first = lines.first!.rect, last = lines.last!.rect
         let lastInk = oracle.rect(lines.last!.glyphs)
-        #expect(lastInk.maxX < last.maxX - 30, "the last line is not short: \(lastInk) in \(last)")
+        try #require(lastInk.maxX < last.maxX - 30, "the last line is not short: \(lastInk) in \(last)")
         // Sanity: the first glyph right after the indent is text.
         #expect(cell.originalIndex(at: Self.inCell(cell, Self.centre(oracle.box(0)))) == 0)
         let places: [(String, CGPoint)] = [
@@ -218,13 +218,13 @@ struct TextSelectionGeometryTests {
     }
 
     @Test("a right-to-left paragraph: indices at its letters; the selection starts at the right edge of its first letter and ends at the left edge of its last")
-    func rightToLeft() async {
+    func rightToLeft() async throws {
         let text = String(repeating: "שלום עולם ומלואו כאן ", count: 12).trimmingCharacters(in: .whitespaces)
         let (h, cell, _) = await Self.open([text], language: "he")
         defer { h.close() }
         let oracle = Oracle(cell.textBlock)
         // The first letter is on the right of the line.
-        #expect(oracle.box(0).minX > oracle.box(3).maxX)
+        try #require(oracle.box(0).minX > oracle.box(3).maxX)
         for word in Self.words(text) {
             for index in [word.lowerBound, word.upperBound - 1] {
                 #expect(cell.originalIndex(at: Self.inCell(cell, Self.centre(oracle.box(index)))) == index, "\(index)")
@@ -237,14 +237,14 @@ struct TextSelectionGeometryTests {
     }
 
     @Test("a paragraph taller than bandedAbove: a character far down gives its index; its anchors are where it is")
-    func bandedParagraph() async {
+    func bandedParagraph() async throws {
         let text = String(repeating: "The river ran slowly past the mill while the daughter watched. ", count: 120) + "Last."
         let (h, cell, _) = await Self.open([text])
         defer { h.close() }
         #expect(cell.textBlock.isBanded)
         let oracle = Oracle(cell.textBlock)
         let last = Self.words(text).last!
-        #expect(oracle.box(last.lowerBound).minY > TextBlockView.bandedAbove)
+        try #require(oracle.box(last.lowerBound).minY > TextBlockView.bandedAbove)
         #expect(cell.originalIndex(at: Self.inCell(cell, Self.centre(oracle.box(last.lowerBound)))) == last.lowerBound)
         let anchors = cell.textBlock.edgeAnchors(for: last)!
         let o = TextBlockView.inkOutset
@@ -272,7 +272,7 @@ struct TextSelectionGeometryTests {
         let anchors = try #require(cell.textBlock.edgeAnchors(for: range))
         #expect(anchors.start == start)
         #expect(anchors.end == end)
-        #expect(start.y < end.y)
+        try #require(start.y < end.y)
 
         cell.setSelection(range, palette: .PAPER)
         let centres = try #require(cell.handleCentres())
@@ -345,7 +345,7 @@ struct TextSelectionGeometryTests {
     }
 
     @Test("the highlight survives a re-configure of its cell (a theme change re-configures the rows on screen) and is gone after setSelection(nil)")
-    func survivesReconfigure() async {
+    func survivesReconfigure() async throws {
         let (h, cell, content) = await Self.open([Setting.natural.text, "Next."])
         defer { h.close() }
         let row = content.index.itemIndexOf(chapter: 0, paragraph: 0)
@@ -357,7 +357,8 @@ struct TextSelectionGeometryTests {
         let configuredBefore = cell.textBlock.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
         h.update(appearance: a)
         let now = h.list.cellForItem(at: IndexPath(item: row, section: 0)) as! ParagraphCell
-        #expect(now === cell)
+        // UIKit keeps the cell for a re-configure (and, measured, even for `reloadItems`): a precondition.
+        try #require(now === cell)
         // The text was set again (the theme's ink), and the highlight applied again.
         let ink = now.textBlock.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
         #expect(ink == ReaderPalette.of(.SEPIA).ink && ink != configuredBefore)
@@ -456,5 +457,297 @@ struct TextSelectionGeometryTests {
         if a.layer.zPosition != b.layer.zPosition { return a.layer.zPosition > b.layer.zPosition }
         let views = parent.subviews
         return views.firstIndex(of: a)! > views.firstIndex(of: b)!
+    }
+
+    // MARK: Fix round 1: off-centre points, whole characters, lines, mixed direction
+
+    @Test("the character under the point, not the nearest caret: near both edges of a glyph, on the edge two glyphs share (the right-hand one), near the inserted hyphen's right edge")
+    func offCentrePoints() async throws {
+        let (h, cell, _) = await Self.open([Setting.natural.text], appearance: Setting.natural.appearance)
+        defer { h.close() }
+        let oracle = Oracle(cell.textBlock)
+        var misses: [String] = []
+        for word in Self.words(Setting.natural.text).prefix(8) {
+            for i in word {
+                let box = oracle.box(i)
+                for (name, x) in [("left edge", box.minX + 0.5), ("right edge", box.maxX - 0.5)] {
+                    let got = cell.originalIndex(at: Self.inCell(cell, CGPoint(x: x, y: box.midY)))
+                    if got != i { misses.append("\(i) \(name) → \(got.map(String.init) ?? "nil")") }
+                }
+                // The edge shared with the next letter of the word belongs to the next letter.
+                if i + 1 < word.upperBound {
+                    let next = oracle.box(i + 1)
+                    try #require(abs(next.minX - box.maxX) < 0.001, "letters \(i) and \(i + 1) do not touch")
+                    let got = cell.originalIndex(at: Self.inCell(cell, CGPoint(x: next.minX, y: box.midY)))
+                    if got != i + 1 { misses.append("\(i)|\(i + 1) shared edge → \(got.map(String.init) ?? "nil")") }
+                }
+            }
+        }
+        #expect(misses.isEmpty, "\(misses)")
+
+        let hyphenated = Setting.hyphenated
+        let (h2, cell2, _) = await Self.open([hyphenated.text], appearance: hyphenated.appearance)
+        defer { h2.close() }
+        let oracle2 = Oracle(cell2.textBlock)
+        let split = try #require(oracle2.lines.first { oracle2.hyphenGlyph($0.glyphs) != nil })
+        let end = NSMaxRange(oracle2.characters(split.glyphs))
+        let hyphen = oracle2.rect(NSRange(location: oracle2.hyphenGlyph(split.glyphs)!, length: 1))
+        #expect(cell2.originalIndex(at: Self.inCell(cell2, CGPoint(x: hyphen.maxX - 0.5, y: hyphen.midY))) == end - 1)
+        #expect(cell2.originalIndex(at: Self.inCell(cell2, CGPoint(x: hyphen.minX + 0.5, y: hyphen.midY))) == end - 1)
+    }
+
+    @Test("an emoji and a letter with a combining mark give their whole character's start, from anywhere on them; their anchors are their outer edges")
+    func wholeCharacters() async throws {
+        let text = "Look 👍🏽 at the cafe\u{301} now"
+        let (h, cell, _) = await Self.open([text])
+        defer { h.close() }
+        let oracle = Oracle(cell.textBlock)
+        let ns = text as NSString
+        let emoji = ns.rangeOfComposedCharacterSequence(at: ns.range(of: "👍🏽").location)
+        let accented = ns.rangeOfComposedCharacterSequence(at: ns.range(of: "e\u{301}").location)
+        try #require(emoji.length == 4 && accented.length == 2)
+        let o = TextBlockView.inkOutset
+        for (name, r) in [("emoji", emoji), ("é", accented)] {
+            let box = oracle.rect(oracle.layout.glyphRange(forCharacterRange: r, actualCharacterRange: nil))
+            for x in [box.minX + 0.5, box.midX, box.maxX - 0.5] {
+                let got = cell.originalIndex(at: Self.inCell(cell, CGPoint(x: x, y: box.midY)))
+                #expect(got == r.location, "\(name) at \(x - box.minX) of \(box.width): \(got.map(String.init) ?? "nil")")
+            }
+            let anchors = try #require(cell.textBlock.edgeAnchors(for: r.location..<NSMaxRange(r)))
+            #expect(anchors.start.x == box.minX + o && anchors.end.x == box.maxX + o, "\(name): \(anchors) vs \(box)")
+        }
+    }
+
+    @Test("Devanagari: a consonant with its vowel sign drawn before it (कि) is one character — its start from anywhere on it, its anchors at its outer edges")
+    func devanagariCluster() async throws {
+        let text = "किताब और कविता पढ़ना अच्छा है"
+        let (h, cell, _) = await Self.open([text], language: "hi")
+        defer { h.close() }
+        let oracle = Oracle(cell.textBlock)
+        let ns = text as NSString
+        let o = TextBlockView.inkOutset
+        for start in [0, ns.range(of: "कवि").location + 1] {
+            let r = ns.rangeOfComposedCharacterSequence(at: start)
+            try #require(r.length == 2, "\(r)")
+            let box = oracle.rect(oracle.layout.glyphRange(forCharacterRange: r, actualCharacterRange: nil))
+            for x in stride(from: box.minX + 0.5, to: box.maxX, by: 1) {
+                let got = cell.originalIndex(at: Self.inCell(cell, CGPoint(x: x, y: box.midY)))
+                #expect(got == r.location, "\(r) at \(x - box.minX) of \(box.width): \(got.map(String.init) ?? "nil")")
+            }
+            let anchors = try #require(cell.textBlock.edgeAnchors(for: r.location..<NSMaxRange(r)))
+            #expect(anchors.start.x == box.minX + o && anchors.end.x == box.maxX + o, "\(r): \(anchors) vs \(box)")
+        }
+    }
+
+    @Test("the edge between two lines belongs to the lower line; a point just above it to the upper one")
+    func betweenTwoLines() async throws {
+        let (h, cell, _) = await Self.open([Setting.natural.text], appearance: Setting.natural.appearance)
+        defer { h.close() }
+        let oracle = Oracle(cell.textBlock)
+        let lines = oracle.lines
+        try #require(lines.count >= 3)
+        for k in 0..<2 {
+            let upper = oracle.characters(lines[k].glyphs), lower = oracle.characters(lines[k + 1].glyphs)
+            let x = oracle.box(lower.location).midX
+            let below = cell.originalIndex(at: Self.inCell(cell, CGPoint(x: x, y: lines[k].rect.maxY)))
+            let above = cell.originalIndex(at: Self.inCell(cell, CGPoint(x: x, y: lines[k].rect.maxY - 0.5)))
+            #expect(below == lower.location, "line \(k + 1): \(below.map(String.init) ?? "nil")")
+            #expect(above.map { NSLocationInRange($0, upper) } == true, "line \(k): \(above.map(String.init) ?? "nil") not in \(upper)")
+        }
+    }
+
+    @Test("a paragraph with no spaces (Chinese): every character's centre gives its index")
+    func noSpaces() async throws {
+        let text = String(repeating: "我们都是好朋友，每天一起去学校读书，放学以后一起回家，路上说说笑笑，非常开心。", count: 3)
+        let (h, cell, _) = await Self.open([text], language: "zh")
+        defer { h.close() }
+        let oracle = Oracle(cell.textBlock)
+        try #require(oracle.lines.count > 2)
+        var misses: [String] = []
+        for i in 0..<(text as NSString).length {
+            let got = cell.originalIndex(at: Self.inCell(cell, Self.centre(oracle.box(i))))
+            if got != i { misses.append("\(i) → \(got.map(String.init) ?? "nil")") }
+        }
+        #expect(misses.isEmpty, "\(misses)")
+    }
+
+    @Test("mixed direction: a Latin word and a number inside a Hebrew paragraph run left to right, a Hebrew word inside an English one right to left — the handles sit at the run's own outer edges",
+          arguments: ["he-latin", "he-number", "en-hebrew"])
+    func mixedDirection(_ fixture: String) async throws {
+        let (text, word, language) = switch fixture {
+        case "he-latin": ("שלום Paris עולם ומלואו כאן והנה עוד מילים", "Paris", "he")
+        case "he-number": ("שלום 2024 עולם ומלואו כאן והנה עוד מילים", "2024", "he")
+        default: ("Hello שלום world, and some more words follow here.", "שלום", "en")
+        }
+        let (h, cell, _) = await Self.open([text], language: language)
+        defer { h.close() }
+        let oracle = Oracle(cell.textBlock)
+        let r = (text as NSString).range(of: word)
+        let first = oracle.box(r.location), last = oracle.box(NSMaxRange(r) - 1)
+        let runLeftToRight = fixture != "en-hebrew"
+        // The run's order on screen, from TextKit's own boxes.
+        try #require(runLeftToRight ? first.minX < last.minX : first.minX > last.minX, "\(first) \(last)")
+        try #require(abs(first.midY - last.midY) < 1, "the word is cut across lines")
+        let anchors = try #require(cell.textBlock.edgeAnchors(for: r.location..<NSMaxRange(r)))
+        let o = TextBlockView.inkOutset
+        let start = (runLeftToRight ? first.minX : first.maxX) + o
+        let end = (runLeftToRight ? last.maxX : last.minX) + o
+        #expect(anchors.start.x == start, "\(fixture) start: \(anchors.start.x) vs \(start)")
+        #expect(anchors.end.x == end, "\(fixture) end: \(anchors.end.x) vs \(end)")
+    }
+
+    // MARK: Fix round 1: the drawn highlight
+
+    /// The colour of the pixel at `p` (the view's coordinates) as the view's layer tree draws it now.
+    static func pixel(_ view: UIView, _ p: CGPoint) -> (r: Int, g: Int, b: Int, a: Int) {
+        var data = [UInt8](repeating: 0, count: 4)
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        data.withUnsafeMutableBytes { bytes in
+            let context = CGContext(
+                data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            // UIKit's top-left origin, the pixel at `p` on the bitmap's one pixel.
+            context.translateBy(x: 0, y: 1)
+            context.scaleBy(x: 1, y: -1)
+            context.translateBy(x: -floor(p.x), y: -floor(p.y))
+            view.layer.render(in: context)
+        }
+        return (Int(data[0]), Int(data[1]), Int(data[2]), Int(data[3]))
+    }
+
+    static func rgb(_ c: UIColor) -> (r: Int, g: Int, b: Int) {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return (Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+    }
+
+    static func isColour(_ p: (r: Int, g: Int, b: Int, a: Int), _ c: UIColor) -> Bool {
+        let e = rgb(c)
+        return p.a > 250 && abs(p.r - e.r) <= 3 && abs(p.g - e.g) <= 3 && abs(p.b - e.b) <= 3
+    }
+
+    /// A point inside the character's box near its top (above the letters' ink), in the view's coordinates.
+    static func backgroundPoint(_ oracle: Oracle, _ i: Int) -> CGPoint {
+        let box = oracle.box(i)
+        return CGPoint(x: box.midX + TextBlockView.inkOutset, y: box.minY + 2 + TextBlockView.inkOutset)
+    }
+
+    @Test("the highlight is drawn: accentSoft behind the selected word, nothing behind the next one; gone once removed")
+    func drawnHighlight() async throws {
+        let text = Setting.natural.text
+        let (h, cell, _) = await Self.open([text], appearance: Setting.natural.appearance)
+        defer { h.close() }
+        let oracle = Oracle(cell.textBlock)
+        let words = Self.words(text)
+        let (selected, other) = (words[3], words[5])
+        let block = cell.textBlock
+        let inside = Self.backgroundPoint(oracle, selected.lowerBound + 1)
+        let outside = Self.backgroundPoint(oracle, other.lowerBound + 1)
+        try #require(Self.pixel(block, inside).a == 0, "drawn before: \(Self.pixel(block, inside))")
+        cell.setSelection(selected, palette: .PAPER)
+        h.layout()
+        let soft = ReaderPalette.of(.PAPER).accentSoft
+        #expect(Self.isColour(Self.pixel(block, inside), soft), "inside: \(Self.pixel(block, inside))")
+        #expect(Self.pixel(block, outside).a == 0, "outside: \(Self.pixel(block, outside))")
+        cell.setSelection(nil, palette: .PAPER)
+        h.layout()
+        #expect(Self.pixel(block, inside).a == 0, "removed: \(Self.pixel(block, inside))")
+    }
+
+    @Test("in a banded paragraph the band far down draws the highlight of its word and loses it when removed")
+    func drawnHighlightInBand() async throws {
+        let text = String(repeating: "The river ran slowly past the mill while the daughter watched. ", count: 120) + "Last word."
+        let (h, cell, content) = await Self.open([text, "Next."])
+        defer { h.close() }
+        let block = cell.textBlock
+        try #require(block.isBanded)
+        let oracle = Oracle(block)
+        let last = Self.words(text).last!
+        let point = Self.backgroundPoint(oracle, last.lowerBound + 1)
+        try #require(point.y > TextBlockView.bandedAbove)
+        // Bring the end of the paragraph on screen: its band exists.
+        let row = content.index.itemIndexOf(chapter: 0, paragraph: 0)
+        let rowTop = try #require(h.controller.frame(of: row)).minY
+        h.list.contentOffset.y = rowTop + block.frame.minY + point.y - 200
+        h.layout()
+        let band = Int(point.y / TextBlockView.bandHeight)
+        let slice = try #require(block.slices[band], "band \(band) of \(block.slices.keys.sorted())")
+        let inSlice = block.convert(point, to: slice)
+        try #require(Self.pixel(slice, inSlice).a == 0)
+        cell.setSelection(last, palette: .NIGHT)
+        h.layout()
+        #expect(Self.isColour(Self.pixel(slice, inSlice), ReaderPalette.of(.NIGHT).accentSoft), "\(Self.pixel(slice, inSlice))")
+        cell.setSelection(nil, palette: .NIGHT)
+        h.layout()
+        #expect(Self.pixel(slice, inSlice).a == 0, "removed: \(Self.pixel(slice, inSlice))")
+    }
+
+    // MARK: Fix round 1: unchanged selection, and the cost of a change
+
+    @Test("the same range in the same palette again edits nothing: the storage is not touched")
+    func sameSelectionAgain() async {
+        let (h, cell, _) = await Self.open([Setting.natural.text])
+        defer { h.close() }
+        let block = cell.textBlock
+        cell.setSelection(4..<9, palette: .PAPER)
+        let edits = EditCounter(block)
+        cell.setSelection(4..<9, palette: .PAPER)
+        block.setHighlight(4..<9, palette: .PAPER)
+        #expect(edits.count == 0)
+        cell.setSelection(4..<9, palette: .SEPIA)
+        #expect(edits.count == 1)
+        #expect(block.attributedText.attribute(.backgroundColor, at: 5, effectiveRange: nil) as? UIColor == ReaderPalette.of(.SEPIA).accentSoft)
+        cell.setSelection(10..<14, palette: .SEPIA)
+        #expect(edits.count == 2)
+    }
+
+    /// Counts the edits of a text view's storage (through `NSTextStorage`'s notification).
+    @MainActor
+    final class EditCounter {
+        private(set) var count = 0
+        nonisolated(unsafe) private var token: NSObjectProtocol?
+
+        init(_ view: TextBlockView) {
+            token = NotificationCenter.default.addObserver(
+                forName: NSTextStorage.didProcessEditingNotification, object: view.storageForTests, queue: nil
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.count += 1 } }
+        }
+
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+    }
+
+    @Test("timing (opt-in, TEST_RUNNER_MIRROLIT_TIMING=1): one highlight change on a 50,000-character paragraph (and a 600-character one), layout, handles and drawing included",
+          .enabled(if: ProcessInfo.processInfo.environment["MIRROLIT_TIMING"] != nil),
+          arguments: ["one column", "two columns", "one column, 600 characters"])
+    func highlightChangeTiming(_ layout: String) async throws {
+        let length = layout.hasSuffix("600 characters") ? 600 : 50_000
+        var text = ""
+        while (text as NSString).length < length {
+            text += "The river ran slowly past the mill, and the miller's daughter watched the water carry leaves. "
+        }
+        let (h, cell, _) = await Self.open([text, "Next."], translation: layout == "two columns")
+        defer { h.close() }
+        try #require((text as NSString).length >= length)
+        let words = Self.words(text)
+        let ranges = [words[2], words[3]]
+        cell.setSelection(ranges[0], palette: .PAPER)
+        h.layout()
+        var whole: [Double] = [], select: [Double] = []
+        let clock = ContinuousClock()
+        for i in 0..<25 {
+            let start = clock.now
+            cell.setSelection(ranges[(i + 1) % 2], palette: .PAPER)
+            let afterSelect = clock.now
+            h.layout()
+            let end = clock.now
+            select.append(Self.milliseconds(afterSelect - start))
+            whole.append(Self.milliseconds(end - start))
+        }
+        func median(_ v: [Double]) -> Double { v.sorted()[v.count / 2] }
+        print("TIMING \(layout): setSelection median \(median(select)) ms, with layout and drawing median \(median(whole)) ms, all \(whole.map { ($0 * 10).rounded() / 10 })")
+    }
+
+    static func milliseconds(_ d: Duration) -> Double {
+        Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
     }
 }
