@@ -156,6 +156,23 @@ struct SelectionTextTests {
         #expect(SelectionText.snapToWordEnd(cafe, 4) == 5)
     }
 
+    @Test("the one character a dragged handle keeps is a whole character: a surrogate pair, a letter with its mark, a plain letter; clamped at both ends")
+    func characterBoundaries() {
+        let emoji = "a😀b"  // a | 😀 (2 units) | b
+        #expect(SelectionText.characterBoundary(before: 3, in: emoji) == 1)
+        #expect(SelectionText.characterBoundary(after: 1, in: emoji) == 3)
+        let cafe = "cafe\u{301}s"  // e + U+0301 is units 3…4
+        #expect(SelectionText.characterBoundary(before: 5, in: cafe) == 3)
+        #expect(SelectionText.characterBoundary(after: 3, in: cafe) == 5)
+        #expect(SelectionText.characterBoundary(before: 2, in: "abc") == 1)
+        #expect(SelectionText.characterBoundary(after: 1, in: "abc") == 2)
+        #expect(SelectionText.characterBoundary(before: 0, in: "abc") == 0)
+        #expect(SelectionText.characterBoundary(before: 9, in: "abc") == 2)
+        #expect(SelectionText.characterBoundary(after: 3, in: "abc") == 3)
+        #expect(SelectionText.characterBoundary(after: -2, in: "abc") == 1)
+        #expect(SelectionText.characterBoundary(after: 0, in: "") == 0)
+    }
+
     @Test("Chinese snaps to dictionary words: 我|爱|北京|天安门|。")
     func snapChinese() {
         let text = "我爱北京天安门。"

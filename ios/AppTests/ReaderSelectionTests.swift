@@ -199,7 +199,8 @@ struct ReaderSelectionTests {
         let list = r.h.list
         #expect(lp.view === list)
         // UIKit's own recognizers of a collection view are there too; the list adds one of each kind.
-        let ours = (list.gestureRecognizers ?? []).filter { $0.delegate === c }
+        // The handles' drag (Task 5) is the controller's other one.
+        let ours = (list.gestureRecognizers ?? []).filter { $0.delegate === c && $0 !== c.handleRecognizer }
         #expect(ours.count == 1 && ours.first === lp, "\(ours)")
         let taps = (list.gestureRecognizers ?? []).filter { $0 is UITapGestureRecognizer && $0.isEnabled }
         #expect(taps.count == 1 && taps.first === c.tapRecognizer, "\(taps)")

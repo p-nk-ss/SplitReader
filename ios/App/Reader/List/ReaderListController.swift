@@ -44,7 +44,8 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     var onWordPressed: ((_ chapter: Int, _ paragraph: Int, _ utf16Offset: Int) -> Void)?
     /// A long press on a word reports it; false: a long press does nothing.
     var wordHighlightEnabled = true
-    /// The selection drawn; written only by `setSelection` (`+Selection`).
+    /// The selection drawn; written by `setSelection` (`+Selection`), and dropped with the old book
+    /// when another one is shown (`update(content:appearance:)`).
     var selected: ListSelection?
     /// The list's one long press (`+Selection`), on the collection view.
     let longPressRecognizer = UILongPressGestureRecognizer()
@@ -52,6 +53,14 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     var selectionHaptic: (() -> Void)?
     /// The long press selected a word and holds the row queue until it ends (`+Selection`).
     var longPressHolds = false
+    /// The selection's handles' one drag recognizer (`+Selection`), on the collection view.
+    let handleRecognizer: UIPanGestureRecognizer = HandleDragRecognizer()
+    /// A handle was dragged: the selection's ends after snapping (UTF-16), once per change (`+Selection`).
+    var onSelectionDrag: ((_ start: Int, _ end: Int) -> Void)?
+    /// A handle drag ended: released or cancelled — always, once per drag (`+Selection`).
+    var onSelectionDragEnd: (() -> Void)?
+    /// The handle drag under way, nil when none; while set it holds the row queue (`+Selection`).
+    var handleDrag: HandleDrag?
 
     private(set) var collectionView: ReaderCollectionView!
     /// The grip between the columns, over the list (`SplitDivider`).
@@ -187,6 +196,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         list.addGestureRecognizer(divider.dragRecognizer)
         self.divider = divider
         installLongPress()
+        installHandleDrag()
         heightStyle = currentHeightStyle()
         // Dynamic Type changes the chrome fonts; another display scale moves the columns to its pixels.
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) { (controller: Self, _) in
@@ -311,6 +321,9 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     /// Reloads every row; a placed list then jumps back to `before` with a fresh hold.
     private func reloadKeepingPlace(_ before: ReaderJump?) {
+        // A handle drag would count as a finger on the list and end the jump's hold at once; the
+        // rows it reads are re-laid anyway: it ends here, as cancelled (`+Selection`).
+        cancelHandleDrag()
         reloads += 1
         collectionView.reloadData()
         if let before { jump(before) }
@@ -364,7 +377,15 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     /// A tap recognizer (a discrete gesture) calls its action once, when the tap is recognized.
     @objc func tapped(_ recognizer: UITapGestureRecognizer) {
+        tapped(at: recognizer.location(in: collectionView))
+    }
+
+    /// A tap at `point` (the collection view's coordinates). A tap on a selection's handle is the
+    /// handle's (`+Selection`; its recognizer has already prevented this one): it does not reach
+    /// `onTap`, so the popup stays.
+    func tapped(at point: CGPoint) {
         flushQueuedRows()  // rows that changed while the finger was down
+        guard !handleReceives(at: point) else { return }
         onTap?()
     }
 

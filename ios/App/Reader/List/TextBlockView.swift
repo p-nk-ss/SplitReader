@@ -235,20 +235,71 @@ extension TextBlockView {
         guard p.y >= line.minY, p.y < line.maxY else { return nil }
         // The glyph whose box holds the point, by each glyph's own box: `glyphIndex(for:)` and
         // `boundingRect` answer wrong in a right-to-left line (measured: one glyph off).
+        guard let nearest = nearestGlyph(onLine: lineGlyphs, x: p.x), p.x >= nearest.ink.minX,
+              p.x < nearest.ink.maxX, let index = character(ofGlyph: nearest.glyph) else {
+            return nil
+        }
+        return (storage.string as NSString).rangeOfComposedCharacterSequence(at: index).location
+    }
+
+    /// The paragraph's text as shown (the UTF-16 offsets are this string's).
+    var text: String { storage.string }
+
+    /// The caret (a UTF-16 boundary between whole characters) nearest `point`, for a dragged handle
+    /// (Kotlin `getOffsetForPosition`): the line under `point` — above the text, below it or in the
+    /// paragraph spacing, the nearest line — and on it the glyph nearest in x; the caret before that
+    /// character when `point` is in its leading half (the left half in a left-to-right run, the right
+    /// half in a right-to-left one), after it otherwise. Past either end of a line (the indent, the
+    /// margin, the gap after a short line) that is the line's end — before its trailing spaces. Nil
+    /// only with no text.
+    func caretIndex(nearest point: CGPoint) -> Int? {
+        guard layOutForQuery(), layout.numberOfGlyphs > 0 else { return nil }
+        let p = CGPoint(x: point.x - Self.inkOutset, y: point.y - Self.inkOutset)
+        // Off every line `glyphIndex(for:)` answers the nearest line's glyph (seen above and below).
+        let glyph = min(layout.glyphIndex(for: p, in: container), layout.numberOfGlyphs - 1)
+        var lineGlyphs = NSRange()
+        layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &lineGlyphs)
+        guard let nearest = nearestGlyph(onLine: lineGlyphs, x: p.x) else { return nil }
+        let text = storage.string as NSString
+        let chars = layout.characterRange(
+            forGlyphRange: NSRange(location: nearest.glyph, length: 1), actualGlyphRange: nil)
+        // The hyphen hyphenation inserts has no character: it stands after the letter before it.
+        guard chars.length > 0 else { return min(chars.location, text.length) }
+        let whole = text.rangeOfComposedCharacterSequences(for: chars)
+        var level: UInt8 = 0
+        _ = layout.getGlyphs(
+            in: NSRange(location: nearest.glyph, length: 1), glyphs: nil, properties: nil, characterIndexes: nil,
+            bidiLevels: &level)
+        let leading = level % 2 == 1 ? p.x >= nearest.box.midX : p.x < nearest.box.midX
+        if leading { return whole.location }
+        var caret = NSMaxRange(whole)
+        let lineChars = layout.characterRange(forGlyphRange: lineGlyphs, actualGlyphRange: nil)
+        if caret >= NSMaxRange(lineChars) {
+            while caret > lineChars.location, Self.isSpace(text.character(at: caret - 1)) { caret -= 1 }
+        }
+        return caret
+    }
+
+    private static func isSpace(_ unit: unichar) -> Bool {
+        Unicode.Scalar(unit).map { $0.properties.isWhitespace } ?? false
+    }
+
+    /// The glyph of a line (`lineGlyphs`) whose box holds `x` (text coordinates; a box is half-open),
+    /// else the nearest one, with its box and the union of the line's glyph boxes; nil for a line with
+    /// no ink. Each glyph's own box: `glyphIndex(for:)` and `boundingRect` answer wrong in a
+    /// right-to-left line (measured: one glyph off).
+    private func nearestGlyph(onLine lineGlyphs: NSRange, x: CGFloat) -> (glyph: Int, box: CGRect, ink: CGRect)? {
         var ink = CGRect.null
-        var nearest: (glyph: Int, distance: CGFloat)?
+        var nearest: (glyph: Int, box: CGRect, distance: CGFloat)?
         for g in lineGlyphs.location..<NSMaxRange(lineGlyphs) {
             let box = rect(ofGlyphs: NSRange(location: g, length: 1))
             guard !box.isNull, box.width > 0 else { continue }
             ink = ink.union(box)
             // Inside the half-open box first; otherwise the distance to it.
-            let distance = p.x >= box.minX && p.x < box.maxX ? -1 : p.x < box.minX ? box.minX - p.x : p.x - box.maxX
-            if nearest == nil || distance < nearest!.distance { nearest = (g, distance) }
+            let distance = x >= box.minX && x < box.maxX ? -1 : x < box.minX ? box.minX - x : x - box.maxX
+            if nearest == nil || distance < nearest!.distance { nearest = (g, box, distance) }
         }
-        guard let nearest, p.x >= ink.minX, p.x < ink.maxX, let index = character(ofGlyph: nearest.glyph) else {
-            return nil
-        }
-        return (storage.string as NSString).rangeOfComposedCharacterSequence(at: index).location
+        return nearest.map { ($0.glyph, $0.box, ink) }
     }
 
     /// Where a selection of `range` starts and ends: the bottom of the line of its first character at
@@ -258,13 +309,24 @@ extension TextBlockView {
     /// Hebrew text runs left to right). Whole characters (a surrogate pair or a combining sequence at an end counts
     /// as one). Nil for an empty range or one outside the text.
     func edgeAnchors(for range: Range<Int>) -> (start: CGPoint, end: CGPoint)? {
+        edges(of: range) { $0.maxY }
+    }
+
+    /// `edgeAnchors` raised to the middle of each end's line: the point whose nearest caret
+    /// (`caretIndex(nearest:)`) is that end — where a dragged handle reads its end from.
+    func edgeCarets(for range: Range<Int>) -> (start: CGPoint, end: CGPoint)? {
+        edges(of: range) { $0.midY }
+    }
+
+    /// The range's two outer edges at the height `y` picks from each end's line fragment.
+    private func edges(of range: Range<Int>, y: (CGRect) -> CGFloat) -> (start: CGPoint, end: CGPoint)? {
         guard let range = validRange(range), layOutForQuery() else { return nil }
         let text = storage.string as NSString
         let first = text.rangeOfComposedCharacterSequence(at: range.lowerBound)
         let last = text.rangeOfComposedCharacterSequence(at: range.upperBound - 1)
         guard let a = box(of: first), let b = box(of: last) else { return nil }
-        let start = CGPoint(x: a.rightToLeft ? a.glyphs.maxX : a.glyphs.minX, y: a.lineBottom)
-        let end = CGPoint(x: b.rightToLeft ? b.glyphs.minX : b.glyphs.maxX, y: b.lineBottom)
+        let start = CGPoint(x: a.rightToLeft ? a.glyphs.maxX : a.glyphs.minX, y: y(a.line))
+        let end = CGPoint(x: b.rightToLeft ? b.glyphs.minX : b.glyphs.maxX, y: y(b.line))
         return (start.offsetBy(Self.inkOutset), end.offsetBy(Self.inkOutset))
     }
 
@@ -338,9 +400,9 @@ extension TextBlockView {
         return storage.length > 0 ? min(max(0, index), storage.length - 1) : nil
     }
 
-    /// The glyphs' box of a character range, the bottom of the line it is on (text coordinates), and
-    /// whether its first glyph runs right to left (an odd bidi level).
-    private func box(of characters: NSRange) -> (glyphs: CGRect, lineBottom: CGFloat, rightToLeft: Bool)? {
+    /// The glyphs' box of a character range, the fragment of the line it is on (text coordinates),
+    /// and whether its first glyph runs right to left (an odd bidi level).
+    private func box(of characters: NSRange) -> (glyphs: CGRect, line: CGRect, rightToLeft: Bool)? {
         let glyphs = layout.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
         guard glyphs.length > 0, glyphs.location < layout.numberOfGlyphs else { return nil }
         let rect = rect(ofGlyphs: glyphs)
@@ -350,7 +412,7 @@ extension TextBlockView {
         _ = layout.getGlyphs(
             in: NSRange(location: glyphs.location, length: 1), glyphs: nil, properties: nil, characterIndexes: nil,
             bidiLevels: &level)
-        return (rect, line.maxY, level % 2 == 1)
+        return (rect, line, level % 2 == 1)
     }
 
     /// The box `glyphs` take on their line (one line's glyphs), as a selection of them would be

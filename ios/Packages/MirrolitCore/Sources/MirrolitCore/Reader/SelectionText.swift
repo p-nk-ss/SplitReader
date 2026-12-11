@@ -54,6 +54,25 @@ public enum SelectionText {
         return segment.lowerBound == safe ? safe : segment.upperBound
     }
 
+    /// §7.1 item 4's "keep one character" for a dragged start handle: the start of the whole
+    /// character (a surrogate pair, a letter with its combining marks) that ends at `offset` — where
+    /// Kotlin's `other - 1` may land inside it. 0 at or before the text's start.
+    public static func characterBoundary(before offset: Int, in text: String) -> Int {
+        let ns = text as NSString
+        let safe = min(offset, ns.length)
+        guard safe > 0 else { return 0 }
+        return ns.rangeOfComposedCharacterSequence(at: safe - 1).location
+    }
+
+    /// The end handle's counterpart: the end of the whole character that starts at `offset` (Kotlin
+    /// `other + 1`). The text's length at or after its end.
+    public static func characterBoundary(after offset: Int, in text: String) -> Int {
+        let ns = text as NSString
+        let safe = max(offset, 0)
+        guard safe < ns.length else { return ns.length }
+        return NSMaxRange(ns.rangeOfComposedCharacterSequence(at: safe))
+    }
+
     /// §7.1 item 5: the range clamped to the text; nil when it is empty, unchanged from `current`,
     /// or only whitespace. The text is the range's substring trimmed (Kotlin `trim`); the type is
     /// `.sentence` when that text holds whitespace, else `.word`. The range itself is not trimmed.

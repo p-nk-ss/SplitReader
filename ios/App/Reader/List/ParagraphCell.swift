@@ -313,6 +313,19 @@ final class ParagraphCell: ReaderRowCell {
             SelectionHandlesView.centre(forAnchor: textBlock.convert(anchors.end, to: self)))
     }
 
+    /// Where each end of the shown selection is read from while its handle is dragged (the cell's
+    /// coordinates): the end's edge at the middle of its line (nil: no selection shown).
+    func selectionCarets() -> (start: CGPoint, end: CGPoint)? {
+        guard let selection, let carets = textBlock.edgeCarets(for: selection.range) else { return nil }
+        return (textBlock.convert(carets.start, to: self), textBlock.convert(carets.end, to: self))
+    }
+
+    /// The original's caret nearest `pointInCell` (the cell's coordinates), anywhere — off the text
+    /// it is the nearest line's end (`TextBlockView.caretIndex(nearest:)`); nil only with no text.
+    func originalCaret(nearest pointInCell: CGPoint) -> Int? {
+        textBlock.caretIndex(nearest: textBlock.convert(pointInCell, from: self))
+    }
+
     /// The translation column's opacity while a selection is shown (1 without one).
     func setTranslationAlpha(_ alpha: CGFloat) {
         translationColumn.alpha = alpha

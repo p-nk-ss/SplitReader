@@ -1,4 +1,17 @@
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
+
+/// The handles' drag (Plan 2D Task 5): a pan that begins the moment a touch reaches it — its
+/// delegate lets only a touch on a handle reach it — instead of after some movement. So a handle
+/// claims its press at once, as Android's handle detector does on its `Initial` pass: the list's
+/// tap, its long press and its pan are prevented by a recognizer that has begun (UIKit's default
+/// exclusion), and a tap or a still press on a handle neither toggles the bars nor selects a word.
+class HandleDragRecognizer: UIPanGestureRecognizer {
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        if state == .possible { state = .began }
+    }
+}
 
 /// The two ends of a selected word or phrase (plan 2D "Differs from Android" 1: Android draws nothing
 /// there): under each end a short line in the accent colour going down from the end's anchor — the
@@ -14,6 +27,8 @@ final class SelectionHandlesView: UIView {
     static let dotRadius: CGFloat = 6
     /// The line's width.
     static let lineWidth: CGFloat = 2
+    /// Android `markerHitRadiusPx` (28 dp): a touch closer than this to a dot's centre catches it.
+    static let hitRadius: CGFloat = 28
 
     let start = SelectionHandleView(id: "selection_handle_start", label: "Selection start")
     let end = SelectionHandleView(id: "selection_handle_end", label: "Selection end")
