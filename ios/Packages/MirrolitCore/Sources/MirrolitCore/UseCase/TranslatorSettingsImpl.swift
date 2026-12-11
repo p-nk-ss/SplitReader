@@ -45,8 +45,14 @@ public actor TranslatorSettingsImpl: TranslatorSettings {
     }
 
     /// The key first (a nil key keeps the stored one), then the secondary value (only for a provider
-    /// that has one), then the choice — always written.
+    /// that has one), then the choice. A provider that needs a key is never saved without one: with
+    /// no key given and none stored nothing is written (iOS, user's decision of 2026-12-11; Kotlin
+    /// selects Azure keyless with a region alone).
     public func saveKey(_ p: TranslationProvider, key: String?, secondary: String?) {
+        if key == nil, p.requiresApiKey, stores.keys.getKey(p) == nil {
+            rebuild()
+            return
+        }
         if let key { stores.keys.setKey(p, key) }
         if p.secondaryLabel != nil, let secondary { stores.endpoints.setSecondary(p, secondary) }
         stores.prefs.setTranslatorProvider(p)
