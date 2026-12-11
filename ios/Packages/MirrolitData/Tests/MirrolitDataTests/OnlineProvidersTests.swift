@@ -367,6 +367,28 @@ struct OnlineProvidersErrorTests {
         #expect(transport.requests.count == 1)
     }
 
+    /// The free endpoint answers a rate-limited address with a redirect (never followed): Quick
+    /// Translate reports it exactly as its 429, so the use case shows the rate-limit text and backs off.
+    @Test("a 3xx from Quick Translate is its 429, sent once", arguments: [300, 301, 302, 303, 307, 308, 399])
+    func quickTranslateRedirect(_ status: Int) async {
+        let transport = FakeTransport(.status(status))
+        let error = await failure { try await QuickTranslateProvider(transport: transport).translate("Hi", .english, .russian) }
+        #expect(error as? TranslationHTTPError == TranslationHTTPError(status: 429, reason: "Too Many Requests"))
+        #expect(transport.requests.count == 1)
+    }
+
+    @Test("a 3xx from any other engine stays its own HTTP error", arguments: [TranslationProvider.googleCloud, .deepl, .azure], [301, 302, 307])
+    func otherRedirect(_ id: TranslationProvider, _ status: Int) async {
+        let error = await failure { try await Self.engine(id, FakeTransport(.status(status))).translate("Hi", .english, .russian) }
+        #expect((error as? TranslationHTTPError)?.status == status)
+    }
+
+    @Test("Quick Translate's other HTTP errors are not rate limits", arguments: [400, 404, 500])
+    func quickTranslateOtherStatus(_ status: Int) async {
+        let error = await failure { try await QuickTranslateProvider(transport: FakeTransport(.status(status))).translate("Hi", .english, .russian) }
+        #expect((error as? TranslationHTTPError)?.status == status)
+    }
+
     @Test("a transport failure reaches the caller as a URLError", arguments: engines)
     func network(_ id: TranslationProvider) async {
         let error = await failure { try await Self.engine(id, FakeTransport(.failure(.notConnectedToInternet))).translate("Hi", .english, .russian) }

@@ -16,7 +16,7 @@ public protocol HTTPTransport: Sendable {
 /// it is rethrown as a fresh `URLError` with the same code and nothing else; a non-2xx is its status
 /// and a fixed reason phrase, never the body; and no redirect is followed, so a key header never goes
 /// to a host it was not written for (none of the four services redirects; a 3xx reads as its HTTP
-/// error).
+/// error — Quick Translate reports it as its rate limit, 429).
 ///
 /// The body is read as it arrives and refused once it passes `maxBodyBytes`, so a huge answer never
 /// sits in memory whole.

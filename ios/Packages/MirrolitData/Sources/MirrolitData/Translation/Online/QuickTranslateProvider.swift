@@ -6,12 +6,16 @@ import MirrolitCore
 /// first element are joined.
 ///
 /// Differs from Android: an answer that is not that shape is an error, never shown as the
-/// translation ("Differs" 6); a URL over `maxURLLength` characters is refused before sending.
+/// translation ("Differs" 6); a URL over `maxURLLength` characters is refused before sending; a
+/// redirect (never followed: the transport refuses them all) is the endpoint rate-limiting this
+/// address, so it is reported as its 429 (`rateLimited`: the same message and the same backoff).
 public struct QuickTranslateProvider: TranslationProviderApi {
     /// The longest URL sent; a longer paragraph is refused before any request.
     static let maxURLLength = 16_000
     static let unexpectedAnswer = OnlineAnswerError("Quick Translate returned an unexpected answer")
     static let tooLong = OnlineAnswerError("Quick Translate can't take a paragraph this long")
+    /// What a 3xx answer is reported as: the endpoint's own 429.
+    static let rateLimited = TranslationHTTPError(status: 429, reason: "Too Many Requests")
 
     public let id: TranslationProvider = .quickTranslate
     private let transport: any HTTPTransport
@@ -28,7 +32,16 @@ public struct QuickTranslateProvider: TranslationProviderApi {
         guard address.utf8.count <= Self.maxURLLength, let url = URL(string: address) else { throw Self.tooLong }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        return try Self.parseTranslation(try await transport.send(request))
+        return try Self.parseTranslation(try await send(request))
+    }
+
+    /// The transport's answer; a 3xx is `rateLimited`.
+    private func send(_ request: URLRequest) async throws -> Data {
+        do {
+            return try await transport.send(request)
+        } catch let error as TranslationHTTPError where (300...399).contains(error.status) {
+            throw Self.rateLimited
+        }
     }
 
     /// Root an array, its first element an array; every entry of that which is a non-empty array

@@ -237,7 +237,8 @@ Six engines (Plan 2C), in two groups as the picker shows them:
   other to `api.deepl.com`) and Azure Translator (with its region).
 
 The online engines live in `MirrolitData/Translation/Online/` and send through one `HTTPTransport`
-(`URLSessionTransport` in the app); System is `SystemTranslationProvider` over
+(`URLSessionTransport` in the app), which follows no redirect: a 3xx is the engine's HTTP error,
+except that Quick Translate reports one as its rate limit (its 429: the same text and backoff); System is `SystemTranslationProvider` over
 `AppleTranslationBackend` (`MirrolitData/Translation/System/`), which gets a paragraph whole. Keys
 live only in the Keychain (`KeychainKeyStore` over `SecItemKeychain`: this device only, not
 synchronised, not in backups); the first launch of a fresh install removes keys an earlier install
