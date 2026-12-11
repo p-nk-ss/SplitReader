@@ -22,7 +22,9 @@ struct RootTabs: View {
                     makeReader: { container.makeReaderViewModel(uri: $0) })
             }
             Tab("Settings", systemImage: "gearshape", value: Destination.settings) {
-                SettingsScreen(entitlement: container.entitlement, appearance: container.appearance)
+                SettingsScreen(
+                    entitlement: container.entitlement, appearance: container.appearance,
+                    viewModel: container.settingsViewModel)
             }
         }
         .tint(Color(container.appearance.palette.accent))

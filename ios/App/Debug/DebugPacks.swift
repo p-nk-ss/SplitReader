@@ -19,13 +19,24 @@ final class DebugPackFetcher: PackFetcher {
     static let chunkSize = 64 * 1024
 
     private let folder: URL
+    /// `-debugPackDelay`: how long a pack's model file waits before it is served (once per fetch of
+    /// it), so a download lasts long enough to be seen; zero serves at once.
+    let delay: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
     private let compress: @Sendable (Data) throws -> Data
     /// Each file's body, compressed once: a second fetch of a file being compressed awaits the same task.
     private let bodies = Mutex<[URL: Task<Data, any Error>]>([:])
 
-    /// `compress`: tests count or slow it; the app uses `gzip`.
-    init(folder: URL, compress: @escaping @Sendable (Data) throws -> Data = DebugPackFetcher.gzip) {
+    /// `delay`: see the property; `sleep`: tests record it. `compress`: tests count or slow it; the
+    /// app uses `gzip`.
+    init(
+        folder: URL, delay: Duration = .zero,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        compress: @escaping @Sendable (Data) throws -> Data = DebugPackFetcher.gzip
+    ) {
         self.folder = folder
+        self.delay = delay
+        self.sleep = sleep
         self.compress = compress
     }
 
@@ -75,6 +86,7 @@ final class DebugPackFetcher: PackFetcher {
 
     func fetch(_ url: URL, offset: Int64, onStart: @Sendable (_ expectedLength: Int64?) -> Void,
                onChunk: @Sendable (Data) async throws -> Void) async throws -> Int64 {
+        if delay > .zero, localFile(for: url)?.lastPathComponent == "model.bin" { try await sleep(delay) }
         let body = try await body(url)
         if offset > 0 && offset >= Int64(body.count) { throw PackHTTPError(status: 416, url: url) }
         onStart(Int64(body.count) - offset)

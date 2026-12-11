@@ -24,9 +24,33 @@ struct LanguagePickerTile: Identifiable, Equatable {
 struct LanguagePickerContent: Equatable {
     static let eyebrow = "Languages"
     static let sourceInfo = "Detected from the book's text. Choose a language if it's wrong; it's remembered for this book."
-    /// The TARGET strip: Offline HQ is the only engine, always on the device ("Differs" 9).
+    /// The TARGET strip for an on-device translator (Offline HQ, System): "On-device translation · "
+    /// and, in italics, "no cloud calls".
     static let onDeviceInfo = "On-device translation · "
     static let noCloudCalls = "no cloud calls"
+
+    /// The TARGET strip for an online translator: who receives the text.
+    static func onlineInfo(sendsTextTo: String) -> String {
+        "Online translation · text is sent to \(sendsTextTo)"
+    }
+
+    /// What the TARGET strip says about where the text goes (Kotlin `TranslationPrivacyLineTest`).
+    enum Privacy: Equatable {
+        case onDevice
+        case online(sendsTextTo: String)
+
+        static func of(_ provider: TranslationProvider) -> Privacy {
+            provider.sendsTextTo.map { .online(sendsTextTo: $0) } ?? .onDevice
+        }
+
+        /// The strip's whole text.
+        var text: String {
+            switch self {
+            case .onDevice: LanguagePickerContent.onDeviceInfo + LanguagePickerContent.noCloudCalls
+            case .online(let to): LanguagePickerContent.onlineInfo(sendsTextTo: to)
+            }
+        }
+    }
 
     let tab: LanguagePickerTab
     let title: String
@@ -34,12 +58,14 @@ struct LanguagePickerContent: Equatable {
     let automatic: LanguagePickerTile?
     /// The languages in `Language.allCases` order.
     let tiles: [LanguagePickerTile]
-    /// The pack's state on the TO tab, only when known.
+    /// Where the translator sends the text, on the TO tab; nil on FROM.
+    let privacy: Privacy?
+    /// The on-device translator's state on the TO tab, only when known.
     let statusLine: String?
 
     init(
         tab: LanguagePickerTab, detection: SourceDetection, chosenSource: Language?, target: Language,
-        modelStatus: ReaderTranslationModel.ModelStatus
+        provider: TranslationProvider, modelStatus: ReaderTranslationModel.ModelStatus
     ) {
         self.tab = tab
         switch tab {
@@ -49,12 +75,14 @@ struct LanguagePickerContent: Equatable {
                 choice: nil, badge: "AUTO", title: "Automatic", subtitle: Self.detected(detection),
                 selected: chosenSource == nil)
             tiles = Self.grid(selected: chosenSource)
+            privacy = nil
             statusLine = nil
         case .target:
             title = "Translate into"
             automatic = nil
             tiles = Self.grid(selected: target)
-            statusLine = modelStatus.line
+            privacy = Privacy.of(provider)
+            statusLine = modelStatus.label(provider)
         }
     }
 
@@ -92,7 +120,8 @@ struct LanguagePickerContent: Equatable {
         dismiss()
     }
 
-    private static func grid(selected: Language?) -> [LanguagePickerTile] {
+    /// Every language as a tile, `selected` marked (the TO tab's grid; Settings' default language).
+    static func grid(selected: Language?) -> [LanguagePickerTile] {
         Language.allCases.map { language in
             LanguagePickerTile(
                 choice: language, badge: language.badge, title: language.displayName, subtitle: language.displayName,
@@ -108,6 +137,8 @@ struct LanguagePickerSheet: View {
     let detection: SourceDetection
     let chosenSource: Language?
     let target: Language
+    /// The translator in use: the TO strip's privacy line and status line.
+    let provider: TranslationProvider
     let modelStatus: ReaderTranslationModel.ModelStatus
     let palette: ReaderPalette
     let onSelectSource: (Language?) -> Void
@@ -120,7 +151,7 @@ struct LanguagePickerSheet: View {
 
     init(
         tab: LanguagePickerTab, detection: SourceDetection, chosenSource: Language?, target: Language,
-        modelStatus: ReaderTranslationModel.ModelStatus, palette: ReaderPalette,
+        provider: TranslationProvider, modelStatus: ReaderTranslationModel.ModelStatus, palette: ReaderPalette,
         onSelectSource: @escaping (Language?) -> Void, onSelectTarget: @escaping (Language) -> Void,
         onOpen: @escaping () async -> Void
     ) {
@@ -128,6 +159,7 @@ struct LanguagePickerSheet: View {
         self.detection = detection
         self.chosenSource = chosenSource
         self.target = target
+        self.provider = provider
         self.modelStatus = modelStatus
         self.palette = palette
         self.onSelectSource = onSelectSource
@@ -137,7 +169,8 @@ struct LanguagePickerSheet: View {
 
     private var content: LanguagePickerContent {
         LanguagePickerContent(
-            tab: tab, detection: detection, chosenSource: chosenSource, target: target, modelStatus: modelStatus)
+            tab: tab, detection: detection, chosenSource: chosenSource, target: target, provider: provider,
+            modelStatus: modelStatus)
     }
 
     var body: some View {
@@ -210,10 +243,69 @@ struct LanguagePickerSheet: View {
     }
 
     private func tileView(_ tile: LanguagePickerTile) -> some View {
-        Button {
+        LanguageTileButton(tile: tile, palette: palette) {
             LanguagePickerContent.pick(
                 tile, on: tab, selectSource: onSelectSource, selectTarget: onSelectTarget, dismiss: { dismiss() })
-        } label: {
+        }
+    }
+
+    /// "On-device translation · " with "no cloud calls" in italics, or where an online translator
+    /// sends the text.
+    private func privacyLine(_ privacy: LanguagePickerContent.Privacy) -> Text {
+        switch privacy {
+        case .onDevice:
+            Text("\(Text(LanguagePickerContent.onDeviceInfo))\(Text(LanguagePickerContent.noCloudCalls).font(ChromeFonts.serif(12, italic: true, dynamicType: dynamicType)))")
+        case .online:
+            Text(privacy.text)
+        }
+    }
+
+    private func infoStrip(_ content: LanguagePickerContent) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "globe")
+                .font(.system(size: 14))
+                .foregroundStyle(Color(palette.ink3))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                switch content.tab {
+                case .source:
+                    Text(LanguagePickerContent.sourceInfo)
+                        .font(ChromeFonts.serif(12, dynamicType: dynamicType))
+                case .target:
+                    privacyLine(content.privacy ?? .onDevice)
+                        .font(ChromeFonts.serif(12, dynamicType: dynamicType))
+                        .accessibilityIdentifier("language_privacy_line")
+                    if let line = content.statusLine {
+                        Text(line)
+                            .font(ChromeFonts.mono(11, dynamicType: dynamicType))
+                            .kerning(0.3)
+                            .foregroundStyle(Color(palette.ink3))
+                            .accessibilityIdentifier("language_model_status")
+                    }
+                }
+            }
+            .foregroundStyle(Color(palette.ink2))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(palette.bg2)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(palette.edge), lineWidth: 1))
+    }
+}
+
+/// One language tile (badge, name, subtitle; ink-filled when selected): the reader's picker and
+/// Settings' default-language grid draw the same tile.
+struct LanguageTileButton: View {
+    let tile: LanguagePickerTile
+    let palette: ReaderPalette
+    let action: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    var body: some View {
+        Button(action: action) {
             VStack(spacing: 6) {
                 Text(tile.badge)
                     .font(ChromeFonts.mono(11, weight: .semibold, dynamicType: dynamicType))
@@ -244,38 +336,5 @@ struct LanguagePickerSheet: View {
         .accessibilityLabel(tile.choice == nil ? "\(tile.title), \(tile.subtitle)" : tile.title)
         .accessibilityAddTraits(tile.selected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityIdentifier(tile.id)
-    }
-
-    private func infoStrip(_ content: LanguagePickerContent) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "globe")
-                .font(.system(size: 14))
-                .foregroundStyle(Color(palette.ink3))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                switch content.tab {
-                case .source:
-                    Text(LanguagePickerContent.sourceInfo)
-                        .font(ChromeFonts.serif(12, dynamicType: dynamicType))
-                case .target:
-                    Text("\(Text(LanguagePickerContent.onDeviceInfo))\(Text(LanguagePickerContent.noCloudCalls).font(ChromeFonts.serif(12, italic: true, dynamicType: dynamicType)))")
-                        .font(ChromeFonts.serif(12, dynamicType: dynamicType))
-                    if let line = content.statusLine {
-                        Text(line)
-                            .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                            .kerning(0.3)
-                            .foregroundStyle(Color(palette.ink3))
-                            .accessibilityIdentifier("language_model_status")
-                    }
-                }
-            }
-            .foregroundStyle(Color(palette.ink2))
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(palette.bg2)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(palette.edge), lineWidth: 1))
     }
 }

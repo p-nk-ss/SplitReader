@@ -102,6 +102,8 @@ macOS (`#if canImport(BergamotKit)`).
 | Library smoke test (`MirrolitUITests`, about a minute; repeat with `name=iPad Pro 11-inch (M5)`) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Reader smoke test (`ReaderSmokeUITests`, a few minutes; repeat with `name=iPad Pro 11-inch (M5)`; without `TEST_RUNNER_BERGAMOT_PACKS` its `testTranslation` is skipped) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
 | Translation smoke test (`ReaderSmokeUITests.testTranslation`: the real en→de model from the local packs, no network; needs `fetch-pack.sh en de`; repeat on the iPad. It does not prove the cache after a restart: that is `OfflineHQEndToEndTests` above and the repository unit tests) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslation` |
+| Translators smoke test (`ReaderSmokeUITests.testTranslators`: every engine but Offline HQ canned by `-debugTranslators`, the real en→de pack for Offline HQ, no network, no Keychain; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslators` |
+| Every UI smoke test with translation (the whole UI target, the packs given; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters and Display sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
@@ -166,7 +168,8 @@ the runner's `XCTest` framework and update the two selectors.
 ## Reading with translation
 
 The reader shows each paragraph's translation beside it, side by side on every width (Plan 2B; the
-stacked phone layout comes later), through Offline HQ only. `ReaderTranslationModel`
+stacked phone layout comes later), through the translator chosen (Offline HQ unless another is
+picked: "Translators" below). `ReaderTranslationModel`
 (`App/Reader`) is one per open book: it detects the book's language before the book shows, runs the
 reader's `ReaderTranslationEngine` for the paragraphs around the screen, and publishes what the list
 draws (`TranslationSnapshot`: translations, shimmering placeholders while awaited, notes such as
@@ -221,6 +224,52 @@ line moves; the ratio is committed once when the finger lifts, and the rows re-l
 and a re-jump to the place shown; controller ruling R5). Android reflows the columns live during the
 drag.
 
+## Translators
+
+Six engines (Plan 2C), in two groups as the picker shows them:
+
+- **Free, no setup:** Offline HQ (Mozilla's Bergamot, on device, the default and the only fallback),
+  System (Apple's Translation framework, on device; listed only when the device translates the
+  reader's pair, never a default nor a fallback) and Quick Translate (Google's unofficial endpoint,
+  online).
+- **Own API key:** Google Cloud Translation, DeepL (a key ending in `:fx` goes to the free host, any
+  other to `api.deepl.com`) and Azure Translator (with its region).
+
+The online engines live in `MirrolitData/Translation/Online/` and send through one `HTTPTransport`
+(`URLSessionTransport` in the app); System is `SystemTranslationProvider` over
+`AppleTranslationBackend` (`MirrolitData/Translation/System/`), which gets a paragraph whole. Keys
+live only in the Keychain (`KeychainKeyStore` over `SecItemKeychain`: this device only, not
+synchronised, not in backups); the first launch of a fresh install removes keys an earlier install
+left there. A key is never shown back: the key sheet's field is a secure field that starts empty
+("•••••••••• (existing key hidden)" when one is stored), and VoiceOver reads "Key entered", never the
+text.
+
+In the reader, the top bar's Translator button opens the picker (`TranslatorPickerSheet`, a sheet;
+the bars do not hide while it is open); a key provider without a key opens the key sheet
+(`ApiKeySheet`) over it, and Save stores the key, selects the provider and closes both. Clear forgets
+the key at once; when that provider was the current one no choice is left and Offline HQ serves. A
+bad key is a persistent failure ("Invalid DeepL API key — tap Switch translator to update it"): the
+card's Switch translator (or the compact pill, with a chevron, while the bars are hidden) opens the
+picker. System languages are never downloaded by the app: when they are missing, the card says so
+and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
+paragraphs are translated with no second tap. When another engine answered than the one chosen, a
+strip under the top bar says so. Settings has the same picker (the translator row), the Offline HQ
+packs with Delete, and the translation cache's count with Clear.
+
+**Smoke test.** `ReaderSmokeUITests.testTranslators` (command above; on the iPhone and the iPad; skipped
+without `TEST_RUNNER_BERGAMOT_PACKS`) launches with `-debugTranslators`, so no engine reaches the
+network or Apple's framework and no key reaches the Keychain (debug launch arguments, below).
+Offline HQ is real, from the local pack, served with `-debugPackDelay 5` so its download lasts long
+enough to be seen. It checks: the picker from the top bar (both sections, System
+listed, Offline HQ selected, the bars kept); Quick Translate's canned text with the place unmoved;
+DeepL with the key `bad` (both sheets close, the key is never an element's value or label, the
+persistent failure), then Switch translator → the pencil → `good-key:fx` (DeepL's text, "KEY
+CONFIGURED", the usage line, no key text in the reopened picker); Clear (Offline HQ's own text again,
+no strip); System's needs-download card and Download (System's text with no second tap); Settings
+(the translator row, the en→de pack, the cache count, Clear → 0 after a tab switch, Delete the pack,
+"Preparing translation…" in the reader and the translation back, Settings still live); and a key
+saved in Settings gone after a relaunch that keeps the data (the keys are in memory only).
+
 ## Translation core
 
 Everything translation needs below the screen (Plan 2A). The app builds it once:
@@ -229,14 +278,14 @@ Everything translation needs below the screen (Plan 2A). The app builds it once:
 reference from the Android assets; a missing or unreadable one, or a missing prefix list of the
 twelve, is a launch failure), and hands out one `ReaderTranslationEngine` per reader
 (`makeEngine()`, each with its own `ParagraphLanguage`), `download` (the repository's own
-`prepare`) and the settings (built off the main actor; no keys until 2C). Every pack download —
+`prepare`) and the settings (built off the main actor: they read the Keychain). Every pack download —
 a reader's segment, "Download and translate", a retry, both legs of a pivot — runs inside a UIKit
 background task: the repository's Offline HQ is `BackgroundPreparedProvider` over
 `OfflineHQ.provider` (no task for an installed pack; a download the system cuts ends as a
 cancellation and resumes from its `.part`). A memory warning unloads every model.
 
 - **MirrolitCore** holds the rules, tested on macOS: `Language`, `TranslationProvider` (Offline HQ,
-  Quick Translate, Google Cloud, DeepL, Azure), `TranslationRepositoryImpl` (cache, usage counters,
+  System, Quick Translate, Google Cloud, DeepL, Azure), `TranslationRepositoryImpl` (cache, usage counters,
   sentence splitting, `resolve()`: the fallback engine is Offline HQ), `TranslateTextUseCase` (the
   states a reader shows, the error wording), `Sentences` and `Abbreviations`, `ParagraphLanguage`,
   `DetectBookLanguageUseCase`, `TranslatorSettingsImpl`, the cache key.
@@ -282,10 +331,12 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 
 | Argument | Effect |
 |----------|--------|
-| `-debugFreshData` | Deletes `Application Support/Mirrolit`, `Caches/Mirrolit` and the two suites before the library opens: a run that depends on nothing left by an earlier one. A relaunch without it keeps the data. **It erases the app's whole library on whatever simulator (or device) the build runs on**; the smoke test passes it on every launch that starts a test. |
+| `-debugFreshData` | Deletes `Application Support/Mirrolit`, `Caches/Mirrolit` and every `UserDefaults` suite the app opens (`DebugLaunch.erasedSuites`) before the library opens; erasing the `translator_keys_check` suite makes that launch remove the translator keys, as a fresh install's first launch does (from the Keychain; with `-debugTranslators`, from the in-memory store, the Keychain untouched): a run that depends on nothing left by an earlier one. A relaunch without it keeps the data. **It erases the app's whole library on whatever simulator (or device) the build runs on**; the smoke test passes it on every launch that starts a test. |
 | `-debugImport <path>[,<path>…]` | Imports those files at start through the Library's own import, in order, without opening any of them (the Library stays on screen). The simulator reads the host's paths, e.g. the fixtures in `e2e/books`. |
 | `-debugPacks <folder>` | Offline HQ downloads come from that host folder instead of the network (`DebugPackFetcher`): `<folder>/<src><tgt>/` with `model.bin`, `vocab.spm` (`vocab.trg.spm`) and `lex.s2t.bin` — the layout of `ios/tools/bergamot/packs` (`fetch-pack.sh en de`). A pair without a folder fails as a download without network does. The folder must be an absolute host path; a missing value, a relative path (the network is used then) or a folder that does not exist is logged at launch (subsystem `io.mirrolit.app`, category `debug`). |
+| `-debugPackDelay <seconds>` | With `-debugPacks`, the local fetcher waits that long before it serves a pack's model file (once per fetch of it), so a pack's download — "Preparing translation…" — lasts long enough to be seen; `testTranslators` passes 5. Absent, empty, not a number or negative: no delay (the other smoke tests pass none). |
 | `-debugTarget <language code>` | Stores that target language at launch (`de`, `fr`, …); an unknown code is ignored. |
+| `-debugTranslators` | No translator reaches the network or Apple's Translation framework (`App/Debug/DebugTranslators.swift`). The online engines' transport is `DebugTranslationTransport`: it answers Quick Translate, Google Cloud, DeepL and Azure each in that service's own response format (so the engines' real parsing runs) with the translation `[<PROVIDER>] <original text>` (`[DEEPL] Hello.`), and answers 401 to the key `bad`; it logs nothing. System (Apple) is `DebugSystemBackend`: English, German and Russian; every pair of them is "supported, not installed" until `DebugSystemDownloads.install(source:target:)` marks both languages downloaded (where iOS's sheet would), then it translates as `[SYSTEM] <text>`; before that a translate throws "not downloaded"; any other pair is unsupported. The keys go through the app's one key store as in production, but its items are `DebugKeychainItems`, kept in the process's memory: nothing is written to the Keychain, and the keys are gone when the app ends. Without the flag the Keychain is the real one (`SecItemKeychain`). |
 
 Pass them in Xcode (scheme → Run → Arguments) or with
 `xcrun simctl launch <device> io.mirrolit.app.dev -debugFreshData -debugImport /path/a.epub,/path/b.fb2`.

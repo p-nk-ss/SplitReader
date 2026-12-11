@@ -181,6 +181,24 @@ import Testing
         #expect(deepL.calls == ["一人の下人。羅生門の下。"])
     }
 
+    @Test("System gets a long paragraph whole, cached without the split key")
+    func systemWholeParagraph() async throws {
+        let system = FakeProviderApi(.system, prefix: "sys")
+        let repo = TranslationRepositoryImpl(
+            providers: [.system: system, .bergamot: bergamot], cache: cache, usage: usage, abbreviations: EnglishTitles()
+        )
+        let paragraph = String(String(repeating: "The quick brown fox jumps. ", count: 15).prefix(400))
+        #expect(paragraph.utf16Length == 400 && Sentences.needsSplitting(paragraph, .english), "Offline HQ would split it")
+
+        let result = try await repo.translate(paragraph, .english, .russian, .system)
+
+        #expect(system.calls == [paragraph])
+        #expect(result == "sys:" + paragraph)
+        let key = TranslationCacheKey.compute(.system, paragraph, .english, .russian)
+        #expect(cache.rows[key]?.translated == result)
+        #expect(cache.rows[key + "_s2"] == nil)
+    }
+
     // ── A provider missing from the map: an error, never a trap ──────────────────────────────────
 
     @Test("a missing Offline HQ throws engine-unavailable from translate and prepare")

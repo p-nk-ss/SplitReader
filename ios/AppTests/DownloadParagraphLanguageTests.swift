@@ -1,7 +1,9 @@
 #if DEBUG
 import Foundation
 import MirrolitCore
+import SwiftUI
 import Testing
+import UIKit
 @testable import Mirrolit
 
 /// "Download and translate" on a paragraph in another language (Kotlin `DownloadParagraphLanguageTest`):
@@ -92,6 +94,125 @@ struct DownloadParagraphLanguageTests {
                 == .text(Self.italian, note: .needsModel(.italian, .bergamot), download: .failed))
             #expect(model.banner == .none, "a paragraph's download failure is its button's, not the banner's")
         }
+    }
+
+    // MARK: - The engine the note names (Plan 2C Task 7)
+
+    /// The download is Offline HQ's own (`provider: .bergamot`): the pack is fetched while the
+    /// paragraph waits, its button saying so.
+    @Test("an Offline HQ note's button downloads Offline HQ's pack while the paragraph waits")
+    func offlineHQNoteDownloadsItsPack() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.french)) { rig in
+            let model = await open(rig, Self.german)
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .bergamot) }
+            let gate = AsyncGate()
+            rig.fetcher.hold = gate
+
+            model.download(.german)
+
+            await eventually { rig.log.all.contains("chunk model.deen.intgemm.alphas.bin.gz") }
+            #expect(model.snapshot.note(0, 1) == .needsModel(.german, .bergamot))
+            #expect(model.snapshot.downloads[.german] != nil)
+            gate.open()
+            await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
+        }
+    }
+
+    /// System chosen, but it lacks French: Offline HQ translates (the notice says so) and the
+    /// German paragraph's note is Offline HQ's — its pack is what the button downloads.
+    @Test("with System falling back to Offline HQ, the button downloads Offline HQ's pack, not System's languages")
+    func fallbackNoteIsOfflineHQs() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.french)) { rig in
+            await rig.composition.settings.select(.system)
+            let model = await open(rig, Self.german)
+            await eventually { model.snapshot.note(0, 1) != nil }
+            #expect(model.provider == .system)
+            #expect(model.snapshot.note(0, 1) == .needsModel(.german, .bergamot))
+
+            model.download(.german)
+
+            #expect(model.systemDownloadRequest == nil)
+            await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
+            #expect(model.snapshot.text(0, 1).hasPrefix("[en-fr][de-en]"))
+        }
+    }
+
+    /// "Differs" 2: System's languages are downloaded by iOS's own sheet only.
+    @Test("a System note's button asks for iOS's sheet; the sheet done, the paragraph is translated with no second tap")
+    func systemNoteAsksForTheSheet() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .russian)
+            let model = await open(rig, Self.german)
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+            #expect(model.snapshot.text(0, 0).hasPrefix("[SYSTEM] "))
+
+            model.download(.german)
+
+            #expect(model.systemDownloadRequest == SystemDownloadRequest(source: .german, target: .russian))
+            #expect(model.snapshot.downloads.isEmpty, "the app downloads nothing for System")
+
+            rig.system.downloads.markInstalled(source: .german, target: .russian)  // iOS's sheet
+            await model.systemDownloadFinished(.german, .russian)
+
+            await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
+            #expect(model.snapshot.text(0, 1) == "[SYSTEM] " + Self.german)
+            #expect(model.systemDownloadRequest == nil)
+        }
+    }
+
+    /// Ruling T7-a for a paragraph: its sheet could never succeed, so the button says it failed.
+    @Test("a System note's pair the device lists but cannot translate: after the sheet the button says the download failed")
+    func systemNotePairUnsupported() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .russian)
+            let model = await open(rig, Self.german)
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+            rig.system.unsupported = true
+
+            model.download(.german)
+            await model.systemDownloadFinished(.german, .russian)
+
+            #expect(model.snapshot.downloads[.german] == .failed)
+            #expect(model.banner == .none)
+        }
+    }
+
+    // MARK: - The sheet's host
+
+    @MainActor @Observable
+    final class RequestBox {
+        var request: SystemDownloadRequest?
+        var installed: [SystemDownloadRequest] = []
+        var finished: [SystemDownloadRequest] = []
+    }
+
+    /// The debug form (`-debugTranslators`): no sheet, the pair "installed", then finished once.
+    @Test("the host finishes each request once and lets it go")
+    func hostFinishesOnce() async throws {
+        let box = RequestBox()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: Color.clear.modifier(SystemLanguageDownload(
+            request: Binding(get: { box.request }, set: { box.request = $0 }),
+            debugInstall: { box.installed.append($0) }, onFinished: { box.finished.append($0) })))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let first = SystemDownloadRequest(source: .english, target: .german)
+        let second = SystemDownloadRequest(source: .german, target: .russian)
+
+        box.request = first
+        await eventually { box.request == nil }
+        await settle(.milliseconds(100))
+        #expect(box.installed == [first])
+        #expect(box.finished == [first])
+
+        box.request = second
+        await eventually { box.request == nil }
+        await settle(.milliseconds(100))
+        #expect(box.installed == [first, second])
+        #expect(box.finished == [first, second])
     }
 }
 #endif

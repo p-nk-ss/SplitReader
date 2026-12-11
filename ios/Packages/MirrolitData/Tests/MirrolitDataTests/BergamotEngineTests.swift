@@ -274,36 +274,111 @@ struct BergamotEngineTests {
         #expect(corrupt.all == [])
     }
 
-    @Test("a key is blocked while onCorrupt runs: calls for it throw corrupt without touching the bridge")
+    @Test("a key is blocked while onCorrupt runs: calls for it wait for it to end, then throw corrupt without touching the bridge")
     func blockedWhileCondemned() async throws {
         let b = FakeBridge(failTranslateOf: ["bad"])
         let verifies = Recorder<String>()
         let corrupt = Recorder<String>()
+        let order = Recorder<String>()
         let (entered, enteredSignal) = AsyncStream<Void>.makeStream()
         let (gate, gateOpen) = AsyncStream<Void>.makeStream()
         let e = BergamotEngine(bridge: b, verify: verifyFailing(verifies, on: 2), onCorrupt: { key in
             corrupt.add(key)
             enteredSignal.yield()
             for await _ in gate { break }
+            order.add("onCorrupt done")
         })
         _ = try? await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad")  // first fresh failure
         let p1 = Task { try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "bad") }
         for await _ in entered { break }  // P1 is now inside onCorrupt
         let eventsBefore = b.events
-        for text in ["p2", "p3"] {
-            await #expect(throws: OfflinePackCorruptError(pair: Self.enRu)) {
-                try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: text)
+        let waiting = ["p2", "p3"].map { text in
+            Task { () -> (any Error)? in
+                defer { order.add("\(text) ended") }
+                do {
+                    _ = try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: text)
+                    return nil
+                } catch {
+                    return error
+                }
             }
         }
-        #expect(b.events == eventsBefore, "no bridge call for a condemned key")
-        #expect(verifies.all == ["en-ru", "en-ru"], "no verify for a condemned key (only P1's own re-check)")
+        try await waitUntilAsync { await e.waitingForRemoval("en-ru") == 2 }
+        gateOpen.yield()
+        for task in waiting {
+            #expect(await task.value as? OfflinePackCorruptError == OfflinePackCorruptError(pair: Self.enRu))
+        }
+        #expect(order.all.first == "onCorrupt done", "the waiting calls end after the removal: \(order.all)")
+        #expect(b.events == eventsBefore, "no bridge call for a blocked key")
+        #expect(verifies.all == ["en-ru", "en-ru"], "no verify for a blocked key (only P1's own re-check)")
         #expect(corrupt.all == ["en-ru"])
         #expect(await e.degraded == false)
-        gateOpen.yield()
         await #expect(throws: OfflinePackCorruptError(pair: Self.enRu)) { try await p1.value }
         #expect(try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "ok") == "en-ru:ok")
         #expect(verifies.all == ["en-ru", "en-ru", "en-ru"], "the replacement is verified again")
         #expect(corrupt.all == ["en-ru"])
+    }
+
+    @Test("delete unloads the key's model only, runs the removal, and the next call verifies and loads again")
+    func deleteForgetsTheKey() async throws {
+        let b = FakeBridge()
+        let e = BergamotEngine(bridge: b, verify: { _, key in b.record("verify \(key)") })
+        _ = try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "a")  // handle 1
+        _ = try await e.translate(packDir: dir("en-de"), key: "en-de", text: "b")  // handle 2
+        await e.delete("en-ru") { b.record("remove en-ru") }
+        #expect(await e.loadedKeys == ["en-de"])
+        #expect(try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "c") == "en-ru:c")
+        #expect(b.events.filter { !$0.hasPrefix("translate") } == [
+            "verify en-ru", "load en-ru", "verify en-de", "load en-de",
+            "unload 1", "remove en-ru", "verify en-ru", "load en-ru",
+        ])
+        #expect(await e.loadedKeys == ["en-de", "en-ru"])
+    }
+
+    @Test("a delete asked while onCorrupt runs for the key starts after it ends")
+    func deleteWaitsForCondemn() async throws {
+        let order = Recorder<String>()
+        let (entered, enteredSignal) = AsyncStream<Void>.makeStream()
+        let (gate, gateOpen) = AsyncStream<Void>.makeStream()
+        let e = BergamotEngine(bridge: FakeBridge(), verify: { _, key in
+            throw OfflinePackCorruptError(pair: BergamotEngine.pair(key)!)
+        }, onCorrupt: { _ in
+            enteredSignal.yield()
+            for await _ in gate { break }
+            order.add("onCorrupt done")
+        })
+        let call = Task { try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "a") }
+        for await _ in entered { break }
+        let deletion = Task { await e.delete("en-ru") { order.add("remove") } }
+        try await waitUntilAsync { await e.waitingForRemoval("en-ru") == 1 }
+        gateOpen.yield()
+        await deletion.value
+        _ = try? await call.value
+        #expect(order.all == ["onCorrupt done", "remove"])
+    }
+
+    @Test("a call for a key being deleted waits for the removal and throws corrupt; onCorrupt is not run")
+    func callDuringDelete() async throws {
+        let b = FakeBridge()
+        let corrupt = Recorder<String>()
+        let (entered, enteredSignal) = AsyncStream<Void>.makeStream()
+        let (gate, gateOpen) = AsyncStream<Void>.makeStream()
+        let e = BergamotEngine(bridge: b, onCorrupt: { key in corrupt.add(key) })
+        _ = try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "a")
+        let deletion = Task {
+            await e.delete("en-ru") {
+                enteredSignal.yield()
+                for await _ in gate { break }
+            }
+        }
+        for await _ in entered { break }
+        let call = Task { try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "b") }
+        try await waitUntilAsync { await e.waitingForRemoval("en-ru") == 1 }
+        gateOpen.yield()
+        await deletion.value
+        await #expect(throws: OfflinePackCorruptError(pair: Self.enRu)) { try await call.value }
+        #expect(corrupt.all == [])
+        #expect(b.loads == ["en-ru"], "nothing loads a pack being deleted")
     }
 
     @Test("a failed load between two failures after fresh loads resets the count")
@@ -513,6 +588,18 @@ private func waitOffPool(_ semaphore: DispatchSemaphore) async {
             semaphore.wait()
             done.resume()
         }.start()
+    }
+}
+
+/// Polls an actor-bound `condition` until it holds; fails after 5 s.
+private func waitUntilAsync(_ condition: @Sendable () async -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while await !condition() {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("condition not met within 5 s")
+            return
+        }
+        try await Task.sleep(for: .milliseconds(2))
     }
 }
 

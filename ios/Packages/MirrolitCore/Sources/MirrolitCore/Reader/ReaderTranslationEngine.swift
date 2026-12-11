@@ -4,7 +4,8 @@ import Foundation
 /// (`presentation/reader/ReaderTranslationEngine.kt`'s `TranslationUpdate`). `notice` is a
 /// `.fallbackNotice` while the chosen provider cannot serve the pair or the device and another engine
 /// translates instead; a reset (a target or provider change, `invalidate`, a new `open`) clears it.
-/// An `.error` in `state` keeps its `persistent` and `short` (Android drops them).
+/// An `.error` in `state` keeps its `persistent` and `short` (Android drops them); a `.needsDownload`
+/// reaches it unchanged.
 public struct TranslationUpdate: Equatable, Sendable {
     /// Chapter → its paragraphs' translations; "" = not translated (yet).
     public var translations: [Int: [String]]
@@ -43,7 +44,16 @@ public struct TranslationUpdate: Equatable, Sendable {
 ///
 /// Errors: a failure in the visible window or a chapter fill shows in the banner and stops work until
 /// `retry` or a new `viewport` (a persistent one only until `retry`). A failure in the silent
-/// look-ahead/behind pauses only background work until the next event.
+/// look-ahead/behind pauses only background work until the next event. A `.needsDownload` (System's
+/// languages not downloaded) is a persistent error: work stops until `retry`, `languageReady` or a
+/// reset.
+///
+/// Downloads: the look-ahead/behind shows no banner of its own, so its segment's check of an
+/// installed pack (`.downloadingModel`, every segment of an on-device engine starts with one) stays
+/// silent. A pack really being downloaded (`.fetchingModel`: a first download, or a repair) is shown
+/// whatever segment asked for it (nothing is downloaded silently, Plan 2C "Differs" 7), published as
+/// `.downloadingModel`; in a look-ahead it is the banner until the segment's next paragraph arrives
+/// or the segment ends.
 public actor ReaderTranslationEngine {
     private let translateText: TranslateTextUseCase
     private let output = TranslationUpdates(TranslationUpdate())
@@ -121,10 +131,12 @@ public actor ReaderTranslationEngine {
         case retry
         case invalidate
         case languageReady(Language)
-        case partial(epoch: Int, chapter: Int, index: Int, text: String, note: ParagraphNote?)
-        case downloading(seq: Int, progress: Float?)
+        /// `seq`: the segment that translated it (a partial's note is weighed against `readyAt`).
+        case partial(epoch: Int, seq: Int, chapter: Int, index: Int, text: String, note: ParagraphNote?)
+        /// `fetching`: a pack really being downloaded (`.fetchingModel`), shown for every segment.
+        case downloading(seq: Int, progress: Float?, fetching: Bool)
         case notice(epoch: Int, value: TranslationState)
-        /// `error` is the segment's `.error` state, nil when it ended well.
+        /// `error` is the segment's `.error` (or `.needsDownload`) state, nil when it ended well.
         case segmentDone(seq: Int, error: TranslationState?)
     }
 
@@ -155,8 +167,9 @@ public actor ReaderTranslationEngine {
     private var snapshot: [Int: [String]] = [:]
     private var notes: [Int: [Int: ParagraphNote]] = [:]
     private var bookDetectedAs: String?
-    /// Languages whose pack arrived (`languageReady`) since the last reset.
-    private var readyLanguages: Set<Language> = []
+    /// Languages whose pack arrived (`languageReady`) since the last reset, with the `seq` then: a
+    /// segment of that `seq` or older was launched before the pack was there.
+    private var readyAt: [Language: Int] = [:]
     private var fill: Int?
     private var foregroundError: TranslationState?
     private var foregroundErrorPersistent = false
@@ -233,11 +246,13 @@ public actor ReaderTranslationEngine {
             if book == nil { return }
             cancelRunning()
             discardTranslations()
-        case let .partial(epoch, chapter, index, text, note):
+        case let .partial(epoch, seq, chapter, index, text, note):
             if epoch != self.epoch { return }
-            // Checked for the pack just before it arrived: not an answer any more. Left
-            // untranslated, the paragraph is planned again and translated with the pack.
-            if case .needsModel(let language, _) = note, readyLanguages.contains(language) { return }
+            // From a segment launched before the pack arrived: checked for it just before, not an
+            // answer any more. Left untranslated, the paragraph is planned again and translated with
+            // the pack. A later segment's "needs model" is an answer (the language was removed
+            // again): the paragraph keeps its note and its button, and is not planned again.
+            if case .needsModel(let language, _) = note, let ready = readyAt[language], seq <= ready { return }
             guard let book, book.chapters.indices.contains(chapter) else { return }
             let size = book.chapters[chapter].paragraphs.count
             var list = results[chapter] ?? Array(repeating: "", count: size)
@@ -252,10 +267,12 @@ public actor ReaderTranslationEngine {
             if let work = current, work.kind != .background {
                 doneInSegment += 1
                 banner = .translating(progressOf(work))
+            } else if case .downloadingModel = banner {
+                banner = .idle  // a look-ahead's download is over
             }
             publish()
         case let .languageReady(language):
-            readyLanguages.insert(language)
+            readyAt[language] = seq
             // Only the waiting paragraphs become untranslated again: the planner asks for them again
             // (on screen first). Their original stays in place until the translation replaces it.
             for (chapter, chapterNotes) in notes {
@@ -268,9 +285,9 @@ public actor ReaderTranslationEngine {
             foregroundError = nil
             foregroundErrorPersistent = false
             backgroundPaused = false
-        case let .downloading(seq, progress):
+        case let .downloading(seq, progress, fetching):
             if seq != self.seq { return }
-            if current?.kind != .background { setBanner(.downloadingModel(progress)) }
+            if current?.kind != .background || fetching { setBanner(.downloadingModel(progress)) }
         case let .notice(epoch, value):
             if epoch != self.epoch { return }
             notice = value
@@ -285,7 +302,11 @@ public actor ReaderTranslationEngine {
                     backgroundPaused = true
                 } else {
                     foregroundError = error
-                    if case .error(_, let persistent, _) = error { foregroundErrorPersistent = persistent }
+                    switch error {
+                    case .error(_, let persistent, _): foregroundErrorPersistent = persistent
+                    case .needsDownload: foregroundErrorPersistent = true
+                    default: break
+                    }
                     setBanner(error)
                 }
             }
@@ -368,12 +389,15 @@ public actor ReaderTranslationEngine {
                 switch state {
                 case let .partial(index, text, note):
                     answered.insert(index)
-                    await self.send(.partial(epoch: myEpoch, chapter: segment.chapterIndex, index: index, text: text, note: note))
+                    await self.send(.partial(
+                        epoch: myEpoch, seq: mySeq, chapter: segment.chapterIndex, index: index, text: text, note: note))
                 case let .downloadingModel(progress):
-                    await self.send(.downloading(seq: mySeq, progress: progress))
+                    await self.send(.downloading(seq: mySeq, progress: progress, fetching: false))
+                case let .fetchingModel(progress):
+                    await self.send(.downloading(seq: mySeq, progress: progress, fetching: true))
                 case .fallbackNotice:
                     await self.send(.notice(epoch: myEpoch, value: state))
-                case .error:
+                case .error, .needsDownload:
                     error = state
                 default:
                     break
@@ -404,7 +428,7 @@ public actor ReaderTranslationEngine {
         translated = [:]
         snapshot = [:]
         notes = [:]
-        readyLanguages = []
+        readyAt = [:]
         fill = nil
         foregroundError = nil
         foregroundErrorPersistent = false

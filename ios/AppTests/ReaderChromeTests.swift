@@ -200,26 +200,72 @@ struct ReaderChromeTests {
         }
     }
 
-    @Test("the top bar holds the language chip with the largest text size; a long code moves it under the buttons")
+    private static func bar(_ badges: LanguageBadges) -> ReaderTopBar {
+        ReaderTopBar(
+            title: "A Title", author: "An Author", chapterIndex: 0, palette: ReaderPalette.of(.PAPER),
+            languages: badges, onBack: {}, onDisplay: {}, onChapters: {})
+    }
+
+    @Test("the top bar holds the language chip with the largest text size; on a phone, or with a long code, it moves under the buttons")
     func topBarHoldsChip() {
-        func bar(_ badges: LanguageBadges) -> ReaderTopBar {
-            ReaderTopBar(
-                title: "A Title", author: "An Author", chapterIndex: 0, palette: ReaderPalette.of(.PAPER),
-                languages: badges, onBack: {}, onDisplay: {}, onChapters: {})
-        }
         let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
         let chipText = ChromeFonts.monoUIFont(11, weight: .semibold, traits: traits).lineHeight
 
-        let short = Hosted.size(bar(LanguageBadges(source: "EN", target: "RU")), width: 393, dynamicType: TranslationBannersTests.largest)
-        #expect(short.height > 48)
-        #expect(short.height >= chipText + 2 * 7 + 2 * 4 - 1)
-        #expect(short.height < 44 + chipText + 2 * 7 + 6)  // one row
-        #expect(short.width <= 393)
+        // A tablet keeps one row.
+        let wide = Hosted.size(
+            Self.bar(LanguageBadges(source: "EN", target: "RU")), width: 744, dynamicType: TranslationBannersTests.largest)
+        #expect(wide.height > 48)
+        #expect(wide.height >= chipText + 2 * 7 + 2 * 4 - 1)
+        #expect(wide.height < 44 + chipText + 2 * 7 + 6)  // one row
+        #expect(wide.width <= 744)
 
-        let long = Hosted.size(
-            bar(LanguageBadges(source: "HI-LATN", target: "—")), width: 375, dynamicType: TranslationBannersTests.largest)
-        #expect(long.width <= 375)
-        #expect(long.height >= 44 + chipText + 2 * 7 + 6 - 1)  // the row, then the whole chip under it
+        // Four buttons and the chip need two rows on the narrowest phones, the chip whole under the buttons.
+        for (badges, width) in [
+            (LanguageBadges(source: "EN", target: "RU"), CGFloat(320)), (LanguageBadges(source: "EN", target: "RU"), 375),
+            (LanguageBadges(source: "HI-LATN", target: "—"), 375), (LanguageBadges(source: "HI-LATN", target: "—"), 393),
+        ] {
+            let size = Hosted.size(Self.bar(badges), width: width, dynamicType: TranslationBannersTests.largest)
+            #expect(size.width <= width, "\(badges.pair) at \(width) pt")
+            #expect(size.height >= 44 + chipText + 2 * 7 + 6 - 1, "\(badges.pair) at \(width) pt")  // the row, then the chip
+        }
+    }
+
+    @Test("the top bar has Translator between the chip and Display: one row needs room for four buttons beside the chip")
+    func topBarHasTranslator() {
+        var taps = 0
+        let translator = ReaderBarButton.translator(palette: ReaderPalette.of(.PAPER)) { taps += 1 }
+        #expect(translator.id == "reader:translatorPickerButton")
+        #expect(translator.label == "Translator")
+        #expect(translator.symbol == "translate")
+        translator.action()
+        #expect(taps == 1)
+
+        let badges = LanguageBadges(source: "EN", target: "RU")
+        let chip = Hosted.size(
+            LanguageChip(badges: badges, palette: ReaderPalette.of(.PAPER), action: {}), width: 1000, dynamicType: .large)
+        // Back, Translator, Display, Chapters; the title's room; the bar's and the title's paddings.
+        let oneRow = 4 * 44 + ReaderTopBar.titleRoom + 2 * 4 + 2 * 4 + chip.width
+        let fits = Hosted.size(Self.bar(badges), width: ceil(oneRow) + 2, dynamicType: .large)
+        #expect(fits.height < 44 + 20, "\(fits)")  // one row
+        let short = Hosted.size(Self.bar(badges), width: ceil(oneRow) - 30, dynamicType: .large)
+        #expect(short.height >= 44 + chip.height, "\(short)")  // one button fewer would still fit one row
+    }
+
+    @Test("a control shows the hidden bars with the full delay; when shown it does nothing")
+    func barsShow() {
+        let clock = ManualClock()
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
+        bars.start()
+        clock.advance(3.5)
+        #expect(!bars.visible)
+
+        bars.show()
+        #expect(bars.visible)
+        clock.advance(2)
+        bars.show()  // already shown: neither hidden nor restarted
+        #expect(bars.visible)
+        clock.advance(1.5)
+        #expect(!bars.visible)
     }
 
     @Test("the first chapter's number starts below the translation banner", arguments: [
@@ -249,7 +295,14 @@ struct ReaderChromeTests {
     ])
     func compactFailureClearsMasthead(size: DynamicTypeSize) async {
         let content = await ReaderContent.make(book: plainBook(chapters: 2), showIllustrations: true, sizes: PictureSizes())
-        let message = "No internet connection. Connect to the internet and try again."
+        // A transient failure, the longest persistent one, System's languages.
+        let banners: [ReaderTranslationModel.Banner] = [
+            .failed(message: "No internet connection. Connect to the internet and try again.", short: "x", persistent: false),
+            .failed(
+                message: "System (Apple) doesn't support HI-LATN→ZH on this device — tap Switch translator",
+                short: "System (Apple) doesn't support HI-LATN→ZH", persistent: true),
+            .needsDownload(message: "System translation needs the English and German languages — tap Download"),
+        ]
         for screen in [CGSize(width: 375, height: 667), ReaderListHarness.phone] {
             let h = ReaderListHarness(content: content, size: screen)
             defer { h.close() }
@@ -258,11 +311,15 @@ struct ReaderChromeTests {
             #expect(h.list.contentOffset.y == 0)
             let masthead = h.cell(0) as! MastheadCell
             let width = masthead.bounds.width
-            let pill = Hosted.size(
-                TranslationErrorPill(message: message, palette: ReaderPalette.of(.PAPER), onRetry: {}), width: width,
-                dynamicType: size)
-            #expect(pill.width <= width, "\(size) at \(width) pt")
-            #expect(masthead.numberLabel.frame.minY >= TranslationBannerMetrics.stackTop + pill.height, "\(size) at \(width) pt")
+            for banner in banners {
+                let pill = Hosted.size(
+                    TranslationErrorPill(
+                        pill: TranslationBannerText.compactPill(banner)!, palette: ReaderPalette.of(.PAPER), onTap: {}),
+                    width: width, dynamicType: size)
+                #expect(pill.width <= width, "\(banner) \(size) at \(width) pt")
+                #expect(masthead.numberLabel.frame.minY >= TranslationBannerMetrics.stackTop + pill.height,
+                        "\(banner) \(size) at \(width) pt")
+            }
         }
     }
 }

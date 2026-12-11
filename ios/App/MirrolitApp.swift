@@ -36,7 +36,7 @@ struct MirrolitApp: App {
             Logger(subsystem: "io.mirrolit.app", category: "debug").error("\(problem, privacy: .public)")
         }
         try launch.eraseDataIfAsked()
-        let container = try AppContainer.live(fetcher: launch.packFetcher())
+        let container = try AppContainer.live(fetcher: launch.packFetcher(), translators: launch.translatorBackends())
         launch.applyTarget(to: container.preferences)
         launch.startImports(into: container.libraryViewModel)
         return container

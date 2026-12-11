@@ -13,10 +13,97 @@ enum TranslationBannerText {
 
     static let failedEyebrow = "TRANSLATION FAILED"
     static let retry = "Retry"
+    static let switchTranslator = "Switch translator"
+    /// System (Apple)'s languages are not downloaded ("Differs from Android" 2): the card's eyebrow,
+    /// its button, and the compact pill's label.
+    static let systemEyebrow = "SYSTEM TRANSLATION"
+    static let download = "Download"
+    static let notDownloadedPill = "LANGUAGES NOT DOWNLOADED"
+    /// What VoiceOver calls the needs-download pill's tap (it shows the bars, and with them the card).
+    static let showControls = "Show controls"
 
-    /// What VoiceOver reads on the compact failure pill besides "Retry": the whole message.
+    /// What VoiceOver reads on the compact failure pill besides its action: the whole message.
     static func failureValue(_ message: String) -> String {
         "Translation failed. \(message)"
+    }
+
+    /// A button of the full card.
+    enum CardAction: Hashable {
+        case retry, download, switchTranslator
+    }
+
+    /// The full card, shown while the bars show: its eyebrow, message and buttons in order.
+    struct Card: Equatable {
+        let eyebrow: String
+        let message: String
+        let actions: [CardAction]
+    }
+
+    /// What a tap on the compact pill does (it has one action).
+    enum PillAction: Equatable {
+        /// A failure Retry may cure.
+        case retry
+        /// A persistent failure: Retry would only repeat it, so the tap opens the translator picker.
+        case switchTranslator
+        /// System's languages are not downloaded: the tap shows the bars, and with them the card's
+        /// Download.
+        case showBars
+    }
+
+    /// The one-line pill, shown while the bars are hidden: its label; its Retry chip (beside the
+    /// label when both fit, else alone); a trailing chevron, always drawn, that shows the tap opens
+    /// something (the label truncates before it); its one action and what VoiceOver reads besides
+    /// that action.
+    struct CompactPill: Equatable {
+        let label: String
+        let chip: String?
+        let chevron: Bool
+        let action: PillAction
+        let accessibilityValue: String
+    }
+
+    /// The card for `banner`, or nil when it shows none: a failure has Retry and Switch translator;
+    /// System's needs-download banner Download and Switch translator.
+    static func card(_ banner: ReaderTranslationModel.Banner) -> Card? {
+        switch banner {
+        case .failed(let message, _, _):
+            Card(eyebrow: failedEyebrow, message: message, actions: [.retry, .switchTranslator])
+        case .needsDownload(let message):
+            Card(eyebrow: systemEyebrow, message: message, actions: [.download, .switchTranslator])
+        case .none, .preparing, .translating:
+            nil
+        }
+    }
+
+    /// The compact pill for `banner`, or nil when it shows none: "TRANSLATION FAILED" + Retry for a
+    /// failure Retry may cure (R10a); the short text and a chevron for a persistent one, its tap the
+    /// picker; "LANGUAGES NOT DOWNLOADED" for System's languages, its tap the bars.
+    static func compactPill(_ banner: ReaderTranslationModel.Banner) -> CompactPill? {
+        switch banner {
+        case .failed(let message, _, false):
+            CompactPill(
+                label: failedEyebrow, chip: retry, chevron: false, action: .retry,
+                accessibilityValue: failureValue(message))
+        case .failed(let message, let short, true):
+            CompactPill(
+                label: short, chip: nil, chevron: true, action: .switchTranslator,
+                accessibilityValue: failureValue(message))
+        case .needsDownload(let message):
+            CompactPill(
+                label: notDownloadedPill, chip: nil, chevron: false, action: .showBars, accessibilityValue: message)
+        case .none, .preparing, .translating:
+            nil
+        }
+    }
+
+    /// The fallback strip (notes §2 item 7) shows only with the bars and the translation pane, when
+    /// the engine answered with another translator than the one chosen, and never together with a
+    /// failure or the needs-download card.
+    static func showsFallbackStrip(
+        barsVisible: Bool, paneShown: Bool, banner: ReaderTranslationModel.Banner, notice: String?
+    ) -> Bool {
+        guard barsVisible, paneShown, notice != nil else { return false }
+        return card(banner) == nil
     }
     static let untranslatedEyebrow = "NOT TRANSLATED"
     static let chooseLanguage = "Choose language"
@@ -29,7 +116,7 @@ enum TranslationBannerText {
         case .preparing(let percent?): Pill(label: "Preparing translation… \(percent)%", progress: nil)
         case .translating(let progress) where progress <= 0: Pill(label: "Translating…", progress: nil)
         case .translating(let progress): Pill(label: "Translating… \(progress)%", progress: progress)
-        case .none, .failed: nil
+        case .none, .failed, .needsDownload: nil
         }
     }
 
@@ -41,11 +128,15 @@ enum TranslationBannerText {
         return "The book's language couldn't be detected. Choose it to translate the book."
     }
 
-    /// What VoiceOver says when the banner changes from `old` to `new`: a new failure once, nothing
-    /// else (the pill's percentages would talk over the reading).
+    /// What VoiceOver says when the banner changes from `old` to `new`: a new failure or a new
+    /// needs-download banner once, nothing else (the pill's percentages would talk over the reading).
     static func announcement(from old: ReaderTranslationModel.Banner?, to new: ReaderTranslationModel.Banner?) -> String? {
-        guard case .failed(let message) = new, new != old else { return nil }
-        return failureValue(message)
+        guard new != old else { return nil }
+        switch new {
+        case .failed(let message, _, _)?: return failureValue(message)
+        case .needsDownload(let message)?: return message
+        case .none?, .preparing?, .translating?, nil: return nil
+        }
     }
 }
 
@@ -85,40 +176,59 @@ enum TranslationBannerMetrics {
 }
 
 /// The banners floating over the top of the list, centred, under the top bar (Android's column at
-/// `TopCenter`): the untranslated banner (with the bars only), then the progress pill or the failure
-/// (whatever the bars do). The failure has two forms (ruling R10): with the bars, the full card;
-/// without them, a one-line pill that fits the room the first masthead leaves for the progress pill,
-/// so a failure that persists (offline at the first open) never covers the book's first lines.
+/// `TopCenter`): the untranslated banner (with the bars only), then the progress pill, then the
+/// failure or System's needs-download banner (whatever the bars do) or else the fallback strip (with
+/// the bars only). The failure has two forms (ruling R10): with the bars, the full card; without
+/// them, a one-line pill that fits the room the first masthead leaves for the progress pill, so a
+/// failure that persists (offline at the first open) never covers the book's first lines.
 struct TranslationBanners: View {
     let banner: ReaderTranslationModel.Banner
     let translatable: Bool
     let detection: SourceDetection
+    /// The fallback strip's text (`ReaderTranslationModel.notice`).
+    let notice: String?
     let barsVisible: Bool
+    /// `appearance.showTranslation`.
+    let paneShown: Bool
     let palette: ReaderPalette
     let onRetry: () -> Void
+    let onSwitchTranslator: () -> Void
+    let onDownload: () -> Void
+    let onShowBars: () -> Void
     let onChooseLanguage: () -> Void
 
-    /// The reader's banners for `translation`: Retry asks it to retry.
+    /// The reader's banners for `translation`: Retry asks it to retry, Download asks it for iOS's
+    /// sheet.
     init(
-        translation: ReaderTranslationModel, barsVisible: Bool, palette: ReaderPalette,
+        translation: ReaderTranslationModel, barsVisible: Bool, paneShown: Bool, palette: ReaderPalette,
+        onSwitchTranslator: @escaping () -> Void, onShowBars: @escaping () -> Void,
         onChooseLanguage: @escaping () -> Void
     ) {
         self.init(
             banner: translation.banner, translatable: translation.translatable, detection: translation.detection,
-            barsVisible: barsVisible, palette: palette, onRetry: { translation.retry() },
+            notice: translation.notice, barsVisible: barsVisible, paneShown: paneShown, palette: palette,
+            onRetry: { translation.retry() }, onSwitchTranslator: onSwitchTranslator,
+            onDownload: { translation.downloadSystemLanguages() }, onShowBars: onShowBars,
             onChooseLanguage: onChooseLanguage)
     }
 
     init(
-        banner: ReaderTranslationModel.Banner, translatable: Bool, detection: SourceDetection, barsVisible: Bool,
-        palette: ReaderPalette, onRetry: @escaping () -> Void, onChooseLanguage: @escaping () -> Void
+        banner: ReaderTranslationModel.Banner, translatable: Bool, detection: SourceDetection, notice: String? = nil,
+        barsVisible: Bool, paneShown: Bool = true, palette: ReaderPalette, onRetry: @escaping () -> Void,
+        onSwitchTranslator: @escaping () -> Void = {}, onDownload: @escaping () -> Void = {},
+        onShowBars: @escaping () -> Void = {}, onChooseLanguage: @escaping () -> Void
     ) {
         self.banner = banner
         self.translatable = translatable
         self.detection = detection
+        self.notice = notice
         self.barsVisible = barsVisible
+        self.paneShown = paneShown
         self.palette = palette
         self.onRetry = onRetry
+        self.onSwitchTranslator = onSwitchTranslator
+        self.onDownload = onDownload
+        self.onShowBars = onShowBars
         self.onChooseLanguage = onChooseLanguage
     }
 
@@ -126,22 +236,43 @@ struct TranslationBanners: View {
     var showsUntranslated: Bool { !translatable && barsVisible }
     /// The progress pill, whatever the bars do.
     var pill: TranslationBannerText.Pill? { TranslationBannerText.pill(banner) }
-    /// The failure's message, whatever the bars do.
-    var failure: String? {
-        if case .failed(let message) = banner { return message }
-        return nil
-    }
 
-    /// The failure's full card, while the bars show.
+    /// The full card (a failure, or System's needs-download banner), while the bars show.
     var errorCard: TranslationErrorBanner? {
-        guard let failure, barsVisible else { return nil }
-        return TranslationErrorBanner(message: failure, palette: palette, onRetry: onRetry)
+        guard barsVisible, let card = TranslationBannerText.card(banner) else { return nil }
+        return TranslationErrorBanner(card: card, palette: palette, onAction: { perform($0) })
     }
 
-    /// The failure's compact pill, while the bars are hidden.
+    /// The card's compact pill, while the bars are hidden.
     var errorPill: TranslationErrorPill? {
-        guard let failure, !barsVisible else { return nil }
-        return TranslationErrorPill(message: failure, palette: palette, onRetry: onRetry)
+        guard !barsVisible, let pill = TranslationBannerText.compactPill(banner) else { return nil }
+        return TranslationErrorPill(pill: pill, palette: palette, onTap: { perform(pill.action) })
+    }
+
+    /// The fallback strip's text, when it shows.
+    var fallbackStrip: String? {
+        guard TranslationBannerText.showsFallbackStrip(
+            barsVisible: barsVisible, paneShown: paneShown, banner: banner, notice: notice)
+        else { return nil }
+        return notice
+    }
+
+    /// A button of the card.
+    func perform(_ action: TranslationBannerText.CardAction) {
+        switch action {
+        case .retry: onRetry()
+        case .download: onDownload()
+        case .switchTranslator: onSwitchTranslator()
+        }
+    }
+
+    /// The compact pill's tap.
+    func perform(_ action: TranslationBannerText.PillAction) {
+        switch action {
+        case .retry: onRetry()
+        case .switchTranslator: onSwitchTranslator()
+        case .showBars: onShowBars()
+        }
     }
 
     var body: some View {
@@ -160,8 +291,35 @@ struct TranslationBanners: View {
             if let errorPill {
                 errorPill.padding(.top, TranslationBannerMetrics.stackTop)
             }
+            if let fallbackStrip {
+                // Right under the top bar, or under a banner above it.
+                TranslationFallbackStrip(text: fallbackStrip, palette: palette)
+                    .padding(.top, showsUntranslated || pill != nil ? TranslationBannerMetrics.stackTop : 0)
+            }
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// `TranslationFallbackStrip`: another translator than the one chosen answered; full width, `bg2`,
+/// Newsreader 12 in `ink3`, no buttons. Taps go through it to the text (they toggle the bars).
+struct TranslationFallbackStrip: View {
+    let text: String
+    let palette: ReaderPalette
+
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    var body: some View {
+        Text(text)
+            .font(ChromeFonts.serif(12, dynamicType: dynamicType))
+            .foregroundStyle(Color(palette.ink3))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(Color(palette.bg2))
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("translation_fallback_strip")
     }
 }
 
@@ -202,61 +360,104 @@ struct TranslationPillView: View {
     }
 }
 
-/// The failure while the bars are hidden (ruling R10): one line, "TRANSLATION FAILED" and a Retry chip
-/// in a pill with the progress pill's paddings, so it is never taller than the room the first masthead
-/// leaves for that pill (its chip is a Mono 11 line plus 4 pt; the progress pill's track adds 8). When
-/// the text and the chip do not fit on one line (an accessibility size on a phone), the chip stays
-/// alone. The whole pill is the Retry button; VoiceOver reads "Retry" and the full message.
+/// The card while the bars are hidden (ruling R10): one line in a pill with the progress pill's
+/// paddings, so it is never taller than the room the first masthead leaves for that pill (its chip is
+/// a Mono 11 line plus 4 pt; the progress pill's track adds 8). The whole pill is one button with one
+/// action (`TranslationBannerText.compactPill`): "TRANSLATION FAILED" and a Retry chip, the chip
+/// alone when both do not fit (an accessibility size on a phone); a persistent failure's short text
+/// and a chevron that is always drawn (the text truncates at its end before it, never wraps), the
+/// same at every width; "LANGUAGES NOT DOWNLOADED", which shows the bars. VoiceOver reads the action
+/// and the full message.
 struct TranslationErrorPill: View {
     static let chipHorizontal: CGFloat = 8
     static let chipVertical: CGFloat = 2
+    /// Between the persistent failure's text and its chevron.
+    static let chevronGap: CGFloat = 6
 
-    let message: String
+    let pill: TranslationBannerText.CompactPill
     let palette: ReaderPalette
-    let onRetry: () -> Void
+    let onTap: () -> Void
+    /// Tests: the chevron's frame in the window, after each layout.
+    var onChevronFrame: ((CGRect) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicType
 
+    /// The button's VoiceOver label and identifier: the retry identifier stays on what retries.
+    static func control(_ action: TranslationBannerText.PillAction) -> (label: String, id: String) {
+        switch action {
+        case .retry: (TranslationBannerText.retry, "translation_retry")
+        case .switchTranslator: (TranslationBannerText.switchTranslator, "translation_switch")
+        case .showBars: (TranslationBannerText.showControls, "translation_show_bars")
+        }
+    }
+
     var body: some View {
-        ZStack { retryButton }
+        ZStack { button }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("translation_error_pill")
     }
 
-    private var retryButton: some View {
-        Button(action: onRetry) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    label
-                    chip
-                }
-                chip
-            }
-            .padding(.horizontal, TranslationBannerMetrics.pillHorizontal)
-            .padding(.vertical, TranslationBannerMetrics.pillVertical)
-            .background(Capsule().fill(Color(palette.bg2)))
-            .overlay(Capsule().strokeBorder(Color(palette.edge), lineWidth: 1))
-            .contentShape(Capsule())
+    private var button: some View {
+        let control = Self.control(pill.action)
+        return Button(action: onTap) {
+            content
+                .padding(.horizontal, TranslationBannerMetrics.pillHorizontal)
+                .padding(.vertical, TranslationBannerMetrics.pillVertical)
+                .background(Capsule().fill(Color(palette.bg2)))
+                .overlay(Capsule().strokeBorder(Color(palette.edge), lineWidth: 1))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(TranslationBannerText.retry)
-        .accessibilityValue(TranslationBannerText.failureValue(message))
+        .accessibilityLabel(control.label)
+        .accessibilityValue(pill.accessibilityValue)
         .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("translation_retry")
+        .accessibilityIdentifier(control.id)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let chipText = pill.chip {
+            // Retry is what the pill is for: alone when the text does not fit beside it.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    label.fixedSize()
+                    chip(chipText)
+                }
+                chip(chipText)
+            }
+        } else if pill.chevron {
+            HStack(spacing: Self.chevronGap) {
+                label
+                chevron
+            }
+        } else {
+            label
+        }
+    }
+
+    /// Shows that the tap opens something; never squeezed out by the text.
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(ChromeFonts.mono(TranslationBannerMetrics.labelSize, weight: .medium, dynamicType: dynamicType))
+            .foregroundStyle(Color(palette.ink3))
+            .fixedSize()
+            .layoutPriority(1)
+            .accessibilityHidden(true)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onChevronFrame?($0) }
     }
 
     private var label: some View {
-        Text(TranslationBannerText.failedEyebrow)
+        Text(pill.label)
             .font(ChromeFonts.mono(TranslationBannerMetrics.labelSize, dynamicType: dynamicType))
             .kerning(TranslationBannerMetrics.labelKern)
             .foregroundStyle(Color(palette.ink3))
             .lineLimit(1)
-            .fixedSize()
+            .truncationMode(.tail)
     }
 
-    private var chip: some View {
-        Text(TranslationBannerText.retry)
+    private func chip(_ text: String) -> some View {
+        Text(text)
             .font(ChromeFonts.mono(TranslationBannerMetrics.labelSize, weight: .medium, dynamicType: dynamicType))
             .foregroundStyle(Color(palette.bg))
             .lineLimit(1)
@@ -267,18 +468,39 @@ struct TranslationErrorPill: View {
     }
 }
 
-/// `TranslationErrorBanner` without "Switch translator" ("Differs" 2): the eyebrow, the message and
-/// Retry. Every label wraps rather than truncates; Retry keeps its whole width.
+/// `TranslationErrorBanner`, while the bars show: the eyebrow, the message and the buttons of
+/// `TranslationBannerText.card` — Retry or Download (filled), then Switch translator (outlined). The
+/// buttons share a row when both fit whole, else each takes a row of its own; every label wraps
+/// rather than truncates.
 struct TranslationErrorBanner: View {
-    let message: String
+    let card: TranslationBannerText.Card
     let palette: ReaderPalette
-    let onRetry: () -> Void
+    let onAction: (TranslationBannerText.CardAction) -> Void
 
     var body: some View {
-        BannerCard(eyebrow: TranslationBannerText.failedEyebrow, message: message, palette: palette) {
-            BannerButton(title: TranslationBannerText.retry, id: "translation_retry", palette: palette, action: onRetry)
+        BannerCard(eyebrow: card.eyebrow, message: card.message, palette: palette) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 8) { buttons }
+                VStack(alignment: .leading, spacing: 8) { buttons }
+            }
         }
         .accessibilityIdentifier("translation_error_banner")
+    }
+
+    /// The button drawn for `action`: its title, identifier and style.
+    static func button(_ action: TranslationBannerText.CardAction) -> (title: String, id: String, style: BannerButtonStyle) {
+        switch action {
+        case .retry: (TranslationBannerText.retry, "translation_retry", .filled)
+        case .download: (TranslationBannerText.download, "translation_system_download", .filled)
+        case .switchTranslator: (TranslationBannerText.switchTranslator, "translation_switch", .outlined)
+        }
+    }
+
+    private var buttons: some View {
+        ForEach(card.actions, id: \.self) { action in
+            let button = Self.button(action)
+            BannerButton(title: button.title, id: button.id, style: button.style, palette: palette) { onAction(action) }
+        }
     }
 }
 
@@ -338,12 +560,18 @@ private struct BannerCard<Button: View>: View {
     }
 }
 
-/// A filled accent button (Retry, Choose language): radius 8, padding 16 × 7, Mono Medium 12 in `bg`.
-/// Its label is never cut: it wraps between words when a large text size leaves no room ("Choose
-/// language" on a narrow phone).
+/// A banner button's look: filled (Retry, Download, Choose language) or outlined (Switch translator).
+enum BannerButtonStyle: Equatable {
+    case filled, outlined
+}
+
+/// A banner button, radius 8, padding 16 × 7: filled (Mono Medium 12 in `bg` on `accent`) or
+/// outlined (Mono 12 in `ink2`, a 1 pt `edge` line). Its label is never cut: it wraps between words
+/// when a large text size leaves no room ("Choose language" on a narrow phone).
 private struct BannerButton: View {
     let title: String
     let id: String
+    var style = BannerButtonStyle.filled
     let palette: ReaderPalette
     let action: () -> Void
 
@@ -352,13 +580,18 @@ private struct BannerButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(ChromeFonts.mono(12, weight: .medium, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.bg))
+                .font(ChromeFonts.mono(12, weight: style == .filled ? .medium : .regular, dynamicType: dynamicType))
+                .foregroundStyle(Color(style == .filled ? palette.bg : palette.ink2))
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(palette.accent)))
+                .background(RoundedRectangle(cornerRadius: 8).fill(style == .filled ? Color(palette.accent) : .clear))
+                .overlay {
+                    if style == .outlined {
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(Color(palette.edge), lineWidth: 1)
+                    }
+                }
                 .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)

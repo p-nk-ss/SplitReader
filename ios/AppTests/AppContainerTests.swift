@@ -115,6 +115,25 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the container's translators are the ones it was given: one transport, one Keychain, its own suites")
+    func translatorsWired() async throws {
+        let transport = RecordingTransport()
+        let items = FakeKeychainItems()
+        let suites = SuiteStores()
+        try await withContainer(
+            plant: { _ in () }, suites: suites, translators: Self.fakeTranslators(transport: transport, keyItems: items)
+        ) { container, _ in
+            let settings = await container.translation.settings
+            #expect(suites.store(TranslationComposition.keysCheckSuiteName).object(forKey: "keys_checked_v1") as? Bool == true)
+            #expect(items.log.all.contains("deleteAll \(KeychainKeyStore.service)"))
+            await settings.saveKey(.deepl, key: "c-key", secondary: nil)
+            #expect(items.value(service: KeychainKeyStore.service, account: "deepl_key") == Data("c-key".utf8))
+            let answer = try await container.translation.repository.translate("Hi.", .english, .german, .deepl)
+            #expect(answer == "[DEEPL] Hi.")
+            #expect(transport.sent.count == 1)
+        }
+    }
+
     @Test("a bundle whose Offline HQ manifest is broken makes the container a launch error, never a trap")
     func brokenManifestIsALaunchError() async throws {
         try await withTempRoot { root in
@@ -132,7 +151,7 @@ struct AppContainerTests {
             let error = #expect(throws: TranslationLaunchError.self) {
                 try AppContainer(
                     paths: paths, inbox: root.appendingPathComponent("Inbox", isDirectory: true),
-                    stores: { _ in InMemoryKeyValueStore() }, resources: bundle)
+                    stores: { _ in InMemoryKeyValueStore() }, translators: Self.fakeTranslators(), resources: bundle)
             }
             #expect(error?.localizedDescription == TranslationAssets.manifestUnreadable)
         }
@@ -142,6 +161,7 @@ struct AppContainerTests {
     /// built (the startup sweep runs at once).
     private func withContainer<P: Sendable>(
         plant: (AppPaths) throws -> P, now: @escaping @Sendable () -> Date = { Date() },
+        suites: SuiteStores = SuiteStores(), translators: TranslatorBackends = AppContainerTests.fakeTranslators(),
         _ body: (AppContainer, P) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory
@@ -155,7 +175,14 @@ struct AppContainerTests {
         let planted = try plant(paths)
         let container = try AppContainer(
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
-            stores: { _ in InMemoryKeyValueStore() }, now: now)
+            stores: { suites.store($0) }, translators: translators, now: now)
         try await body(container, planted)
+    }
+
+    /// Fakes for the network, the Keychain and Apple's translation: no test touches the real ones.
+    private static func fakeTranslators(
+        transport: RecordingTransport = RecordingTransport(), keyItems: FakeKeychainItems = FakeKeychainItems()
+    ) -> TranslatorBackends {
+        TranslatorBackends(transport: transport, keyItems: keyItems, systemBackend: FakeSystemBackend())
     }
 }

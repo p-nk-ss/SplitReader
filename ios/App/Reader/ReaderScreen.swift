@@ -103,6 +103,9 @@ private struct ReaderReady: View {
     @State private var showChapters = false
     /// The language picker, open on this tab.
     @State private var languagePicker: LanguagePickerTab?
+    /// The translator picker: set by the top bar's Translator and the banners' Switch translator;
+    /// set back by the sheet's dismissal.
+    @State private var showTranslatorPicker = false
     @State private var flushToken = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -144,13 +147,15 @@ private struct ReaderReady: View {
                         onLanguages: {
                             languagePicker = LanguageBadges.pickerTab(translatable: translation?.translatable ?? true)
                         },
+                        onTranslator: { showTranslatorPicker = true },
                         onBack: onBack, onDisplay: { showDisplay = true }, onChapters: { showChapters = true })
                     .transition(barTransition(edge: .top))
                 }
                 if let translation {
                     TranslationBanners(
-                        translation: translation, barsVisible: bars.visible, palette: palette,
-                        onChooseLanguage: { languagePicker = .source })
+                        translation: translation, barsVisible: bars.visible, paneShown: appearance.showTranslation,
+                        palette: palette, onSwitchTranslator: { showTranslatorPicker = true },
+                        onShowBars: { bars.show() }, onChooseLanguage: { languagePicker = .source })
                 }
             }
         }
@@ -179,10 +184,24 @@ private struct ReaderReady: View {
                 LanguagePickerHost(translation: translation, tab: tab, palette: palette)
             }
         }
-        .onChange(of: showDisplay || showChapters || languagePicker != nil) { _, open in bars.sheetChanged(open: open) }
+        // iOS's own sheet for System's languages, asked for by a tap (the paragraph's "Download and
+        // translate", the banner's Download); when it is done the model asks again.
+        .systemLanguageDownload(systemDownloadRequest) { request in
+            Task { await translation?.systemDownloadFinished(request.source, request.target) }
+        }
+        // The translator picker (and the key sheet over it).
+        .sheet(isPresented: $showTranslatorPicker) {
+            if let translation {
+                TranslatorPickerHost(translation: translation, palette: palette)
+            }
+        }
+        // The key sheet is only ever over the picker: the picker's flag covers both.
+        .onChange(of: showDisplay || showChapters || languagePicker != nil || showTranslatorPicker) { _, open in
+            bars.sheetChanged(open: open)
+        }
         .onChange(of: translation?.banner) { old, new in
-            // With VoiceOver a new failure is said once (a failure hidden after the background never
-            // becomes `.failed`).
+            // With VoiceOver a new failure or needs-download banner is said once (a failure hidden
+            // after the background never becomes `.failed`).
             if let text = TranslationBannerText.announcement(from: old, to: new) {
                 UIAccessibility.post(notification: .announcement, argument: text)
             }
@@ -200,6 +219,11 @@ private struct ReaderReady: View {
             flushToken += 1
             viewModel.didLeave()
         }
+    }
+
+    /// The model's request for iOS's download sheet; the sheet's host sets it back to nil.
+    private var systemDownloadRequest: Binding<SystemDownloadRequest?> {
+        Binding(get: { translation?.systemDownloadRequest }, set: { translation?.systemDownloadRequest = $0 })
     }
 
     /// Slide and fade; fade only with Reduce Motion.
@@ -245,10 +269,46 @@ private struct LanguagePickerHost: View {
     var body: some View {
         LanguagePickerSheet(
             tab: tab, detection: translation.detection, chosenSource: translation.chosenSource,
-            target: translation.target, modelStatus: translation.modelStatus, palette: palette,
+            target: translation.target, provider: translation.provider, modelStatus: translation.modelStatus,
+            palette: palette,
             onSelectSource: { translation.setSourceLanguage($0) },
             onSelectTarget: { translation.setTargetLanguage($0) },
             onOpen: { await translation.checkModel() })
+    }
+}
+
+/// The translator picker over the book's translation model: reading the model here keeps the open
+/// sheet on the settings' last published value (a key saved or cleared elsewhere, a provider
+/// selected). Usage counted by a running segment is not published by itself: it shows at the next
+/// publication — opening the picker reads the keys and usage again (`refreshConfig`), as does any
+/// command.
+struct TranslatorPickerHost: View {
+    let translation: ReaderTranslationModel
+    let palette: ReaderPalette
+
+    /// The settings now; before their first value (never seen once a book shows), the provider alone.
+    static func config(_ translation: ReaderTranslationModel) -> TranslatorConfigState {
+        translation.config ?? TranslatorConfigState(current: translation.provider, configs: [:])
+    }
+
+    static func content(_ translation: ReaderTranslationModel) -> TranslatorPickerContent {
+        TranslatorPickerContent.make(
+            config(translation), systemSupportsPair: translation.systemSupportsPair, hasPair: true,
+            canFillChapter: translation.canFillChapter)
+    }
+
+    var body: some View {
+        let translation = translation
+        TranslatorPickerSheet(
+            content: Self.content(translation), config: Self.config(translation), palette: palette,
+            onSelect: { p in Task { await translation.selectProvider(p) } },
+            onConfigure: { p, key, secondary in
+                Task { await translation.configureProvider(p, key: key, secondary: secondary) }
+            },
+            onClear: { p in Task { await translation.clearProvider(p) } },
+            onResetUsage: { p in Task { await translation.resetUsage(p) } },
+            onFillChapter: { translation.fillChapter() })
+        .task { await translation.refreshConfig() }
     }
 }
 
@@ -293,6 +353,12 @@ final class ReaderBars {
     func toggle() {
         visible.toggle()
         restartTimer()
+    }
+
+    /// Shown by a control (the needs-download pill), with the full delay; nothing when already shown.
+    func show() {
+        guard !visible else { return }
+        toggle()
     }
 
     /// A sheet opened (`true`) or every sheet closed.

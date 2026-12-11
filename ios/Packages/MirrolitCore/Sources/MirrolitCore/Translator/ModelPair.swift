@@ -81,6 +81,40 @@ public struct OfflineEngineUnavailableError: Error, Equatable, Sendable, CustomS
     public var description: String { "Offline HQ engine unavailable: \(detail)" }
 }
 
+/// An installed pack failed while translating and must be downloaded again: thrown by Offline HQ's
+/// translate instead of downloading it there, so the use case runs `prepare` (its progress shown, in
+/// background work) and asks once more (Plan 2C "Differs from Android" 7).
+public struct OfflinePackRepairNeededError: Error, Equatable, Sendable, CustomStringConvertible {
+    public let pair: ModelPair
+
+    public init(pair: ModelPair) { self.pair = pair }
+
+    public var description: String { "Offline pack \(pair.id) needs to be downloaded again" }
+}
+
+// MARK: Errors of System (Apple) translation (iOS only)
+
+/// System translation supports `source` → `target`, but iOS has not downloaded those languages.
+public struct SystemLanguagesNotInstalledError: Error, Equatable, Sendable, CustomStringConvertible {
+    public let source: Language
+    public let target: Language
+
+    public init(source: Language, target: Language) {
+        self.source = source
+        self.target = target
+    }
+
+    public var description: String { "System languages \(source.code)-\(target.code) are not downloaded" }
+}
+
+/// System translation cannot run here (any failure of Apple's translation other than languages not
+/// downloaded).
+public struct SystemTranslationUnavailableError: Error, Equatable, Sendable, CustomStringConvertible {
+    public init() {}
+
+    public var description: String { "System translation isn't available on this device." }
+}
+
 /// A non-2xx answer from an online engine: its status code and reason phrase (Android:
 /// `retrofit2.HttpException`; a Core type here so the use case can match 401/403/429).
 public struct TranslationHTTPError: Error, Equatable, Sendable, CustomStringConvertible {

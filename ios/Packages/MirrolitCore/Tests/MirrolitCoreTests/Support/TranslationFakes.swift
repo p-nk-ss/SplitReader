@@ -146,7 +146,8 @@ struct ByPrefixDetector: LanguageDetector {
 /// and `TranslateMixedParagraphsTest.Repo` in one). Translates by `"t:<text>"`; throws `error(text)`
 /// for every call of a text in `failOn` and for the first N calls of a text in `transientFailures`.
 /// Ignores cancellation: `onTranslate` runs inside each call (after it is recorded), and with
-/// `prepareNeverEnds` the prepare stream yields its progress and never finishes.
+/// `prepareNeverEnds` the prepare stream yields its progress and never finishes. `prepareErrorOnCall`
+/// ends the prepare calls it names (1-based) with their error instead of `prepareError`.
 final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sendable {
     private let lock = NSLock()
     private let failOn: Set<String>
@@ -154,6 +155,7 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
     private let error: @Sendable (String) -> any Error
     private let prepareProgress: [Float]
     private let prepareError: (any Error)?
+    private let prepareErrorOnCall: [Int: any Error]
     private let resolution: @Sendable (TranslationProvider, Language) -> Resolution
     private let ready: @Sendable (Language) -> Bool
     private let prepareNeverEnds: Bool
@@ -170,6 +172,7 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
         error: @escaping @Sendable (String) -> any Error = { _ in URLError(.notConnectedToInternet) },
         prepareProgress: [Float] = [],
         prepareError: (any Error)? = nil,
+        prepareErrorOnCall: [Int: any Error] = [:],
         resolution: @escaping @Sendable (TranslationProvider, Language) -> Resolution = { p, _ in .ready(p) },
         ready: @escaping @Sendable (Language) -> Bool = { _ in true },
         prepareNeverEnds: Bool = false,
@@ -180,6 +183,7 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
         self.error = error
         self.prepareProgress = prepareProgress
         self.prepareError = prepareError
+        self.prepareErrorOnCall = prepareErrorOnCall
         self.resolution = resolution
         self.ready = ready
         self.prepareNeverEnds = prepareNeverEnds
@@ -217,12 +221,13 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
     }
 
     func prepare(_ s: Language, _ t: Language, _ p: TranslationProvider) -> AsyncThrowingStream<Float, any Error> {
-        lock.withLock {
+        let call = lock.withLock { () -> Int in
             _prepared.append(p)
             _preparedSources.append(s)
+            return _prepared.count
         }
         let progress = prepareProgress
-        let failure = prepareError
+        let failure = prepareErrorOnCall[call] ?? prepareError
         let neverEnds = prepareNeverEnds
         return AsyncThrowingStream { continuation in
             progress.forEach { continuation.yield($0) }

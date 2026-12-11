@@ -33,19 +33,24 @@ final class AppContainer {
 
     /// The app's own container, with the `UserDefaults` suites of the reading data, entitlement and
     /// translation. `fetcher`: where packs come from (nil: the network; Debug: `-debugPacks`).
-    static func live(fetcher: (any PackFetcher)? = nil) throws -> AppContainer {
+    /// `translators`: nil is production (the network, the Keychain, Apple's translation); Debug:
+    /// `-debugTranslators`.
+    static func live(fetcher: (any PackFetcher)? = nil, translators: TranslatorBackends? = nil) throws -> AppContainer {
         try AppContainer(
             paths: AppPaths.container(), inbox: AppPaths.inbox(), stores: { UserDefaultsStore(suiteName: $0) },
-            fetcher: fetcher)
+            translators: translators ?? .production(), fetcher: fetcher)
     }
 
     /// `stores` gives the key-value store for a suite name (`ReadingProgressManager.suiteName`,
     /// `EntitlementRepositoryImpl.suiteName`, `TranslationComposition`'s two); tests give in-memory
     /// stores. `now`: the clock the Inbox clean-up judges ages by. `resources`: the bundle Offline
     /// HQ's manifest and prefix lists are read from (a missing or unreadable one throws
-    /// `TranslationLaunchError`). `fetcher`: nil is the network.
+    /// `TranslationLaunchError`). `translators`: the online engines' transport, the Keychain and
+    /// Apple's translation (no default: a test passes fakes, so none touches the real Keychain).
+    /// `fetcher`: nil is the network.
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
+        translators: TranslatorBackends,
         now: @escaping @Sendable () -> Date = { Date() },
         resources: Bundle = .main, fetcher: (any PackFetcher)? = nil
     ) throws {
@@ -80,7 +85,8 @@ final class AppContainer {
             paths: paths, database: database, preferences: preferences, stores: stores,
             crashReporter: crashReporter, manifest: assets.manifest, prefixDirectory: assets.prefixDirectory,
             fetcher: fetcher ?? URLSessionPackFetcher(session: URLSessionPackFetcher.productionSession()),
-            background: ApplicationBackgroundWork())
+            background: ApplicationBackgroundWork(), transport: translators.transport,
+            keyItems: translators.keyItems, systemBackend: translators.systemBackend)
         let sweep = SweepOrphanBookFilesUseCase(library: library, files: files)
         startupSweep = Task.detached(priority: .utility) {
             await sweep()
@@ -92,6 +98,10 @@ final class AppContainer {
     private(set) lazy var libraryViewModel = LibraryViewModel(
         library: library, preferences: preferences, importBook: importBook, deleteBook: deleteBook,
         startupSweep: startupSweep, crashReporter: crashReporter)
+
+    /// The Settings screen's view model: one for the app's life (its streams are followed only
+    /// while the screen shows).
+    private(set) lazy var settingsViewModel = SettingsViewModel(translation: translation, preferences: preferences)
 
     /// The reader's view model for the book `uri`: one per opened reader.
     func makeReaderViewModel(uri: String) -> ReaderViewModel {

@@ -10,8 +10,13 @@ import UIKit
 /// - Shared by every reader: the pack store, the engine, the prefix lists, the repository (cache and
 ///   usage counters), the detector and the settings. Each reader gets its own `ParagraphLanguage`
 ///   (`makeEngine`).
-/// - `settings` is built off the main actor (`TranslatorSettingsImpl` reads its stores in `init`;
-///   Keychain reads come in 2C) and handed out once it exists.
+/// - All six engines are registered once, in one dictionary the repository and the settings share.
+///   The four online engines send through the one `transport`; the three key engines and the settings
+///   read the one `KeychainKeyStore` (each instance keeps its own session copies of refused keys, so a
+///   second one would not see them).
+/// - `settings` is built off the main actor, after the first launch of an install has removed the
+///   keys an earlier install left (`keysCheckedFlag`) and after the System provider's `refresh`
+///   (`TranslatorSettingsImpl` reads every engine's `isConfigured` in `init`).
 /// - Every pack download, whoever asks for it, runs inside background work: the repository's
 ///   Offline HQ is `BackgroundPreparedProvider` over `offlineHQ.provider`.
 /// - A memory warning unloads every model; the observation ends with this object.
@@ -21,19 +26,35 @@ final class TranslationComposition {
     /// `translation_usage` and `translator_endpoints`).
     nonisolated static let usageSuiteName = "translation_usage"
     nonisolated static let endpointsSuiteName = "translator_endpoints"
+    /// The suite holding `keysCheckedFlag` (a `Bool`, never a key). `-debugFreshData` erases it, so
+    /// such a launch removes the translator keys as a fresh install does.
+    nonisolated static let keysCheckSuiteName = "translator_keys_check"
+    /// Set once the keys an earlier install left in the Keychain were removed ("Differs" 4: Keychain
+    /// items outlive an uninstall, `UserDefaults` does not).
+    nonisolated static let keysCheckedFlag = "keys_checked_v1"
 
     let offlineHQ: OfflineHQ
     let repository: any TranslationRepository
     let detector: any LanguageDetector
     let cache: any TranslationCache
+    /// System (Apple), registered in the repository: the reader asks it again after iOS's download
+    /// sheet closes (`refresh`, then readiness).
+    let systemProvider: SystemTranslationProvider
+    private let systemBackend: any SystemTranslationBackend
     private let settingsBuild: Task<TranslatorSettingsImpl, Never>
     private let notifications: NotificationCenter
     nonisolated(unsafe) private let memoryWarnings: any NSObjectProtocol
 
     /// - Parameters:
-    ///   - stores: the key-value store of a suite name (`usageSuiteName`, `endpointsSuiteName`).
+    ///   - stores: the key-value store of a suite name (`usageSuiteName`, `endpointsSuiteName`,
+    ///     `keysCheckSuiteName`).
     ///   - fetcher: the network (`URLSessionPackFetcher`), or the Debug `-debugPacks` folder.
     ///   - background: where pack downloads run (`ApplicationBackgroundWork` in the app).
+    ///   - transport: the online engines' one door to the network (`URLSessionTransport`; Debug
+    ///     `-debugTranslators`: `DebugTranslationTransport`).
+    ///   - keyItems: the Keychain under the key store (`SecItemKeychain`; tests pass a fake, so no
+    ///     test touches the real Keychain).
+    ///   - systemBackend: Apple's translation (`AppleTranslationBackend`; Debug: `DebugSystemBackend`).
     ///   - bridge, detector, notifications: tests pass their own; the app passes none.
     init(
         paths: AppPaths,
@@ -45,6 +66,9 @@ final class TranslationComposition {
         prefixDirectory: URL,
         fetcher: any PackFetcher,
         background: any BackgroundWork,
+        transport: any HTTPTransport,
+        keyItems: any KeychainItems,
+        systemBackend: any SystemTranslationBackend,
         bridge: (any NativeBridge)? = BergamotEngine.linkedBridge,
         detector: any LanguageDetector = NLLanguageDetector(),
         notifications: NotificationCenter = .default
@@ -55,19 +79,32 @@ final class TranslationComposition {
         // One tracker per store: the repository counts, the settings read the counts.
         let usage = TranslationUsageTracker(store: stores(Self.usageSuiteName))
         let endpoints = TranslatorEndpoints(store: stores(Self.endpointsSuiteName))
+        // The one key store of the process: the engines and the settings share it.
+        let keys = KeychainKeyStore(items: keyItems)
+        let keysCheck = stores(Self.keysCheckSuiteName)
+        let system = SystemTranslationProvider(backend: systemBackend)
         let providers: [TranslationProvider: any TranslationProviderApi] = [
             .bergamot: BackgroundPreparedProvider(inner: offlineHQ.provider, background: background),
+            .system: system,
+            .quickTranslate: QuickTranslateProvider(transport: transport),
+            .googleCloud: GoogleCloudTranslationProvider(transport: transport, keys: keys),
+            .deepl: DeepLTranslationProvider(transport: transport, keys: keys),
+            .azure: AzureTranslationProvider(transport: transport, keys: keys, endpoints: endpoints),
         ]
         let cache = TranslationCacheStore(database: database, crashReporter: crashReporter)
         self.offlineHQ = offlineHQ
         self.cache = cache
         self.detector = detector
         self.notifications = notifications
+        systemProvider = system
+        self.systemBackend = systemBackend
         repository = TranslationRepositoryImpl(
             providers: providers, cache: cache, usage: usage, abbreviations: offlineHQ.prefixes)
         settingsBuild = Task.detached(priority: .userInitiated) {
-            TranslatorSettingsImpl(
-                keys: NoKeys(), endpoints: endpoints, usage: usage, prefs: preferences, providers: providers)
+            TranslationComposition.removeKeysOfEarlierInstall(keys: keys, flags: keysCheck)
+            await system.refresh()
+            return TranslatorSettingsImpl(
+                keys: keys, endpoints: endpoints, usage: usage, prefs: preferences, providers: providers)
         }
         let engine = offlineHQ.engine
         memoryWarnings = notifications.addObserver(
@@ -94,19 +131,58 @@ final class TranslationComposition {
         return (ReaderTranslationEngine(translateText: useCase), useCase)
     }
 
-    /// Downloads Offline HQ's packs for `source` → `target` (both legs of a pivot): the repository's
-    /// own `prepare`, the path every download takes, inside background work unless the packs are
-    /// installed. Progress 0…1. Ending the iteration cancels the download; one the system cut ends
-    /// with `CancellationError`, keeps its `.part`, and resumes when asked again.
-    func download(_ source: Language, _ target: Language) -> AsyncThrowingStream<Float, any Error> {
-        repository.prepare(source, target, .bergamot)
+    /// Gets `provider` ready for `source` → `target`: the repository's own `prepare`, the path every
+    /// download takes. For Offline HQ it downloads the packs (both legs of a pivot) inside background
+    /// work unless they are installed, progress 0…1; ending the iteration cancels the download; one
+    /// the system cut ends with `CancellationError`, keeps its `.part`, and resumes when asked again.
+    /// For a provider without packs (System, the online engines) it finishes at once: System's
+    /// languages are downloaded only by iOS's own sheet.
+    func download(_ source: Language, _ target: Language, provider: TranslationProvider) -> AsyncThrowingStream<Float, any Error> {
+        repository.prepare(source, target, provider)
+    }
+
+    /// Deletes Offline HQ's pack for `pair` (Settings): the app's one way to delete a pack
+    /// (`OfflineHQ.delete`: the engine unloads it first).
+    func deletePack(_ pair: ModelPair) async {
+        await offlineHQ.delete(pair)
+    }
+
+    /// Offline HQ's installed packs now, then after every change.
+    var installedPacks: AsyncStream<[InstalledPack]> {
+        offlineHQ.store.installed()
+    }
+
+    /// What the system says about `source` → `target` now, asked live: `systemProvider.supports`
+    /// answers from the languages listed, while a listed pair may still be `.unsupported` (always so
+    /// in the simulator) or `.supported` but not installed (iOS's sheet downloads it).
+    func systemStatus(_ source: Language, _ target: Language) async -> SystemPairStatus {
+        await systemBackend.status(source, target)
+    }
+
+    /// The first launch of an install removes every key an earlier install left, then sets the flag;
+    /// later launches do nothing. A wipe the Keychain refused leaves the flag unset, so the next
+    /// launch tries again. Runs before the settings first read a key.
+    nonisolated static func removeKeysOfEarlierInstall(keys: KeychainKeyStore, flags: any KeyValueStore) {
+        guard flags.object(forKey: keysCheckedFlag) as? Bool != true else { return }
+        // Accepted cost: a key saved in a session whose wipe failed is removed by the next launch's
+        // successful wipe (the earlier install's keys must not survive for good).
+        guard keys.removeAll() else { return }
+        flags.set(true, forKey: keysCheckedFlag)
     }
 }
 
-/// The key store until 2C brings the Keychain: holds nothing (Offline HQ needs no key).
-struct NoKeys: TranslatorKeyStore {
-    func getKey(_ p: TranslationProvider) -> String? { nil }
-    func setKey(_ p: TranslationProvider, _ value: String?) {}
+/// Where the translators reach outside the app: the online engines' transport, the Keychain under
+/// the key store, Apple's translation. One of each per process (the composition shares them).
+struct TranslatorBackends: Sendable {
+    let transport: any HTTPTransport
+    let keyItems: any KeychainItems
+    let systemBackend: any SystemTranslationBackend
+
+    /// The network (one `URLSession`), the real Keychain and Apple's Translation framework.
+    static func production() -> TranslatorBackends {
+        TranslatorBackends(
+            transport: URLSessionTransport(), keyItems: SecItemKeychain(), systemBackend: AppleTranslationBackend())
+    }
 }
 
 /// What Offline HQ reads from the app bundle: Android's `assets/bergamot/manifest.json` and the

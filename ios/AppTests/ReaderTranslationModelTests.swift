@@ -22,7 +22,7 @@ struct ReaderTranslationModelTests {
     }
 
     private static func failed(_ banner: ReaderTranslationModel.Banner) -> String? {
-        if case .failed(let message) = banner { message } else { nil }
+        if case .failed(let message, _, _) = banner { message } else { nil }
     }
 
     // MARK: - Kotlin ReaderViewModelTest
@@ -265,7 +265,7 @@ struct ReaderTranslationModelTests {
     @Test("an installed pack never shows Preparing translation…")
     func installedPackNoPreparing() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
-            for try await _ in rig.composition.download(.english, .german) {}
+            for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {}
             let model = rig.model(clock: TestClock())
             var banners: [ReaderTranslationModel.Banner] = []
             model.didChangeBanner = { banners.append($0) }
@@ -419,7 +419,7 @@ struct ReaderTranslationModelTests {
 
             model.receive(TranslationUpdate(state: .translating(0)))
             model.receive(TranslationUpdate(state: .transientError("Translation failed")))
-            #expect(model.banner == .failed("Translation failed"))
+            #expect(model.banner == .failed(message: "Translation failed", short: "Translation failed", persistent: false))
             #expect(model.engineRetries == retries + 2, "a retry loop")
         }
     }
@@ -438,7 +438,7 @@ struct ReaderTranslationModelTests {
             #expect(model.engineRetries == retries + 1, "the hidden failure is retried")
 
             model.receive(TranslationUpdate(state: .transientError("Translation failed")))
-            #expect(model.banner == .failed("Translation failed"), "no banner and no Retry")
+            #expect(model.banner == .failed(message: "Translation failed", short: "Translation failed", persistent: false), "no banner and no Retry")
 
             // Retry, and the engine's next value is idle (nothing left to translate): the failure goes.
             model.retry()
@@ -459,7 +459,7 @@ struct ReaderTranslationModelTests {
             model.receive(TranslationUpdate(translations: [0: ["c0p0", ""]], state: .transientError("Translation failed")))
 
             #expect(retries == 0, "the flag outlived a translation made while away")
-            #expect(model.banner == .failed("Translation failed"))
+            #expect(model.banner == .failed(message: "Translation failed", short: "Translation failed", persistent: false))
             #expect(model.engineRetries == retries)
         }
     }
@@ -474,7 +474,7 @@ struct ReaderTranslationModelTests {
 
             model.receive(TranslationUpdate(state: missingKey))
 
-            #expect(model.banner == .failed("DeepL API key isn't set"))
+            #expect(model.banner == .failed(message: "DeepL API key isn't set", short: "x", persistent: true))
             #expect(model.engineRetries == retries)
         }
     }
@@ -720,6 +720,494 @@ struct ReaderTranslationModelTests {
             rig.live.update { var a = $0; a.splitRatio = 0.6; return a }
             await eventually { model.snapshot.splitRatio == 0.6 }
             #expect(model.snapshot.shown)
+        }
+    }
+}
+
+/// The reader follows the translator chosen (Plan 2C Task 7): Kotlin `ReaderViewModelTest`'s
+/// translator cases over the real settings, the online engines' debug transport ("[DEEPL] c0p0")
+/// and the debug System engine (English, German, Russian; nothing installed until a test says so).
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct ReaderTranslatorTests {
+    private typealias Banner = ReaderTranslationModel.Banner
+
+    private static func preferences(_ target: Language = .german) -> FakeReadingPreferences {
+        let preferences = FakeReadingPreferences()
+        preferences.setTargetLanguage(target)
+        return preferences
+    }
+
+    private static func at(_ chapter: Int, _ paragraph: Int) -> ReadingPosition {
+        ReadingPosition(chapter: chapter, paragraph: paragraph)
+    }
+
+    /// `(0...4)` of chapter 0 all read `prefix` + "c0p<n>".
+    private static func screen(_ model: ReaderTranslationModel, _ prefix: String, _ range: ClosedRange<Int> = 0...4) -> Bool {
+        range.allSatisfy { model.snapshot.text(0, $0) == "\(prefix)c0p\($0)" }
+    }
+
+    private static let enDeNeedsDownload = Banner.needsDownload(
+        message: "System translation needs the English and German languages — tap Download")
+    private static let deeplNotSet = Banner.failed(
+        message: "DeepL API key isn't set — tap Switch translator to add it", short: "DeepL API key isn't set",
+        persistent: true)
+    private static let needsEnDe = TranslationState.needsDownload(source: .english, target: .german, provider: .system)
+
+    // MARK: - Kotlin ReaderViewModelTest
+
+    /// DeepL is current and on screen with a stale key. Saving a new one must re-plan the screen only
+    /// once it is stored; the cache is emptied first, so a re-plan is a request DeepL sees.
+    @Test("saving a key retranslates the screen only after the key is stored")
+    func savingAKeyRetranslatesOnlyAfterStored() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let base = await rig.composition.settings
+            await base.saveKey(.deepl, key: "old", secondary: nil)
+            let settings = HeldSettings(base)
+            let model = await rig.opened(TranslationBooks.numbered(20), settings: settings)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { Self.screen(model, "[DEEPL] ") }
+            await eventually { model.snapshot.text(0, 12) == "[DEEPL] c0p12" }  // the look-ahead too
+            await settle(.milliseconds(100))
+            await rig.composition.cache.clearAll()
+            @MainActor func counts() -> [Int] {
+                let sent = rig.transport.deeplRequests
+                return (0...4).map { p in sent.count { $0.text == "c0p\(p)" } }
+            }
+            let before = counts()
+            #expect(before == [1, 1, 1, 1, 1], "precondition")
+            let sentBefore = rig.transport.deeplRequests.count
+            let gate = AsyncGate()
+            settings.gate = gate
+
+            let save = Task { await model.configureProvider(.deepl, key: "k", secondary: nil) }
+            await settle()
+            #expect(counts() == before, "re-requested with DeepL before the key was stored")
+
+            gate.open()
+            await save.value
+            await eventually { zip(counts(), before).allSatisfy { $0 > $1 } }
+            #expect(rig.transport.deeplRequests.dropFirst(sentBefore).allSatisfy { $0.key == "k" })
+            #expect(model.snapshot.text(0, 0) == "[DEEPL] c0p0")
+        }
+    }
+
+    /// Quick Translate is current; DeepL has a stale key. Nothing may reach DeepL until the save (key,
+    /// then selection) has returned: a re-plan before it would send the stale key.
+    @Test("saving a key for a new provider sends nothing to it until the key is stored")
+    func savingAKeyForANewProviderSendsNothingUntilStored() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let base = await rig.composition.settings
+            await base.saveKey(.deepl, key: "old", secondary: nil)
+            await base.select(.quickTranslate)
+            let settings = HeldSettings(base)
+            let model = await rig.opened(TranslationBooks.numbered(20), settings: settings)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { Self.screen(model, "[QUICK_TRANSLATE] ") }
+            let gate = AsyncGate()
+            settings.gate = gate
+
+            let save = Task { await model.configureProvider(.deepl, key: "k", secondary: nil) }
+            await settle()
+            #expect(rig.transport.deeplRequests.isEmpty, "sent to DeepL before its key was stored")
+
+            gate.open()
+            await save.value
+            await eventually { Self.screen(model, "[DEEPL] ") }
+            #expect(rig.transport.deeplRequests.allSatisfy { $0.key == "k" })
+        }
+    }
+
+    /// Kotlin: "… switches to ML Kit and retranslates". iOS keeps no stored choice when the current
+    /// key is cleared ("Differs" 8): Offline HQ serves.
+    @Test("clearing the current provider's key switches to Offline HQ and retranslates")
+    func clearingTheCurrentKeySwitchesToOfflineHQ() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(TranslationBooks.numbered(20))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { Self.screen(model, "[DEEPL] ") }
+
+            await model.clearProvider(.deepl)
+
+            await eventually { model.provider == .bergamot }
+            await eventually { Self.screen(model, "[en-de]") }
+        }
+    }
+
+    @Test("selecting a provider reaches the engine")
+    func selectingAProviderReachesTheEngine() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let base = await rig.composition.settings
+            await base.saveKey(.azure, key: "k", secondary: nil)
+            await base.select(.quickTranslate)
+            let model = await rig.opened(TranslationBooks.numbered(20))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { Self.screen(model, "[QUICK_TRANSLATE] ") }
+
+            await model.selectProvider(.azure)
+
+            await eventually { Self.screen(model, "[AZURE] ") }
+            #expect(model.provider == .azure)
+        }
+    }
+
+    /// Kotlin `ReaderViewModelTest` "whole-chapter reaches the engine" (left out of 2B: no key
+    /// provider then). The look-ahead alone ends at paragraph 10.
+    @Test("whole-chapter reaches the engine")
+    func wholeChapterReachesTheEngine() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(TranslationBooks.numbered(30))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { model.snapshot.text(0, 10) == "[DEEPL] c0p10" }
+
+            model.fillChapter()
+
+            await eventually { Self.screen(model, "[DEEPL] ", 0...29) }
+        }
+    }
+
+    /// Offline HQ is the model's provider only until the settings' first value: a book never starts
+    /// with it (a pack download nobody chose) while the settings are still being read.
+    @Test("the book opens with the chosen translator once the settings are read, never with Offline HQ before")
+    func bookWaitsForTheSettings() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let base = await rig.composition.settings
+            await base.saveKey(.deepl, key: "k", secondary: nil)
+            let settings = HeldSettings(base)
+            let gate = AsyncGate()
+            settings.updatesGate = gate
+            let model = rig.model(settings: settings)
+            #expect(model.provider == .bergamot)
+
+            let load = Task { await model.bookLoaded(TranslationBooks.numbered(5), at: .START) }
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await settle()
+            #expect(rig.log.all.isEmpty, "Offline HQ started before the settings were read: \(rig.log.all)")
+            #expect(model.config == nil)
+
+            gate.open()
+            await load.value
+            #expect(model.provider == .deepl)
+            await eventually { Self.screen(model, "[DEEPL] ") }
+            #expect(rig.log.all.isEmpty)
+        }
+    }
+
+    // MARK: - The provider changes under running work (Review Focus 2)
+
+    @Test("a provider picked mid-segment: nothing the old provider translated is shown afterwards")
+    func providerPickedMidSegment() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let base = await rig.composition.settings
+            await base.saveKey(.azure, key: "k", secondary: nil)
+            await base.select(.quickTranslate)
+            let model = await rig.opened(TranslationBooks.numbered(20))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { model.snapshot.text(0, 12) == "[QUICK_TRANSLATE] c0p12" }
+            await settle(.milliseconds(100))
+            let gate = AsyncGate()
+            rig.transport.hold("translate.googleapis.com", at: gate)
+            model.visibleRange(Self.at(0, 15), Self.at(0, 19))
+            await eventually { rig.transport.sent.contains { $0.url?.query()?.contains("q=c0p15") == true } }
+            var seen: [TranslationSnapshot] = []
+            model.didPublish = { seen.append($0) }
+            // What the list shows in the turn the new provider is taken, before the engine answers.
+            var atSwitch: [(shown: TranslationSnapshot, lastPublished: TranslationSnapshot?)] = []
+            model.didChangeProvider = { [weak model] _ in if let model { atSwitch.append((model.snapshot, seen.last)) } }
+
+            await model.selectProvider(.azure)
+            await eventually { model.provider == .azure }
+            #expect(atSwitch.count == 1)
+            #expect(atSwitch.allSatisfy { $0.shown.translations.isEmpty }, "the old provider's text shown with the new one")
+            #expect(atSwitch.allSatisfy { $0.lastPublished?.translations.isEmpty == true },
+                    "the switch published no emptied snapshot")
+            gate.open()  // Quick Translate's answer for c0p15 arrives late
+
+            await eventually { Self.screen(model, "[AZURE] ", 15...19) }
+            await settle(.milliseconds(100))
+            let leaked = (seen + [model.snapshot]).flatMap { $0.translations.values.flatMap { $0 } }
+                .filter { $0.hasPrefix("[QUICK_TRANSLATE]") }
+            #expect(leaked.isEmpty, "the old provider's text after the change: \(Set(leaked))")
+        }
+    }
+
+    @Test("System falling back says who really answered; the notice lives until the next discard")
+    func systemFallbackNotice() async throws {
+        try await withTranslationRig(preferences: Self.preferences(.french)) { rig in
+            await rig.composition.settings.select(.system)
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            #expect(model.provider == .system)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+
+            await eventually { Self.screen(model, "[en-fr]") }
+            let fallback = "System (Apple) doesn't support EN→FR — translated by Offline HQ"
+            #expect(model.notice == fallback)
+
+            // Another translator: the notice goes in the turn the switch is taken.
+            var noticeAtSwitch: [String?] = []
+            model.didChangeProvider = { [weak model] _ in noticeAtSwitch.append(model?.notice) }
+            await model.selectProvider(.quickTranslate)
+            await eventually { model.provider == .quickTranslate }
+            #expect(noticeAtSwitch == [nil], "the old provider's notice outlived the switch")
+            await eventually { Self.screen(model, "[QUICK_TRANSLATE] ") }
+            #expect(model.notice == nil)
+            model.didChangeProvider = nil
+            await model.selectProvider(.system)
+            await eventually { model.notice == fallback }
+
+            model.setTargetLanguage(.german)  // a pair System takes: its notice goes with the old text
+            #expect(model.notice == nil, "the old pair's notice outlived the change")
+            await settle(.milliseconds(100))
+            #expect(model.notice == nil)
+            await eventually { model.banner == Self.enDeNeedsDownload }
+        }
+    }
+
+    @Test("the fallback notice, for both reasons, verbatim with the codes upper-cased")
+    func fallbackNoticeText() {
+        #expect(ReaderTranslationModel.fallbackNoticeText(
+            requested: .deepl, servedBy: .bergamot, reason: .unsupportedPair, source: .english, target: .hindi)
+            == "DeepL doesn't support EN→HI — translated by Offline HQ")
+        #expect(ReaderTranslationModel.fallbackNoticeText(
+            requested: .system, servedBy: .bergamot, reason: .engineUnavailable, source: .english, target: .german)
+            == "System (Apple) isn't available on this device — translated by Offline HQ")
+    }
+
+    // MARK: - Not configured, System's languages
+
+    @Test("a key provider without its key: the persistent banner with its short text; Retry gives it again, nothing is translated")
+    func notConfiguredProvider() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.deepl)
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { model.banner == Self.deeplNotSet }
+            model.visibleRange(Self.at(0, 1), Self.at(0, 4))  // a scroll does not clear it
+            await settle(.milliseconds(100))
+            #expect(model.banner == Self.deeplNotSet)
+
+            model.retry()
+
+            await settle()
+            #expect(model.banner == Self.deeplNotSet)
+            #expect(model.snapshot.translations.values.allSatisfy { $0.allSatisfy(\.isEmpty) })
+            #expect(rig.transport.sent.isEmpty)
+        }
+    }
+
+    /// Task 1's carried finding: a relaunch publishes `.translating(0)` before the same answer.
+    @Test("Retry on a persistent banner keeps it through the relaunch; a transient one gives way", arguments: [true, false])
+    func retryKeepsAPersistentBanner(persistent: Bool) async throws {
+        try await withTranslationRig { rig in
+            let model = rig.model()
+            let failure = TranslationState.error(message: "M", persistent: persistent, short: "S")
+            model.receive(TranslationUpdate(state: failure))
+            #expect(model.banner == .failed(message: "M", short: "S", persistent: persistent))
+            var banners: [Banner] = []
+            model.didChangeBanner = { banners.append($0) }
+
+            model.retry()
+            model.receive(TranslationUpdate(state: .translating(0)))
+
+            if persistent {
+                #expect(model.banner == .failed(message: "M", short: "S", persistent: true))
+                model.receive(TranslationUpdate(state: failure))
+                #expect(banners.isEmpty, "Retry flickered: \(banners)")
+            } else {
+                #expect(model.banner == .translating(0))
+            }
+        }
+    }
+
+    @Test("Retry on the needs-download banner keeps it through the relaunch")
+    func retryKeepsTheNeedsDownloadBanner() async throws {
+        try await withTranslationRig { rig in
+            let model = rig.model()
+            model.receive(TranslationUpdate(state: Self.needsEnDe))
+            await eventually { model.banner == Self.enDeNeedsDownload }
+            var banners: [Banner] = []
+            model.didChangeBanner = { banners.append($0) }
+
+            model.retry()
+            model.receive(TranslationUpdate(state: .translating(0)))
+            model.receive(TranslationUpdate(state: Self.needsEnDe))
+            await settle(.milliseconds(100))
+
+            #expect(model.banner == Self.enDeNeedsDownload)
+            #expect(banners.isEmpty, "Retry flickered: \(banners)")
+        }
+    }
+
+    /// Final review M3: a reset (a target A → B → A, System → another → System) clears the banner's
+    /// pair, and the new subscription's first value can already be the same `.needsDownload` as the
+    /// last one seen (the engine checked before the model followed it). That value must still ask
+    /// the system about its pair, which gives the banner its pair back; else Download does nothing.
+    @Test("after a reset, the same needs-download state as before asks about its pair again")
+    func resetThenTheSameNeedsDownload() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = rig.model()
+            model.receive(TranslationUpdate(state: Self.needsEnDe))
+            await eventually { model.banner == Self.enDeNeedsDownload }
+            let statuses = rig.system.statusCalls(.english, .german)
+
+            model.setTargetLanguage(.french)  // a reset: the banner's pair is forgotten
+            model.receive(TranslationUpdate(state: Self.needsEnDe))  // the same state, first after it
+
+            await eventually { rig.system.statusCalls(.english, .german) == statuses + 1 }
+        }
+    }
+
+    @Test("System without its languages: the needs-download banner; the sheet done and the pair installed, the book translates with no second tap")
+    func systemNeedsDownloadThenInstalled() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.system)
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { model.banner == Self.enDeNeedsDownload }
+            #expect(model.snapshot.translations.values.allSatisfy { $0.allSatisfy(\.isEmpty) })
+
+            model.downloadSystemLanguages()
+            #expect(model.systemDownloadRequest == SystemDownloadRequest(source: .english, target: .german))
+            rig.system.downloads.markInstalled(source: .english, target: .german)  // iOS's sheet
+            await model.systemDownloadFinished(.english, .german)
+
+            #expect(model.systemDownloadRequest == nil)
+            await eventually { Self.screen(model, "[SYSTEM] ") }
+            await eventually { model.banner == .none }
+        }
+    }
+
+    @Test("the sheet done with the languages still missing: the banner stays and nothing is asked again")
+    func systemDownloadRefused() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.system)
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { model.banner == Self.enDeNeedsDownload }
+            model.downloadSystemLanguages()
+            await settle(.milliseconds(100))
+            let retries = model.engineRetries
+            let statuses = rig.system.statusCalls(.english, .german)
+
+            await model.systemDownloadFinished(.english, .german)
+            await settle()
+
+            #expect(model.systemDownloadRequest == nil)
+            #expect(model.banner == Self.enDeNeedsDownload)
+            #expect(model.engineRetries == retries)
+            #expect(rig.system.statusCalls(.english, .german) == statuses + 1, "a loop of status checks")
+        }
+    }
+
+    /// Review Focus 4, ruling T7-a: the device lists both languages but cannot translate the pair.
+    @Test("a listed pair the device cannot translate is a persistent failure, never the download banner")
+    func systemPairUnsupported() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.system)
+            rig.system.unsupported = true
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+
+            let unsupported = Banner.failed(
+                message: "System (Apple) doesn't support EN→DE on this device — tap Switch translator",
+                short: "System (Apple) doesn't support EN→DE", persistent: true)
+            await eventually { model.banner == unsupported }
+            model.downloadSystemLanguages()
+            #expect(model.systemDownloadRequest == nil, "a sheet that could never succeed")
+
+            model.retry()
+            await settle()
+            #expect(model.banner == unsupported)
+        }
+    }
+
+    @Test("a pair installed since the engine asked is tried once; the same answer again is shown, no loop")
+    func installedMeanwhileRetriedOnce() async throws {
+        try await withTranslationRig { rig in
+            let model = rig.model()
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+
+            model.receive(TranslationUpdate(state: Self.needsEnDe))
+            await eventually { model.engineRetries == 1 }
+            #expect(model.banner == .none)
+
+            model.receive(TranslationUpdate(state: Self.needsEnDe))  // still missing for the engine
+            await eventually { model.banner == Self.enDeNeedsDownload }
+            await settle(.milliseconds(100))
+            #expect(model.engineRetries == 1, "a loop")
+        }
+    }
+
+    /// R7: away, a transient failure is hidden; the System banner shown meanwhile must leave the flag.
+    @Test("a System banner does not spend the background flag")
+    func systemBannerKeepsTheBackgroundFlag() async throws {
+        try await withTranslationRig { rig in
+            let model = rig.model()
+            model.receive(TranslationUpdate(state: .translating(0)))
+            let retries = model.engineRetries
+            model.backgrounded()
+
+            model.receive(TranslationUpdate(state: Self.needsEnDe))
+            await eventually { model.banner == Self.enDeNeedsDownload }
+            model.foregrounded()
+            #expect(model.engineRetries == retries + 1, "the return asks the engine to retry")
+
+            model.receive(TranslationUpdate(state: .translating(0)))
+            model.receive(TranslationUpdate(state: .transientError("Translation failed")))
+            #expect(model.banner == .none, "the flag was spent by the System banner")
+            #expect(model.engineRetries == retries + 2)
+        }
+    }
+
+    // MARK: - The picker's side
+
+    @Test("Translate the rest of this chapter only for a key provider with the translation shown")
+    func canFillChapter() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let settings = await rig.composition.settings
+            let model = await rig.opened(TranslationBooks.numbered(3))
+            #expect(model.provider == .bergamot)
+            #expect(!model.canFillChapter)
+
+            await model.selectProvider(.quickTranslate)
+            await eventually { model.provider == .quickTranslate }
+            #expect(!model.canFillChapter)
+
+            await settings.saveKey(.deepl, key: "k", secondary: nil)
+            await eventually { model.provider == .deepl }
+            #expect(model.canFillChapter)
+
+            rig.live.update { var a = $0; a.showTranslation = false; return a }
+            await eventually { !model.snapshot.shown }
+            #expect(!model.canFillChapter)
+        }
+    }
+
+    @Test("closing the model ends its subscription to the settings and any pending System request")
+    func closeEndsTheConfigSubscription() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let settings = await rig.composition.settings
+            await settings.select(.system)
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { model.banner == Self.enDeNeedsDownload }
+            model.downloadSystemLanguages()
+            #expect(model.systemDownloadRequest != nil)
+            #expect(!model.configFollowEnded)
+            let retries = model.engineRetries
+
+            model.close()
+
+            #expect(model.systemDownloadRequest == nil)
+            await eventually { model.configFollowEnded }
+            await settings.select(.deepl)
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+            await model.systemDownloadFinished(.english, .german)
+            await settle(.milliseconds(100))
+            #expect(model.provider == .system, "a closed model followed the settings")
+            #expect(model.engineRetries == retries, "a closed model asked the engine")
         }
     }
 }

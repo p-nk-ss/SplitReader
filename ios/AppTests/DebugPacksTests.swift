@@ -73,11 +73,11 @@ struct DebugPacksTests {
         try await withTempRoot { root in
             let (folder, _) = try TestPacks.write(in: root)
             let compressions = EventLog()
-            let fetcher = DebugPackFetcher(folder: folder) { data in
+            let fetcher = DebugPackFetcher(folder: folder, compress: { data in
                 compressions.add("compress")
                 usleep(100_000)   // a second fetch arrives while the first compresses
                 return try DebugPackFetcher.gzip(data)
-            }
+            })
             let model = url("model.ende.intgemm.alphas.bin.gz")
             async let first = fetch(fetcher, model)
             async let second = fetch(fetcher, model)
@@ -131,6 +131,45 @@ struct DebugPacksTests {
         #expect(DebugLaunch(arguments: ["/path/Mirrolit", "-debugTarget", "xx"]).target == nil)
         #expect(DebugLaunch(arguments: ["/path/Mirrolit", "-debugTarget"]).target == nil)
         #expect(DebugLaunch(arguments: ["/path/Mirrolit", "-debugPacks", ""]).packs == nil)
+    }
+
+    @Test("-debugPackDelay takes seconds for the local fetcher; absent, empty, not a number or negative is no delay")
+    func packDelayArgument() throws {
+        let launch = { (arguments: [String]) in
+            DebugLaunch(arguments: ["/path/Mirrolit", "-debugPacks", "/host/packs"] + arguments)
+        }
+        #expect(launch(["-debugPackDelay", "4"]).packDelay == .seconds(4))
+        let fetcher = try #require(launch(["-debugPackDelay", "4"]).packFetcher() as? DebugPackFetcher)
+        #expect(fetcher.delay == .seconds(4))
+        #expect(launch(["-debugPackDelay", "2.5"]).packDelay == .milliseconds(2500))
+        #expect(launch(["-debugPackDelay", "0"]).packDelay == .zero)
+
+        let none = launch([])
+        #expect(none.packDelay == nil)
+        #expect((none.packFetcher() as? DebugPackFetcher)?.delay == .zero)
+        for bad in [["-debugPackDelay"], ["-debugPackDelay", ""], ["-debugPackDelay", "soon"], ["-debugPackDelay", "-1"],
+                    ["-debugPackDelay", "inf"]] {
+            #expect(launch(bad).packDelay == nil, "\(bad)")
+        }
+    }
+
+    @Test("the delay is waited before a pack's model file only; without one nothing waits")
+    func packDelayWaits() async throws {
+        try await withTempRoot { root in
+            let (folder, _) = try TestPacks.write(in: root)
+            let waits = Mutex<[Duration]>([])
+            let record: @Sendable (Duration) async throws -> Void = { duration in waits.withLock { $0.append(duration) } }
+            let delayed = DebugPackFetcher(folder: folder, delay: .seconds(4), sleep: record)
+            _ = try await fetch(delayed, url("model.ende.intgemm.alphas.bin.gz"))
+            #expect(waits.withLock { $0 } == [.seconds(4)])
+            _ = try await fetch(delayed, url("vocab.ende.spm.gz"))
+            _ = try await fetch(delayed, url("lex.50.50.ende.s2t.bin.gz"))
+            #expect(waits.withLock { $0 } == [.seconds(4)], "only the model file waits")
+
+            let immediate = DebugPackFetcher(folder: folder, sleep: record)
+            _ = try await fetch(immediate, url("model.ende.intgemm.alphas.bin.gz"))
+            #expect(waits.withLock { $0 } == [.seconds(4)], "no delay, no wait")
+        }
     }
 
     @Test("-debugTarget is stored as the target language; an unknown code changes nothing")

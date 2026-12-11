@@ -11,6 +11,10 @@ import UIKit
 struct TranslationBannersTests {
     private typealias Banner = ReaderTranslationModel.Banner
     private static let palette = ReaderPalette.of(.PAPER)
+    /// A failure Retry may cure, its short text the message.
+    private static func transient(_ message: String) -> Banner {
+        .failed(message: message, short: message, persistent: false)
+    }
     /// The largest chrome text size.
     static let largest = DynamicTypeSize.accessibility5
 
@@ -31,7 +35,7 @@ struct TranslationBannersTests {
     @Test("no banner and a failure draw no pill")
     func noPill() {
         #expect(TranslationBannerText.pill(.none) == nil)
-        #expect(TranslationBannerText.pill(.failed("No network")) == nil)
+        #expect(TranslationBannerText.pill(Self.transient("No network")) == nil)
     }
 
     @Test("a download at 0.126 reads Preparing translation… 12%")
@@ -39,8 +43,7 @@ struct TranslationBannersTests {
         try await withTranslationRig { rig in
             let model = rig.model()
             model.receive(TranslationUpdate(state: .downloadingModel(0.126)))
-            #expect(TranslationBanners(translation: model, barsVisible: true, palette: Self.palette, onChooseLanguage: {})
-                .pill?.label == "Preparing translation… 12%")
+            #expect(Self.banners(model, bars: true).pill?.label == "Preparing translation… 12%")
         }
     }
 
@@ -53,22 +56,247 @@ struct TranslationBannersTests {
             #expect(TranslationBannerText.retry == "Retry")
             #expect(TranslationBannerText.failureValue("No internet connection.") == "Translation failed. No internet connection.")
 
-            let shown = TranslationBanners(translation: model, barsVisible: true, palette: Self.palette, onChooseLanguage: {})
+            let shown = Self.banners(model, bars: true)
             #expect(shown.pill == nil)
             let card = try #require(shown.errorCard)
-            #expect(card.message == "No internet connection.")
+            #expect(card.card.message == "No internet connection.")
             #expect(shown.errorPill == nil)
             var before = model.engineRetries
-            card.onRetry()
+            card.onAction(.retry)
             #expect(model.engineRetries == before + 1)
 
-            let hidden = TranslationBanners(translation: model, barsVisible: false, palette: Self.palette, onChooseLanguage: {})
+            let hidden = Self.banners(model, bars: false)
             #expect(hidden.errorCard == nil)
             let pill = try #require(hidden.errorPill)
-            #expect(pill.message == "No internet connection.")
+            #expect(pill.pill.label == "TRANSLATION FAILED")
+            #expect(pill.pill.accessibilityValue == "Translation failed. No internet connection.")
             before = model.engineRetries
-            pill.onRetry()
+            pill.onTap()
             #expect(model.engineRetries == before + 1)
+        }
+    }
+
+    /// The reader's banners for `model`, the other controls recorded in `taps`.
+    private static func banners(
+        _ model: ReaderTranslationModel, bars: Bool, paneShown: Bool = true, taps: Taps = Taps()
+    ) -> TranslationBanners {
+        TranslationBanners(
+            translation: model, barsVisible: bars, paneShown: paneShown, palette: Self.palette,
+            onSwitchTranslator: { taps.switched += 1 }, onShowBars: { taps.barsShown += 1 }, onChooseLanguage: {})
+    }
+
+    /// What the banners' callbacks were asked to do.
+    private final class Taps {
+        var retried = 0
+        var switched = 0
+        var downloaded = 0
+        var barsShown = 0
+
+        var all: [Int] { [retried, switched, downloaded, barsShown] }
+    }
+
+    /// Banners for `banner`, every callback recorded in `taps`.
+    private static func banners(
+        _ banner: Banner, bars: Bool, notice: String? = nil, paneShown: Bool = true, taps: Taps = Taps()
+    ) -> TranslationBanners {
+        TranslationBanners(
+            banner: banner, translatable: true, detection: .supported(.english), notice: notice, barsVisible: bars,
+            paneShown: paneShown, palette: Self.palette, onRetry: { taps.retried += 1 },
+            onSwitchTranslator: { taps.switched += 1 }, onDownload: { taps.downloaded += 1 },
+            onShowBars: { taps.barsShown += 1 }, onChooseLanguage: {})
+    }
+
+    private static let persistent = Banner.failed(
+        message: "DeepL API key isn't set — tap Switch translator to add it", short: "DeepL API key isn't set",
+        persistent: true)
+    private static let needsDownload = Banner.needsDownload(
+        message: "System translation needs the English and German languages — tap Download")
+
+    @Test("the card: a failure has Retry then Switch translator, System's languages Download then Switch translator")
+    func cardControls() {
+        typealias Text = TranslationBannerText
+        #expect(Text.switchTranslator == "Switch translator")
+        #expect(Text.systemEyebrow == "SYSTEM TRANSLATION")
+        #expect(Text.download == "Download")
+        #expect(Text.card(Self.transient("No network"))
+            == .init(eyebrow: "TRANSLATION FAILED", message: "No network", actions: [.retry, .switchTranslator]))
+        #expect(Text.card(Self.persistent)
+            == .init(
+                eyebrow: "TRANSLATION FAILED", message: "DeepL API key isn't set — tap Switch translator to add it",
+                actions: [.retry, .switchTranslator]))
+        #expect(Text.card(Self.needsDownload)
+            == .init(
+                eyebrow: "SYSTEM TRANSLATION",
+                message: "System translation needs the English and German languages — tap Download",
+                actions: [.download, .switchTranslator]))
+        for banner in [Banner.none, .preparing(nil), .preparing(40), .translating(0), .translating(50)] {
+            #expect(Text.card(banner) == nil, "\(banner)")
+            #expect(Text.compactPill(banner) == nil, "\(banner)")
+        }
+    }
+
+    @Test("the pill keeps one action: Retry for a transient failure, the picker for a persistent one, the bars for System's languages")
+    func pillControls() {
+        typealias Text = TranslationBannerText
+        #expect(Text.notDownloadedPill == "LANGUAGES NOT DOWNLOADED")
+        #expect(Text.compactPill(Self.transient("No network"))
+            == .init(label: "TRANSLATION FAILED", chip: "Retry", chevron: false, action: .retry,
+                     accessibilityValue: "Translation failed. No network"))
+        // A persistent failure: its short text and a chevron, at every width (no chip that rarely fits).
+        #expect(Text.compactPill(Self.persistent)
+            == .init(label: "DeepL API key isn't set", chip: nil, chevron: true, action: .switchTranslator,
+                     accessibilityValue: "Translation failed. DeepL API key isn't set — tap Switch translator to add it"))
+        #expect(Text.compactPill(Self.needsDownload)
+            == .init(label: "LANGUAGES NOT DOWNLOADED", chip: nil, chevron: false, action: .showBars,
+                     accessibilityValue: "System translation needs the English and German languages — tap Download"))
+        // The retry identifier stays on the control that retries.
+        #expect(TranslationErrorPill.control(.retry) == ("Retry", "translation_retry"))
+        #expect(TranslationErrorPill.control(.switchTranslator) == ("Switch translator", "translation_switch"))
+        #expect(TranslationErrorPill.control(.showBars) == ("Show controls", "translation_show_bars"))
+    }
+
+    @Test("the card's buttons: Retry and Download filled, Switch translator outlined, each with its own identifier")
+    func cardButtons() {
+        #expect(TranslationErrorBanner.button(.retry) == ("Retry", "translation_retry", .filled))
+        #expect(TranslationErrorBanner.button(.download) == ("Download", "translation_system_download", .filled))
+        #expect(TranslationErrorBanner.button(.switchTranslator) == ("Switch translator", "translation_switch", .outlined))
+    }
+
+    @Test("the persistent pill's chevron is on screen at 320 pt at the largest text size with the longest short text")
+    func persistentPillChevronOnScreen() async throws {
+        let width: CGFloat = 320
+        let pill = try #require(TranslationBannerText.compactPill(Self.longestPersistent))
+        #expect(pill.chevron)
+        var frames: [CGRect] = []
+        let view = TranslationErrorPill(pill: pill, palette: Self.palette, onTap: {}, onChevronFrame: { frames.append($0) })
+            .frame(width: width)
+            .environment(\.dynamicTypeSize, Self.largest)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: width, height: 400)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.isHidden = false  // shown, not made key over the host app's window
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for _ in 0..<400 where frames.isEmpty {
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        let chevron = try #require(frames.last, "the chevron was never laid out")
+        #expect(chevron.width > 4, "\(chevron)")
+        #expect(chevron.minX >= 0 && chevron.maxX <= width - TranslationBannerMetrics.pillHorizontal + 1, "\(chevron)")
+    }
+
+    private static let longestPersistent = Banner.failed(
+        message: "System (Apple) doesn't support HI-LATN→ZH on this device — tap Switch translator",
+        short: "System (Apple) doesn't support HI-LATN→ZH", persistent: true)
+
+    @Test("each control does its own thing: card and pill, with and without the bars")
+    func controlsReachTheirCallbacks() throws {
+        // The card's buttons.
+        for (banner, action, expected) in [
+            (Self.transient("x"), TranslationBannerText.CardAction.retry, [1, 0, 0, 0]),
+            (Self.transient("x"), .switchTranslator, [0, 1, 0, 0]),
+            (Self.persistent, .retry, [1, 0, 0, 0]),
+            (Self.persistent, .switchTranslator, [0, 1, 0, 0]),
+            (Self.needsDownload, .download, [0, 0, 1, 0]),
+            (Self.needsDownload, .switchTranslator, [0, 1, 0, 0]),
+        ] {
+            let taps = Taps()
+            let card = try #require(Self.banners(banner, bars: true, taps: taps).errorCard)
+            #expect(card.card.actions.contains(action))
+            card.onAction(action)
+            #expect(taps.all == expected, "\(banner) \(action)")
+        }
+        // The pill's one tap.
+        for (banner, expected) in [
+            (Self.transient("x"), [1, 0, 0, 0]),
+            (Self.persistent, [0, 1, 0, 0]),
+            (Self.needsDownload, [0, 0, 0, 1]),
+        ] {
+            let taps = Taps()
+            let banners = Self.banners(banner, bars: false, taps: taps)
+            #expect(banners.errorCard == nil)
+            try #require(banners.errorPill).onTap()
+            #expect(taps.all == expected, "\(banner)")
+        }
+        // With the bars no pill, without them no card.
+        #expect(Self.banners(Self.needsDownload, bars: true).errorPill == nil)
+        #expect(Self.banners(Self.needsDownload, bars: false).errorCard == nil)
+    }
+
+    @Test("the reader's banners: Download asks the model for iOS's sheet, a persistent failure's pill opens the picker without retrying")
+    func readerBannersWiring() async throws {
+        try await withTranslationRig { rig in
+            let model = rig.model()
+            model.receive(TranslationUpdate(state: .error(
+                message: "DeepL API key isn't set — tap Switch translator to add it", persistent: true,
+                short: "DeepL API key isn't set")))
+            #expect(model.banner == Self.persistent)
+            let taps = Taps()
+            let before = model.engineRetries
+            try #require(Self.banners(model, bars: false, taps: taps).errorPill).onTap()
+            #expect(model.engineRetries == before)
+            #expect(taps.switched == 1)
+            try #require(Self.banners(model, bars: true, taps: taps).errorCard).onAction(.switchTranslator)
+            #expect(taps.switched == 2)
+            #expect(model.engineRetries == before)
+        }
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.system)
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            model.visibleRange(ReadingPosition(chapter: 0, paragraph: 0), ReadingPosition(chapter: 0, paragraph: 4))
+            await eventually { model.banner == Self.needsDownload }
+            let taps = Taps()
+            try #require(Self.banners(model, bars: false, taps: taps).errorPill).onTap()
+            #expect(taps.barsShown == 1)
+            #expect(model.systemDownloadRequest == nil)
+            try #require(Self.banners(model, bars: true, taps: taps).errorCard).onAction(.download)
+            #expect(model.systemDownloadRequest == SystemDownloadRequest(source: .english, target: .german))
+        }
+    }
+
+    /// Preferences with `target` (German by default) as the translation's language.
+    private static func preferences(_ target: Language = .german) -> FakeReadingPreferences {
+        let preferences = FakeReadingPreferences()
+        preferences.setTargetLanguage(target)
+        return preferences
+    }
+
+    @Test("the fallback strip: with the bars and the pane only, never with a failure or System's languages",
+          arguments: [false, true], [false, true])
+    func fallbackStripTable(bars: Bool, pane: Bool) {
+        let notice = "System (Apple) doesn't support EN→FR — translated by Offline HQ"
+        for banner in [Banner.none, .translating(30), .preparing(nil), Self.transient("x"), Self.persistent, Self.needsDownload] {
+            for text in [notice, nil] {
+                let expected = bars && pane && text != nil && TranslationBannerText.card(banner) == nil
+                #expect(TranslationBannerText.showsFallbackStrip(barsVisible: bars, paneShown: pane, banner: banner, notice: text)
+                    == expected, "bars \(bars) pane \(pane) \(banner) notice \(text != nil)")
+                #expect(Self.banners(banner, bars: bars, notice: text, paneShown: pane).fallbackStrip
+                    == (expected ? notice : nil))
+            }
+        }
+        // The table's corners, stated outright.
+        #expect(TranslationBannerText.showsFallbackStrip(barsVisible: true, paneShown: true, banner: .none, notice: notice))
+        #expect(TranslationBannerText.showsFallbackStrip(barsVisible: true, paneShown: true, banner: .translating(3), notice: notice))
+        #expect(!TranslationBannerText.showsFallbackStrip(barsVisible: true, paneShown: true, banner: Self.transient("x"), notice: notice))
+        #expect(!TranslationBannerText.showsFallbackStrip(barsVisible: true, paneShown: true, banner: Self.needsDownload, notice: notice))
+        #expect(!TranslationBannerText.showsFallbackStrip(barsVisible: false, paneShown: true, banner: .none, notice: notice))
+        #expect(!TranslationBannerText.showsFallbackStrip(barsVisible: true, paneShown: false, banner: .none, notice: notice))
+    }
+
+    @Test("the reader's strip shows the model's notice")
+    func fallbackStripFromModel() async throws {
+        try await withTranslationRig(preferences: Self.preferences(.french)) { rig in
+            // The fake System lacks EN→FR: Offline HQ translates, and the notice says so.
+            await rig.composition.settings.select(.system)
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            model.visibleRange(ReadingPosition(chapter: 0, paragraph: 0), ReadingPosition(chapter: 0, paragraph: 4))
+            await eventually { model.notice != nil }
+            let notice = try #require(model.notice)
+            #expect(notice == "System (Apple) doesn't support EN→FR — translated by Offline HQ")
+            #expect(Self.banners(model, bars: true).fallbackStrip == notice)
+            #expect(Self.banners(model, bars: false).fallbackStrip == nil)
+            #expect(Self.banners(model, bars: true, paneShown: false).fallbackStrip == nil)
         }
     }
 
@@ -80,7 +308,9 @@ struct TranslationBannersTests {
                 palette: Self.palette, onRetry: {}, onChooseLanguage: {})
         }
         #expect(banners(.translating(5), translatable: true, bars: false).pill?.label == "Translating… 5%")
-        #expect(banners(.failed("x"), translatable: true, bars: false).failure == "x")
+        #expect(banners(Self.transient("x"), translatable: true, bars: false).errorPill?.pill.label == "TRANSLATION FAILED")
+        #expect(banners(Self.transient("x"), translatable: true, bars: true).errorCard?.card.message == "x")
+        #expect(TranslationBannerText.pill(.needsDownload(message: "n")) == nil)
         #expect(banners(.none, translatable: false, bars: true).showsUntranslated)
         #expect(!banners(.none, translatable: false, bars: false).showsUntranslated)
         #expect(!banners(.none, translatable: true, bars: true).showsUntranslated)
@@ -105,35 +335,123 @@ struct TranslationBannersTests {
 
     @Test("with VoiceOver a new failure is announced once")
     func announcement() {
-        #expect(TranslationBannerText.announcement(from: Banner.none, to: .failed("No network")) == "Translation failed. No network")
-        #expect(TranslationBannerText.announcement(from: .translating(4), to: .failed("No network")) != nil)
-        #expect(TranslationBannerText.announcement(from: .failed("No network"), to: .failed("No network")) == nil)
-        #expect(TranslationBannerText.announcement(from: .failed("No network"), to: .failed("Disk full")) != nil)
-        #expect(TranslationBannerText.announcement(from: .failed("No network"), to: Banner.none) == nil)
+        #expect(TranslationBannerText.announcement(from: Banner.none, to: Self.transient("No network")) == "Translation failed. No network")
+        #expect(TranslationBannerText.announcement(from: .translating(4), to: Self.transient("No network")) != nil)
+        #expect(TranslationBannerText.announcement(from: Self.transient("No network"), to: Self.transient("No network")) == nil)
+        #expect(TranslationBannerText.announcement(from: Self.transient("No network"), to: Self.transient("Disk full")) != nil)
+        #expect(TranslationBannerText.announcement(from: Self.transient("No network"), to: Banner.none) == nil)
         #expect(TranslationBannerText.announcement(from: Banner.none, to: .translating(10)) == nil)
         #expect(TranslationBannerText.announcement(from: Banner.none, to: .preparing(nil)) == nil)
     }
 
-    @Test("at the largest text size on a narrow screen TRANSLATION FAILED, the message and Retry are whole")
-    func errorBannerAtLargestSize() {
-        let width: CGFloat = 320
-        let message = "No internet connection. Connect and try again."
-        let size = Hosted.size(
-            TranslationErrorBanner(message: message, palette: Self.palette, onRetry: {}), width: width,
-            dynamicType: Self.largest)
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(Self.largest))
-        let inner = width - 2 * 12 - 2 * 14
-        let eyebrow = Hosted.textHeight(
-            TranslationBannerText.failedEyebrow, ChromeFonts.monoUIFont(11, weight: .regular, traits: traits), kern: 0.5,
-            width: inner)
-        let body = Hosted.textHeight(
-            message, ChromeFonts.serifUIFont(13, weight: .regular, italic: false, traits: traits), width: inner)
-        let retry = Hosted.textHeight(
-            TranslationBannerText.retry, ChromeFonts.monoUIFont(12, weight: .medium, traits: traits), width: .greatestFiniteMagnitude)
-        let monoLine = ChromeFonts.monoUIFont(11, weight: .regular, traits: traits).lineHeight
-        #expect(eyebrow > 1.5 * monoLine)  // the eyebrow needs two lines here: cutting it to one shows
-        #expect(size.width <= width)
-        #expect(size.height >= 10 + eyebrow + 2 + body + 10 + (7 + retry + 7) + 10 - 1)
+    @Test("with VoiceOver System's needs-download banner is announced once, as failures are")
+    func needsDownloadAnnouncement() {
+        let message = "System translation needs the English and German languages — tap Download"
+        #expect(TranslationBannerText.announcement(from: Banner.none, to: Self.needsDownload) == message)
+        #expect(TranslationBannerText.announcement(from: .translating(0), to: Self.needsDownload) == message)
+        #expect(TranslationBannerText.announcement(from: Self.needsDownload, to: Self.needsDownload) == nil)
+        #expect(TranslationBannerText.announcement(from: Self.needsDownload, to: .translating(0)) == nil)
+        #expect(TranslationBannerText.announcement(from: Self.needsDownload, to: Self.persistent)
+            == "Translation failed. DeepL API key isn't set — tap Switch translator to add it")
+    }
+
+    /// The card's measured parts at `size` in a screen `width` wide.
+    @MainActor
+    private struct CardParts {
+        let eyebrow: CGFloat
+        let body: CGFloat
+        /// Each button's label, wrapped in a row of its own, in the card's order.
+        let buttons: [CGFloat]
+        /// Each button's label on one line.
+        let buttonLine: CGFloat
+
+        init(_ card: TranslationBannerText.Card, width: CGFloat, size: DynamicTypeSize) {
+            let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+            let inner = width - 2 * 12 - 2 * 14
+            eyebrow = Hosted.textHeight(
+                card.eyebrow, ChromeFonts.monoUIFont(11, weight: .regular, traits: traits), kern: 0.5, width: inner)
+            body = Hosted.textHeight(
+                card.message, ChromeFonts.serifUIFont(13, weight: .regular, italic: false, traits: traits), width: inner)
+            buttons = card.actions.map { action in
+                let (title, weight): (String, ChromeFonts.Weight) = switch action {
+                case .retry: (TranslationBannerText.retry, .medium)
+                case .download: (TranslationBannerText.download, .medium)
+                case .switchTranslator: (TranslationBannerText.switchTranslator, .regular)
+                }
+                return Hosted.textHeight(title, ChromeFonts.monoUIFont(12, weight: weight, traits: traits), width: inner - 2 * 16)
+            }
+            buttonLine = ceil(ChromeFonts.monoUIFont(12, weight: .medium, traits: traits).lineHeight)
+        }
+
+        /// The card's least height with the buttons stacked, each in a row of its own.
+        var stacked: CGFloat {
+            10 + eyebrow + 2 + body + 10 + buttons.map { 7 + $0 + 7 }.reduce(0, +) + 8 * CGFloat(buttons.count - 1) + 10
+        }
+
+        /// The card's height with the buttons side by side on one line.
+        var oneRow: CGFloat { 10 + eyebrow + 2 + body + 10 + (7 + buttonLine + 7) + 10 }
+    }
+
+    private static let failureCard = TranslationBannerText.card(.failed(
+        message: "No internet connection. Connect and try again.", short: "x", persistent: false))!
+    private static let downloadCard = TranslationBannerText.card(.needsDownload(
+        message: "System translation needs the Ukrainian and Portuguese languages — tap Download"))!
+
+    @Test("at the largest text size on the narrowest phone the card's eyebrow, message and both buttons are whole; the buttons stack",
+          arguments: [CGFloat(320), 375])
+    func errorBannerAtLargestSize(width: CGFloat) {
+        for card in [Self.failureCard, Self.downloadCard] {
+            let size = Hosted.size(
+                TranslationErrorBanner(card: card, palette: Self.palette, onAction: { _ in }), width: width,
+                dynamicType: Self.largest)
+            let parts = CardParts(card, width: width, size: Self.largest)
+            let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(Self.largest))
+            let monoLine = ChromeFonts.monoUIFont(11, weight: .regular, traits: traits).lineHeight
+            #expect(parts.eyebrow > 1.5 * monoLine)  // the eyebrow needs two lines here: cutting it to one shows
+            // "Switch translator" needs two lines here: cut to one, or squeezed beside the other, shows.
+            #expect(parts.buttons.last! > 1.5 * parts.buttonLine)
+            #expect(size.width <= width, "\(card.eyebrow) at \(width) pt")
+            #expect(size.height >= parts.stacked - 1, "\(card.eyebrow) at \(width) pt")
+        }
+    }
+
+    @Test("at the default text size the card's two buttons share one row")
+    func errorBannerButtonsShareARow() {
+        for card in [Self.failureCard, Self.downloadCard] {
+            let size = Hosted.size(
+                TranslationErrorBanner(card: card, palette: Self.palette, onAction: { _ in }), width: 393,
+                dynamicType: .large)
+            let parts = CardParts(card, width: 393, size: .large)
+            #expect(size.width <= 393)
+            #expect(abs(size.height - parts.oneRow) <= 2, "\(card.eyebrow): \(size.height) vs \(parts.oneRow)")
+        }
+    }
+
+    @Test("the compact pill stays one line inside the narrowest phone at every text size; its text keeps all the width it can",
+          arguments: [DynamicTypeSize.large, .xxxLarge, .accessibility1, .accessibility3, .accessibility5])
+    func compactPillLabels(size: DynamicTypeSize) {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+        let font = ChromeFonts.monoUIFont(TranslationBannerMetrics.labelSize, weight: .regular, traits: traits)
+        let longest = Banner.failed(
+            message: "System (Apple) doesn't support HI-LATN→ZH on this device — tap Switch translator",
+            short: "System (Apple) doesn't support HI-LATN→ZH", persistent: true)
+        for width in [CGFloat(320), 375] {
+            for banner in [longest, Self.needsDownload] {
+                let pill = TranslationBannerText.compactPill(banner)!
+                let measured = Hosted.size(
+                    TranslationErrorPill(pill: pill, palette: Self.palette, onTap: {}), width: width, dynamicType: size)
+                let label = Hosted.textWidth(pill.label, font, kern: TranslationBannerMetrics.labelKern)
+                let place = "\(pill.label) at \(width) pt, \(size)"
+                #expect(measured.width <= width, "\(place)")
+                // The text is never squeezed to nothing: it takes its whole width or the screen's (less
+                // what truncating at a whole character leaves: under two characters with the "…").
+                let truncation = Hosted.textWidth("MM", font, kern: TranslationBannerMetrics.labelKern)
+                let whole = label + 2 * TranslationBannerMetrics.pillHorizontal
+                #expect(measured.width >= (whole <= width ? whole - 1 : width - truncation), "\(place)")
+                // One line (a wrapped label would need two).
+                #expect(measured.height < 2 * TranslationBannerMetrics.pillVertical + 2 * font.lineHeight, "\(place)")
+            }
+        }
     }
 
     @Test("at the largest text size Choose language wraps inside a narrow screen instead of running off it or being cut")
@@ -173,5 +491,10 @@ enum Hosted {
         ceil(NSAttributedString(string: text, attributes: [.font: font, .kern: kern]).boundingRect(
             with: CGSize(width: width, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height)
+    }
+
+    /// The width `text` takes in `font` on one line.
+    static func textWidth(_ text: String, _ font: UIFont, kern: CGFloat = 0) -> CGFloat {
+        ceil(NSAttributedString(string: text, attributes: [.font: font, .kern: kern]).size().width)
     }
 }

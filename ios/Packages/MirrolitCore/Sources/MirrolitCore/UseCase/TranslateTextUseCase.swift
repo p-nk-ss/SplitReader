@@ -14,8 +14,11 @@ extension URLError: TranslationNetworkFailure {}
 /// The `provider` argument is the reader's explicit choice, resolved once per segment: a provider
 /// missing its API key emits an error and translates nothing; one that can't serve the pair or the
 /// device emits a single `fallbackNotice` and the segment is translated by Offline HQ. The engine
-/// that serves decides whether an on-device pack is prepared first, which provider translates, and
-/// how errors are worded.
+/// that serves decides whether its model packs are prepared first (Offline HQ), whether its languages
+/// must be downloaded by iOS first (System: `.needsDownload`, nothing translated), which provider
+/// translates, and how errors are worded. A damaged Offline HQ pack is downloaded again (`prepare`,
+/// its progress shown) and the paragraph asked once more — at most once per segment: a repair that
+/// did not cure the pack ends the segment (Retry starts a fresh one).
 ///
 /// A cancelled segment ends its stream without an `.error`. `sleep` is the only clock (the 429
 /// backoff), injected so tests never wait.
@@ -108,14 +111,20 @@ public struct TranslateTextUseCase: Sendable {
             served = p
         }
 
-        // An on-device engine may have to fetch its pack first; the banner shows that wait, and a
-        // failure here is the reader's to see (an unreported pack download looks like a hang).
-        if !served.requiresNetwork {
-            emit(.downloadingModel(nil))
+        // System's languages are downloaded only by iOS's own sheet, at the reader's tap: until they
+        // are here nothing is translated and nothing is prepared.
+        if served == .system, await !repository.isReady(sourceLanguage, targetLanguage, served) {
+            if Task.isCancelled { return }
+            emit(.needsDownload(source: sourceLanguage, target: targetLanguage, provider: served))
+            return
+        }
+
+        // An engine with model packs may have to fetch its pack first; the banner shows that wait,
+        // and a failure here is the reader's to see (an unreported pack download looks like a hang).
+        if served.usesModelPacks {
             do {
-                for try await progress in repository.prepare(sourceLanguage, targetLanguage, served) {
-                    emit(.downloadingModel(progress))
-                }
+                let fetching = await !repository.isReady(sourceLanguage, targetLanguage, served)
+                try await prepareShowingProgress(sourceLanguage, targetLanguage, served, fetching: fetching, emit)
             } catch {
                 if Self.isCancellation(error) { return }
                 emit(Self.friendlyError(error, served))
@@ -128,13 +137,27 @@ public struct TranslateTextUseCase: Sendable {
         // consecutive failures means the provider is down: give up rather than serially time out.
         var firstError: (any Error)?
         var consecutiveFailures = 0
+        var repair = RepairBudget()
         for index in Self.order(count: paragraphs.count, startIndex: startIndex, endIndex: endIndex) {
             if Task.isCancelled { return }
             do {
                 emit(try await translateParagraph(
-                    index, paragraphs[index], sourceLanguage, targetLanguage, served, detectParagraphs, bookDetectedAs
+                    index, paragraphs[index], sourceLanguage, targetLanguage, served, detectParagraphs, bookDetectedAs,
+                    &repair, emit
                 ))
                 consecutiveFailures = 0
+            } catch let e as RepairDidNotCure {
+                // The pack is still damaged or missing: asking the next paragraph could only end in
+                // another download. The segment stops here; Retry starts a fresh one.
+                if Self.isCancellation(e.cause) { return }
+                emit(Self.friendlyError(e.cause, served))
+                return
+            } catch let e as SystemLanguagesNotInstalledError {
+                // The languages went away (or were never checked for this pair): no other paragraph
+                // can be translated either.
+                if Task.isCancelled { return }
+                emit(.needsDownload(source: e.source, target: e.target, provider: served))
+                return
             } catch {
                 if Self.isCancellation(error) { return }
                 if firstError == nil { firstError = error }
@@ -168,14 +191,16 @@ public struct TranslateTextUseCase: Sendable {
         _ target: Language,
         _ served: TranslationProvider,
         _ detect: Bool,
-        _ bookDetectedAs: String?
+        _ bookDetectedAs: String?,
+        _ repair: inout RepairBudget,
+        _ emit: (TranslationState) -> Void
     ) async throws -> TranslationState {
         let decision: ParagraphLanguage.Decision = detect
             ? await paragraphLanguage.decide(paragraph, book: source, target: target, bookDetectedAs: bookDetectedAs)
             : .book
         switch decision {
         case .book:
-            return .partial(index: index, text: try await translateWithRateLimitRetry(paragraph, source, target, served), note: nil)
+            return .partial(index: index, text: try await translateRepairing(paragraph, source, target, served, &repair, emit), note: nil)
         case .keep(let code):
             return .partial(index: index, text: paragraph, note: .original(code))
         case .other(let language):
@@ -187,9 +212,63 @@ public struct TranslateTextUseCase: Sendable {
             }
             return .partial(
                 index: index,
-                text: try await translateWithRateLimitRetry(paragraph, language, target, served),
+                text: try await translateRepairing(paragraph, language, target, served, &repair, emit),
                 note: .translatedFrom(language)
             )
+        }
+    }
+
+    /// Runs `provider`'s `prepare` for `source` → `target`, showing it first without a progress, then
+    /// with each progress it reports. The contract with `ReaderTranslationEngine`: `fetching` (the
+    /// pack was not installed when asked, or a repair) is emitted as `.fetchingModel`, which the
+    /// engine shows for every kind of segment; an installed pack's check is `.downloadingModel`,
+    /// which a look-ahead segment keeps silent.
+    private func prepareShowingProgress(
+        _ source: Language, _ target: Language, _ provider: TranslationProvider, fetching: Bool,
+        _ emit: (TranslationState) -> Void
+    ) async throws {
+        let state: (Float?) -> TranslationState = fetching ? { .fetchingModel($0) } : { .downloadingModel($0) }
+        emit(state(nil))
+        for try await progress in repository.prepare(source, target, provider) {
+            emit(state(progress))
+        }
+    }
+
+    /// A segment's one repair of a damaged pack.
+    struct RepairBudget {
+        var used = false
+    }
+
+    /// The segment's repair did not cure the pack (or it was already used): `cause` is what the
+    /// segment ends with — the corrupt-pack error, or the repair download's own failure.
+    private struct RepairDidNotCure: Error {
+        let cause: any Error
+    }
+
+    /// A translate whose pack turned out damaged (`OfflinePackRepairNeededError`) is asked once more
+    /// after the pack was downloaded again (`prepare`, the language it was asked in), its progress
+    /// shown as a first download's. One repair per segment: a second damaged answer — for this
+    /// paragraph or a later one — or a failed repair download throws `RepairDidNotCure`, which ends
+    /// the segment without another download.
+    private func translateRepairing(
+        _ text: String, _ source: Language, _ target: Language, _ provider: TranslationProvider,
+        _ repair: inout RepairBudget, _ emit: (TranslationState) -> Void
+    ) async throws -> String {
+        do {
+            return try await translateWithRateLimitRetry(text, source, target, provider)
+        } catch let needed as OfflinePackRepairNeededError {
+            if repair.used { throw RepairDidNotCure(cause: OfflinePackCorruptError(pair: needed.pair)) }
+            repair.used = true
+            do {
+                try await prepareShowingProgress(source, target, provider, fetching: true, emit)
+            } catch {
+                throw RepairDidNotCure(cause: error)
+            }
+            do {
+                return try await translateWithRateLimitRetry(text, source, target, provider)
+            } catch let again as OfflinePackRepairNeededError {
+                throw RepairDidNotCure(cause: OfflinePackCorruptError(pair: again.pair))
+            }
         }
     }
 
@@ -243,6 +322,8 @@ public struct TranslateTextUseCase: Sendable {
             text = "Not enough storage for the Offline HQ pack (needs \(e.neededBytes / 1_000_000) MB free)."
         case is OfflineEngineUnavailableError:
             text = "Offline HQ isn't available on this device."
+        case let e as SystemTranslationUnavailableError:
+            text = e.description
         case let e as TranslationHTTPError:
             if e.status == 429 {
                 // Quick Translate has no quota to exhaust: its 429 is the free endpoint asking for a
@@ -257,10 +338,15 @@ public struct TranslateTextUseCase: Sendable {
         // conformance: it is matched by type too.
         case is URLError, is any TranslationNetworkFailure:
             // Offline HQ's own downloads fail as `OfflinePackDownloadError`; a bare network error
-            // while it serves still names its pack, never "switch to Offline HQ".
-            text = provider.requiresNetwork
-                ? "No internet — switch to Offline HQ for offline translation"
-                : "Couldn't download the Offline HQ language pack. Check your internet and retry."
+            // while it serves still names its pack, never "switch to Offline HQ". System is on device
+            // too and needs no network of the app's: it reads the error's own message.
+            if provider.requiresNetwork {
+                text = "No internet — switch to Offline HQ for offline translation"
+            } else if provider.usesModelPacks {
+                text = "Couldn't download the Offline HQ language pack. Check your internet and retry."
+            } else {
+                text = message(of: error)
+            }
         default:
             text = message(of: error)
         }
@@ -276,6 +362,9 @@ public struct TranslateTextUseCase: Sendable {
         case let e as OfflinePackCorruptError: e.description
         case let e as InsufficientStorageError: e.description
         case let e as OfflineEngineUnavailableError: e.description
+        case let e as OfflinePackRepairNeededError: e.description
+        case let e as SystemLanguagesNotInstalledError: e.description
+        case let e as SystemTranslationUnavailableError: e.description
         case let e as TranslationHTTPError: e.description
         default: (error as? any LocalizedError)?.errorDescription ?? "Translation failed"
         }

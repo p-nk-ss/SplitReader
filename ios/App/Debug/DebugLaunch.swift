@@ -6,23 +6,34 @@ import MirrolitData
 /// Launch arguments of debug builds, for the UI smoke test and screenshots (compiled out of
 /// Release):
 /// - `-debugFreshData` empties the app's data -- `Application Support/Mirrolit`, `Caches/Mirrolit`
-///   and the reading-data and entitlement suites -- before the library opens, so a run never
-///   depends on what an earlier one left. A relaunch without it keeps the data.
+///   and the suites of `erasedSuites` -- before the library opens, so a run never depends on what an
+///   earlier one left. Erasing the keys-check suite makes the launch remove the translator keys from
+///   the Keychain, as a fresh install's first launch does. A relaunch without it keeps the data.
 /// - `-debugImport <path>[,<path>…]` imports those files at start through the Library's
 ///   `importBook`, one after another, without opening any of them (the Library stays on screen).
 ///   The simulator reads the host's paths.
 /// - `-debugPacks <folder>` serves Offline HQ's packs from a local folder (`DebugPackFetcher`):
 ///   the app translates without the network.
+/// - `-debugPackDelay <seconds>` makes that local fetcher wait so long before it serves a pack's model
+///   file, so a pack's download ("Preparing translation…") lasts long enough to be seen; absent, not a
+///   number or negative: no delay.
 /// - `-debugTarget <language code>` sets the target language at launch; an unknown code is ignored.
+/// - `-debugTranslators` replaces the online engines' transport (`DebugTranslationTransport`) and
+///   Apple's translation (`DebugSystemBackend`): nothing reaches the network or the Translation
+///   framework. The keys are kept in memory (`DebugKeychainItems`), never in the Keychain.
 struct DebugLaunch {
     let freshData: Bool
+    let translators: Bool
     let imports: [URL]
     /// `-debugPacks`: an absolute folder, or nil (no flag, no value, a relative path).
     let packs: URL?
     let target: Language?
+    /// `-debugPackDelay`: the wait before a pack's model file is served; nil without a valid value.
+    let packDelay: Duration?
 
     init(arguments: [String]) {
         freshData = arguments.contains("-debugFreshData")
+        translators = arguments.contains("-debugTranslators")
         if let flag = arguments.firstIndex(of: "-debugImport"), flag + 1 < arguments.count {
             imports = arguments[flag + 1].split(separator: ",").map { URL(fileURLWithPath: String($0)) }
         } else {
@@ -30,6 +41,9 @@ struct DebugLaunch {
         }
         (packs, packsProblem) = Self.packs(arguments)
         target = Self.value(of: "-debugTarget", in: arguments).flatMap { Language.fromCodeOrNull($0) }
+        packDelay = Self.value(of: "-debugPackDelay", in: arguments).flatMap(Double.init).flatMap { seconds in
+            seconds.isFinite && seconds >= 0 ? .milliseconds(Int((seconds * 1000).rounded())) : nil
+        }
     }
 
     /// Why `-debugPacks` will not do what was asked, logged at launch: no folder given or a relative
@@ -63,23 +77,35 @@ struct DebugLaunch {
     /// This process's arguments.
     static var current: DebugLaunch { DebugLaunch(arguments: ProcessInfo.processInfo.arguments) }
 
+    /// The suites `-debugFreshData` empties: every suite the container opens.
+    static let erasedSuites = [
+        ReadingProgressManager.suiteName, EntitlementRepositoryImpl.suiteName,
+        TranslationComposition.usageSuiteName, TranslationComposition.endpointsSuiteName,
+        TranslationComposition.keysCheckSuiteName,
+    ]
+
     /// `-debugFreshData`: deletes the app's own folders and suites (before the container opens them).
     func eraseDataIfAsked() throws {
         guard freshData else { return }
         let paths = try AppPaths.container()
         try FileManager.default.removeItem(at: paths.filesDir)
         try FileManager.default.removeItem(at: paths.cacheDir)
-        for suite in [
-            ReadingProgressManager.suiteName, EntitlementRepositoryImpl.suiteName,
-            TranslationComposition.usageSuiteName, TranslationComposition.endpointsSuiteName,
-        ] {
+        for suite in Self.erasedSuites {
             UserDefaultsStore.erase(suiteName: suite)
         }
     }
 
+    /// `-debugTranslators`: the debug transport and System backend, the keys in memory (never the
+    /// Keychain); nil for production.
+    func translatorBackends() -> TranslatorBackends? {
+        guard translators else { return nil }
+        return TranslatorBackends(
+            transport: DebugTranslationTransport(), keyItems: DebugKeychainItems(), systemBackend: DebugSystemBackend())
+    }
+
     /// `-debugPacks`: the local fetcher, or nil for the network.
     func packFetcher() -> (any PackFetcher)? {
-        packs.map { DebugPackFetcher(folder: $0) }
+        packs.map { DebugPackFetcher(folder: $0, delay: packDelay ?? .zero) }
     }
 
     /// `-debugTarget`: stores the target language (before any screen reads it).
