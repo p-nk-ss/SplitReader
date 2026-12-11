@@ -22,6 +22,16 @@ enum OnlineRequests {
         value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
     }
 
+    /// `encode(value).utf8.count` without encoding: 1 for an unreserved character, 3 for every other
+    /// UTF-8 byte.
+    static func encodedLength(_ value: String) -> Int {
+        value.unicodeScalars.reduce(0) { $0 + encodedLength($1) }
+    }
+
+    static func encodedLength(_ scalar: Unicode.Scalar) -> Int {
+        unreserved.contains(scalar) ? 1 : 3 * UTF8.width(scalar)
+    }
+
     private static let unreserved = CharacterSet(
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     )

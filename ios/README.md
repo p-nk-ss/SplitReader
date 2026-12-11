@@ -238,8 +238,13 @@ Six engines (Plan 2C), in two groups as the picker shows them:
 
 The online engines live in `MirrolitData/Translation/Online/` and send through one `HTTPTransport`
 (`URLSessionTransport` in the app), which follows no redirect: a 3xx is the engine's HTTP error,
-except that Quick Translate reports one as its rate limit (its 429: the same text and backoff); System is `SystemTranslationProvider` over
-`AppleTranslationBackend` (`MirrolitData/Translation/System/`), which gets a paragraph whole. Keys
+except that Quick Translate reports one as its rate limit (its 429: the same text and backoff).
+Quick Translate puts the text in its URL (at most 16,000 bytes): a longer paragraph goes in pieces of
+whole sentences (Core's `Sentences.split`; a sentence too long alone is cut at whitespace, or after a
+full-width comma in Chinese or Japanese), one request after another, the answers joined with single
+spaces (none into Chinese or Japanese); a failed piece fails the paragraph, and only a run with no
+place to cut that cannot fit is refused ("Quick Translate can't take a paragraph this long").
+System is `SystemTranslationProvider` over `AppleTranslationBackend` (`MirrolitData/Translation/System/`), which gets a paragraph whole. Keys
 live only in the Keychain (`KeychainKeyStore` over `SecItemKeychain`: this device only, not
 synchronised, not in backups); the first launch of a fresh install removes keys an earlier install
 left there. A key is never shown back: the key sheet's field is a secure field that starts empty

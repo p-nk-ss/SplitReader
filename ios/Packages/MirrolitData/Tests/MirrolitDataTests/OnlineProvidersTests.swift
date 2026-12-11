@@ -1,5 +1,6 @@
 import Foundation
 import MirrolitCore
+import Synchronization
 import Testing
 @testable import MirrolitData
 
@@ -47,10 +48,12 @@ struct QuickTranslateProviderTests {
             == "https://translate.googleapis.com/translate_a/single?client=gtx&sl=zh&tl=en&dt=t&q=a%2Bb%26c%3Dd%20%C3%A9")
     }
 
-    @Test("the pieces of a multi-piece answer are joined")
+    @Test("the pieces of a multi-piece answer are joined; a short text of several sentences is one request")
     func joined() async throws {
-        let result = try await QuickTranslateProvider(transport: FakeTransport(json: answer)).translate("Hello. World", .english, .russian)
+        let transport = FakeTransport(json: answer)
+        let result = try await QuickTranslateProvider(transport: transport).translate("Hello. World", .english, .russian)
         #expect(result == "Привет. Мир")
+        #expect(transport.requests.count == 1)
     }
 
     @Test("an answer that is not the documented array is an error, never the raw text",
@@ -78,7 +81,7 @@ struct QuickTranslateProviderTests {
         #expect(transport.requests.first?.url?.absoluteString.count == 16_000)
     }
 
-    @Test("a URL over 16,000 characters is refused before anything is sent")
+    @Test("a run with no whitespace too long for one URL is refused before anything is sent")
     func tooLong() async {
         let transport = FakeTransport(json: answer)
         // One "é" is six characters encoded: the text is short, its URL is not.
@@ -91,6 +94,176 @@ struct QuickTranslateProviderTests {
     @Test("Quick Translate needs no key")
     func configured() {
         #expect(QuickTranslateProvider(transport: FakeTransport(json: answer)).isConfigured())
+    }
+
+    @Test("the encoded length is the encoded text's byte count", arguments: [
+        "", "Hello world", "a+b&c=d é", "Это предложение.", "这是句子。", "emoji 👩‍👩‍👧 ok", "-._~ \t\n%",
+    ])
+    func encodedLength(_ text: String) {
+        #expect(OnlineRequests.encodedLength(text) == OnlineRequests.encode(text).utf8.count)
+    }
+}
+
+// MARK: - Quick Translate in pieces
+
+/// A Quick Translate endpoint that answers each request with `T:` and its own `q` (so the join is
+/// visible), records every `q`, and can fail one request or cancel the caller at one.
+private final class EchoQuickTransport: HTTPTransport, Sendable {
+    private let state = Mutex<[URLRequest]>([])
+    /// The request (1-based) answered with this status instead.
+    private let fail: (request: Int, status: Int)?
+    /// The request (1-based) during which the caller's task is cancelled (its answer still arrives).
+    private let cancelAt: Int?
+
+    init(fail: (request: Int, status: Int)? = nil, cancelAt: Int? = nil) {
+        self.fail = fail
+        self.cancelAt = cancelAt
+    }
+
+    var requests: [URLRequest] { state.withLock { $0 } }
+    var queries: [String] { requests.map(Self.q) }
+
+    static func q(_ request: URLRequest) -> String {
+        URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? ""
+    }
+
+    func send(_ request: URLRequest) async throws -> Data {
+        let number = state.withLock { $0.append(request); return $0.count }
+        if let fail, fail.request == number {
+            throw TranslationHTTPError(status: fail.status, reason: URLSessionTransport.reasonPhrase(fail.status))
+        }
+        if cancelAt == number { withUnsafeCurrentTask { $0?.cancel() } }
+        return try JSONSerialization.data(withJSONObject: [[["T:" + Self.q(request), Self.q(request), NSNull(), NSNull(), 10]], NSNull(), "en"])
+    }
+}
+
+/// Question 11 (2026-12-11): a paragraph too long for one URL goes in pieces of whole sentences.
+struct QuickTranslatePiecesTests {
+    private func translate(_ text: String, _ transport: EchoQuickTransport, _ source: Language = .russian,
+                           _ target: Language = .english) async throws -> String {
+        try await QuickTranslateProvider(transport: transport).translate(text, source, target)
+    }
+
+    private func urlBytes(_ request: URLRequest) -> Int { request.url!.absoluteString.utf8.count }
+
+    /// 200 Cyrillic sentences: about 9,600 characters, over 50,000 bytes encoded.
+    private let russian = (1...200).map { "Это предложение номер \($0) о погоде и о море. " }.joined()
+        + "Конец."
+
+    @Test("a long paragraph is sent in pieces of whole sentences, each under the cap, packed, in order")
+    func pieces() async throws {
+        let transport = EchoQuickTransport()
+        let result = try await translate(russian, transport)
+
+        let queries = transport.queries
+        #expect(queries.count > 1)
+        #expect(transport.requests.allSatisfy { urlBytes($0) <= 16_000 })
+        #expect(queries.joined() == russian, "the pieces tile the paragraph: nothing lost, nothing doubled")
+        #expect(queries.dropLast().allSatisfy { $0.hasSuffix(". ") }, "every piece ends at a sentence's end")
+        // Packed: the next piece's first sentence would not have fitted into the piece before it.
+        for (piece, next) in zip(queries, queries.dropFirst()) {
+            let firstSentence = String(next[...next.firstIndex(of: ".")!]) + " "
+            let request = try #require(QuickTranslateProvider.request(piece, .russian, .english))
+            #expect(QuickTranslateProvider.request(piece + firstSentence, .russian, .english) == nil, "\(urlBytes(request))")
+        }
+        #expect(result == queries.map { "T:" + $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " "))
+    }
+
+    @Test("the answers are joined with single spaces: none doubled, none lost")
+    func join() async throws {
+        let result = try await translate(russian, EchoQuickTransport())
+        #expect(!result.contains("  "))
+        #expect(!result.hasPrefix(" ") && !result.hasSuffix(" "))
+        #expect(result.contains(". T:Это"), "one space between the end of a piece and the next")
+    }
+
+    @Test("a text that fits is one request, byte for byte as before")
+    func fits() async throws {
+        let transport = EchoQuickTransport()
+        let text = "Это предложение. И это тоже."
+        #expect(try await translate(text, transport) == "T:" + text)
+        #expect(transport.requests.map { $0.url!.absoluteString } == [
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=ru&tl=en&dt=t&q="
+                + OnlineRequests.encode(text),
+        ])
+        #expect(transport.requests.first?.httpMethod == "GET")
+        #expect((transport.requests.first?.allHTTPHeaderFields ?? [:]).isEmpty)
+    }
+
+    @Test("a failing second piece fails the whole paragraph with its error, and nothing more is sent")
+    func failingSecondPiece() async {
+        let transport = EchoQuickTransport(fail: (request: 2, status: 500))
+        let error = await failure { try await translate(russian, transport) }
+        #expect(error as? TranslationHTTPError == TranslationHTTPError(status: 500, reason: "Internal Server Error"))
+        #expect(transport.requests.count == 2)
+    }
+
+    @Test("cancelled during a piece: the next piece is not sent")
+    func cancellationBetweenPieces() async {
+        let transport = EchoQuickTransport(cancelAt: 1)
+        let text = russian
+        let task = Task { try await QuickTranslateProvider(transport: transport).translate(text, .russian, .english) }
+        let error = await failure { try await task.value }
+        #expect(error is CancellationError)
+        #expect(transport.requests.count == 1)
+    }
+
+    @Test("a single sentence over the cap is cut at whitespace under the cap")
+    func longSentence() async throws {
+        let transport = EchoQuickTransport()
+        let sentence = Array(repeating: "слово", count: 3_000).joined(separator: " ")
+        _ = try await translate(sentence, transport)
+
+        let queries = transport.queries
+        #expect(queries.count > 1)
+        #expect(transport.requests.allSatisfy { urlBytes($0) <= 16_000 })
+        #expect(queries.joined() == sentence)
+        #expect(queries.dropLast().allSatisfy { $0.hasSuffix(" ") }, "cut after a space, never inside a word")
+        // The cut is the last space under the cap: one more word would not have fitted.
+        let first = try #require(queries.first)
+        #expect(QuickTranslateProvider.request(first + "слово", .russian, .english) == nil)
+    }
+
+    @Test("a run with no whitespace that cannot fit, among sentences that could, still fails before sending")
+    func unbreakableRun() async {
+        let transport = EchoQuickTransport()
+        let text = "Это предложение. " + String(repeating: "я", count: 3_000) + ". И ещё одно."
+        let error = await failure { try await translate(text, transport) }
+        #expect(error as? OnlineAnswerError == OnlineAnswerError("Quick Translate can't take a paragraph this long"))
+        #expect(transport.requests.isEmpty)
+    }
+
+    /// Chinese has no spaces: Core's splitter ends a sentence at "。" with nothing after it.
+    @Test("Chinese: pieces end at 。, the answers into English are spaced, into Japanese not")
+    func chinese() async throws {
+        let text = String(repeating: "这是一个关于天气和大海的很长的句子。", count: 400)
+        let english = EchoQuickTransport()
+        let result = try await translate(text, english, .chinese, .english)
+        #expect(english.queries.count > 1)
+        #expect(english.requests.allSatisfy { urlBytes($0) <= 16_000 })
+        #expect(english.queries.joined() == text)
+        #expect(english.queries.allSatisfy { $0.hasSuffix("。") })
+        #expect(result == english.queries.map { "T:" + $0 }.joined(separator: " "))
+
+        let japanese = EchoQuickTransport()
+        let joined = try await translate(text, japanese, .chinese, .japanese)
+        #expect(joined == japanese.queries.map { "T:" + $0 }.joined())
+    }
+
+    @Test("Chinese: a sentence over the cap is cut after a full-width comma; with no break at all it fails")
+    func chineseLongSentence() async throws {
+        let transport = EchoQuickTransport()
+        let sentence = String(repeating: "这是一个分句，", count: 1_000) + "完。"
+        _ = try await translate(sentence, transport, .chinese, .english)
+        #expect(transport.queries.count > 1)
+        #expect(transport.requests.allSatisfy { urlBytes($0) <= 16_000 })
+        #expect(transport.queries.joined() == sentence)
+        #expect(transport.queries.dropLast().allSatisfy { $0.hasSuffix("，") })
+
+        let unbroken = EchoQuickTransport()
+        let error = await failure { try await translate(String(repeating: "中", count: 2_000), unbroken, .chinese, .english) }
+        #expect(error as? OnlineAnswerError == OnlineAnswerError("Quick Translate can't take a paragraph this long"))
+        #expect(unbroken.requests.isEmpty)
     }
 }
 
