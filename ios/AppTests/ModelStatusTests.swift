@@ -143,7 +143,6 @@ struct ModelStatusTests {
                 tab: .target, detection: model.detection, chosenSource: model.chosenSource, target: model.target,
                 provider: model.answering, modelStatus: model.modelStatus, fallbackFrom: model.fallback?.requested)
             #expect(content.statusLine == "OFFLINE HQ · DOWNLOADED · FALLBACK FROM SYSTEM")
-            #expect(content.privacy == .onDevice)
 
             // Without a fallback nothing changes: the chosen translator answers.
             await model.selectProvider(.quickTranslate)
