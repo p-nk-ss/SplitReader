@@ -254,6 +254,7 @@ final class ParagraphCell: ReaderRowCell {
         textBlock.frame = TextBlockView.frame(forText: f.original)
         handles.frame = contentView.bounds
         placeHandles()
+        updateAccessibilityElements()  // handles placed only now (a new cell) are listed now
         guard translation != nil else { return }
         rule.frame = f.rule
         translationColumn.frame = f.column

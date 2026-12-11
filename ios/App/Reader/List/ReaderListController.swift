@@ -40,6 +40,16 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     var onPositionChanged: ((ReadingPosition) -> Void)?
     /// True on entering the end-of-book state, false on leaving it.
     var onBookEndChanged: ((Bool) -> Void)?
+    /// A long press began on the original's character at this UTF-16 offset (`+Selection`).
+    var onWordPressed: ((_ chapter: Int, _ paragraph: Int, _ utf16Offset: Int) -> Void)?
+    /// A long press on a word reports it; false: a long press does nothing.
+    var wordHighlightEnabled = true
+    /// The selection drawn; written only by `setSelection` (`+Selection`).
+    var selected: ListSelection?
+    /// The list's one long press (`+Selection`), on the collection view.
+    let longPressRecognizer = UILongPressGestureRecognizer()
+    /// Test hook: called in place of the light haptic tap of a long press on a word.
+    var selectionHaptic: (() -> Void)?
 
     private(set) var collectionView: ReaderCollectionView!
     /// The grip between the columns, over the list (`SplitDivider`).
@@ -174,6 +184,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         divider.clock = clock
         list.addGestureRecognizer(divider.dragRecognizer)
         self.divider = divider
+        installLongPress()
         heightStyle = currentHeightStyle()
         // Dynamic Type changes the chrome fonts; another display scale moves the columns to its pixels.
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) { (controller: Self, _) in
@@ -335,7 +346,9 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        (cell as? ParagraphCell)?.placeholder.setShimmerRunning(true)
+        guard let cell = cell as? ParagraphCell else { return }
+        cell.placeholder.setShimmerRunning(true)
+        applySelection(to: cell, item: indexPath.item, always: false)  // a cell made ahead of a change
     }
 
     func collectionView(
@@ -404,6 +417,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
                 margin: margin, spacing: ParagraphLayout.bottomSpacing(appearance),
                 chapter: chapter, paragraph: paragraph,
                 translation: translationDrawing(chapter, paragraph, original: original))
+            applySelection(to: cell, item: indexPath.item, always: true)  // in this palette
             return cell
         case let .image(chapter, image):
             let cell = dequeue(IllustrationCell.self, IllustrationCell.reuseIdentifier, indexPath)

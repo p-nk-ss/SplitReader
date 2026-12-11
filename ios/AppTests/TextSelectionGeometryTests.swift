@@ -349,7 +349,9 @@ struct TextSelectionGeometryTests {
         let (h, cell, content) = await Self.open([Setting.natural.text, "Next."])
         defer { h.close() }
         let row = content.index.itemIndexOf(chapter: 0, paragraph: 0)
-        cell.setSelection(4..<9, palette: .PAPER)
+        // Through the list since Task 4: the list owns the selection and draws it on every configure.
+        h.controller.setSelection(ListSelection(chapter: 0, paragraph: 0, range: 4..<9))
+        #expect(cell.textBlock.highlight == 4..<9)
         var a = ReadingAppearance.defaults
         a.theme = .SEPIA
         let configuredBefore = cell.textBlock.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
@@ -360,7 +362,7 @@ struct TextSelectionGeometryTests {
         let ink = now.textBlock.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
         #expect(ink == ReaderPalette.of(.SEPIA).ink && ink != configuredBefore)
         #expect(now.textBlock.highlight == 4..<9)
-        #expect(now.textBlock.attributedText.attribute(.backgroundColor, at: 5, effectiveRange: nil) as? UIColor == ReaderPalette.of(.PAPER).accentSoft)
+        #expect(now.textBlock.attributedText.attribute(.backgroundColor, at: 5, effectiveRange: nil) as? UIColor == ReaderPalette.of(.SEPIA).accentSoft)
         #expect(now.handles.isShowing && now.handleCentres() != nil)
 
         now.setSelection(nil, palette: .PAPER)
