@@ -199,7 +199,9 @@ struct LanguagePickerSheet: View {
         .background(Color(palette.bg).ignoresSafeArea())
         .presentationDetents([.medium, .large])
         .presentationBackground(Color(palette.bg))
-        .task { await onOpen() }
+        // Asked again when the translator that answers changes while the picker is open (a fallback
+        // starting or ending), so the status line does not stay without its state.
+        .task(id: provider) { await onOpen() }
     }
 
     private func header(_ content: LanguagePickerContent) -> some View {

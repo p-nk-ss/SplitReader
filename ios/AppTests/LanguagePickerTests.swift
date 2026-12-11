@@ -228,4 +228,44 @@ struct LanguagePickerTests {
         }
         #expect(checks == 1)
     }
+
+    @Test("the picker asks again when the translator that answers changes while it is open, not on other changes")
+    func checksAgainWhenAnsweringChanges() async throws {
+        var checks = 0
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
+        func sheet(_ provider: TranslationProvider, _ status: ReaderTranslationModel.ModelStatus,
+                   fallbackFrom: TranslationProvider?) -> LanguagePickerSheet {
+            LanguagePickerSheet(
+                tab: .target, detection: .supported(.english), chosenSource: nil, target: .french, provider: provider,
+                modelStatus: status, fallbackFrom: fallbackFrom,
+                palette: ReaderPalette.of(.PAPER), onSelectSource: { _ in }, onSelectTarget: { _ in },
+                onOpen: { checks += 1 })
+        }
+        let host = UIHostingController(rootView: sheet(.system, .unknown, fallbackFrom: nil))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func settle(until count: Int) async {
+            for _ in 0..<2_000 where checks < count {
+                window.layoutIfNeeded()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            for _ in 0..<10 {
+                window.layoutIfNeeded()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        await settle(until: 1)
+        #expect(checks == 1)
+
+        host.rootView = sheet(.system, .notDownloaded, fallbackFrom: nil)  // its own answer arrives
+        await settle(until: 2)
+        #expect(checks == 1, "a new state is no reason to ask again")
+
+        host.rootView = sheet(.bergamot, .unknown, fallbackFrom: .system)  // the fallback starts
+        await settle(until: 2)
+        #expect(checks == 2)
+    }
 }
