@@ -14,15 +14,8 @@ import Foundation
     /// What the bubble says for a System pair whose languages iOS has not downloaded (an iOS state:
     /// Android has none). The download itself is the reader banner's, never the bubble's.
     static func needsDownloadText(_ provider: TranslationProvider, _ source: Language, _ target: Language) -> String {
-        "\(provider.displayName) needs the \(englishName(source)) and \(englishName(target)) languages — "
-            + "download them from the reader's banner"
-    }
-
-    /// The language's English name ("German"), as the reader's banners name languages.
-    private static func englishName(_ language: Language) -> String {
-        guard let name = Locale(identifier: "en").localizedString(forLanguageCode: language.code), !name.isEmpty
-        else { return language.code.uppercased() }
-        return name.prefix(1).uppercased() + name.dropFirst()
+        "\(provider.displayName) needs the \(LanguageName.english(source.code)) and "
+            + "\(LanguageName.english(target.code)) languages — download them from the reader's banner"
     }
 
     private let translateText: TranslateTextUseCase

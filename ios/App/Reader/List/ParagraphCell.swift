@@ -464,12 +464,10 @@ final class ParagraphNoteView: UIView {
     }
 
     /// Android `languageName`: a language tag's English name ("fi" → "Finnish", "hi-latn" → "Hindi
-    /// (Latin)"), capitalised, or the tag uppercased when it is not known.
+    /// (Latin)"), capitalised, or the tag uppercased when it is not known. Core's `LanguageName`, the
+    /// one the word bubble's reasons use.
     nonisolated static func languageName(_ code: String) -> String {
-        let english = Locale(identifier: "en")
-        guard let name = english.localizedString(forIdentifier: code), !name.isEmpty,
-              name.lowercased() != code.lowercased() else { return code.uppercased() }
-        return name.prefix(1).uppercased() + name.dropFirst()
+        LanguageName.english(code)
     }
 
     static let labelSize: CGFloat = 11
