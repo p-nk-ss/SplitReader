@@ -103,7 +103,7 @@ struct GoogleCloudTranslationProviderTests {
         GoogleCloudTranslationProvider(transport: transport, keys: FakeKeyStore(key.map { [.googleCloud: $0] } ?? [:]))
     }
 
-    @Test("en→ru is a form POST with the key in the query and q, source, target, format in the body")
+    @Test("en→ru is a form POST with the key in its header and q, source, target, format in the body")
     func request() async throws {
         let transport = FakeTransport(json: answer)
         let result = try await provider(transport).translate("Hello world", .english, .russian)
@@ -111,9 +111,24 @@ struct GoogleCloudTranslationProviderTests {
         let request = try #require(transport.requests.first)
         #expect(result == "Привет, мир")
         #expect(request.httpMethod == "POST")
-        #expect(request.url?.absoluteString == "https://translation.googleapis.com/language/translate/v2?key=g-key")
-        #expect(request.allHTTPHeaderFields == ["Content-Type": "application/x-www-form-urlencoded"])
+        #expect(request.url?.absoluteString == "https://translation.googleapis.com/language/translate/v2")
+        #expect(request.allHTTPHeaderFields
+            == ["Content-Type": "application/x-www-form-urlencoded", "X-goog-api-key": "g-key"])
         #expect(text(request.httpBody) == "q=Hello%20world&source=en&target=ru&format=text")
+    }
+
+    /// Differs from Android (`?key=…`): no URL carries the key, so none can leak it.
+    @Test("the key is only in its header: neither the URL nor the body holds it")
+    func keyOnlyInHeader() async throws {
+        let transport = FakeTransport(json: answer)
+        let key = "AIzaSy-SECRET-KEY-42"
+        _ = try await provider(transport, key: key).translate("Hello world", .english, .russian)
+
+        let request = try #require(transport.requests.first)
+        #expect(request.value(forHTTPHeaderField: "X-goog-api-key") == key)
+        #expect(request.url?.absoluteString.contains("SECRET-KEY-42") == false)
+        #expect(request.url?.query == nil)
+        #expect(text(request.httpBody)?.contains("SECRET-KEY-42") == false)
     }
 
     @Test("Chinese is zh-CN on either side")
@@ -498,9 +513,10 @@ struct URLSessionTransportTests {
         #expect(configuration.httpCookieAcceptPolicy == .never)
     }
 
-    /// Review Focus 1: Google's key travels in the URL. Whatever fails, the error the use case shows
-    /// or logs must not carry it. Driven through the real transport (the stub answers for Google's
-    /// host; nothing reaches the network).
+    /// Review Focus 1: Google's key travels in a request header (before 2026-12-11, in the URL).
+    /// Whatever fails, the error the use case shows or logs must carry neither the key nor the URL.
+    /// Driven through the real transport (the stub answers for Google's host; nothing reaches the
+    /// network).
     @Test("no error from the Google engine holds the key or the URL", arguments: [
         [StubURLProtocol.Step.failNamingURL(.cannotConnectToHost)],
         [.hang],   // the session's own timeout: its error names the URL
@@ -517,7 +533,8 @@ struct URLSessionTransportTests {
 
         let error = try #require(await failure { try await google.translate("Hi", .english, .russian) })
 
-        #expect(StubURLProtocol.requests(host: host).first?.url?.query == "key=SECRET-KEY-42", "the stub saw the request")
+        #expect(StubURLProtocol.requests(host: host).first?.value(forHTTPHeaderField: "X-goog-api-key") == "SECRET-KEY-42",
+                "the stub saw the request with its key")
         let nsError = error as NSError
         let texts = [String(describing: error), String(reflecting: error), error.localizedDescription,
                      (error as? any LocalizedError)?.errorDescription ?? "", "\(nsError.userInfo)", nsError.debugDescription]

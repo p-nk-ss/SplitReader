@@ -232,7 +232,8 @@ Six engines (Plan 2C), in two groups as the picker shows them:
   System (Apple's Translation framework, on device; listed only when the device translates the
   reader's pair, never a default nor a fallback) and Quick Translate (Google's unofficial endpoint,
   online).
-- **Own API key:** Google Cloud Translation, DeepL (a key ending in `:fx` goes to the free host, any
+- **Own API key:** Google Cloud Translation (the key travels in the `X-goog-api-key` header, never in
+  the URL; Android puts it in the URL), DeepL (a key ending in `:fx` goes to the free host, any
   other to `api.deepl.com`) and Azure Translator (with its region).
 
 The online engines live in `MirrolitData/Translation/Online/` and send through one `HTTPTransport`

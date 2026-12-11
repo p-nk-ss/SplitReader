@@ -11,8 +11,8 @@ public protocol HTTPTransport: Sendable {
 
 /// `HTTPTransport` on `URLSession`.
 ///
-/// Key safety: a request's URL (Google's carries the key) and headers (DeepL's and Azure's carry it)
-/// never reach an error. A `URLError` from the session carries the failing URL in its `userInfo`, so
+/// Key safety: a request's headers (Google's, DeepL's and Azure's carry the key) and its URL never
+/// reach an error. A `URLError` from the session carries the failing URL in its `userInfo`, so
 /// it is rethrown as a fresh `URLError` with the same code and nothing else; a non-2xx is its status
 /// and a fixed reason phrase, never the body; and no redirect is followed, so a key header never goes
 /// to a host it was not written for (none of the four services redirects; a 3xx reads as its HTTP
