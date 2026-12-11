@@ -256,13 +256,119 @@ struct ReaderSelectionTests {
         #expect(cell.textBlock.highlight == range)
         #expect(cell.handles.isShowing)
         #expect(c.waitingRows.isEmpty)
-        #expect(c.place.offsetWrites == writes && c.reloads == reloads)
+        #expect(c.place.offsetWrites == writes)
+        #expect(c.reloads == reloads)
         c.setSelection(nil)
         #expect(c.selection == nil)
         #expect(cell.textBlock.highlight == nil && !cell.handles.isShowing)
         #expect(c.waitingRows.isEmpty)
-        #expect(c.place.offsetWrites == writes && c.reloads == reloads)
+        #expect(c.place.offsetWrites == writes)
+        #expect(c.reloads == reloads)
         c.place.trackingOverride = nil
+    }
+
+    @Test("willDisplay draws the selection as it is now on a cell configured without it: cleared behind its back, set to another range, and dimmed for another paragraph")
+    func willDisplayApplies() async throws {
+        let r = try await Reading()
+        defer { r.close() }
+        let c = r.controller
+        let cell = r.cell(0, 2)
+        let path = IndexPath(item: r.item(0, 2), section: 0)
+        c.setSelection(ListSelection(chapter: 0, paragraph: 2, range: 4..<9))
+        #expect(cell.textBlock.highlight == 4..<9)
+        // The list's state changes without the cell being told (a cell UIKit prepared earlier).
+        c.selected = nil
+        c.collectionView(r.h.list, willDisplay: cell, forItemAt: path)
+        #expect(cell.textBlock.highlight == nil && !cell.handles.isShowing)
+        #expect(Self.alpha(cell.translationColumn, is: 1))
+        c.selected = ListSelection(chapter: 0, paragraph: 2, range: 10..<14)
+        c.collectionView(r.h.list, willDisplay: cell, forItemAt: path)
+        #expect(cell.textBlock.highlight == 10..<14 && cell.handles.isShowing)
+        #expect(Self.alpha(cell.translationColumn, is: 0.25))
+        c.selected = ListSelection(chapter: 0, paragraph: 3, range: 0..<3)
+        c.collectionView(r.h.list, willDisplay: cell, forItemAt: path)
+        #expect(cell.textBlock.highlight == nil)
+        #expect(Self.alpha(cell.translationColumn, is: 0.2))
+    }
+
+    /// The snapshot `r` shows, with paragraph `paragraph` of chapter 0 translated as `text`.
+    static func translating(_ r: Reading, paragraph: Int, as text: String) -> TranslationSnapshot {
+        var next = r.controller.translation
+        next.translations[0]![paragraph] = text
+        return next
+    }
+
+    @Test("a long press that selected a word holds the row queue like a finger on the list until it ends or is cancelled: rows changed meanwhile wait, no offset is written, the retry does not flush them; they are re-configured when it ends")
+    func heldLongPressQueuesRows() async throws {
+        for end in [UIGestureRecognizer.State.ended, .cancelled] {
+            let r = try await Reading()
+            defer { r.close() }
+            let c = r.controller
+            // Paragraph 2 on top, scrolled 250 pt into: a shorter translation shrinks it below that
+            // point, so re-configuring it at rest would write the offset (ruling R2's clamp).
+            r.h.jump(ReadingPosition(chapter: 0, paragraph: 2, offset: 250))
+            r.clock.advance(11)
+            r.h.layout()
+            let item = r.item(0, 2)
+            let top = try #require(c.frame(of: item))
+            try #require(top.height > 250)
+            let pressed = try #require(r.shownCell(0, 3))
+            let point = r.point(of: 5, in: pressed)
+            let writes = c.place.offsetWrites
+            c.longPressed(.began, at: point)
+            #expect(r.pressed.count == 1)
+            c.touchesEnded()  // UIKit cancels the touch when the long press begins
+            let short = "S."
+            r.h.show(Self.translating(r, paragraph: 2, as: short))
+            #expect(c.waitingRows.contains(item), "\(end)")
+            r.clock.advance(1)  // the 250 ms retry runs and finds the finger still down
+            r.h.layout()
+            #expect(c.waitingRows.contains(item), "\(end): the retry flushed under the finger")
+            #expect(c.place.offsetWrites == writes, "\(end)")
+            #expect(r.shownCell(0, 2)?.translationText != short, "\(end)")
+            c.longPressed(.changed, at: point)
+            r.h.layout()
+            #expect(c.waitingRows.contains(item), "\(end): a move is not an end")
+            c.longPressed(end, at: point)
+            r.h.layout()
+            #expect(c.waitingRows.isEmpty, "\(end)")
+            #expect(r.shownCell(0, 2)?.translationText == short, "\(end)")
+            #expect(try #require(c.frame(of: item)).height < 250, "\(end): the fixture shrank the row")
+            // Released: the next change is configured at once.
+            r.h.show(Self.translating(r, paragraph: 2, as: "Again."))
+            #expect(c.waitingRows.isEmpty && r.shownCell(0, 2)?.translationText == "Again.", "\(end)")
+        }
+    }
+
+    @Test("a long press that hit nothing holds nothing: a row changed after it is configured at once")
+    func missedLongPressHoldsNothing() async throws {
+        let r = try await Reading()
+        defer { r.close() }
+        let c = r.controller
+        let cell = r.cell(0, 1)
+        c.longPressed(.began, at: r.inList(CGPoint(x: 4, y: cell.textBlock.frame.midY), of: cell))
+        #expect(r.pressed.isEmpty)
+        r.h.show(Self.translating(r, paragraph: 2, as: "Changed."))
+        #expect(c.waitingRows.isEmpty)
+        #expect(r.shownCell(0, 2)?.translationText == "Changed.")
+        c.longPressed(.ended, at: .zero)
+        #expect(c.waitingRows.isEmpty)
+    }
+
+    @Test("another book drops the selection: the same paragraph of the new book is plain")
+    func anotherBookDropsSelection() async throws {
+        let r = try await Reading()
+        defer { r.close() }
+        let c = r.controller
+        _ = r.cell(0, 2)
+        c.setSelection(ListSelection(chapter: 0, paragraph: 2, range: 4..<9))
+        var book = makeBook([("Other", prose(30), [])])
+        book.filePath = "another-book"
+        let other = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        r.h.update(content: other, appearance: c.appearance)
+        #expect(c.selection == nil)
+        let cell = try #require(r.h.cell(other.index.itemIndexOf(chapter: 0, paragraph: 2)) as? ParagraphCell)
+        #expect(cell.textBlock.highlight == nil && !cell.handles.isShowing)
     }
 
     @Test("setting and clearing a selection changes no row's height, nor the content offset, nor the place read")

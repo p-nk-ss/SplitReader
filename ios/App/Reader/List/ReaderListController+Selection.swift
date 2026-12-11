@@ -72,10 +72,27 @@ extension ReaderListController: UIGestureRecognizerDelegate {
 
     /// The long press at `point` (the collection view's coordinates) reached `state`. On `.began`
     /// over a word of a paragraph's original: this touch no longer scrolls the list, a light haptic
-    /// tap, and `onWordPressed` with the character's paragraph and UTF-16 offset. Anywhere else, or
-    /// with the word highlight off: nothing.
+    /// tap, `onWordPressed` with the character's paragraph and UTF-16 offset, and the press holds the
+    /// row queue as a finger on the list until it ends or is cancelled (ruling T4-a). Anywhere else,
+    /// or with the word highlight off: nothing.
     func longPressed(_ state: UIGestureRecognizer.State, at point: CGPoint) {
-        guard state == .began, let word = word(at: point) else { return }
+        switch state {
+        case .ended, .cancelled, .failed:
+            if longPressHolds {
+                longPressHolds = false
+                selectionGestureEnded()
+            }
+            return
+        case .began:
+            break
+        default:
+            return
+        }
+        guard let word = word(at: point) else { return }
+        if !longPressHolds {
+            longPressHolds = true
+            selectionGestureBegan()
+        }
         // The pan stops following this touch (a recognizer disabled and enabled again does not take
         // back a touch already down); the next touch scrolls as always.
         let pan = collectionView.panGestureRecognizer
@@ -95,6 +112,8 @@ extension ReaderListController: UIGestureRecognizerDelegate {
     /// the divider's strip — or with the word highlight off.
     func word(at point: CGPoint) -> (chapter: Int, paragraph: Int, offset: Int)? {
         guard wordHighlightEnabled, isViewLoaded else { return nil }
+        // A second defence: the strip lies between the columns' gaps, but a glyph's box may reach past
+        // its column's edge and a column held at its minimum width overlaps the strip.
         if let divider, divider.receives(at: divider.convert(point, from: collectionView)) { return nil }
         let rows = content.index.rows
         guard let path = collectionView.indexPathForItem(at: point), rows.indices.contains(path.item),

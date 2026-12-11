@@ -50,6 +50,8 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     let longPressRecognizer = UILongPressGestureRecognizer()
     /// Test hook: called in place of the light haptic tap of a long press on a word.
     var selectionHaptic: (() -> Void)?
+    /// The long press selected a word and holds the row queue until it ends (`+Selection`).
+    var longPressHolds = false
 
     private(set) var collectionView: ReaderCollectionView!
     /// The grip between the columns, over the list (`SplitDivider`).
@@ -218,7 +220,10 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     /// of colours only recolours the rows in place; another book starts unplaced.
     func update(content: ReaderContent, appearance: ReadingAppearance) {
         let sameBook = content.book.filePath == self.content.book.filePath
-        if !sameBook { forgetPlace() }
+        if !sameBook {
+            forgetPlace()
+            selected = nil  // the old book's paragraph; the reload below draws the cells without it
+        }
         let before = isViewLoaded ? placeBeforeChange() : nil
         let sameRows = sameBook && content.index.rows == self.content.index.rows
         if !sameRows { dropWaitingRows() }  // their indices name other rows now
