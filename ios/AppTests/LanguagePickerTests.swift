@@ -12,10 +12,24 @@ struct LanguagePickerTests {
     private static func content(
         _ tab: LanguagePickerTab, detection: SourceDetection = .supported(.german), chosen: Language? = nil,
         target: Language = .russian, provider: TranslationProvider = .bergamot,
-        status: ReaderTranslationModel.ModelStatus = .unknown
+        status: ReaderTranslationModel.ModelStatus = .unknown, fallbackFrom: TranslationProvider? = nil
     ) -> LanguagePickerContent {
         LanguagePickerContent(
-            tab: tab, detection: detection, chosenSource: chosen, target: target, provider: provider, modelStatus: status)
+            tab: tab, detection: detection, chosenSource: chosen, target: target, provider: provider, modelStatus: status,
+            fallbackFrom: fallbackFrom)
+    }
+
+    @Test("after a fallback the TO strip speaks of the translator that answers")
+    func fallbackStrip() {
+        let deepl = Self.content(.target, provider: .bergamot, status: .downloaded, fallbackFrom: .deepl)
+        #expect(deepl.statusLine == "OFFLINE HQ · DOWNLOADED · FALLBACK FROM DEEPL")
+        #expect(deepl.privacy == .onDevice, "the text is not sent to DeepL while Offline HQ answers")
+        let system = Self.content(.target, provider: .bergamot, status: .unknown, fallbackFrom: .system)
+        #expect(system.statusLine == "OFFLINE HQ · FALLBACK FROM SYSTEM")
+        // No fallback: as before.
+        #expect(Self.content(.target, provider: .system, status: .downloaded).statusLine == "SYSTEM · DOWNLOADED")
+        #expect(Self.content(.target, provider: .deepl, status: .unknown).statusLine == nil)
+        #expect(Self.content(.source, provider: .bergamot, status: .downloaded, fallbackFrom: .system).statusLine == nil)
     }
 
     private static func tile(_ language: Language, in content: LanguagePickerContent) -> LanguagePickerTile {

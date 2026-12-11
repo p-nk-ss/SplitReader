@@ -79,21 +79,44 @@ final class ReaderTranslationModel {
     enum ModelStatus: Equatable {
         case unknown, downloaded, notDownloaded
 
-        /// The picker's status line for `provider`; nil makes no claim (not asked, or an online
-        /// engine, which has nothing to download).
-        func label(_ provider: TranslationProvider) -> String? {
-            let name: String
-            switch provider {
-            case .bergamot: name = "OFFLINE HQ"
-            case .system: name = "SYSTEM"
-            case .quickTranslate, .googleCloud, .deepl, .azure: return nil
+        /// The picker's status line for `provider`, the translator that answers; nil makes no claim
+        /// (not asked, or an online engine, which has nothing to download). After a fallback
+        /// (`fallbackFrom`: the translator chosen, which does not answer) the line always shows: the
+        /// one answering, its state when known, and "FALLBACK FROM <chosen>" — "OFFLINE HQ ·
+        /// DOWNLOADED · FALLBACK FROM SYSTEM".
+        func label(_ provider: TranslationProvider, fallbackFrom: TranslationProvider? = nil) -> String? {
+            let state: String? = switch self {
+            case .unknown: nil
+            case .downloaded: "DOWNLOADED"
+            case .notDownloaded: "NOT DOWNLOADED"
             }
-            switch self {
-            case .unknown: return nil
-            case .downloaded: return "\(name) · DOWNLOADED"
-            case .notDownloaded: return "\(name) · NOT DOWNLOADED"
+            if let fallbackFrom {
+                let note = "FALLBACK FROM \(Self.name(fallbackFrom))"
+                return ([Self.name(provider)] + (provider.requiresNetwork ? [] : [state].compactMap { $0 }) + [note])
+                    .joined(separator: " · ")
+            }
+            guard !provider.requiresNetwork, let state else { return nil }
+            return "\(Self.name(provider)) · \(state)"
+        }
+
+        /// A translator's name in the status line.
+        static func name(_ provider: TranslationProvider) -> String {
+            switch provider {
+            case .bergamot: "OFFLINE HQ"
+            case .system: "SYSTEM"
+            case .quickTranslate: "QUICK TRANSLATE"
+            case .googleCloud: "GOOGLE CLOUD"
+            case .deepl: "DEEPL"
+            case .azure: "AZURE"
             }
         }
+    }
+
+    /// Another translator answers than the one chosen (the engine's fallback notice): who was chosen,
+    /// who answers.
+    struct Fallback: Equatable {
+        let requested: TranslationProvider
+        let servedBy: TranslationProvider
     }
 
     /// How long a `downloadingModel` state without a progress below 1 must last before the banner
@@ -109,6 +132,8 @@ final class ReaderTranslationModel {
     private(set) var target: Language
     private(set) var snapshot: TranslationSnapshot = .off
     private(set) var banner: Banner = .none
+    /// The state of `answering`'s model (Offline HQ's pack, System's languages) for the pair, as
+    /// `checkModel` last found it.
     private(set) var modelStatus: ModelStatus = .unknown
     /// The translator in use: the settings' `current`, Offline HQ until their first value.
     private(set) var provider = TranslationProvider.bergamot
@@ -117,6 +142,12 @@ final class ReaderTranslationModel {
     /// The fallback strip's text when another engine translates than the one chosen (it names who
     /// really answered); nil when none. Lives until the engine's next discard.
     private(set) var notice: String?
+    /// The fallback behind `notice`, while it lives.
+    private(set) var fallback: Fallback?
+    /// The translator that answers: the fallback's engine while one serves, else `provider`. The
+    /// language picker's privacy and status lines name it; the translator picker keeps `provider`
+    /// selected.
+    var answering: TranslationProvider { fallback?.servedBy ?? provider }
     /// iOS's download sheet asked for System's languages (the needs-download banner's Download, a
     /// paragraph's "Download and translate" for a System note). The view's `systemLanguageDownload`
     /// shows the sheet and sets it back to nil when the sheet is done.
@@ -546,12 +577,14 @@ final class ReaderTranslationModel {
         sendReset { await $0.invalidate() }
     }
 
-    /// Asks, without downloading anything, whether the pack for the reader's pair is here.
+    /// Asks, without downloading anything, whether the model of the translator that answers
+    /// (`answering`) is here for the reader's pair.
     func checkModel() async {
+        let provider = answering
         guard !closed, translatable, !provider.requiresNetwork, let source else { return }
-        let target = target, provider = provider
+        let target = target
         let ready = await useCase.isReady(source, target, provider)
-        guard !closed, self.source == source, self.target == target, self.provider == provider, translatable else { return }
+        guard !closed, self.source == source, self.target == target, answering == provider, translatable else { return }
         modelStatus = ready ? .downloaded : .notDownloaded
     }
 
@@ -598,6 +631,7 @@ final class ReaderTranslationModel {
         calls.finish()
         banner = .none
         notice = nil
+        fallback = nil
         systemDownloadRequest = nil
         needsDownloadPair = nil
     }
@@ -859,11 +893,18 @@ final class ReaderTranslationModel {
         let showsEngine = translatable && !awaitingReset
         // The old provider's notice goes with its translations.
         var nextNotice: String?
+        var nextFallback: Fallback?
         if showsEngine, let source, case let .fallbackNotice(requested, servedBy, reason)? = update.notice {
             nextNotice = Self.fallbackNoticeText(
                 requested: requested, servedBy: servedBy, reason: reason, source: source, target: target)
+            nextFallback = Fallback(requested: requested, servedBy: servedBy)
         }
         if notice != nextNotice { notice = nextNotice }
+        if fallback != nextFallback {
+            // The model state found was another translator's: no claim until asked again.
+            if (nextFallback?.servedBy ?? provider) != answering { modelStatus = .unknown }
+            fallback = nextFallback
+        }
         let next = TranslationSnapshot(
             shown: look.showTranslation && translatable, splitRatio: look.splitRatio,
             target: translatable ? target : nil,

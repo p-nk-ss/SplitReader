@@ -263,7 +263,9 @@ so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — try a differe
 picker. System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
 paragraphs are translated with no second tap. When another engine answered than the one chosen, a
-strip under the top bar says so. Settings has the same picker (the translator row), the Offline HQ
+strip under the top bar says so, and the language picker's TO strip names the engine that answers
+(its privacy line, and the status line "OFFLINE HQ · DOWNLOADED · FALLBACK FROM SYSTEM", the state left
+out until known); the translator picker keeps the chosen one selected. Settings has the same picker (the translator row), the Offline HQ
 packs with Delete, and the translation cache's count with Clear.
 
 **Smoke test.** `ReaderSmokeUITests.testTranslators` (command above; on the iPhone and the iPad; skipped
