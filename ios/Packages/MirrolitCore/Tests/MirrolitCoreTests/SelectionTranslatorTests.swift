@@ -454,4 +454,72 @@ private struct RussianDetector: LanguageDetector {
         answered.translation = ready("t:run")
         #expect(watch.history == [selection, answered, nil])
     }
+
+    // MARK: - A request cancelled before its task runs (fix round 1)
+
+    /// The source language of every segment the use case started: its work resolves the provider
+    /// first, synchronously, so a stream that was created shows up here even when its work is
+    /// cancelled before it reaches `translate`.
+    private func resolvingRepo(_ resolved: WriteLog) -> ScriptedTranslationRepository {
+        repo(resolution: { p, source in
+            resolved.append(source.code)
+            return .ready(p)
+        })
+    }
+
+    /// A German lookup cancelled in the same turn, then an English one run to its end: the English
+    /// request is the barrier after which a started German segment would have resolved.
+    private func select(_ t: SelectionTranslator, _ word: String, _ source: Language) {
+        t.select(word: word, chapter: 0, paragraph: 1, start: 0, end: word.utf16.count, source: source, target: .russian, provider: SEL_PAID)
+    }
+
+    @Test("a selection replaced in the same turn never reaches the translator")
+    func replacedInSameTurn() async {
+        let resolved = WriteLog()
+        let repo = resolvingRepo(resolved)
+        let t = translator(repo)
+
+        select(t, "a", .german)
+        let first = t.requestTask!
+        select(t, "b", .english)
+        await waitFor(first)
+        await settle(t)
+
+        // Without the guard the replaced request's work only sometimes gets as far as `translate`
+        // before it sees the cancel; it always resolves first, so `resolved` is the dependable witness.
+        #expect(repo.calls == ["b"])
+        #expect(resolved.entries == ["en"], "the replaced request started its segment: \(resolved.entries)")
+    }
+
+    @Test("a selection cleared in the same turn never reaches the translator")
+    func clearedInSameTurn() async {
+        let resolved = WriteLog()
+        let repo = resolvingRepo(resolved)
+        let t = translator(repo)
+
+        select(t, "a", .german)
+        let first = t.requestTask!
+        t.clear()
+        await waitFor(first)
+        select(t, "b", .english)
+        await settle(t)
+
+        #expect(resolved.entries == ["en"], "the cleared request started its segment: \(resolved.entries)")
+    }
+
+    @Test("a selection dragged in the same turn never reaches the translator")
+    func draggedInSameTurn() async {
+        let resolved = WriteLog()
+        let repo = resolvingRepo(resolved)
+        let t = translator(repo)
+
+        select(t, "a", .german)
+        let first = t.requestTask!
+        t.dragTo(text: "a b", start: 0, end: 3, type: .sentence)
+        await waitFor(first)
+        select(t, "b", .english)
+        await settle(t)
+
+        #expect(resolved.entries == ["en"], "the dragged request started its segment: \(resolved.entries)")
+    }
 }

@@ -105,7 +105,10 @@ import Foundation
         requestTask = Task { [weak self] in
             // Created here, not before the task: the stream's work starts with it, and only a stream
             // this task iterates is cancelled by cancelling the task (created earlier, its work would
-            // run on after a cancel that lands before the task's first iteration).
+            // run on after a cancel that lands before the task's first iteration). A request cancelled
+            // before its task first runs (a clear, a drag or another select in the same turn) creates
+            // no stream at all: its work would reach the translator before seeing the cancel.
+            if Task.isCancelled { return }
             let stream = translateText(
                 paragraphs: [selection.word], sourceLanguage: source, targetLanguage: target, provider: provider,
                 startIndex: 0, endIndex: 0, detectParagraphs: false
