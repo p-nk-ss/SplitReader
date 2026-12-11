@@ -152,6 +152,10 @@ final class ReaderTranslationModel {
     /// paragraph's "Download and translate" for a System note). The view's `systemLanguageDownload`
     /// shows the sheet and sets it back to nil when the sheet is done.
     var systemDownloadRequest: SystemDownloadRequest?
+    /// The reader's word selection and its translation, nil when there is none: the selection
+    /// translator's state (`ReaderTranslationModel+Selection.swift`). Dropped at every clearing event
+    /// listed there.
+    private(set) var selection: WordSelection?
     /// `appearance.showTranslation`, as last sent to the engine.
     private var paneVisible: Bool
 
@@ -188,6 +192,13 @@ final class ReaderTranslationModel {
     @ObservationIgnored private let useCase: TranslateTextUseCase
     @ObservationIgnored private let calls: AsyncStream<@Sendable (ReaderTranslationEngine) async -> Void>.Continuation
     @ObservationIgnored private var callsConsumer: Task<Void, Never>?
+    /// Translates the selection through the engine's own use case (one request per long press and
+    /// per handle release); its state is mirrored into `selection`. Used only by the selection
+    /// extension.
+    @ObservationIgnored let selectionTranslator: SelectionTranslator
+    /// A long press waiting for the pack check before its lookup (`selectWord`); cancelled by
+    /// `clearSelection`.
+    @ObservationIgnored var selectionCheck: Task<Void, Never>?
     /// The subscription to the engine's snapshots the model follows (its generation and task); an
     /// older one is cancelled when a new one starts, and the current one at `close`.
     @ObservationIgnored private var following = 0
@@ -270,6 +281,7 @@ final class ReaderTranslationModel {
         target = preferences.getTargetLanguage()
         paneVisible = appearance.value.showTranslation
         (engine, useCase) = composition.makeEngine()
+        selectionTranslator = SelectionTranslator(translateText: useCase)
         self.settings = Task { [composition] in
             if let settings { return settings }
             return await composition.settings
@@ -293,6 +305,7 @@ final class ReaderTranslationModel {
                 configChanged(value)
             }
         }
+        selectionTranslator.onChange = { [weak self] in self?.selection = $0 }
     }
 
     isolated deinit {
@@ -313,6 +326,9 @@ final class ReaderTranslationModel {
         }.value
         await firstConfig()
         guard !closed else { return }
+        // A selection (or a handle drag the list cut short: it sends no drag end) is in the old
+        // book's text.
+        clearSelection()
         self.book = book
         self.position = position
         self.detection = detection
@@ -373,6 +389,7 @@ final class ReaderTranslationModel {
         source = newSource
         target = newTarget
         modelStatus = .unknown
+        clearSelection()
         if let newSource {
             openEngine(book, newSource)
         } else {
@@ -391,6 +408,8 @@ final class ReaderTranslationModel {
         modelStatus = .unknown
         forgetDownloads()
         systemDownloadRequest = nil
+        // The selection's translation is in the old language (Kotlin clears on every call).
+        clearSelection()
         let provider = provider, visible = paneVisible
         sendReset(changed) { await $0.settingsChanged(target: language, provider: provider, paneVisible: visible) }
         publish()
@@ -508,6 +527,8 @@ final class ReaderTranslationModel {
         let settings = await settings.value
         await settings.saveKey(p, key: key, secondary: secondary)
         guard !closed else { return }
+        // The selection was translated with the old key (Kotlin clears after every save).
+        clearSelection()
         // The engine runs the provider now current: re-planned with the stored key. Another one is
         // current: the provider change (from `configUpdates`) resets the engine; a re-plan here would
         // translate with the old provider in between.
@@ -522,6 +543,7 @@ final class ReaderTranslationModel {
         let wasCurrent = settings.config.current == p
         await settings.clear(p)
         guard !closed, wasCurrent else { return }
+        clearSelection()
         if settings.config.current == provider { invalidateEngine() }
     }
 
@@ -557,6 +579,8 @@ final class ReaderTranslationModel {
         modelStatus = .unknown
         forgetDownloads()
         systemDownloadRequest = nil
+        // Translated by the old provider (and a drag would still use it).
+        clearSelection()
         // Before the book: `bookLoaded` opens the engine with this provider.
         guard book != nil else { return }
         let target = target, provider = provider, visible = paneVisible
@@ -614,6 +638,8 @@ final class ReaderTranslationModel {
         guard !closed else { return }
         closed = true
         engineOpen = false
+        // No lookup outlives the reader.
+        clearSelection()
         preparingTimer?.cancel()
         systemCheck?.cancel()
         following += 1
@@ -880,6 +906,7 @@ final class ReaderTranslationModel {
         guard !closed else { return }
         if value.showTranslation != paneVisible {
             paneVisible = value.showTranslation
+            if !paneVisible { clearSelection() }
             let target = target, provider = provider, visible = paneVisible
             send { await $0.settingsChanged(target: target, provider: provider, paneVisible: visible) }
         }
@@ -911,8 +938,32 @@ final class ReaderTranslationModel {
             translations: showsEngine ? update.translations : [:], notes: showsEngine ? update.notes : [:],
             downloads: downloads)
         guard next != snapshot else { return }
+        closeStaleSelection(from: snapshot, to: next)
         snapshot = next
         didPublish?(next)
+    }
+
+    // MARK: - Selection hooks (`ReaderTranslationModel+Selection.swift`)
+
+    /// The original text of the loaded book's paragraph, nil when there is no book or no such paragraph.
+    func paragraphText(_ chapter: Int, _ paragraph: Int) -> String? {
+        guard let book, book.chapters.indices.contains(chapter) else { return nil }
+        let paragraphs = book.chapters[chapter].paragraphs
+        return paragraphs.indices.contains(paragraph) ? paragraphs[paragraph] : nil
+    }
+
+    /// Whether a lookup translated from `source` would download a pack the reader has not started:
+    /// the translator that answers uses packs, its pack for `source` → `target` is not installed, and
+    /// the reader's own engine is not preparing one (a lookup may join that download and show its
+    /// progress, as reading does).
+    func lookupWouldDownload(from source: Language) async -> Bool {
+        let provider = answering, target = target
+        guard provider.usesModelPacks else { return false }
+        if await useCase.isReady(source, target, provider) { return false }
+        switch update.state {
+        case .downloadingModel, .fetchingModel: return false
+        default: return true
+        }
     }
 
     // MARK: - Downloads

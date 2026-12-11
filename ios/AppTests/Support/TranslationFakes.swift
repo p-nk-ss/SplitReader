@@ -16,7 +16,7 @@ final class EventLog: Sendable {
 }
 
 /// The library played by a dictionary: a load gives a handle for the pack folder named in the
-/// config (`en-de`), a translate answers `[en-de]<text>`. Counts every call.
+/// config (`en-de`), a translate answers `[en-de]<text>`. Counts every call and keeps every text.
 final class EchoBridge: NativeBridge {
     private struct State {
         var next: Int64 = 1
@@ -24,6 +24,7 @@ final class EchoBridge: NativeBridge {
         var loads = 0
         var translates = 0
         var unloads = 0
+        var texts: [String] = []
     }
 
     private let state = Mutex(State())
@@ -31,6 +32,8 @@ final class EchoBridge: NativeBridge {
     var loads: Int { state.withLock { $0.loads } }
     var translates: Int { state.withLock { $0.translates } }
     var unloads: Int { state.withLock { $0.unloads } }
+    /// Every text asked to translate, in order.
+    var texts: [String] { state.withLock { $0.texts } }
 
     func load(configYaml: String) -> Int64 {
         let key = configYaml.firstMatch(of: /\/([a-z]{2}-[a-z]{2})\//).map { String($0.output.1) } ?? "?"
@@ -46,6 +49,7 @@ final class EchoBridge: NativeBridge {
     func translate(handle: Int64, text: String) -> String? {
         state.withLock { s in
             s.translates += 1
+            s.texts.append(text)
             return s.keys[handle].map { "[\($0)]\(text)" }
         }
     }

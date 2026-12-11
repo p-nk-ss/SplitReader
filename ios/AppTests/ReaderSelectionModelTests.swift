@@ -1,0 +1,415 @@
+#if DEBUG
+import Foundation
+import MirrolitCore
+import Testing
+@testable import Mirrolit
+
+/// The reader's model owns the word selection (Plan 2D Task 6): the selection cases of Kotlin's
+/// `ReaderViewModelTest`, the clearing events, the lookup's language and its downloads, over the
+/// app's real composition (temp packs, echo library, the debug transport; no network, no Keychain).
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct ReaderSelectionModelTests {
+    private static func preferences(_ target: Language = .german) -> FakeReadingPreferences {
+        let preferences = FakeReadingPreferences()
+        preferences.setTargetLanguage(target)
+        return preferences
+    }
+
+    private static func at(_ chapter: Int, _ paragraph: Int) -> ReadingPosition {
+        ReadingPosition(chapter: chapter, paragraph: paragraph)
+    }
+
+    /// Kotlin's `runBook`: "run fast now", so a handle drag can widen "run" to a sentence; two more
+    /// paragraphs for the notes.
+    private static let runBook = Book(
+        title: "T", author: "A",
+        chapters: [Chapter(index: 0, title: "C0", paragraphs: ["run fast now", "walk slowly home", "sit down here"])],
+        filePath: "book")
+
+    /// Paragraph i of chapter 0 is "alpha c0p<i>": a lookup of "alpha" is no paragraph's text.
+    private static func alphaBook(_ count: Int) -> Book {
+        Book(
+            title: "T", author: "A",
+            chapters: [Chapter(index: 0, title: "C0", paragraphs: (0..<count).map { "alpha c0p\($0)" })],
+            filePath: "book")
+    }
+
+    private static let tail = " — long enough to be told apart from a short reply or a name, by some margin."
+    /// An English book with a German paragraph (1); "Ein" starts at UTF-16 offset 5 of it.
+    private static let germanBook = Book(
+        title: "T", author: "A",
+        chapters: [Chapter(index: 0, title: "C", paragraphs: ["An English paragraph" + tail, "ger_ Ein Brief" + tail])],
+        filePath: "book")
+
+    /// Offline HQ's pack for the pair, installed before the test looks anything up.
+    private static func install(_ rig: TranslationRig, _ source: Language = .english, _ target: Language = .german) async throws {
+        for try await _ in rig.composition.download(source, target, provider: .bergamot) {}
+    }
+
+    /// The model with `runBook` open, "run" selected and translated by DeepL (key "k").
+    private static func deeplSelection(_ rig: TranslationRig) async -> ReaderTranslationModel {
+        await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+        let model = await rig.opened(runBook)
+        model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+        await eventually { model.selection?.translation == .ready(text: "[DEEPL] run", notice: nil) }
+        return model
+    }
+
+    // MARK: - Kotlin ReaderViewModelTest
+
+    @Test("a word whose provider has no key fails in the popup with the short error")
+    func noKeyFailsWithTheShortError() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.deepl)
+            let model = await rig.opened(Self.runBook)
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+
+            await eventually { model.selection?.translation == .failed("DeepL API key isn't set") }
+            #expect(model.selection.map { [$0.word, "\($0.start)", "\($0.end)"] } == ["run", "0", "3"])
+        }
+    }
+
+    @Test("dragging and releasing sends one request")
+    func dragAndReleaseSendsOneRequest() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            try await Self.install(rig)
+            let model = await rig.opened(Self.runBook)
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
+            await eventually { model.snapshot.text(0, 0) == "[en-de]run fast now" }
+            await settle(.milliseconds(100))
+            // The engine translated the paragraph: emptied, the release's request reaches the library.
+            await rig.composition.cache.clearAll()
+            let before = rig.bridge.texts.count
+
+            model.dragSelection(start: 0, end: 8)
+            model.dragSelection(start: 0, end: 12)
+            await settle(.milliseconds(100))
+            #expect(Array(rig.bridge.texts.dropFirst(before)) == [], "requests while dragging")
+            #expect(model.selection?.translation == .pending)
+            #expect(model.selection?.type == .sentence)
+
+            model.selectionDragEnded()
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run fast now", notice: nil) }
+            #expect(Array(rig.bridge.texts.dropFirst(before)) == ["run fast now"], "requests after the release")
+        }
+    }
+
+    /// Kotlin's Save half is dropped (no Save in 2D): the selection itself must go.
+    @Test("a target change drops the selection so Save can't store the old-language text")
+    func targetChangeDropsTheSelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            try await Self.install(rig)
+            let model = await rig.opened(Self.runBook)
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
+
+            model.setTargetLanguage(.french)
+
+            #expect(model.selection == nil, "the selection survived the target change")
+        }
+    }
+
+    @Test("a provider change drops the selection")
+    func providerChangeDropsTheSelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.azure, key: "k", secondary: nil)
+            let model = await Self.deeplSelection(rig)
+
+            await model.selectProvider(.azure)
+
+            await eventually { model.selection == nil }
+        }
+    }
+
+    /// A new key for the current provider changes no provider, so only `configureProvider` can drop it.
+    @Test("saving a key for the current provider drops the selection")
+    func savingAKeyDropsTheSelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            #expect(model.provider == .deepl, "precondition")
+
+            await model.configureProvider(.deepl, key: "k2", secondary: nil)
+
+            #expect(model.selection == nil, "the selection survived the key change")
+        }
+    }
+
+    // MARK: - Clearing events
+
+    enum Event: String, CaseIterable, CustomTestStringConvertible {
+        case target, source, provider, keySaved, keyCleared, close, translationHidden
+        var testDescription: String { rawValue }
+    }
+
+    @Test("each clearing event drops the selection", arguments: Event.allCases)
+    func clearingEvents(_ event: Event) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            // A drag's release in flight.
+            let gate = AsyncGate()
+            rig.transport.hold("api.deepl.com", at: gate)
+            model.dragSelection(start: 0, end: 8)
+            model.selectionDragEnded()
+            #expect(model.selection?.translation == .translating(downloadProgress: nil), "precondition")
+
+            switch event {
+            case .target: model.setTargetLanguage(.french)
+            case .source: model.setSourceLanguage(.french)
+            case .provider: await model.selectProvider(.bergamot)
+            case .keySaved: await model.configureProvider(.deepl, key: "k2", secondary: nil)
+            case .keyCleared: await model.clearProvider(.deepl)
+            case .close: model.close()
+            case .translationHidden: rig.live.update { var a = $0; a.showTranslation = false; return a }
+            }
+            await eventually { model.selection == nil }
+            gate.open()
+        }
+    }
+
+    /// With Offline HQ a press waits for the pack check before its lookup: a clearing event in that
+    /// wait drops the press too.
+    @Test("a clearing event while a press waits for its pack check drops the press")
+    func clearingDuringThePackCheck() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            try await Self.install(rig)
+            let model = await rig.opened(Self.runBook)
+            await settle(.milliseconds(100))
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            model.setTargetLanguage(.french)
+            await settle(.milliseconds(200))
+
+            #expect(model.selection == nil, "the press outlived the target change")
+        }
+    }
+
+    /// The list sends no drag end for a drag a book change cut short, and pushes the owner's selection
+    /// back on every update: the model drops it itself.
+    @Test("a new book drops the selection, a handle drag cut short included; the late release asks nothing")
+    func newBookDropsTheSelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            model.dragSelection(start: 0, end: 8)
+            #expect(model.selection?.translation == .pending, "precondition")
+
+            await model.bookLoaded(Self.alphaBook(3), at: .START)
+
+            #expect(model.selection == nil)
+            model.dragSelection(start: 0, end: 5)
+            model.selectionDragEnded()
+            await settle(.milliseconds(100))
+            #expect(model.selection == nil)
+            let asked = rig.transport.deeplRequests.map(\.text)
+            #expect(!asked.contains("run fast") && !asked.contains("alpha"), "the old book's drag was translated: \(asked)")
+        }
+    }
+
+    /// The model once its engine has translated the whole (short) book and gone quiet: the notes are
+    /// then the ones the test publishes.
+    private static func quietDeeplModel(_ rig: TranslationRig) async -> ReaderTranslationModel {
+        await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+        let model = await rig.opened(runBook)
+        model.visibleRange(at(0, 0), at(0, 2))
+        await eventually { (0...2).allSatisfy { !model.snapshot.text(0, $0).isEmpty } }
+        await settle(.milliseconds(100))
+        return model
+    }
+
+    private static func notes(_ notes: [Int: ParagraphNote]) -> TranslationUpdate {
+        TranslationUpdate(notes: [0: notes])
+    }
+
+    @Test("a note for another paragraph keeps the selection")
+    func otherParagraphNoteKeeps() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.quietDeeplModel(rig)
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+            await eventually { model.selection?.translation == .ready(text: "[DEEPL] walk", notice: nil) }
+            let selected = model.selection
+
+            model.receive(Self.notes([0: .translatedFrom(.french), 2: .needsModel(.german, .bergamot)]))
+
+            #expect(model.snapshot.note(0, 0) == .translatedFrom(.french), "precondition")
+            #expect(model.selection == selected)
+        }
+    }
+
+    @Test("a note on the selected paragraph that looks up the same way keeps the selection")
+    func sameLookupNoteKeeps() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.quietDeeplModel(rig)
+            model.receive(Self.notes([1: .needsModel(.german, .bergamot)]))
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+            await eventually { model.selection?.translation == .failed("German paragraph — tap Download and translate beside it") }
+            let selected = model.selection
+
+            model.receive(Self.notes([1: .needsModel(.german, .system)]))
+
+            #expect(model.snapshot.note(0, 1) == .needsModel(.german, .system), "precondition")
+            #expect(model.selection == selected)
+        }
+    }
+
+    @Test("a note on the selected paragraph that changes its lookup language or reason drops the selection",
+          arguments: [false, true])
+    func staleNoteDrops(_ fromNeedsModel: Bool) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.quietDeeplModel(rig)
+            if fromNeedsModel { model.receive(Self.notes([1: .needsModel(.german, .bergamot)])) }
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+            await eventually {
+                if case .ready = model.selection?.translation { return true }
+                if case .failed = model.selection?.translation { return true }
+                return false
+            }
+
+            // No note (the book's English) → German; "German paragraph — …" → German.
+            model.receive(Self.notes([1: .translatedFrom(.german)]))
+
+            #expect(model.selection == nil)
+        }
+    }
+
+    // MARK: - The lookup
+
+    @Test("a lookup under a fallen-back System shows the fallback note")
+    func fallbackNoteOnTheLookup() async throws {
+        try await withTranslationRig(preferences: Self.preferences(.french)) { rig in
+            await rig.composition.settings.select(.system)
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { model.snapshot.text(0, 0) == "[en-fr]run fast now" }
+            #expect(model.answering == .bergamot, "precondition")
+
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+
+            let note = FallbackNote(requested: .system, servedBy: .bergamot, reason: .unsupportedPair)
+            await eventually { model.selection?.translation == .ready(text: "[en-fr]walk", notice: note) }
+        }
+    }
+
+    @Test("a lookup in a paragraph whose model is missing fails with its reason and makes no call")
+    func needsModelParagraphFails() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: Self.preferences(.french)) { rig in
+            let model = await rig.opened(Self.germanBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 1))
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .bergamot) }
+            await settle(.milliseconds(100))
+            let log = rig.log.all.count, texts = rig.bridge.texts.count
+
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 6)
+
+            await eventually { model.selection?.translation == .failed("German paragraph — tap Download and translate beside it") }
+            #expect(model.selection?.word == "Ein")
+            await settle(.milliseconds(100))
+            #expect(Array(rig.bridge.texts.dropFirst(texts)) == [], "the lookup reached a translator")
+            #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup prepared a pack")
+        }
+    }
+
+    @Test("a lookup after close does nothing")
+    func lookupAfterClose() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(Self.runBook)
+            model.close()
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            await settle(.milliseconds(100))
+
+            #expect(model.selection == nil)
+            #expect(!rig.transport.deeplRequests.contains { $0.text == "run" }, "looked up after close")
+        }
+    }
+
+    @Test("a word in an unknown place, or no word, selects nothing")
+    func noWordNoSelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(Book(
+                title: "T", author: "A", chapters: [Chapter(index: 0, title: "C0", paragraphs: ["run", " — "])],
+                filePath: "book"))
+
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 1)
+            model.selectWord(chapter: 0, paragraph: 2, utf16Offset: 0)
+            model.selectWord(chapter: 1, paragraph: 0, utf16Offset: 0)
+            await settle(.milliseconds(100))
+
+            #expect(model.selection == nil)
+        }
+    }
+
+    /// Review focus 5: a lookup asks the engine for nothing (no re-plan, no retry, no reset).
+    @Test("the engine's own work is not disturbed by a lookup")
+    func engineUndisturbed() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await rig.opened(Self.alphaBook(20))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { model.snapshot.text(0, 12) == "[en-de]alpha c0p12" }  // the look-ahead too
+            await settle(.milliseconds(100))
+            // Emptied: a re-plan would now reach the library.
+            await rig.composition.cache.clearAll()
+            let translations = model.snapshot.translations
+            let texts = rig.bridge.texts.count, retries = model.engineRetries
+            var published: [TranslationSnapshot] = []
+            model.didPublish = { published.append($0) }
+
+            model.selectWord(chapter: 0, paragraph: 2, utf16Offset: 0)
+
+            await eventually { model.selection?.translation == .ready(text: "[en-de]alpha", notice: nil) }
+            await settle(.milliseconds(200))
+            #expect(Array(rig.bridge.texts.dropFirst(texts)) == ["alpha"], "the engine asked again")
+            #expect(model.engineRetries == retries)
+            #expect(published.allSatisfy { $0.translations == translations }, "the lookup changed the shown text")
+        }
+    }
+
+    // MARK: - Nothing is downloaded by a lookup
+
+    /// The decision of Task 6: the book's pack is neither installed nor being downloaded by the
+    /// reader (its download failed): the lookup says so and starts nothing.
+    @Test("a lookup whose pack is neither installed nor downloading fails and downloads nothing")
+    func missingPackNotDownloaded() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.fetcher.offline = true
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+            rig.fetcher.offline = false
+            await settle(.milliseconds(100))
+            let log = rig.log.all.count
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+
+            await eventually {
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+            }
+            await settle(.milliseconds(100))
+            #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup started a download")
+            #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
+        }
+    }
+
+    @Test("a lookup while the reader downloads the book's pack waits for it and is answered")
+    func lookupJoinsTheReadersDownload() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let gate = AsyncGate()
+            rig.fetcher.hold = gate
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { rig.log.all.contains("chunk model.ende.intgemm.alphas.bin.gz") }
+
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+
+            await eventually {
+                if case .translating = model.selection?.translation { true } else { false }
+            }
+            gate.open()
+            await eventually { model.selection?.translation == .ready(text: "[en-de]walk", notice: nil) }
+        }
+    }
+}
+#endif
