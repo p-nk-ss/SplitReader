@@ -232,12 +232,19 @@ Six engines (Plan 2C), in two groups as the picker shows them:
   System (Apple's Translation framework, on device; listed only when the device translates the
   reader's pair, never a default nor a fallback) and Quick Translate (Google's unofficial endpoint,
   online).
-- **Own API key:** Google Cloud Translation, DeepL (a key ending in `:fx` goes to the free host, any
+- **Own API key:** Google Cloud Translation (the key travels in the `X-goog-api-key` header, never in
+  the URL; Android puts it in the URL), DeepL (a key ending in `:fx` goes to the free host, any
   other to `api.deepl.com`) and Azure Translator (with its region).
 
 The online engines live in `MirrolitData/Translation/Online/` and send through one `HTTPTransport`
-(`URLSessionTransport` in the app); System is `SystemTranslationProvider` over
-`AppleTranslationBackend` (`MirrolitData/Translation/System/`), which gets a paragraph whole. Keys
+(`URLSessionTransport` in the app), which follows no redirect: a 3xx is the engine's HTTP error,
+except that Quick Translate reports one as its rate limit (its 429: the same text and backoff).
+Quick Translate puts the text in its URL (at most 16,000 bytes): a longer paragraph goes in pieces of
+whole sentences (Core's `Sentences.split`; a sentence too long alone is cut at whitespace, or after a
+full-width comma in Chinese or Japanese), one request after another, the answers joined with single
+spaces (none into Chinese or Japanese); a failed piece fails the paragraph, and only a run with no
+place to cut that cannot fit is refused ("Quick Translate can't take a paragraph this long").
+System is `SystemTranslationProvider` over `AppleTranslationBackend` (`MirrolitData/Translation/System/`), which gets a paragraph whole. Keys
 live only in the Keychain (`KeychainKeyStore` over `SecItemKeychain`: this device only, not
 synchronised, not in backups); the first launch of a fresh install removes keys an earlier install
 left there. A key is never shown back: the key sheet's field is a secure field that starts empty
@@ -246,14 +253,19 @@ text.
 
 In the reader, the top bar's Translator button opens the picker (`TranslatorPickerSheet`, a sheet;
 the bars do not hide while it is open); a key provider without a key opens the key sheet
-(`ApiKeySheet`) over it, and Save stores the key, selects the provider and closes both. Clear forgets
+(`ApiKeySheet`) over it, and Save stores the key, selects the provider and closes both. Save needs a
+key: one typed, or one already stored (then only Azure's region is saved); a region typed without a
+key cannot be saved (Android saves Azure keyless then). Clear forgets
 the key at once; when that provider was the current one no choice is left and Offline HQ serves. A
-bad key is a persistent failure ("Invalid DeepL API key — tap Switch translator to update it"): the
-card's Switch translator (or the compact pill, with a chevron, while the bars are hidden) opens the
+bad key is a persistent failure ("Invalid DeepL API key — tap Switch translator to update it"), and
+so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — try a different provider", the pill
+"DeepL quota is used up"; iOS only, Android shows "DeepL error (456): "): the card's Switch translator (or the compact pill, with a chevron, while the bars are hidden) opens the
 picker. System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
 paragraphs are translated with no second tap. When another engine answered than the one chosen, a
-strip under the top bar says so. Settings has the same picker (the translator row), the Offline HQ
+strip under the top bar says so, and the language picker's TO strip names the engine that answers
+(its privacy line, and the status line "OFFLINE HQ · DOWNLOADED · FALLBACK FROM SYSTEM", the state left
+out until known); the translator picker keeps the chosen one selected. Settings has the same picker (the translator row), the Offline HQ
 packs with Delete, and the translation cache's count with Clear.
 
 **Smoke test.** `ReaderSmokeUITests.testTranslators` (command above; on the iPhone and the iPad; skipped

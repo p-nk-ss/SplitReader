@@ -231,6 +231,27 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         }
     }
 
+    /// Question 10 (2026-12-11), iOS only: DeepL's 456 (quota used up) is persistent, like a bad key.
+    @Test("a 456 from DeepL is a persistent quota error with its own short text, not retried")
+    func deepl456() async {
+        let repo = ScriptedTranslationRepository(failOn: ["a"], error: { _ in http(456, "") })
+        let e = singleError(await run(repo, ["a"], .deepl, 0, 0))
+        #expect(e?.persistent == true)
+        #expect(e?.message == "DeepL quota is used up — try a different provider")
+        #expect(e?.short == "DeepL quota is used up")
+        #expect(repo.calls == ["a"])
+        #expect(clock.waits.isEmpty, "no backoff for a used-up quota")
+    }
+
+    @Test("a 456 from any other engine stays its transient HTTP error",
+          arguments: [TranslationProvider.quickTranslate, .googleCloud, .azure])
+    func other456(_ provider: TranslationProvider) async {
+        let repo = ScriptedTranslationRepository(failOn: ["a"], error: { _ in http(456, "") })
+        let e = singleError(await run(repo, ["a"], provider, 0, 0))
+        #expect(e?.persistent == false)
+        #expect(e?.message == "\(provider.displayName) error (456): ")
+    }
+
     @Test("a 403 from a keyless provider is transient and names no API key")
     func keyless403() async {
         let repo = ScriptedTranslationRepository(failOn: ["a"], error: { _ in http(403, "Forbidden") })

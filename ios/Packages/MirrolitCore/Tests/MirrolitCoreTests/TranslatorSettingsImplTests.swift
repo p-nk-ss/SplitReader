@@ -96,6 +96,21 @@ import Testing
         #expect(settings.config.configs[.azure] == ProviderConfig(configured: true, secondaryValue: "westeurope"))
     }
 
+    /// Question 4 (2026-12-11): a key provider is never saved, nor selected, without a key.
+    @Test("saveKey with no key and none stored writes nothing and selects nothing", arguments: [
+        TranslationProvider.azure, .deepl, .googleCloud,
+    ])
+    func saveKeyWithoutAnyKey(_ p: TranslationProvider) async {
+        let (prefs, settings) = newSettings(.quickTranslate)
+
+        await settings.saveKey(p, key: nil, secondary: "westeurope")
+
+        #expect(log.entries.isEmpty)
+        #expect(prefs.translatorName == "QUICK_TRANSLATE")
+        #expect(settings.config.current == .quickTranslate)
+        #expect(endpoints[p] == nil)
+    }
+
     @Test("a secondary value is stored only for a provider that has one")
     func secondaryOnlyWithLabel() async {
         let (_, settings) = newSettings(.quickTranslate)

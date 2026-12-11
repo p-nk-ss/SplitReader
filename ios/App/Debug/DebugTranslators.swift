@@ -48,7 +48,7 @@ struct DebugTranslationTransport: HTTPTransport {
             let text = Self.queryValue("q", of: url) ?? ""
             return try Self.json([[[Self.translated(.quickTranslate, text), text, NSNull(), NSNull(), 10]], NSNull(), "en"])
         case "translation.googleapis.com":
-            try Self.checkKey(Self.queryValue("key", of: url))
+            try Self.checkKey(request.value(forHTTPHeaderField: "X-goog-api-key"))
             let text = Self.formValue("q", of: request) ?? ""
             return try Self.json(["data": ["translations": [["translatedText": Self.translated(.googleCloud, text)]]]])
         case "api-free.deepl.com", "api.deepl.com":

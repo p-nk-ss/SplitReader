@@ -104,5 +104,68 @@ struct ModelStatusTests {
         #expect(Status.notDownloaded.label(provider) == name.map { "\($0) · NOT DOWNLOADED" })
         #expect(Status.unknown.label(provider) == nil)
     }
+
+    /// Question 5 (2026-12-11): after a fallback the line names the translator that answers, with a
+    /// note of the one chosen.
+    @Test("after a fallback the line names who answers, its state when known, and the one chosen")
+    func fallbackLabel() {
+        typealias Status = ReaderTranslationModel.ModelStatus
+        #expect(Status.downloaded.label(.bergamot, fallbackFrom: .system) == "OFFLINE HQ · DOWNLOADED · FALLBACK FROM SYSTEM")
+        #expect(Status.notDownloaded.label(.bergamot, fallbackFrom: .system)
+            == "OFFLINE HQ · NOT DOWNLOADED · FALLBACK FROM SYSTEM")
+        #expect(Status.unknown.label(.bergamot, fallbackFrom: .system) == "OFFLINE HQ · FALLBACK FROM SYSTEM")
+        #expect(Status.downloaded.label(.bergamot, fallbackFrom: .deepl) == "OFFLINE HQ · DOWNLOADED · FALLBACK FROM DEEPL")
+        #expect(Status.unknown.label(.bergamot, fallbackFrom: .googleCloud) == "OFFLINE HQ · FALLBACK FROM GOOGLE CLOUD")
+        #expect(Status.unknown.label(.bergamot, fallbackFrom: .azure) == "OFFLINE HQ · FALLBACK FROM AZURE")
+        #expect(Status.unknown.label(.bergamot, fallbackFrom: .quickTranslate) == "OFFLINE HQ · FALLBACK FROM QUICK TRANSLATE")
+    }
+
+    @Test("System chosen, Offline HQ answering: the model names Offline HQ, checks its pack, keeps System chosen")
+    func systemFallback() async throws {
+        // en→fr: System (the debug double) lacks French, so Offline HQ (its en→fr pack is here) answers.
+        try await withTranslationRig(preferences: preferences(.french)) { rig in
+            await rig.composition.settings.select(.system)
+            let model = await rig.opened(TranslationBooks.numbered(3))
+            model.visibleRange(ReadingPosition(chapter: 0, paragraph: 0),
+                               ReadingPosition(chapter: 0, paragraph: 2))
+            await eventually { model.notice != nil && !model.snapshot.text(0, 0).isEmpty }
+
+            #expect(model.fallback == ReaderTranslationModel.Fallback(requested: .system, servedBy: .bergamot))
+            #expect(model.answering == .bergamot)
+            #expect(model.provider == .system, "the choice stays System")
+            let picker = TranslatorPickerHost.content(model)
+            #expect((picker.free + picker.advanced).filter(\.selected).map(\.provider) == [.system],
+                    "the translator picker keeps System selected")
+
+            await model.checkModel()
+            #expect(model.modelStatus == .downloaded, "Offline HQ's en→fr pack, not System's languages")
+            let content = LanguagePickerContent(
+                tab: .target, detection: model.detection, chosenSource: model.chosenSource, target: model.target,
+                provider: model.answering, modelStatus: model.modelStatus, fallbackFrom: model.fallback?.requested)
+            #expect(content.statusLine == "OFFLINE HQ · DOWNLOADED · FALLBACK FROM SYSTEM")
+
+            // Without a fallback nothing changes: the chosen translator answers.
+            await model.selectProvider(.quickTranslate)
+            await eventually { model.provider == .quickTranslate }
+            #expect(model.fallback == nil)
+            #expect(model.answering == .quickTranslate)
+        }
+    }
+
+    @Test("a state found before the fallback is not shown as the answering translator's")
+    func statusDroppedWhenAnsweringChanges() async throws {
+        try await withTranslationRig(preferences: preferences(.french)) { rig in
+            await rig.composition.settings.select(.system)
+            let model = await rig.opened(TranslationBooks.numbered(3))
+            await model.checkModel()  // before any segment: System is asked, and lacks French
+            #expect(model.fallback == nil)
+            #expect(model.modelStatus == .notDownloaded)
+
+            model.visibleRange(ReadingPosition(chapter: 0, paragraph: 0),
+                               ReadingPosition(chapter: 0, paragraph: 2))
+            await eventually { model.fallback != nil }
+            #expect(model.modelStatus == .unknown, "System's answer is no claim about Offline HQ's pack")
+        }
+    }
 }
 #endif

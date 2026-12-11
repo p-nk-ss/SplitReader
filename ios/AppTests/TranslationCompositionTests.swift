@@ -383,8 +383,7 @@ struct TranslationCompositionTests {
                 #expect(sent.count == 3)
                 #expect(sent.first?.value(forHTTPHeaderField: "Authorization") == "DeepL-Auth-Key d-secret", "refuses: \(refuses)")
                 #expect(sent.dropFirst().first?.value(forHTTPHeaderField: "Ocp-Apim-Subscription-Key") == "a-secret", "refuses: \(refuses)")
-                let query = sent.last?.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
-                #expect(query?.first { $0.name == "key" }?.value == "g-secret", "refuses: \(refuses)")
+                #expect(sent.last?.value(forHTTPHeaderField: "X-goog-api-key") == "g-secret", "refuses: \(refuses)")
             }
         }
     }

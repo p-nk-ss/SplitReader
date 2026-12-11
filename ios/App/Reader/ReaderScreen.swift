@@ -269,8 +269,8 @@ private struct LanguagePickerHost: View {
     var body: some View {
         LanguagePickerSheet(
             tab: tab, detection: translation.detection, chosenSource: translation.chosenSource,
-            target: translation.target, provider: translation.provider, modelStatus: translation.modelStatus,
-            palette: palette,
+            target: translation.target, provider: translation.answering, modelStatus: translation.modelStatus,
+            fallbackFrom: translation.fallback?.requested, palette: palette,
             onSelectSource: { translation.setSourceLanguage($0) },
             onSelectTarget: { translation.setTargetLanguage($0) },
             onOpen: { await translation.checkModel() })

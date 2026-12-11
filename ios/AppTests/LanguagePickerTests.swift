@@ -12,10 +12,24 @@ struct LanguagePickerTests {
     private static func content(
         _ tab: LanguagePickerTab, detection: SourceDetection = .supported(.german), chosen: Language? = nil,
         target: Language = .russian, provider: TranslationProvider = .bergamot,
-        status: ReaderTranslationModel.ModelStatus = .unknown
+        status: ReaderTranslationModel.ModelStatus = .unknown, fallbackFrom: TranslationProvider? = nil
     ) -> LanguagePickerContent {
         LanguagePickerContent(
-            tab: tab, detection: detection, chosenSource: chosen, target: target, provider: provider, modelStatus: status)
+            tab: tab, detection: detection, chosenSource: chosen, target: target, provider: provider, modelStatus: status,
+            fallbackFrom: fallbackFrom)
+    }
+
+    @Test("after a fallback the TO strip speaks of the translator that answers")
+    func fallbackStrip() {
+        let deepl = Self.content(.target, provider: .bergamot, status: .downloaded, fallbackFrom: .deepl)
+        #expect(deepl.statusLine == "OFFLINE HQ · DOWNLOADED · FALLBACK FROM DEEPL")
+        #expect(deepl.privacy == .onDevice, "the text is not sent to DeepL while Offline HQ answers")
+        let system = Self.content(.target, provider: .bergamot, status: .unknown, fallbackFrom: .system)
+        #expect(system.statusLine == "OFFLINE HQ · FALLBACK FROM SYSTEM")
+        // No fallback: as before.
+        #expect(Self.content(.target, provider: .system, status: .downloaded).statusLine == "SYSTEM · DOWNLOADED")
+        #expect(Self.content(.target, provider: .deepl, status: .unknown).statusLine == nil)
+        #expect(Self.content(.source, provider: .bergamot, status: .downloaded, fallbackFrom: .system).statusLine == nil)
     }
 
     private static func tile(_ language: Language, in content: LanguagePickerContent) -> LanguagePickerTile {
@@ -213,5 +227,45 @@ struct LanguagePickerTests {
             try? await Task.sleep(for: .milliseconds(5))
         }
         #expect(checks == 1)
+    }
+
+    @Test("the picker asks again when the translator that answers changes while it is open, not on other changes")
+    func checksAgainWhenAnsweringChanges() async throws {
+        var checks = 0
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
+        func sheet(_ provider: TranslationProvider, _ status: ReaderTranslationModel.ModelStatus,
+                   fallbackFrom: TranslationProvider?) -> LanguagePickerSheet {
+            LanguagePickerSheet(
+                tab: .target, detection: .supported(.english), chosenSource: nil, target: .french, provider: provider,
+                modelStatus: status, fallbackFrom: fallbackFrom,
+                palette: ReaderPalette.of(.PAPER), onSelectSource: { _ in }, onSelectTarget: { _ in },
+                onOpen: { checks += 1 })
+        }
+        let host = UIHostingController(rootView: sheet(.system, .unknown, fallbackFrom: nil))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func settle(until count: Int) async {
+            for _ in 0..<2_000 where checks < count {
+                window.layoutIfNeeded()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            for _ in 0..<10 {
+                window.layoutIfNeeded()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        await settle(until: 1)
+        #expect(checks == 1)
+
+        host.rootView = sheet(.system, .notDownloaded, fallbackFrom: nil)  // its own answer arrives
+        await settle(until: 2)
+        #expect(checks == 1, "a new state is no reason to ask again")
+
+        host.rootView = sheet(.bergamot, .unknown, fallbackFrom: .system)  // the fallback starts
+        await settle(until: 2)
+        #expect(checks == 2)
     }
 }

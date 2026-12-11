@@ -63,9 +63,12 @@ struct LanguagePickerContent: Equatable {
     /// The on-device translator's state on the TO tab, only when known.
     let statusLine: String?
 
+    /// `provider`: the translator that answers (after a fallback, not the one chosen, which is
+    /// `fallbackFrom`).
     init(
         tab: LanguagePickerTab, detection: SourceDetection, chosenSource: Language?, target: Language,
-        provider: TranslationProvider, modelStatus: ReaderTranslationModel.ModelStatus
+        provider: TranslationProvider, modelStatus: ReaderTranslationModel.ModelStatus,
+        fallbackFrom: TranslationProvider? = nil
     ) {
         self.tab = tab
         switch tab {
@@ -82,7 +85,7 @@ struct LanguagePickerContent: Equatable {
             automatic = nil
             tiles = Self.grid(selected: target)
             privacy = Privacy.of(provider)
-            statusLine = modelStatus.label(provider)
+            statusLine = modelStatus.label(provider, fallbackFrom: fallbackFrom)
         }
     }
 
@@ -137,9 +140,11 @@ struct LanguagePickerSheet: View {
     let detection: SourceDetection
     let chosenSource: Language?
     let target: Language
-    /// The translator in use: the TO strip's privacy line and status line.
+    /// The translator that answers: the TO strip's privacy line and status line.
     let provider: TranslationProvider
     let modelStatus: ReaderTranslationModel.ModelStatus
+    /// The translator chosen when another one answers (a fallback), else nil.
+    let fallbackFrom: TranslationProvider?
     let palette: ReaderPalette
     let onSelectSource: (Language?) -> Void
     let onSelectTarget: (Language) -> Void
@@ -151,7 +156,8 @@ struct LanguagePickerSheet: View {
 
     init(
         tab: LanguagePickerTab, detection: SourceDetection, chosenSource: Language?, target: Language,
-        provider: TranslationProvider, modelStatus: ReaderTranslationModel.ModelStatus, palette: ReaderPalette,
+        provider: TranslationProvider, modelStatus: ReaderTranslationModel.ModelStatus,
+        fallbackFrom: TranslationProvider? = nil, palette: ReaderPalette,
         onSelectSource: @escaping (Language?) -> Void, onSelectTarget: @escaping (Language) -> Void,
         onOpen: @escaping () async -> Void
     ) {
@@ -161,6 +167,7 @@ struct LanguagePickerSheet: View {
         self.target = target
         self.provider = provider
         self.modelStatus = modelStatus
+        self.fallbackFrom = fallbackFrom
         self.palette = palette
         self.onSelectSource = onSelectSource
         self.onSelectTarget = onSelectTarget
@@ -170,7 +177,7 @@ struct LanguagePickerSheet: View {
     private var content: LanguagePickerContent {
         LanguagePickerContent(
             tab: tab, detection: detection, chosenSource: chosenSource, target: target, provider: provider,
-            modelStatus: modelStatus)
+            modelStatus: modelStatus, fallbackFrom: fallbackFrom)
     }
 
     var body: some View {
@@ -192,7 +199,9 @@ struct LanguagePickerSheet: View {
         .background(Color(palette.bg).ignoresSafeArea())
         .presentationDetents([.medium, .large])
         .presentationBackground(Color(palette.bg))
-        .task { await onOpen() }
+        // Asked again when the translator that answers changes while the picker is open (a fallback
+        // starting or ending), so the status line does not stay without its state.
+        .task(id: provider) { await onOpen() }
     }
 
     private func header(_ content: LanguagePickerContent) -> some View {
