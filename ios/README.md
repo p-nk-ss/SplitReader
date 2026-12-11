@@ -255,8 +255,9 @@ In the reader, the top bar's Translator button opens the picker (`TranslatorPick
 the bars do not hide while it is open); a key provider without a key opens the key sheet
 (`ApiKeySheet`) over it, and Save stores the key, selects the provider and closes both. Clear forgets
 the key at once; when that provider was the current one no choice is left and Offline HQ serves. A
-bad key is a persistent failure ("Invalid DeepL API key — tap Switch translator to update it"): the
-card's Switch translator (or the compact pill, with a chevron, while the bars are hidden) opens the
+bad key is a persistent failure ("Invalid DeepL API key — tap Switch translator to update it"), and
+so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — try a different provider", the pill
+"DeepL quota is used up"; iOS only, Android shows "DeepL error (456): "): the card's Switch translator (or the compact pill, with a chevron, while the bars are hidden) opens the
 picker. System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
 paragraphs are translated with no second tap. When another engine answered than the one chosen, a

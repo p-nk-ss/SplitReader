@@ -311,6 +311,16 @@ public struct TranslateTextUseCase: Sendable {
                 short: "Invalid \(name) API key"
             )
         }
+        // DeepL's 456: the plan's character quota is used up. Like a bad key it won't come back on a
+        // retry (it lasts until the quota resets): persistent, with Switch translator. iOS only
+        // (Android shows "DeepL error (456): ").
+        if provider == .deepl, let http = error as? TranslationHTTPError, http.status == 456 {
+            return .error(
+                message: "\(name) quota is used up — try a different provider",
+                persistent: true,
+                short: "\(name) quota is used up"
+            )
+        }
         let text: String
         switch error {
         case let e as OfflinePackDownloadError:
