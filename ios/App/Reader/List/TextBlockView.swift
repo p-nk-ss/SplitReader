@@ -1,7 +1,10 @@
+import MirrolitCore
 import UIKit
 
 /// One paragraph drawn with TextKit 1: one `NSLayoutManager` measures it and draws it, so the
-/// measured height is the drawn height (FINDINGS "Decision"). No selection in 1C.
+/// measured height is the drawn height (FINDINGS "Decision"). A selected word is a highlight in colour
+/// only (`setHighlight`), never anything that changes a line break; the point ↔ character geometry for
+/// it is in the extension below.
 ///
 /// The view is larger than its text by `inkOutset` on every side, and its text is drawn that far
 /// in: ink outside the laid-out box (a descender under the last line at a tight line height, an
@@ -36,6 +39,10 @@ final class TextBlockView: UIView {
     private let container = NSTextContainer(size: .zero)
     /// The slices that exist, by band index (one, index 0, when not banded).
     private(set) var slices: [Int: TextSliceView] = [:]
+    /// The paragraph as given to `set(_:)`, before any highlight: what a removed highlight restores.
+    private var plain = NSAttributedString()
+    /// The highlighted range (UTF-16), nil when none; `set(_:)` drops it.
+    private(set) var highlight: Range<Int>?
     /// Whether the text as set asks for justification, and its font size (the em of R11).
     private var asksJustified = false
     private var fontSize: CGFloat = 0
@@ -65,8 +72,11 @@ final class TextBlockView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The paragraph to draw; its plain text is the accessibility label.
+    /// The paragraph to draw; its plain text is the accessibility label. Drops the highlight (the
+    /// owner applies it again).
     func set(_ text: NSAttributedString) {
+        plain = NSAttributedString(attributedString: text)
+        highlight = nil
         storage.setAttributedString(text)
         accessibilityLabel = text.string
         let style = text.length > 0 ? text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle : nil
@@ -196,6 +206,151 @@ final class TextBlockView: UIView {
         layout.drawBackground(forGlyphRange: range, at: origin)
         layout.drawGlyphs(forGlyphRange: range, at: origin)
     }
+}
+
+// MARK: - Selection geometry and the highlight (Plan 2D)
+
+/// Points are in the view's coordinates (the text starts at `inkOutset`, `inkOutset`); offsets are
+/// UTF-16, as `NSLayoutManager`'s. Glyphs and characters are converted only through the layout
+/// manager: hyphenation inserts a hyphen glyph that has no character.
+extension TextBlockView {
+    /// The UTF-16 index of the character under `point`; nil outside every line's ink (the first-line
+    /// indent, the gap after a short last line, above or below the text).
+    func characterIndex(at point: CGPoint) -> Int? {
+        guard layOutForQuery() else { return nil }
+        let p = CGPoint(x: point.x - Self.inkOutset, y: point.y - Self.inkOutset)
+        let glyph = layout.glyphIndex(for: p, in: container)
+        guard glyph < layout.numberOfGlyphs else { return nil }
+        var lineGlyphs = NSRange()
+        let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &lineGlyphs)
+        guard p.y >= line.minY, p.y < line.maxY else { return nil }
+        // The glyph whose box holds the point, by each glyph's own box: `glyphIndex(for:)` and
+        // `boundingRect` answer wrong in a right-to-left line (measured: one glyph off).
+        var ink = CGRect.null
+        var nearest: (glyph: Int, distance: CGFloat)?
+        for g in lineGlyphs.location..<NSMaxRange(lineGlyphs) {
+            let box = rect(ofGlyphs: NSRange(location: g, length: 1))
+            guard !box.isNull, box.width > 0 else { continue }
+            ink = ink.union(box)
+            let distance = p.x < box.minX ? box.minX - p.x : p.x >= box.maxX ? p.x - box.maxX : 0
+            if nearest == nil || distance < nearest!.distance { nearest = (g, distance) }
+        }
+        guard let nearest, p.x >= ink.minX, p.x < ink.maxX else { return nil }
+        return character(ofGlyph: nearest.glyph)
+    }
+
+    /// Where a selection of `range` starts and ends: the bottom of the line of its first character at
+    /// that character's leading edge, and the bottom of the line of its last character at that
+    /// character's trailing edge — left and right in a left-to-right paragraph, mirrored in a
+    /// right-to-left one. Whole characters (a surrogate pair or a combining sequence at an end counts
+    /// as one). Nil for an empty range or one outside the text.
+    func edgeAnchors(for range: Range<Int>) -> (start: CGPoint, end: CGPoint)? {
+        guard let range = validRange(range), layOutForQuery() else { return nil }
+        let text = storage.string as NSString
+        let first = text.rangeOfComposedCharacterSequence(at: range.lowerBound)
+        let last = text.rangeOfComposedCharacterSequence(at: range.upperBound - 1)
+        guard let a = box(of: first), let b = box(of: last) else { return nil }
+        let start = CGPoint(x: isRightToLeft(at: first.location) ? a.glyphs.maxX : a.glyphs.minX, y: a.lineBottom)
+        let end = CGPoint(x: isRightToLeft(at: last.location) ? b.glyphs.minX : b.glyphs.maxX, y: b.lineBottom)
+        return (start.offsetBy(Self.inkOutset), end.offsetBy(Self.inkOutset))
+    }
+
+    /// Android's selected span (ReaderPane.kt:814-850): `accentSoft` behind the range, the text in
+    /// `accent`, its first and last characters underlined. Nil (or an empty range, or one outside the
+    /// text) removes it. Colour only: nothing that changes a glyph's size, so no line break and no
+    /// height changes. `set(_:)` drops it.
+    func setHighlight(_ range: Range<Int>?, palette: ReaderThemeKey) {
+        let wanted = range.flatMap(validRange)
+        guard wanted != nil || highlight != nil else { return }
+        let colours = ReaderPalette.of(palette)
+        storage.beginEditing()
+        if let old = highlight { removeHighlight(old) }
+        if let wanted {
+            let all = NSRange(location: wanted.lowerBound, length: wanted.count)
+            storage.addAttributes([.backgroundColor: colours.accentSoft, .foregroundColor: colours.accent], range: all)
+            let text = storage.string as NSString
+            let first = text.rangeOfComposedCharacterSequence(at: wanted.lowerBound)
+            let last = text.rangeOfComposedCharacterSequence(at: wanted.upperBound - 1)
+            for edge in [first, last] {
+                storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: edge)
+            }
+        }
+        storage.endEditing()
+        highlight = wanted
+        redrawSlices()
+    }
+
+    /// Every line's fragment rect and glyph range, in text coordinates, laid out at the view's width
+    /// (tests: a highlight must leave them as they were).
+    var lineFragments: [(rect: CGRect, glyphs: NSRange)] {
+        guard layOutForQuery() else { return [] }
+        var lines: [(CGRect, NSRange)] = []
+        layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs)) {
+            rect, _, _, glyphs, _ in lines.append((rect, glyphs))
+        }
+        return lines
+    }
+
+    /// The text's attributes back to the paragraph's own over `range`.
+    private func removeHighlight(_ range: Range<Int>) {
+        let r = NSRange(location: range.lowerBound, length: range.count)
+        storage.removeAttribute(.backgroundColor, range: r)
+        storage.removeAttribute(.underlineStyle, range: r)
+        storage.removeAttribute(.foregroundColor, range: r)
+        plain.enumerateAttribute(.foregroundColor, in: r) { value, sub, _ in
+            if let value { storage.addAttribute(.foregroundColor, value: value, range: sub) }
+        }
+    }
+
+    private func validRange(_ range: Range<Int>) -> Range<Int>? {
+        range.lowerBound >= 0 && range.upperBound <= storage.length && !range.isEmpty ? range : nil
+    }
+
+    /// The text laid out at the view's own width (when it has one); false when there is nothing to ask.
+    private func layOutForQuery() -> Bool {
+        if bounds.width > 0 { setTextWidth(max(0, bounds.width - 2 * Self.inkOutset)) }
+        guard container.size.width > 0, storage.length > 0 else { return false }
+        layout.ensureLayout(for: container)
+        return true
+    }
+
+    /// The character a glyph shows; for a glyph with none (the hyphen hyphenation inserts at a line's
+    /// end), the character before it — the end of the word it splits.
+    private func character(ofGlyph glyph: Int) -> Int? {
+        let chars = layout.characterRange(forGlyphRange: NSRange(location: glyph, length: 1), actualGlyphRange: nil)
+        let index = chars.length > 0 ? chars.location : chars.location - 1
+        return storage.length > 0 ? min(max(0, index), storage.length - 1) : nil
+    }
+
+    /// The glyphs' box of a character range and the bottom of the line it is on, in text coordinates.
+    private func box(of characters: NSRange) -> (glyphs: CGRect, lineBottom: CGFloat)? {
+        let glyphs = layout.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
+        guard glyphs.length > 0, glyphs.location < layout.numberOfGlyphs else { return nil }
+        let rect = rect(ofGlyphs: glyphs)
+        guard !rect.isNull else { return nil }
+        let line = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        return (rect, line.maxY)
+    }
+
+    /// The box `glyphs` take on their line (one line's glyphs), as a selection of them would be
+    /// drawn: right in a right-to-left run, unlike `boundingRect(forGlyphRange:)`.
+    private func rect(ofGlyphs glyphs: NSRange) -> CGRect {
+        var union = CGRect.null
+        layout.enumerateEnclosingRects(
+            forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
+        ) { rect, _ in union = union.union(rect) }
+        return union
+    }
+
+    /// The paragraph's direction at `index` (`ParagraphLayout` sets it from its first strong letter).
+    private func isRightToLeft(at index: Int) -> Bool {
+        (storage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?
+            .baseWritingDirection == .rightToLeft
+    }
+}
+
+private extension CGPoint {
+    func offsetBy(_ d: CGFloat) -> CGPoint { CGPoint(x: x + d, y: y + d) }
 }
 
 /// One drawn part of a `TextBlockView`: the whole paragraph, or one band of a tall one. Its backing

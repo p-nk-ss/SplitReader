@@ -48,6 +48,8 @@ final class ParagraphCell: ReaderRowCell {
     let placeholder = TranslationPlaceholderView()
     let noteView = ParagraphNoteView()
     let rule = UIView()
+    /// The selection's two ends, above everything else in the cell.
+    let handles = SelectionHandlesView()
     /// "Download and translate" was tapped for this language.
     var onDownload: ((Language) -> Void)?
 
@@ -57,6 +59,13 @@ final class ParagraphCell: ReaderRowCell {
     private var variant = 0
     /// The paragraph last configured, and whether its column showed the placeholder.
     private var shown: (chapter: Int, paragraph: Int, placeholder: Bool)?
+    /// The selected range of the original and the paragraph it belongs to: applied again after every
+    /// configure of that paragraph, dropped when the cell shows another one or goes back to the pool.
+    private var selection: (range: Range<Int>, palette: ReaderThemeKey, chapter: Int, paragraph: Int)?
+    /// The cell's accessibility elements without the handles (nil: UIKit finds them).
+    private var baseElements: [Any]?
+    /// The z position the list's layout gives the cell.
+    private var layoutZPosition: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -67,6 +76,7 @@ final class ParagraphCell: ReaderRowCell {
         translationColumn.clipsToBounds = false
         for view in [translationBlock, placeholder, noteView] as [UIView] { translationColumn.addSubview(view) }
         noteView.onTap = { [weak self] language in self?.onDownload?(language) }
+        contentView.addSubview(handles)
     }
 
     /// A cell taken from the pool shows its paragraph afresh: no cross-fade, even for the paragraph
@@ -75,6 +85,8 @@ final class ParagraphCell: ReaderRowCell {
         super.prepareForReuse()
         shown = nil
         placeholder.setShimmerRunning(false)
+        dropSelection()
+        translationColumn.alpha = 1
     }
 
     func configure(
@@ -87,6 +99,11 @@ final class ParagraphCell: ReaderRowCell {
         textBlock.isColumn = translation != nil
         textBlock.set(text)
         textBlock.accessibilityIdentifier = "original_\(chapter)_\(paragraph)"
+        if let selection, selection.chapter == chapter, selection.paragraph == paragraph {
+            textBlock.setHighlight(selection.range, palette: selection.palette)
+        } else {
+            dropSelection()
+        }
         let wasPlaceholder = shown.map { $0.chapter == chapter && $0.paragraph == paragraph && $0.placeholder } ?? false
         self.translation = translation
         variant = Self.variant(of: translation)
@@ -125,14 +142,15 @@ final class ParagraphCell: ReaderRowCell {
             if !noteView.isHidden { elements += noteView.elements }
             if !placeholder.isHidden { elements.append(placeholder) }
             if !translationBlock.isHidden, !translationBlock.attributedText.string.isEmpty { elements.append(translationBlock) }
-            accessibilityElements = elements
+            baseElements = elements
         } else {
             translationColumn.isHidden = true
             rule.isHidden = true
             placeholder.configure(nil, palette: ReaderPalette.of(.PAPER), shimmer: false)
             translationBlock.set(NSAttributedString())
-            accessibilityElements = nil
+            baseElements = nil
         }
+        updateAccessibilityElements()
         shown = (chapter, paragraph, isPlaceholder)
         setNeedsLayout()
     }
@@ -234,6 +252,8 @@ final class ParagraphCell: ReaderRowCell {
         super.layoutSubviews()
         let f = frames(width: bounds.width)
         textBlock.frame = TextBlockView.frame(forText: f.original)
+        handles.frame = contentView.bounds
+        placeHandles()
         guard translation != nil else { return }
         rule.frame = f.rule
         translationColumn.frame = f.column
@@ -249,6 +269,87 @@ final class ParagraphCell: ReaderRowCell {
     func updateBands() {
         textBlock.updateBands()
         if !translationBlock.isHidden { translationBlock.updateBands() }
+    }
+
+    // MARK: Selection (Plan 2D)
+
+    /// The UTF-16 index of the original's character under `pointInCell` (the cell's coordinates); nil
+    /// off the original text (its margins, its indent, the translation column, the note).
+    func originalIndex(at pointInCell: CGPoint) -> Int? {
+        textBlock.characterIndex(at: textBlock.convert(pointInCell, from: self))
+    }
+
+    /// Highlights `range` of the original and shows the handles at its two ends (nil: none). Colour
+    /// and two views only — no height changes; kept across configures of the same paragraph.
+    func setSelection(_ range: Range<Int>?, palette: ReaderThemeKey) {
+        guard let range, let shown else {
+            dropSelection()
+            updateAccessibilityElements()
+            return
+        }
+        textBlock.setHighlight(range, palette: palette)
+        guard textBlock.highlight != nil else {
+            dropSelection()
+            updateAccessibilityElements()
+            return
+        }
+        selection = (range, palette, shown.chapter, shown.paragraph)
+        updateZPosition()
+        placeHandles()
+        updateAccessibilityElements()
+    }
+
+    /// The handles' dot centres in the cell's coordinates (nil: no selection shown).
+    func handleCentres() -> (start: CGPoint, end: CGPoint)? {
+        guard let selection, let anchors = textBlock.edgeAnchors(for: selection.range) else { return nil }
+        return (
+            SelectionHandlesView.centre(forAnchor: textBlock.convert(anchors.start, to: self)),
+            SelectionHandlesView.centre(forAnchor: textBlock.convert(anchors.end, to: self)))
+    }
+
+    /// The translation column's opacity while a selection is shown (1 without one).
+    func setTranslationAlpha(_ alpha: CGFloat) {
+        translationColumn.alpha = alpha
+    }
+
+    private func dropSelection() {
+        selection = nil
+        textBlock.setHighlight(nil, palette: .PAPER)
+        handles.hide()
+        updateZPosition()
+    }
+
+    /// The handles may reach below the cell into the next row's, which UIKit composites above this one
+    /// as often as not (measured, Task 3): while it shows a selection the cell is lifted above its
+    /// neighbours. Compositing only — touches and layout are unaffected.
+    override func apply(_ layoutAttributes: UICollectionViewLayoutAttributes) {
+        super.apply(layoutAttributes)
+        layoutZPosition = CGFloat(layoutAttributes.zIndex)
+        updateZPosition()
+    }
+
+    private func updateZPosition() {
+        layer.zPosition = selection == nil ? layoutZPosition : layoutZPosition + 1
+    }
+
+    /// The handles at the selection's ends, as the original is laid out now.
+    private func placeHandles() {
+        guard let selection, let anchors = textBlock.edgeAnchors(for: selection.range) else {
+            handles.hide()
+            return
+        }
+        handles.show(
+            start: textBlock.convert(anchors.start, to: handles), end: textBlock.convert(anchors.end, to: handles),
+            color: ReaderPalette.of(selection.palette).accent)
+    }
+
+    /// The handles follow the other elements while they show (a one-column cell lets UIKit find them).
+    private func updateAccessibilityElements() {
+        guard let baseElements else {
+            accessibilityElements = nil
+            return
+        }
+        accessibilityElements = handles.isShowing ? baseElements + [handles.start, handles.end] : baseElements
     }
 
     /// The translation's text as drawn (tests).
