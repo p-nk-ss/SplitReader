@@ -1,0 +1,280 @@
+import MirrolitCore
+import SwiftUI
+import Testing
+import UIKit
+@testable import Mirrolit
+
+/// The word bubble (reader notes §7.3, Plan 2D "Differs" 2–3): what it says for each state, where it
+/// sits over the reader, its limits at small widths and large text, and that it lies over the list
+/// without moving it.
+@MainActor
+struct WordBubbleTests {
+    private static func selection(
+        _ translation: SelectionTranslation, type: SelectionType = .word, word: String = "run"
+    ) -> WordSelection {
+        WordSelection(word: word, chapter: 0, paragraph: 1, start: 0, end: 3, type: type, translation: translation)
+    }
+
+    private static func make(_ translation: SelectionTranslation, type: SelectionType = .word) -> WordBubbleContent {
+        WordBubbleContent.make(selection(translation, type: type), source: .english, target: .german)
+    }
+
+    // MARK: Content
+
+    @Test("each state's body, Android's strings verbatim; WORD for a pressed word, SENTENCE for a dragged range")
+    func contentPerState() {
+        let pending = Self.make(.pending)
+        #expect(pending.header == "WORD")
+        #expect(pending.selected == "run")
+        #expect(pending.body == .pending("Release to translate"))
+
+        #expect(Self.make(.pending, type: .sentence).header == "SENTENCE")
+        #expect(Self.make(.translating(downloadProgress: nil), type: .sentence)
+            == WordBubbleContent(header: "SENTENCE", selected: "run", body: .progress("Translating…")))
+        // Kotlin `(it * 100).toInt()`: truncated.
+        #expect(Self.make(.translating(downloadProgress: 0.427)).body == .progress("Downloading language model… 42%"))
+        #expect(Self.make(.translating(downloadProgress: 0)).body == .progress("Downloading language model… 0%"))
+        #expect(Self.make(.ready(text: "laufen", notice: nil)).body == .ready(text: "laufen", notice: nil))
+        // The state's own text, whatever its source (a use case's short error, a lookup reason).
+        #expect(Self.make(.failed("DeepL API key isn't set")).body == .failed("DeepL API key isn't set"))
+        #expect(Self.make(.failed("Already in German"), type: .sentence)
+            == WordBubbleContent(header: "SENTENCE", selected: "run", body: .failed("Already in German")))
+    }
+
+    @Test("a translation from another translator carries the fallback strip's line; none without the reader's source")
+    func fallbackLine() {
+        let unsupported = FallbackNote(requested: .deepl, servedBy: .bergamot, reason: .unsupportedPair)
+        #expect(Self.make(.ready(text: "laufen", notice: unsupported)).body
+            == .ready(text: "laufen", notice: "DeepL doesn't support EN→DE — translated by Offline HQ"))
+        let unavailable = FallbackNote(requested: .system, servedBy: .bergamot, reason: .engineUnavailable)
+        #expect(Self.make(.ready(text: "laufen", notice: unavailable)).body
+            == .ready(text: "laufen", notice: "System (Apple) isn't available on this device — translated by Offline HQ"))
+        let noSource = WordBubbleContent.make(
+            Self.selection(.ready(text: "laufen", notice: unsupported)), source: nil, target: .german)
+        #expect(noSource.body == .ready(text: "laufen", notice: nil))
+    }
+
+    @Test("VoiceOver hears the bubble when it appears and its body when it becomes an answer; not a drag, a progress or a close")
+    func announcements() {
+        let pending = Self.make(.pending)
+        let translating = Self.make(.translating(downloadProgress: nil))
+        let ready = Self.make(.ready(text: "laufen", notice: nil))
+        let failed = Self.make(.failed("Translation was interrupted — tap the word again"))
+        #expect(WordBubbleContent.announcement(from: nil, to: translating) == "WORD: run. Translating…")
+        #expect(WordBubbleContent.announcement(from: translating, to: ready) == "laufen")
+        #expect(WordBubbleContent.announcement(from: translating, to: failed)
+            == "Translation was interrupted — tap the word again")
+        #expect(WordBubbleContent.announcement(from: ready, to: ready) == nil)
+        #expect(WordBubbleContent.announcement(from: ready, to: pending) == nil)
+        #expect(WordBubbleContent.announcement(from: pending, to: translating) == nil)
+        #expect(WordBubbleContent.announcement(from: ready, to: nil) == nil)
+    }
+
+    // MARK: Size
+
+    private static let palette = ReaderPalette.of(.PAPER)
+
+    private static func traits(_ size: DynamicTypeSize) -> UITraitCollection {
+        UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+    }
+
+    @Test("at 320 pt and the largest text size nothing is cut: each part adds its whole height (the selected text, the answer, the fallback line)", arguments: [
+        DynamicTypeSize.large, .accessibility5,
+    ])
+    func nothingClipped(size: DynamicTypeSize) {
+        // Each fewer than the line limits at AX5 (several lines there, one or two at the default size).
+        let selected = "run fast now and then"
+        let answer = "schnell laufen und dann"
+        let notice = "DeepL doesn't support EN→DE — translated by Offline HQ"
+        let width: CGFloat = 320 - 2 * WordBubble.outerPadding
+        let inner = width - 2 * WordBubble.innerPadding
+        let t = Self.traits(size)
+        func bubble(_ selected: String, _ answer: String, _ notice: String?) -> CGSize {
+            Hosted.size(
+                WordBubble(
+                    content: WordBubbleContent(header: "SENTENCE", selected: selected, body: .ready(text: answer, notice: notice)),
+                    palette: Self.palette, maxHeight: 10_000, onClose: {}),
+                width: width, dynamicType: size)
+        }
+        let full = bubble(selected, answer, notice)
+        #expect(full.width <= width)
+        let selectedFont = ChromeFonts.serifUIFont(15, weight: .medium, italic: true, traits: t)
+        let answerFont = ChromeFonts.serifUIFont(14, weight: .regular, italic: true, traits: t)
+        let noticeFont = ChromeFonts.serifUIFont(11, weight: .regular, italic: false, traits: t)
+        // Against the same bubble with one word in that part: the difference is the rest of its lines.
+        let selectedGrows = Hosted.textHeight(selected, selectedFont, width: inner) - Hosted.textHeight("run", selectedFont, width: inner)
+        let answerGrows = Hosted.textHeight(answer, answerFont, width: inner) - Hosted.textHeight("laufen", answerFont, width: inner)
+        #expect(full.height - bubble("run", answer, notice).height >= selectedGrows - 1, "\(size)")
+        #expect(full.height - bubble(selected, "laufen", notice).height >= answerGrows - 1, "\(size)")
+        #expect(full.height - bubble(selected, answer, nil).height >= Hosted.textHeight(notice, noticeFont, width: inner) - 1, "\(size)")
+    }
+
+    @Test("the selected text stops at 6 lines and the answer at 8")
+    func lineLimits() {
+        let long = Array(repeating: "word", count: 400).joined(separator: " ")
+        let width: CGFloat = 361
+        let t = Self.traits(.large)
+        let selectedLine = ChromeFonts.serifUIFont(15, weight: .medium, italic: true, traits: t).lineHeight
+        let answerLine = ChromeFonts.serifUIFont(14, weight: .regular, italic: true, traits: t).lineHeight
+        let header = max(ChromeFonts.monoUIFont(11, weight: .regular, traits: t).lineHeight, 20)
+        func height(_ content: WordBubbleContent) -> CGFloat {
+            Hosted.size(WordBubble(content: content, palette: Self.palette, maxHeight: 10_000, onClose: {}), width: width, dynamicType: .large)
+                .height
+        }
+        let frame = 2 * WordBubble.innerPadding + header + 3 * WordBubble.spacing + 1
+
+        let selected = height(WordBubbleContent(header: "SENTENCE", selected: long, body: .failed("x")))
+        #expect(selected <= frame + 6.5 * selectedLine + 2 * answerLine)
+        #expect(selected >= frame + 5.5 * selectedLine)
+        let answered = height(WordBubbleContent(header: "WORD", selected: "x", body: .ready(text: long, notice: nil)))
+        #expect(answered <= frame + 2 * selectedLine + 8.5 * answerLine)
+        #expect(answered >= frame + 7.5 * answerLine)
+    }
+
+    @Test("at the largest text size a long bubble keeps to its height limit (it scrolls inside)")
+    func heightLimit() {
+        let long = Array(repeating: "word", count: 60).joined(separator: " ")
+        let content = WordBubbleContent(header: "SENTENCE", selected: long, body: .ready(text: long, notice: "a notice"))
+        let limited = Hosted.size(
+            WordBubble(content: content, palette: Self.palette, maxHeight: 400, onClose: {}), width: 288, dynamicType: .accessibility5)
+        #expect(limited.height <= 400)
+        #expect(limited.height >= 380, "the limit is used, not left empty")
+    }
+
+    // MARK: Over the reader
+
+    @Observable
+    final class Chrome {
+        var bubble = true
+        var bars = true
+        var bubbleFrame: CGRect?
+        var footerFrame: CGRect?
+        var content = WordBubbleContent(header: "WORD", selected: "run", body: .progress("Translating…"))
+    }
+
+    /// `content` under the reader's bottom chrome, probing the bubble's and the footer's frames.
+    struct ChromeHost<Content: View>: View {
+        let chrome: Chrome
+        @ViewBuilder let content: () -> Content
+
+        var body: some View {
+            content().modifier(ReaderBottomChrome(
+                bubbleShown: chrome.bubble, barsVisible: chrome.bars,
+                bubble: { maxHeight in
+                    WordBubble(content: chrome.content, palette: WordBubbleTests.palette, maxHeight: maxHeight, onClose: {})
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { chrome.bubbleFrame = $0 }
+                },
+                footer: {
+                    ReaderStatusFooter(chapterIndex: 0, chapterCount: 3, progress: 0.2, languages: "EN → DE", palette: WordBubbleTests.palette)
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { chrome.footerFrame = $0 }
+                }))
+        }
+    }
+
+    private static func window<V: View>(_ view: V, size: CGSize) -> (UIWindow, UIHostingController<V>) {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: size)
+        let host = UIHostingController(rootView: view)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        return (window, host)
+    }
+
+    private static func settle(_ window: UIWindow) async {
+        for _ in 0..<20 {
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test("the bubble sits 16 pt above the footer while the bars show and 16 pt above the bottom safe area without; 16 pt from the sides on a phone, 520 pt wide at most")
+    func placement() async throws {
+        for size in [ReaderListHarness.phone, CGSize(width: 1000, height: 800)] {
+            let chrome = Chrome()
+            let (window, host) = Self.window(ChromeHost(chrome: chrome) { Color.clear }, size: size)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            await Self.settle(window)
+            let bubble = try #require(chrome.bubbleFrame)
+            let footer = try #require(chrome.footerFrame)
+            #expect(abs(bubble.maxY + WordBubble.outerPadding - footer.minY) <= 0.5, "\(size): \(bubble) over \(footer)")
+            if size.width < 600 {
+                #expect(abs(bubble.minX - WordBubble.outerPadding) <= 0.5)
+                #expect(abs(bubble.width - (size.width - 2 * WordBubble.outerPadding)) <= 0.5)
+            } else {
+                #expect(abs(bubble.width - WordBubble.maxWidth) <= 0.5)
+                #expect(abs(bubble.midX - size.width / 2) <= 0.5)
+            }
+
+            chrome.bars = false
+            await Self.settle(window)
+            let safeBottom = size.height - host.view.safeAreaInsets.bottom
+            let hidden = try #require(chrome.bubbleFrame)
+            #expect(abs(hidden.maxY + WordBubble.outerPadding - safeBottom) <= 0.5, "\(size): \(hidden), safe bottom \(safeBottom)")
+        }
+    }
+
+    @Test("over the reader the bubble keeps to half its height at the largest text size")
+    func halfTheReader() async throws {
+        let chrome = Chrome()
+        let long = Array(repeating: "word", count: 80).joined(separator: " ")
+        chrome.content = WordBubbleContent(header: "SENTENCE", selected: long, body: .ready(text: long, notice: nil))
+        let (window, host) = Self.window(
+            ChromeHost(chrome: chrome) { Color.clear }.environment(\.dynamicTypeSize, .accessibility5), size: ReaderListHarness.phone)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        await Self.settle(window)
+        let bubble = try #require(chrome.bubbleFrame)
+        let insets = host.view.safeAreaInsets
+        let reader = ReaderListHarness.phone.height - insets.top - insets.bottom
+        #expect(bubble.height <= reader / 2, "\(bubble.height) of \(reader)")
+        #expect(bubble.height >= reader / 2 - 2 * WordBubble.outerPadding - 1)
+    }
+
+    @Test("the bubble lies over the list: the list's frame, offset and insets are the same with and without it; a touch on it never reaches the list")
+    func overTheList() async throws {
+        let book = makeBook([("One", prose(30), [])])
+        let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        let chrome = Chrome()
+        chrome.bubble = false
+        let (window, host) = Self.window(
+            ChromeHost(chrome: chrome) {
+                ReaderList(
+                    content: content, appearance: .defaults, pendingJump: nil, startsAtTop: true, flushToken: 0,
+                    onJumpConsumed: {}, onPositionChanged: { _ in }, onBookEndChanged: { _ in },
+                    selection: nil, wordHighlightEnabled: true, onWordPressed: { _, _, _ in }, onSelectionDrag: { _, _ in },
+                    onSelectionDragEnd: {}, onTap: {})
+            }, size: ReaderListHarness.phone)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        await Self.settle(window)
+        let list = try #require(Self.controller(in: host))
+        let view: UICollectionView = try #require(list.collectionView)
+        view.setContentOffset(CGPoint(x: 0, y: 700), animated: false)
+        await Self.settle(window)
+        func state() -> [CGFloat] {
+            let frame = list.view.convert(list.view.bounds, to: window)
+            let inset = view.adjustedContentInset
+            // Not the content size: UIKit measures more estimated rows on any layout pass.
+            return [frame.minX, frame.minY, frame.width, frame.height, view.contentOffset.y, inset.top, inset.bottom]
+        }
+        let without = state()
+
+        chrome.bubble = true
+        await Self.settle(window)
+        #expect(state() == without)
+        let bubble = try #require(chrome.bubbleFrame)
+        let onBubble = window.hitTest(CGPoint(x: bubble.midX, y: bubble.midY), with: nil)
+        #expect(onBubble?.isDescendant(of: view) == false, "\(String(describing: onBubble))")
+        let above = window.hitTest(CGPoint(x: bubble.midX, y: bubble.minY - 40), with: nil)
+        #expect(above?.isDescendant(of: view) == true, "\(String(describing: above))")
+
+        chrome.bubble = false
+        await Self.settle(window)
+        #expect(state() == without)
+    }
+
+    private static func controller(in view: UIViewController) -> ReaderListController? {
+        if let c = view as? ReaderListController { return c }
+        for child in view.children { if let c = controller(in: child) { return c } }
+        return nil
+    }
+}

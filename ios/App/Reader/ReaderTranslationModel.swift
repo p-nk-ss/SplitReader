@@ -877,7 +877,7 @@ final class ReaderTranslationModel {
 
     /// The fallback strip's text (`ReaderChrome.kt` `fallbackNoticeText`): language codes upper-cased,
     /// no spaces around the arrow.
-    static func fallbackNoticeText(
+    nonisolated static func fallbackNoticeText(
         requested: TranslationProvider, servedBy: TranslationProvider, reason: FallbackReason, source: Language,
         target: Language
     ) -> String {

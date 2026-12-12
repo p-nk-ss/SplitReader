@@ -11,8 +11,10 @@ import SwiftUI
 /// `update(sourceLanguage:)`). While the translation is shown the divider's grip lies over the
 /// columns: prominent while `barsVisible`; a drag's release (or a VoiceOver step) hands
 /// `onSplitRatio` the new ratio once, for the reader to store through `LiveAppearance`. `selection`
-/// reaches the controller when it changed (`setSelection`); a long press on a word calls
-/// `onWordPressed` unless `wordHighlightEnabled` is false.
+/// reaches the controller when it changed (`setSelection`) — the owner hands back its selection
+/// after every drag report, since the next clamp reads the other end from it; a long press on a word
+/// calls `onWordPressed` unless `wordHighlightEnabled` is false; a handle's moves call
+/// `onSelectionDrag` and its release (or cancel) `onSelectionDragEnd`.
 struct ReaderList: UIViewControllerRepresentable {
     let content: ReaderContent
     let appearance: ReadingAppearance
@@ -28,9 +30,11 @@ struct ReaderList: UIViewControllerRepresentable {
     var onDownload: (Language) -> Void = { _ in }
     var barsVisible = true
     var onSplitRatio: (Float) -> Void = { _ in }
-    var selection: ListSelection?
-    var wordHighlightEnabled = true
-    var onWordPressed: ((_ chapter: Int, _ paragraph: Int, _ utf16Offset: Int) -> Void)?
+    let selection: ListSelection?
+    let wordHighlightEnabled: Bool
+    let onWordPressed: (_ chapter: Int, _ paragraph: Int, _ utf16Offset: Int) -> Void
+    let onSelectionDrag: (_ start: Int, _ end: Int) -> Void
+    let onSelectionDragEnd: () -> Void
     var onTap: () -> Void
 
     final class Coordinator {
@@ -64,6 +68,8 @@ struct ReaderList: UIViewControllerRepresentable {
         controller.barsVisible = barsVisible
         controller.wordHighlightEnabled = wordHighlightEnabled
         controller.onWordPressed = onWordPressed
+        controller.onSelectionDrag = onSelectionDrag
+        controller.onSelectionDragEnd = onSelectionDragEnd
         if let old = seen.content, let oldAppearance = seen.appearance,
            !Self.sameContent(old, content) || oldAppearance != appearance {
             if old.book.filePath != content.book.filePath {

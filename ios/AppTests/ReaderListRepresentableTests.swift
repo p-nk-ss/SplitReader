@@ -23,6 +23,12 @@ struct ReaderListRepresentableTests {
         var sourceLanguage: String?
         var ranges = 0
         var downloads: [Language] = []
+        var selection: ListSelection?
+        var wordHighlight = true
+        var pressed: [[Int]] = []
+        var drags: [[Int]] = []
+        var dragEnds = 0
+        var taps = 0
     }
 
     struct Host: View {
@@ -44,7 +50,10 @@ struct ReaderListRepresentableTests {
                     model.jump = nil
                 },
                 onPositionChanged: { model.positions.append($0) }, onBookEndChanged: { _ in },
-                onVisibleRange: { _, _ in model.ranges += 1 }, onDownload: { model.downloads.append($0) }, onTap: {})
+                onVisibleRange: { _, _ in model.ranges += 1 }, onDownload: { model.downloads.append($0) },
+                selection: model.selection, wordHighlightEnabled: model.wordHighlight,
+                onWordPressed: { model.pressed.append([$0, $1, $2]) }, onSelectionDrag: { model.drags.append([$0, $1]) },
+                onSelectionDragEnd: { model.dragEnds += 1 }, onTap: { model.taps += 1 })
         }
     }
 
@@ -213,5 +222,53 @@ struct ReaderListRepresentableTests {
         let cell = try #require(list.collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? ParagraphCell)
         cell.noteView.button.sendActions(for: .touchUpInside)
         #expect(model.downloads == [.german])
+    }
+
+    @Test("the selection, the word highlight switch and the selection callbacks reach the controller, and follow the model")
+    func selectionPassesThrough() async throws {
+        let book = makeBook([("One", prose(20), [])])
+        let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        let model = Model()
+        model.startsAtTop = true
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
+        let host = UIHostingController(rootView: Host(model: model, content: content))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        func settle() async {
+            for _ in 0..<20 {
+                window.layoutIfNeeded()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        await settle()
+        let list = try #require(Self.controller(in: host))
+
+        let selected = ListSelection(chapter: 0, paragraph: 2, range: 0..<4)
+        model.selection = selected
+        model.wordHighlight = false
+        await settle()
+        #expect(list.selection == selected)
+        #expect(!list.wordHighlightEnabled)
+        let cell = try #require(list.collectionView.cellForItem(at: IndexPath(item: content.index.itemIndexOf(chapter: 0, paragraph: 2), section: 0)) as? ParagraphCell)
+        #expect(cell.textBlock.highlight == 0..<4, "drawn on the selected row")
+
+        model.selection = nil
+        model.wordHighlight = true
+        await settle()
+        #expect(list.selection == nil)
+        #expect(list.wordHighlightEnabled)
+
+        list.onWordPressed?(0, 2, 5)
+        list.onSelectionDrag?(1, 9)
+        list.onSelectionDragEnd?()
+        list.onTap?()
+        #expect(model.pressed == [[0, 2, 5]])
+        #expect(model.drags == [[1, 9]])
+        #expect(model.dragEnds == 1)
+        #expect(model.taps == 1)
     }
 }
