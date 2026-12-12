@@ -38,10 +38,11 @@ struct WordBubbleContent: Equatable {
         let body: Body = switch s.translation {
         case .pending:
             .pending("Release to translate")
-        case .translating(let progress?):
-            // Kotlin `(it * 100).toInt()`: truncated.
-            .progress("Downloading language model… \(Int(progress * 100))%")
-        case .translating(nil):
+        case .translating(let progress?) where progress.isFinite:
+            // Kotlin `(it * 100).toInt()`: truncated; clamped to 0…100 here (`Int` traps past its range).
+            .progress("Downloading language model… \(Int(min(max(progress, 0), 1) * 100))%")
+        case .translating:
+            // No progress, or one that is not a number.
             .progress("Translating…")
         case .ready(let text, let note):
             .ready(text: text, notice: note.flatMap { note in

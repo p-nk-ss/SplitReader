@@ -35,6 +35,11 @@ struct WordBubbleTests {
         #expect(Self.make(.translating(downloadProgress: 0.427)).body == .progress("Downloading language model… 42%"))
         #expect(Self.make(.translating(downloadProgress: 0)).body == .progress("Downloading language model… 0%"))
         #expect(Self.make(.ready(text: "laufen", notice: nil)).body == .ready(text: "laufen", notice: nil))
+        // A progress outside 0…1 is clamped; one that is not a number reads as no number.
+        #expect(Self.make(.translating(downloadProgress: 1.7)).body == .progress("Downloading language model… 100%"))
+        #expect(Self.make(.translating(downloadProgress: -0.2)).body == .progress("Downloading language model… 0%"))
+        #expect(Self.make(.translating(downloadProgress: .nan)).body == .progress("Translating…"))
+        #expect(Self.make(.translating(downloadProgress: .infinity)).body == .progress("Translating…"))
         // The state's own text, whatever its source (a use case's short error, a lookup reason).
         #expect(Self.make(.failed("DeepL API key isn't set")).body == .failed("DeepL API key isn't set"))
         #expect(Self.make(.failed("Already in German"), type: .sentence)
@@ -230,7 +235,7 @@ struct WordBubbleTests {
         #expect(bubble.height >= reader / 2 - 2 * WordBubble.outerPadding - 1)
     }
 
-    @Test("the bubble lies over the list: the list's frame, offset and insets are the same with and without it; a touch on it never reaches the list")
+    @Test("the bubble lies over the list: the list's frame, offset and insets and a paragraph's place on screen are the same with and without it; a touch on it never reaches the list")
     func overTheList() async throws {
         let book = makeBook([("One", prose(30), [])])
         let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
@@ -253,14 +258,25 @@ struct WordBubbleTests {
         func state() -> [CGFloat] {
             let frame = list.view.convert(list.view.bounds, to: window)
             let inset = view.adjustedContentInset
-            // Not the content size: UIKit measures more estimated rows on any layout pass.
+            // Not the content size: rows are estimated until first laid out, and rows coming on
+            // screen on a later pass are measured then (seen on the iPad: 3 rows, 160 → 114 pt each).
             return [frame.minX, frame.minY, frame.width, frame.height, view.contentOffset.y, inset.top, inset.bottom]
         }
         let without = state()
+        // The text itself: a paragraph on screen, followed by its row, in the window (rows are
+        // estimated, so an equal offset alone would not prove that nothing above it changed height).
+        let watched = try #require(view.indexPathsForVisibleItems.map(\.item).sorted().dropFirst().first)
+        func textTop() -> CGFloat? {
+            guard let shown = Self.controller(in: host)?.collectionView,
+                  let cell = shown.cellForItem(at: IndexPath(item: watched, section: 0)) else { return nil }
+            return cell.convert(cell.bounds, to: window).minY
+        }
+        let topWithout = try #require(textTop())
 
         chrome.bubble = true
         await Self.settle(window)
         #expect(state() == without)
+        #expect(textTop() == topWithout)
         let bubble = try #require(chrome.bubbleFrame)
         let onBubble = window.hitTest(CGPoint(x: bubble.midX, y: bubble.midY), with: nil)
         #expect(onBubble?.isDescendant(of: view) == false, "\(String(describing: onBubble))")
@@ -270,6 +286,7 @@ struct WordBubbleTests {
         chrome.bubble = false
         await Self.settle(window)
         #expect(state() == without)
+        #expect(textTop() == topWithout)
     }
 
     private static func controller(in view: UIViewController) -> ReaderListController? {
