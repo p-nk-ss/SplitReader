@@ -495,7 +495,9 @@ struct TranslationBannersTests {
             let probe = try await ChromeFrameProbe.measure(item.banners.frame(width: 390))
             #expect(probe.frames.count == item.count, "\(item.name): \(probe.frames)")
             for frame in probe.frames {
-                #expect(frame.width > 40 && frame.height > 10, "\(item.name): \(frame)")
+                // An area, not a point.
+                #expect(frame.width > 40, "\(item.name): \(frame)")
+                #expect(frame.height > 10, "\(item.name): \(frame)")
                 // Its own frame, not the stack's padding above it.
                 #expect(abs(frame.minY - (probe.container.minY + TranslationBannerMetrics.stackTop)) < 0.5,
                         "\(item.name): \(frame) in \(probe.container)")
