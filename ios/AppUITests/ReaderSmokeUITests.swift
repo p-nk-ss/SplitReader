@@ -1188,12 +1188,16 @@ final class ReaderSmokeUITests: XCTestCase {
     /// lifts, so the list does not fling.
     private func dragText(_ app: XCUIApplication, by dy: CGFloat, hold: Bool) {
         let start = center(app).withOffset(CGVector(dx: 0, dy: -dy / 2))
-        // 300 pt/s after a 0.5 s press: the text follows the finger, less the 10 pt touch slop, every
-        // time (a faster or shorter press sometimes travels farther in the simulator).
+        // 300 pt/s after a short press: the text follows the finger, less the 10 pt touch slop. The
+        // press must stay well under the list's long press (UIKit's 0.5 s): a still finger for 0.5 s
+        // on a word selects it, and that touch then never scrolls (as in iOS's own text views).
         start.press(
-            forDuration: 0.5, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
+            forDuration: Self.dragPressSeconds, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
             withVelocity: XCUIGestureVelocity(rawValue: 300), thenHoldForDuration: hold ? 0.5 : 0)
     }
+
+    /// `dragText`'s press before it moves: well under the long press's 0.5 s.
+    private static let dragPressSeconds: TimeInterval = 0.2
 
     /// A fast fling back untouched, then the same fling with a tap at once: the tap only stops it.
     /// Checks the tap did land on a moving list: the caught fling went less far than the free one.
