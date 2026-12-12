@@ -239,6 +239,9 @@ extension TextBlockView {
               p.x < nearest.ink.maxX, let index = character(ofGlyph: nearest.glyph) else {
             return nil
         }
+        // Defensive only, and no test can break it: TextKit already maps a cluster's glyphs to the
+        // cluster's first character (an emoji, e + U+0301 and Devanagari "कि" measured). Kept so that
+        // the answer is a whole character's start whatever a font's glyph mapping does.
         return (storage.string as NSString).rangeOfComposedCharacterSequence(at: index).location
     }
 

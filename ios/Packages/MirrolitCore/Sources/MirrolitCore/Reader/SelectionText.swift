@@ -15,7 +15,9 @@ public enum SelectionText {
     /// Differs from Kotlin in one way: the ends are widened to whole characters (grapheme clusters,
     /// within the whitespace-bounded run), so a combining mark that ends a word ("café" written
     /// with U+0301, Hindi "नमस्ते") stays with its letter — Kotlin's trim drops it. A surrogate pair
-    /// is never split either way (both halves are neither letters nor whitespace for Kotlin).
+    /// is never split either way (both halves are neither letters nor whitespace for Kotlin). By the
+    /// same widening a trailing zero-width joiner or non-joiner, or a variation selector, is kept
+    /// with the character before it (it is part of that grapheme cluster; Kotlin drops it).
     public static func word(in text: String, at utf16Offset: Int) -> Range<Int>? {
         let units = Array(text.utf16)
         guard !units.isEmpty else { return nil }

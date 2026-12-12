@@ -297,14 +297,16 @@ change of translator or language. The selection is colour and alpha only: no row
 the text never moves for it. The bubble lies over the list and may cover the selected line; the text
 does not scroll to show it.
 
-**The chrome is not the text.** A touch on the top bar, a banner, the footer or the bubble never
-reaches the list under it: the screen reports the chrome's frames (`ReaderChromeFrames`) and the
-list's hit test finds no view there (`ReaderCollectionView.hitTest`), so nothing of the list starts
-under the chrome — not the tap, the long press, the handles, a note's "Download and translate"
-button, the divider's grip or the scroll. On the iPad simulator UIKit's hit test went through the
-SwiftUI chrome to the list (a press on the footer selected a word hidden under it, a tap on it
-toggled the bars); on the iPhone it never did. On the iPad the footer lies in the Dock's swipe-up
-area at the screen's bottom edge: a drag up from there is the system's.
+**The chrome is not the text.** A touch on the top bar, the footer, the bubble or a banner (the
+untranslated banner, the progress pill, the failure card and pill; not the fallback strip, which
+lets touches through to the text on purpose) never reaches the list under it: the screen reports
+the chrome's frames (`ReaderChromeFrames`) and the list's hit test finds no view there
+(`ReaderCollectionView.hitTest`), so nothing of the list starts under the chrome — not the tap, the
+long press, the handles, a note's "Download and translate" button, the divider's grip or the
+scroll. On the iPad simulator UIKit's hit test went through the SwiftUI chrome to the list (a press
+on the footer selected a word hidden under it, a tap on it toggled the bars); on the iPhone it never
+did. On the iPad the footer lies in the Dock's swipe-up area at the screen's bottom edge: a drag up
+from there is the system's.
 
 A lookup never starts a pack download: with Offline HQ it uses the book's pack when installed, shows
 that pack's progress while the reader's own translation downloads it, and otherwise says the pack is
@@ -323,7 +325,16 @@ handle takes a touch within 28 pt of its dot, as Android's invisible one. The bu
 no Listen yet (saved words and read-aloud come in Phase 4). The bubble sits above the footer while
 the bars show and at the bottom safe-area edge while they are hidden. A light haptic tap marks the
 selection. While the bubble is open the bars do not hide by themselves (their 3.5 s start again when
-it closes).
+it closes). A lookup never downloads: Android's lookup fetches a missing pack itself and shows its
+own "Downloading language model… N%"; here the bubble shows the reader's own download of the
+book's pack while it runs, and otherwise says the pack is missing. A press on a word ending in a
+combining mark, a zero-width joiner or non-joiner, or a variation selector keeps it with its letter
+(Kotlin drops it: a decomposed "café" reads "cafe"). Handles snap to word boundaries found without
+the device's locale (Android uses it: under Swedish "k:a" is one word there, three segments here),
+so the same text snaps the same way on every device. The underlined edge letters cover a whole
+character — an emoji, a letter with its marks — where Android underlines one UTF-16 unit. Turning
+"Show translation" off closes the selection and its bubble (Android keeps it); a press while the
+translation is hidden still selects a word and looks it up.
 
 **Smoke test.** `ReaderSmokeUITests.testWordPopup` (on the iPhone and the iPad; the real en→de pack,
 `-debugTranslators`; skipped without `TEST_RUNNER_BERGAMOT_PACKS`): a 0.8 s press opens the bubble
@@ -332,12 +343,13 @@ long press on the bubble keep it and the bars; Close; a quick drag scrolls and o
 on the list closes the bubble with the bars shown and hidden, and the next tap toggles them; a long
 press on the footer or the top bar over text opens nothing, a tap on the footer leaves the bars,
 and a drag that starts on the top bar does not scroll; the bars stay while the bubble is open and
-hide 3.5 s after it closed; the end handle dragged along the line ("SENTENCE", a longer text, a new translation, no
-scroll); Display and the translator picker close the bubble; Quick Translate's canned answer for a
-new press; "Word highlight on tap" in Display, on, absent from Settings, off (a press opens nothing)
-and on again after the reader is reopened. The smoke suite's slow drags press for 0.2 s before they
-move (`dragText`): their earlier 0.5 s press selected a word once the long press arrived, and the
-drag did not scroll.
+hide 3.5 s after it closed; the end handle dragged along the line ("SENTENCE", a longer text, a new
+translation, no scroll), then a tap and a still press on it (the selection and the bubble
+unchanged); Display and the translator picker close the bubble; Quick Translate's canned answer for
+a new press; "Word highlight on tap" in Display, on, absent from Settings, off (a press opens
+nothing) and on again after the reader is reopened. The smoke suite's slow drags press for 0.2 s
+before they move (`dragText`): their earlier 0.5 s press selected a word once the long press
+arrived, and the drag did not scroll.
 
 ## Translation core
 
