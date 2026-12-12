@@ -58,11 +58,11 @@ public struct TranslateTextUseCase: Sendable {
     ///
     /// `detectParagraphs`: tell each paragraph's own language (`ParagraphLanguage`); off for a
     /// selection in the word popup. `bookDetectedAs`: see `ParagraphLanguage.decide`.
-    /// `preparesMissingPacks`: false for a selection lookup, which never starts a download. Decided
-    /// after `resolve()`: when the engine that really answers needs a pack that is not installed (or
-    /// turns out damaged), the request ends with `.needsDownload(source, target, served)` and nothing
-    /// is prepared or translated. A caller whose reader is downloading that same pack passes true: the
-    /// request then waits for it and shows its progress, as reading does.
+    /// `preparesMissingPacks`: false for a selection lookup, which never calls `prepare` at all (so it
+    /// can never fetch). Decided after `resolve()`: when the engine that really answers needs a pack
+    /// that is not installed (or turns out damaged), the request ends with
+    /// `.needsDownload(source, target, served)` and nothing is translated; an installed pack is used
+    /// as it is.
     /// Ending the iteration (or cancelling the task that iterates) cancels the work.
     public func callAsFunction(
         paragraphs: [String],
@@ -132,13 +132,17 @@ public struct TranslateTextUseCase: Sendable {
         if served.usesModelPacks {
             do {
                 let fetching = await !repository.isReady(sourceLanguage, targetLanguage, served)
-                if fetching, !preparesMissingPacks {
-                    // A selection lookup: the pack is the reader's to download, never the lookup's.
-                    if Task.isCancelled { return }
-                    emit(.needsDownload(source: sourceLanguage, target: targetLanguage, provider: served))
-                    return
+                if !preparesMissingPacks {
+                    // A selection lookup: the pack is the reader's to download, never the lookup's;
+                    // an installed one is used without `prepare`, which is the only door to a fetch.
+                    if fetching {
+                        if Task.isCancelled { return }
+                        emit(.needsDownload(source: sourceLanguage, target: targetLanguage, provider: served))
+                        return
+                    }
+                } else {
+                    try await prepareShowingProgress(sourceLanguage, targetLanguage, served, fetching: fetching, emit)
                 }
-                try await prepareShowingProgress(sourceLanguage, targetLanguage, served, fetching: fetching, emit)
             } catch {
                 if Self.isCancellation(error) { return }
                 emit(Self.friendlyError(error, served))

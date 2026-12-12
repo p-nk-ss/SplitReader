@@ -5,9 +5,12 @@ import Foundation
 /// applied only to the selection that asked for it. Main-actor API (UI callbacks): one task and a
 /// request number, no actor of its own.
 ///
-/// A lookup never starts a download: every request (a `select` and a `dragEnd` alike) asks the use
-/// case not to prepare a missing pack, unless `readerDownloads` says, at that request, that the
-/// reader's own download of that pack is running — then it waits for it and shows its progress.
+/// A lookup never starts a download, by construction: every request (a `select` and a `dragEnd`
+/// alike) asks the use case with `preparesMissingPacks: false`, which never calls `prepare`. When the
+/// engine that would answer lacks its pack and `readerDownload` gave, at that request, the reader's
+/// own download of the pair, the lookup mirrors that download's progress until it ends and asks once
+/// more (still without preparing): the pack is then there, or the lookup fails with
+/// `packMissingText`. Only the reader fetches.
 @MainActor public final class SelectionTranslator {
     /// A selection's text when its language can't be translated and the caller gave no reason.
     static let untranslatableText = "This book's language can't be translated yet — choose it in the language menu"
@@ -31,9 +34,11 @@ import Foundation
 
     private let translateText: TranslateTextUseCase
 
-    /// Asked at each request with its source and target: whether the reader's own download of that
-    /// pair's pack is running now. Nil, or false: a missing pack fails the request.
-    public var readerDownloads: ((_ source: Language, _ target: Language) -> Bool)?
+    /// Asked at each request with its source and target: the progress of the reader's own download
+    /// of that pair's pack when one is running now (nil progress = unknown), ending when that
+    /// download ends, however it ends; nil when none runs. Iterated only if the request finds the
+    /// pack missing; it must not start anything before it is iterated. Nil closure: never.
+    public var readerDownload: ((_ source: Language, _ target: Language) -> AsyncStream<Float?>?)?
 
     /// The selection, nil when there is none. Every change (and only a change) calls `onChange`.
     public private(set) var state: WordSelection? {
@@ -118,8 +123,9 @@ import Foundation
         }
         let (translateText, target, provider) = (translateText, target, provider)
         // Read now, at this request: a download that ended since the press is seen by the release.
-        let joinsDownload = readerDownloads?(source, target) ?? false
+        var readerDownload = self.readerDownload?(source, target)
         requestTask = Task { [weak self] in
+          attempts: while true {
             // Created here, not before the task: the stream's work starts with it, and only a stream
             // this task iterates is cancelled by cancelling the task (created earlier, its work would
             // run on after a cancel that lands before the task's first iteration). A request cancelled
@@ -128,10 +134,11 @@ import Foundation
             if Task.isCancelled { return }
             let stream = translateText(
                 paragraphs: [selection.word], sourceLanguage: source, targetLanguage: target, provider: provider,
-                startIndex: 0, endIndex: 0, detectParagraphs: false, preparesMissingPacks: joinsDownload
+                startIndex: 0, endIndex: 0, detectParagraphs: false, preparesMissingPacks: false
             )
             var notice: FallbackNote?
             var ended = false
+            var waitsForReader = false
             for await update in stream {
                 guard let self else { return }
                 switch update {
@@ -151,17 +158,33 @@ import Foundation
                     // The pair and the engine that would have answered (after a fallback, not the
                     // one chosen).
                     ended = true
-                    self.apply(mine, selection, .failed(provider.usesModelPacks
-                        ? Self.packMissingText(provider, source, target)
-                        : Self.needsDownloadText(provider, source, target)))
+                    if provider.usesModelPacks, readerDownload != nil {
+                        waitsForReader = true
+                    } else {
+                        self.apply(mine, selection, .failed(provider.usesModelPacks
+                            ? Self.packMissingText(provider, source, target)
+                            : Self.needsDownloadText(provider, source, target)))
+                    }
                 case .idle, .translating:
                     break
                 }
+            }
+            // The reader is downloading the missing pack: its progress is shown until its download
+            // ends, then the lookup asks once more (the pack is there, or the lookup fails).
+            if waitsForReader, let reader = readerDownload {
+                readerDownload = nil
+                for await progress in reader {
+                    guard let self else { return }
+                    self.apply(mine, selection, .translating(downloadProgress: progress.flatMap { $0 < 1 ? $0 : nil }))
+                }
+                continue attempts
             }
             // Ours (clear, drag, a new selection) ends quietly. A stream that ended with neither an
             // answer nor an error was cancelled by someone else: say so instead of Translating forever.
             if Task.isCancelled || ended { return }
             self?.apply(mine, selection, .failed(Self.interruptedText))
+            return
+          }
         }
     }
 

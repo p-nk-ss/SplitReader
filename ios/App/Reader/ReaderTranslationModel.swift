@@ -303,8 +303,8 @@ final class ReaderTranslationModel {
             }
         }
         selectionTranslator.onChange = { [weak self] in self?.selection = $0 }
-        selectionTranslator.readerDownloads = { [weak self] source, target in
-            self?.readerDownloadsPack(source, target) ?? false
+        selectionTranslator.readerDownload = { [weak self] source, target in
+            self?.readerDownloadProgress(source, target)
         }
     }
 
@@ -952,15 +952,24 @@ final class ReaderTranslationModel {
         return paragraphs.indices.contains(paragraph) ? paragraphs[paragraph] : nil
     }
 
-    /// Whether the reader's engine is preparing the pack of `source` → `target` now, asked by the
-    /// selection translator at each lookup: the pair is the book's and the engine's state is a pack
-    /// fetch. Such a lookup (with the same translator, so the same engine answers) joins that download
-    /// and shows its progress; any other lookup never prepares a missing pack (ruling T6-a).
-    private func readerDownloadsPack(_ source: Language, _ target: Language) -> Bool {
-        guard engineOpen, source == self.source, target == self.target else { return false }
-        switch update.state {
-        case .downloadingModel, .fetchingModel: return true
-        default: return false
+    /// The reader's own download of the pack of `source` → `target`, when its engine is preparing
+    /// one now (asked by the selection translator at each lookup): the pair is the book's, no reset
+    /// is waiting for the engine's answer (its last state may be the old pair's), and the engine's
+    /// state is a pack fetch. Its progress, read from the engine's own snapshots, ends when the
+    /// engine's state leaves the fetch, however the download ended. Lazy: nothing is subscribed until
+    /// a lookup that found the pack missing iterates it. A lookup only follows it; it never fetches
+    /// (ruling T6-c).
+    private func readerDownloadProgress(_ source: Language, _ target: Language) -> AsyncStream<Float?>? {
+        guard engineOpen, !awaitingReset, source == self.source, target == self.target,
+              Self.isPackFetch(update.state) else { return nil }
+        let reader = ReaderDownloadProgress(engine)
+        return AsyncStream(unfolding: { await reader.next() })
+    }
+
+    private static func isPackFetch(_ state: TranslationState) -> Bool {
+        switch state {
+        case .downloadingModel, .fetchingModel: true
+        default: false
         }
     }
 
@@ -1036,5 +1045,27 @@ final class ReaderTranslationModel {
         restartedOnce = []
         downloadProviders = [:]
         downloads = [:]
+    }
+}
+
+/// The engine's pack-fetch progress, one value per snapshot while its state is a fetch (nil when it
+/// ends). Iterated by one consumer at a time (`AsyncStream(unfolding:)` calls `next` serially); the
+/// subscription starts at the first `next`.
+private final class ReaderDownloadProgress: @unchecked Sendable {
+    private let engine: ReaderTranslationEngine
+    private var updates: AsyncStream<TranslationUpdate>.AsyncIterator?
+
+    init(_ engine: ReaderTranslationEngine) {
+        self.engine = engine
+    }
+
+    /// The next progress (`.some(nil)`: unknown), or nil once the engine is no longer fetching.
+    func next() async -> Float?? {
+        if updates == nil { updates = engine.updates().makeAsyncIterator() }
+        guard let update = await updates?.next() else { return nil }
+        switch update.state {
+        case .downloadingModel(let progress), .fetchingModel(let progress): return .some(progress)
+        default: return nil
+        }
     }
 }

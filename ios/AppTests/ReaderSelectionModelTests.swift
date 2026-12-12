@@ -423,6 +423,9 @@ struct ReaderSelectionModelTests {
             let model = await rig.opened(Self.runBook)
             model.visibleRange(Self.at(0, 0), Self.at(0, 2))
             await eventually { rig.log.all.contains("chunk model.ende.intgemm.alphas.bin.gz") }
+            var seen: [SelectionTranslation?] = []
+            let mirror = model.selectionTranslator.onChange
+            model.selectionTranslator.onChange = { seen.append($0?.translation); mirror?($0) }
 
             model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
 
@@ -431,6 +434,82 @@ struct ReaderSelectionModelTests {
             }
             gate.open()
             await eventually { model.selection?.translation == .ready(text: "[en-de]walk", notice: nil) }
+            #expect(seen.contains { if case .translating(let p?)? = $0 { p > 0 } else { false } },
+                    "the reader's progress was not shown: \(seen)")
+        }
+    }
+
+    /// Ruling T6-c: a lookup that joined the reader's download never fetches; when the reader's
+    /// attempt fails, only the reader's Retry downloads.
+    @Test("a lookup joined to the reader's download that fails says the pack is missing; only the reader fetched, and its Retry serves a new press")
+    func joinedDownloadFails() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let gate = AsyncGate()
+            rig.fetcher.holdBefore = gate
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { rig.log.all.contains { $0.hasPrefix("fetch ") } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { if case .translating = model.selection?.translation { true } else { false } }
+
+            rig.fetcher.offline = true
+            gate.open()
+
+            await eventually {
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+            }
+            await eventually { if case .failed = model.banner { true } else { false } }
+            await settle(.milliseconds(200))
+            #expect(rig.log.all.filter { $0.hasPrefix("fetch ") }.count == 1,
+                    "the lookup fetched after the reader's attempt: \(rig.log.all)")
+            #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
+
+            rig.fetcher.holdBefore = nil
+            rig.fetcher.offline = false
+            model.retry()
+            await eventually { model.snapshot.text(0, 0) == "[en-de]run fast now" }
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+            await eventually { model.selection?.translation == .ready(text: "[en-de]walk", notice: nil) }
+        }
+    }
+
+    /// The progress a joined lookup follows must end, or the lookup would wait for ever: when the
+    /// reader's download fails and when the reader closes. (A clear cancels the follower's task,
+    /// which ends any `AsyncStream` iteration by itself; Core pins that the translator lets go.)
+    /// Never awaited without a bound: a follower that does not end is a recorded issue, not a hung
+    /// run.
+    @Test("the reader's download progress a lookup follows ends on a failure and on close")
+    func readerProgressEnds() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let gate = AsyncGate()
+            rig.fetcher.holdBefore = gate
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .preparing = model.banner { true } else { false } }
+            @MainActor final class Ended { var value = false }
+            @MainActor func follow() -> (Task<Void, Never>, Ended)? {
+                guard let stream = model.selectionTranslator.readerDownload?(.english, .german) else { return nil }
+                let ended = Ended()
+                return (Task { for await _ in stream {}; ended.value = true }, ended)
+            }
+
+            let failed = try #require(follow(), "precondition: the reader is downloading")
+            await settle(.milliseconds(100))
+            rig.fetcher.offline = true
+            gate.open()
+            await eventually { if case .failed = model.banner { true } else { false } }
+            await eventually { failed.1.value }
+
+            let again = AsyncGate()
+            rig.fetcher.holdBefore = again
+            rig.fetcher.offline = false
+            model.retry()
+            await eventually { if case .preparing = model.banner { true } else { false } }
+            let closed = try #require(follow())
+            await settle(.milliseconds(100))
+            model.close()
+            await eventually { closed.1.value }
+            again.open()
         }
     }
 

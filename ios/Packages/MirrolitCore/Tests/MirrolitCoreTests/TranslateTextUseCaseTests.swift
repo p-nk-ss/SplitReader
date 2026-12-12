@@ -468,12 +468,10 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
 
     // ── A selection lookup never downloads (`preparesMissingPacks: false`, Plan 2D ruling T6-a) ──
 
-    private func lookup(
-        _ repo: any TranslationRepository, _ provider: TranslationProvider, prepares: Bool = false
-    ) async -> [TranslationState] {
+    private func lookup(_ repo: any TranslationRepository, _ provider: TranslationProvider) async -> [TranslationState] {
         await collect(useCase(repo)(
             paragraphs: ["a"], sourceLanguage: .english, targetLanguage: .russian, provider: provider,
-            startIndex: 0, endIndex: 0, detectParagraphs: false, preparesMissingPacks: prepares
+            startIndex: 0, endIndex: 0, detectParagraphs: false, preparesMissingPacks: false
         ))
     }
 
@@ -502,21 +500,13 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         #expect(repo.prepared.isEmpty)
     }
 
-    @Test("a lookup that may not download translates with an installed pack, and an online engine as before")
+    @Test("a lookup that may not download uses an installed pack without prepare, and an online engine as before")
     func lookupInstalledPack() async {
         let repo = ScriptedTranslationRepository()
-        #expect(await lookup(repo, .bergamot) == [.downloadingModel(nil), .partial(index: 0, text: "t:a", note: nil)])
+        #expect(await lookup(repo, .bergamot) == [.partial(index: 0, text: "t:a", note: nil)])
+        #expect(repo.prepared.isEmpty, "prepare, the door to a fetch, was called")
         #expect(await lookup(ScriptedTranslationRepository(ready: { _ in false }), .deepl)
             == [.partial(index: 0, text: "t:a", note: nil)])
-    }
-
-    @Test("a lookup joining the reader's download waits for the pack and shows its progress")
-    func lookupJoinsDownload() async {
-        let repo = ScriptedTranslationRepository(prepareProgress: [0.5], ready: { _ in false })
-        let states = await lookup(repo, .bergamot, prepares: true)
-
-        #expect(states == [.fetchingModel(nil), .fetchingModel(0.5), .partial(index: 0, text: "t:a", note: nil)])
-        #expect(repo.prepared == [.bergamot])
     }
 
     @Test("a lookup that may not download does not repair a damaged pack: it asks for it")
@@ -525,11 +515,8 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         let repo = ScriptedTranslationRepository(transientFailures: ["a": 1], error: { _ in needed }, prepareProgress: [1])
         let states = await lookup(repo, .bergamot)
 
-        #expect(states == [
-            .downloadingModel(nil), .downloadingModel(1),
-            .needsDownload(source: .english, target: .russian, provider: .bergamot),
-        ])
-        #expect(repo.prepared.count == 1, "the installed pack's check only, no repair download")
+        #expect(states == [.needsDownload(source: .english, target: .russian, provider: .bergamot)])
+        #expect(repo.prepared.isEmpty, "no prepare, no repair download")
         #expect(repo.calls == ["a"])
     }
 

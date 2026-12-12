@@ -248,20 +248,25 @@ private struct RussianDetector: LanguageDetector {
         #expect(!watch.translations.contains(ready("t:a")), "the stale translation was published: \(watch.history)")
     }
 
+    /// iOS (ruling T6-c): a lookup never prepares a pack, so the download it shows is the reader's,
+    /// mirrored through `readerDownload`.
     @Test("model download shows progress")
     func downloadShowsProgress() async {
-        held.hold("run")
-        let repo = repo(prepareProgress: [0.5])
+        let installed = Flag(false)
+        let repo = repo(ready: { _ in installed.value })
         let t = translator(repo)
+        let (reader, feed) = AsyncStream.makeStream(of: Float?.self)
+        t.readerDownload = { _, _ in reader }
         let watch = Watch(t)
 
         pick(t, "run", provider: ON_DEVICE)
-        await held.arrived("run")
-        await watch.until { $0.history.count >= 2 }
+        feed.yield(0.5)
+        await watch.until { $0.translations.contains(translating(0.5)) }
 
         #expect(t.state?.translation == translating(0.5))
 
-        held.answer("run")
+        installed.value = true
+        feed.finish()
         await settle(t)
 
         #expect(t.state?.translation == ready("t:run"))
@@ -269,19 +274,24 @@ private struct RussianDetector: LanguageDetector {
 
     @Test("a finished download shows translating, not 100 percent")
     func finishedDownloadShowsTranslating() async {
-        held.hold("run")
-        let repo = repo(prepareProgress: [0.5, 1])
+        let installed = Flag(false)
+        let repo = repo(ready: { _ in installed.value })
         let t = translator(repo)
+        let (reader, feed) = AsyncStream.makeStream(of: Float?.self)
+        t.readerDownload = { _, _ in reader }
         let watch = Watch(t)
 
         pick(t, "run", provider: ON_DEVICE)
-        await held.arrived("run")
-        // translating(nil) → 0.5 → what the finished download shows.
-        await watch.until { $0.history.count >= 3 }
+        feed.yield(0.5)
+        await watch.until { $0.translations.contains(translating(0.5)) }
+        feed.yield(1)
+        // 0.5 → what the finished download shows.
+        await watch.until { $0.history.count >= 3 && $0.translations.last == translating(nil) }
 
         #expect(t.state?.translation == translating(nil))
 
-        held.answer("run")
+        installed.value = true
+        feed.finish()
         await settle(t)
 
         #expect(t.state?.translation == ready("t:run"))
@@ -366,23 +376,64 @@ private struct RussianDetector: LanguageDetector {
 
     // MARK: - iOS (Plan 2D Task 1)
 
-    @Test("a pack the reader is fetching shows its progress")
+    @Test("a lookup joined to the reader's download shows its progress, then translates once the pack is here, never preparing")
     func fetchingShowsProgress() async {
-        held.hold("run")
-        let repo = repo(prepareProgress: [0.25], ready: { _ in false })
+        let installed = Flag(false)
+        let repo = repo(prepareProgress: [0.25], ready: { _ in installed.value })
         let t = translator(repo)
-        t.readerDownloads = { _, _ in true }
+        let (reader, feed) = AsyncStream.makeStream(of: Float?.self)
+        t.readerDownload = { _, _ in reader }
         let watch = Watch(t)
 
         pick(t, "run", provider: ON_DEVICE)
-        await held.arrived("run")
-        await watch.until { $0.history.count >= 2 }
-
+        feed.yield(0.25)
+        await watch.until { $0.translations.contains(translating(0.25)) }
         #expect(t.state?.translation == translating(0.25))
-
-        held.answer("run")
+        installed.value = true
+        feed.finish()
         await settle(t)
+
         #expect(t.state?.translation == ready("t:run"))
+        #expect(repo.prepared.isEmpty, "the lookup prepared the pack itself")
+    }
+
+    @Test("the reader's download ending without the pack fails the joined lookup with the pack text; the lookup never prepares")
+    func joinedReaderDownloadFails() async {
+        let repo = repo(prepareProgress: [0.5], ready: { _ in false })
+        let t = translator(repo)
+        let (reader, feed) = AsyncStream.makeStream(of: Float?.self)
+        t.readerDownload = { _, _ in reader }
+        let watch = Watch(t)
+
+        pick(t, "run", provider: ON_DEVICE)
+        feed.yield(0.5)
+        await watch.until { $0.translations.contains(translating(0.5)) }
+        feed.finish()
+        await settle(t)
+
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(repo.prepared.isEmpty, "the lookup fetched the pack after the reader's attempt failed")
+        #expect(repo.calls.isEmpty)
+    }
+
+    @Test("a lookup waiting for the reader's download lets go of it when cleared")
+    func clearWhileWaitingForTheReader() async {
+        let repo = repo(ready: { _ in false })
+        let t = translator(repo)
+        let released = Flag(false)
+        let (reader, feed) = AsyncStream.makeStream(of: Float?.self)
+        feed.onTermination = { _ in released.value = true }
+        t.readerDownload = { _, _ in reader }
+        let watch = Watch(t)
+
+        pick(t, "run", provider: ON_DEVICE)
+        feed.yield(0.5)
+        await watch.until { $0.translations.contains(translating(0.5)) }
+        t.clear()
+        // Bounded: a follower a clear does not stop must fail this test, not hang the run.
+        for _ in 0..<500 where !released.value { try? await Task.sleep(for: .milliseconds(10)) }
+
+        #expect(released.value, "the reader's progress is still followed")
     }
 
     // MARK: - No download by a lookup (Plan 2D ruling T6-a)
@@ -413,26 +464,31 @@ private struct RussianDetector: LanguageDetector {
         #expect(repo.prepared.isEmpty)
     }
 
-    @Test("the reader's download is asked at each request: a release after it ended downloads nothing")
-    func releaseAfterTheReadersDownloadEnded() async {
-        let downloading = Flag(true)
-        let repo = repo(prepareProgress: [0.5], ready: { _ in false })
+    @Test("the reader's download is asked at each request: a release joins one that started after the press")
+    func releaseJoinsALaterReaderDownload() async {
+        let installed = Flag(false)
+        let repo = repo(prepareProgress: [0.5], ready: { _ in installed.value })
         let t = translator(repo)
+        let (reader, feed) = AsyncStream.makeStream(of: Float?.self)
         var asked: [String] = []
-        t.readerDownloads = { s, tgt in asked.append("\(s.code)>\(tgt.code)"); return downloading.value }
+        t.readerDownload = { s, tgt in
+            asked.append("\(s.code)>\(tgt.code)")
+            return asked.count == 1 ? nil : reader
+        }
 
         pick(t, "run", provider: ON_DEVICE)
         await settle(t)
-        #expect(repo.prepared == [ON_DEVICE], "precondition: the press joined the reader's download")
-        downloading.value = false
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
 
         t.dragTo(text: "run fast", start: 0, end: 8, type: .sentence)
         t.dragEnd()
+        installed.value = true
+        feed.finish()
         await settle(t)
 
         #expect(asked == ["en>ru", "en>ru"])
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
-        #expect(repo.prepared == [ON_DEVICE], "the release started a download")
+        #expect(t.state?.translation == ready("t:run fast"))
+        #expect(repo.prepared.isEmpty, "a lookup prepared a pack")
     }
 
     @Test("a lookup refused for its pack translates on the release once the pack is here")
