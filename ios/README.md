@@ -282,6 +282,61 @@ no strip); System's needs-download card and Download (System's text with no seco
 "Preparing translation…" in the reader and the translation back, Settings still live); and a key
 saved in Settings gone after a relaunch that keeps the data (the keys are in memory only).
 
+## The word popup
+
+A long press on a word of a paragraph's original (UIKit's 0.5 s) selects it, with a light haptic
+tap: the word is highlighted, the translation columns dim, and a bubble (`WordBubble`) shows "WORD",
+the word and its translation through the reader's own translator (Plan 2D). Two handles under the
+selection's ends drag it along the paragraph, snapping to whole words; more than one word reads
+"SENTENCE", "Release to translate" shows while a handle is held, and the new range is translated
+once on release (one request per long press and per release; an answer for an older range is never
+shown). A tap on the list closes the bubble without toggling the bars (the next tap toggles them);
+a tap on the bubble itself does nothing; Close (×) closes it; any sheet opening over the reader
+(Display, Chapters, the language or translator picker, iOS's download sheet) closes it, as does a
+change of translator or language. The selection is colour and alpha only: no row changes height and
+the text never moves for it. The bubble lies over the list and may cover the selected line; the text
+does not scroll to show it.
+
+**The chrome is not the text.** A tap or a long press on the top bar, a banner, the footer or the
+bubble never reaches the list's text under it: the screen reports the chrome's frames
+(`ReaderChromeFrames`) and the list's tap, long press and handle catch refuse a touch inside them.
+On the iPad simulator UIKit's hit test went through the SwiftUI chrome to the list (a press on the
+footer selected a word hidden under it, a tap on it toggled the bars); on the iPhone it never did.
+The list's scrolling is not part of the guard (whether a drag that starts on the iPad's chrome
+scrolls the list is unchecked).
+
+A lookup never starts a pack download: with Offline HQ it uses the book's pack when installed, shows
+that pack's progress while the reader's own translation downloads it, and otherwise says the pack is
+missing; only the reader's translation (or a tap on "Download and translate") fetches a pack.
+
+Display's "Word highlight on tap" (`word_highlight_switch`, in the reader's Display sheet only, not
+in Settings) turns the long press off; it is on again every time the reader opens (not stored, as on
+Android).
+
+A still press of half a second on text selects a word, and a drag that starts after it does not
+scroll — as in iOS's own text views. A scroll that starts at once is unaffected.
+
+**Differs from Android.** The selection's ends have visible handles (a short line and a dot in the
+accent colour; Android draws none and only underlines the edge letters, which iOS keeps too); a
+handle takes a touch within 28 pt of its dot, as Android's invisible one. The bubble has no Save and
+no Listen yet (saved words and read-aloud come in Phase 4). The bubble sits above the footer while
+the bars show and at the bottom safe-area edge while they are hidden. A light haptic tap marks the
+selection. While the bubble is open the bars do not hide by themselves (their 3.5 s start again when
+it closes).
+
+**Smoke test.** `ReaderSmokeUITests.testWordPopup` (on the iPhone and the iPad; the real en→de pack,
+`-debugTranslators`; skipped without `TEST_RUNNER_BERGAMOT_PACKS`): a 0.8 s press opens the bubble
+("WORD", a word of the paragraph, its translation, both handles, the place unchanged); a tap and a
+long press on the bubble keep it and the bars; Close; a quick drag scrolls and opens nothing; a tap
+on the list closes the bubble with the bars shown and hidden, and the next tap toggles them; a long
+press on the footer or the top bar over text opens nothing, and a tap on the footer leaves the bars; the bars stay while the bubble is open and hide 3.5 s after it
+closed; the end handle dragged along the line ("SENTENCE", a longer text, a new translation, no
+scroll); Display and the translator picker close the bubble; Quick Translate's canned answer for a
+new press; "Word highlight on tap" in Display, on, absent from Settings, off (a press opens nothing)
+and on again after the reader is reopened. The smoke suite's slow drags press for 0.2 s before they
+move (`dragText`): their earlier 0.5 s press selected a word once the long press arrived, and the
+drag did not scroll.
+
 ## Translation core
 
 Everything translation needs below the screen (Plan 2A). The app builds it once:
