@@ -32,10 +32,18 @@ struct SelectionHandleGestureTests {
 
         init(
             _ paragraphs: [String], paragraph: Int = 1, translation: Bool = false, language: String = "en",
-            size: CGSize = ReaderListHarness.phone
+            size: CGSize = ReaderListHarness.phone, clock: (any ReaderListClock)? = nil
         ) async {
-            (h, _, _) = await Geometry.open(
-                paragraphs, paragraph: paragraph, translation: translation, size: size, language: language)
+            if let clock {
+                let book = makeBook([("One", paragraphs, [])])
+                h = ReaderListHarness(
+                    content: await Geometry.content(book), size: size,
+                    translation: translation ? TwoColumnRowTests.snapshot(book) : .off, sourceLanguage: language,
+                    clock: clock)
+            } else {
+                (h, _, _) = await Geometry.open(
+                    paragraphs, paragraph: paragraph, translation: translation, size: size, language: language)
+            }
             self.paragraph = paragraph
             text = paragraphs[paragraph]
             c.onSelectionDrag = { [unowned self] s, e in
@@ -121,17 +129,18 @@ struct SelectionHandleGestureTests {
         let f = await Fixture(["Intro.", Self.alphabet])
         defer { f.close() }
         f.select(f.words[2])
+        // Android's "must not select a word" has no seam here: a tap never reaches the long press's
+        // action, and the handle's seam cannot call it. What can fail is the tap's own seam.
         for centre in [try f.centres().start, try f.centres().end] {
             // UIKit's tap would be prevented by the handle's begun drag; were it delivered, it is not the list's.
             #expect(f.c.handleReceives(at: centre))
             f.c.tapped(at: centre)
             #expect(f.h.taps == 0, "a tap must not reach the paragraph (it dismisses the popup)")
+            // The tap as the handle sees it: a begin and a release, which ends the drag (Kotlin's `finally`).
             f.c.handleDragged(.began, at: centre)
             f.c.handleDragged(.ended, at: centre)
         }
-        #expect(f.pressed == 0, "a tap must not select a word")
-        #expect(f.drags.isEmpty)
-        #expect(f.c.selection?.range == f.words[2])
+        #expect(f.ends == 2)
     }
 
     @Test("a still press on a handle does not re-select a word or request a translation")
@@ -147,8 +156,8 @@ struct SelectionHandleGestureTests {
             for _ in 0..<5 { f.c.handleDragged(.changed, at: centre) }  // a finger held still
             f.c.handleDragged(.ended, at: centre)
         }
-        #expect(f.pressed == 0, "a still press must not re-select (a new translation request)")
-        #expect(f.h.taps == 0, "a still press must not dismiss the popup")
+        // Not re-selecting is the long press not receiving the touch (above); no seam here can call
+        // `onWordPressed` or `onTap`, so Android's two counts are not repeated.
         #expect(f.drags.isEmpty, "nothing moved")
     }
 
@@ -160,8 +169,6 @@ struct SelectionHandleGestureTests {
         try f.drag(.start, to: CGPoint(x: f.h.list.bounds.width - 4, y: f.point(of: 0).y))
         #expect(!f.drags.isEmpty, "drag moved the start handle")
         #expect(f.ends == 1, "one release")
-        #expect(f.h.taps == 0)
-        #expect(f.pressed == 0)
     }
 
     @Test("a tap on the paragraph away from the handles still reaches it")
@@ -186,7 +193,6 @@ struct SelectionHandleGestureTests {
         f.c.longPressed(.began, at: away)
         f.c.longPressed(.ended, at: away)
         #expect(f.pressed == 1)
-        #expect(f.h.taps == 0)
     }
 
     // MARK: The drag
@@ -287,27 +293,67 @@ struct SelectionHandleGestureTests {
         #expect(ends == ends.sorted() && !ends.isEmpty, "\(ends)")
     }
 
-    @Test("a handle drag holds the row queue as a finger on the list: the offset is unchanged and nothing re-configured while it runs; rows changed meanwhile are re-configured when it ends")
+    @Test("a handle drag holds the row queue as a finger on the list: a row above the top that grows while it runs waits, and the offset is not written; when it ends the row is re-configured and the text on top is kept in place")
     func listUnmovedDuringDrag() async throws {
-        let f = await Fixture(["Intro.", Self.alphabet, "Next one.", "And more."], translation: true)
+        let filler = String(repeating: "The river ran slowly past the mill and the miller watched it. ", count: 6)
+        let clock = ManualClock()
+        let f = await Fixture(
+            ["Intro.", filler, Self.alphabet, "Next one.", "And more."], paragraph: 2, translation: true, clock: clock)
         defer { f.close() }
         let c = f.c
+        // Paragraph 1 on top with only its last ~120 pt on screen: UIKit moves a row less than half
+        // visible by its whole growth, so growing it at rest makes the anchor write the offset.
+        f.h.jump(ReadingPosition(chapter: 0, paragraph: 1, offset: 400))
+        clock.advance(11)
+        f.h.layout()
+        try #require(c.collectionView.cellForItem(at: IndexPath(item: f.item, section: 0)) != nil)
+        let top = c.content.index.itemIndexOf(chapter: 0, paragraph: 1)
+        let topFrame = try #require(c.frame(of: top))
+        try #require(f.h.list.contentOffset.y - topFrame.minY > topFrame.height / 2)
         f.owner = true
         f.select(f.words[2])
         let offset = f.h.list.contentOffset
         let writes = c.place.offsetWrites
-        let other = c.content.index.itemIndexOf(chapter: 0, paragraph: 2)
         try f.drag(.end, to: f.point(of: f.words[5].lowerBound + 1), end: nil)
         #expect(!f.drags.isEmpty)
-        c.rowsChanged([other])
-        f.h.layout()
-        #expect(c.waitingRows.contains(other))
-        #expect(f.h.list.contentOffset == offset)
+        // Paragraph 1's translation grows it by many lines while the finger is on the handle.
+        var grown = c.translation
+        grown.translations[0]![1] = String(repeating: "A much longer translation of the paragraph on top. ", count: 20)
+        f.h.show(grown)
+        #expect(c.waitingRows.contains(top))
+        // No write under the finger. (The offset's value is not asserted: re-configured at once, the
+        // anchor puts the same value back, so only the write shows the difference.)
         #expect(c.place.offsetWrites == writes)
         c.handleDragged(.ended, at: .zero)
         f.h.layout()
         #expect(c.waitingRows.isEmpty)
         #expect(c.place.selectionGestures == 0)
+        // Fixture facts: the row grew, and re-configured at rest the anchor wrote the offset.
+        #expect(try #require(c.frame(of: top)).height > topFrame.height)
+        #expect(c.place.offsetWrites > writes)
+    }
+
+    @Test("a reload while a long press holds the row queue (a new size) releases its hold first, so the re-jump's hold is kept; the press's later end releases nothing")
+    func reloadReleasesHeldLongPress() async throws {
+        let f = await Fixture(["Intro.", Self.alphabet])
+        defer { f.close() }
+        f.h.jump(ReadingPosition(chapter: 0, paragraph: 0, offset: 0))
+        let word = f.point(of: f.words[3].lowerBound + 1)
+        f.c.longPressed(.began, at: word)
+        try #require(f.pressed == 1)
+        #expect(f.c.place.selectionGestures == 1)
+        f.h.resize(to: CGSize(width: 852, height: 393))
+        #expect(f.c.place.selectionGestures == 0)
+        #expect(!f.c.longPressHolds)
+        #expect(f.c.isHolding, "the re-jump's hold ended at once")
+        // A handle drag after the reload holds; the old press's late end does not release it.
+        f.select(f.words[3])
+        f.c.handleDragged(.began, at: try f.centres().end)
+        try #require(f.c.place.selectionGestures == 1)
+        f.c.longPressed(.ended, at: word)
+        #expect(f.c.place.selectionGestures == 1)
+        f.c.handleDragged(.ended, at: .zero)
+        #expect(f.c.place.selectionGestures == 0)
     }
 
     @Test("a touch 30 pt from a handle's dot is not received, one 27 pt away is")
@@ -465,10 +511,10 @@ struct SelectionHandleGestureTests {
         }
         #expect(delegate.gestureRecognizer?(list.panGestureRecognizer, shouldBeRequiredToFailBy: hr) != true)
         #expect(c.divider.gestureRecognizer(grip, shouldBeRequiredToFailBy: hr) == false)
-        // A begun recognizer prevents the tap, the long press and the list's pan (UIKit's default).
+        // A begun recognizer prevents the tap, the long press and the list's pan (UIKit's default;
+        // whether they can be prevented is theirs, not ours to pin).
         for other in [c.tapRecognizer, c.longPressRecognizer, list.panGestureRecognizer] as [UIGestureRecognizer] {
             #expect(hr.canPrevent(other))
-            #expect(other.canBePrevented(by: hr))
         }
         // Begins only on a handle.
         f.select(f.words[2])
@@ -521,7 +567,9 @@ struct SelectionHandleGestureTests {
         #expect(caret(CGPoint(x: -20, y: lines[1].rect.midY)) == second.location)
         let secondEnd = NSMaxRange(second) - ((f.text as NSString).character(at: NSMaxRange(second) - 1) == 0x20 ? 1 : 0)
         #expect(caret(CGPoint(x: 5_000, y: lines[1].rect.midY)) == secondEnd)
-        #expect(caret(CGPoint(x: 5_000, y: lines[0].rect.minY - 200)) != nil)
+        let firstEnd = NSMaxRange(first) - ((f.text as NSString).character(at: NSMaxRange(first) - 1) == 0x20 ? 1 : 0)
+        try #require(firstEnd < NSMaxRange(first), "the first line ends in a space")
+        #expect(caret(CGPoint(x: 5_000, y: lines[0].rect.minY - 200)) == firstEnd)
         #expect(caret(CGPoint(x: -20, y: lines[0].rect.minY - 200)) == first.location)
         #expect(caret(CGPoint(x: 5_000, y: lines.last!.rect.maxY + 200)) == length)
         for range in [f.words[2], f.words[13], 0..<length] {

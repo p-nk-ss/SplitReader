@@ -78,10 +78,7 @@ extension ReaderListController: UIGestureRecognizerDelegate {
     func longPressed(_ state: UIGestureRecognizer.State, at point: CGPoint) {
         switch state {
         case .ended, .cancelled, .failed:
-            if longPressHolds {
-                longPressHolds = false
-                selectionGestureEnded()
-            }
+            releaseLongPressHold()
             return
         case .began:
             break
@@ -104,6 +101,15 @@ extension ReaderListController: UIGestureRecognizerDelegate {
             UIImpactFeedbackGenerator(style: .light, view: collectionView).impactOccurred(at: point)
         }
         onWordPressed?(word.chapter, word.paragraph, word.offset)
+    }
+
+    /// The long press that selected a word stops holding the row queue: at its end, or at a reload
+    /// (whose re-jump would otherwise see a finger on the list and end its own hold at once). Its
+    /// later end then releases nothing.
+    func releaseLongPressHold() {
+        guard longPressHolds else { return }
+        longPressHolds = false
+        selectionGestureEnded()
     }
 
     /// The paragraph and UTF-16 offset of the original's character under `point` (the collection

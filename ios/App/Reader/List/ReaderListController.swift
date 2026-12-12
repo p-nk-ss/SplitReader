@@ -321,9 +321,11 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     /// Reloads every row; a placed list then jumps back to `before` with a fresh hold.
     private func reloadKeepingPlace(_ before: ReaderJump?) {
-        // A handle drag would count as a finger on the list and end the jump's hold at once; the
-        // rows it reads are re-laid anyway: it ends here, as cancelled (`+Selection`).
+        // A selection gesture counts as a finger on the list and would end the jump's hold at once:
+        // a handle drag ends here, as cancelled (the rows it reads are re-laid anyway); a held long
+        // press stops holding (`+Selection`).
         cancelHandleDrag()
+        releaseLongPressHold()
         reloads += 1
         collectionView.reloadData()
         if let before { jump(before) }
