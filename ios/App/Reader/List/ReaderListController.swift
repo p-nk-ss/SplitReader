@@ -67,6 +67,11 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     private(set) var divider: SplitDivider!
     /// The list's one tap recognizer: no row has its own, so a tap anywhere toggles once.
     let tapRecognizer = UITapGestureRecognizer()
+    /// The reader's chrome over the list (the bars, the banners, the word bubble) in window
+    /// coordinates, from `ReaderList`. A touch inside one never reaches the list's tap, long press or
+    /// handle catch (`+Selection`, `receives`): on the iPad simulator UIKit's hit test went through
+    /// the SwiftUI chrome to the list's text, so a press on the footer selected a hidden word.
+    var chromeFrames: [CGRect] = []
     let pictures: PictureSizes
     /// Measured paragraph and masthead heights for the current layout style.
     let heights = RowHeights()
@@ -159,6 +164,8 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         list.dataSource = self
         list.delegate = self
         tapRecognizer.addTarget(self, action: #selector(tapped(_:)))
+        // Only to refuse a touch under the chrome (`receives`).
+        tapRecognizer.delegate = self
         list.addGestureRecognizer(tapRecognizer)
         list.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(list)

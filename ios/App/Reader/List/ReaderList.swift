@@ -14,7 +14,8 @@ import SwiftUI
 /// reaches the controller when it changed (`setSelection`) — the owner hands back its selection
 /// after every drag report, since the next clamp reads the other end from it; a long press on a word
 /// calls `onWordPressed` unless `wordHighlightEnabled` is false; a handle's moves call
-/// `onSelectionDrag` and its release (or cancel) `onSelectionDragEnd`.
+/// `onSelectionDrag` and its release (or cancel) `onSelectionDragEnd`. `chromeFrames` are the frames
+/// (window coordinates) of the reader's chrome over the list: a touch there never reaches the list.
 struct ReaderList: UIViewControllerRepresentable {
     let content: ReaderContent
     let appearance: ReadingAppearance
@@ -35,6 +36,7 @@ struct ReaderList: UIViewControllerRepresentable {
     let onWordPressed: (_ chapter: Int, _ paragraph: Int, _ utf16Offset: Int) -> Void
     let onSelectionDrag: (_ start: Int, _ end: Int) -> Void
     let onSelectionDragEnd: () -> Void
+    let chromeFrames: [CGRect]
     var onTap: () -> Void
 
     final class Coordinator {
@@ -70,6 +72,7 @@ struct ReaderList: UIViewControllerRepresentable {
         controller.onWordPressed = onWordPressed
         controller.onSelectionDrag = onSelectionDrag
         controller.onSelectionDragEnd = onSelectionDragEnd
+        controller.chromeFrames = chromeFrames
         if let old = seen.content, let oldAppearance = seen.appearance,
            !Self.sameContent(old, content) || oldAppearance != appearance {
             if old.book.filePath != content.book.filePath {

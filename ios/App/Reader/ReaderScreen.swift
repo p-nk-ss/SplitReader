@@ -110,6 +110,9 @@ private struct ReaderReady: View {
     /// Display's "Word highlight on tap": on at each reader entry, never stored (Kotlin
     /// `remember { true }`).
     @State private var wordHighlight = ReaderSelectionChrome.wordHighlightAtEntry
+    /// The chrome over the list as it is laid out now (`ReaderChromeFrames`): the list ignores
+    /// touches there.
+    @State private var chromeFrames: [CGRect] = []
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -139,6 +142,7 @@ private struct ReaderReady: View {
             onWordPressed: { translation?.selectWord(chapter: $0, paragraph: $1, utf16Offset: $2) },
             onSelectionDrag: { translation?.dragSelection(start: $0, end: $1) },
             onSelectionDragEnd: { translation?.selectionDragEnded() },
+            chromeFrames: chromeFrames,
             onTap: { ReaderSelectionChrome.tapped(translation, bars: bars) })
         .overlay {
             if let notice = EmptyBookNotice.of(content.book, showIllustrations: appearance.showIllustrations) {
@@ -157,6 +161,7 @@ private struct ReaderReady: View {
                         },
                         onTranslator: { showTranslatorPicker = true },
                         onBack: onBack, onDisplay: { showDisplay = true }, onChapters: { showChapters = true })
+                    .readerChrome()
                     .transition(barTransition(edge: .top))
                 }
                 if let translation {
@@ -174,6 +179,7 @@ private struct ReaderReady: View {
                     WordBubble(content: bubble, palette: palette, maxHeight: maxHeight) {
                         translation?.clearSelection()
                     }
+                    .readerChrome()
                 }
             },
             footer: {
@@ -181,8 +187,10 @@ private struct ReaderReady: View {
                     chapterIndex: viewModel.currentChapterIndex, chapterCount: content.book.chapters.count,
                     progress: viewModel.progress, languages: translation.map { LanguageBadges.of($0).pair },
                     palette: palette)
+                .readerChrome()
                 .transition(barTransition(edge: .bottom))
             }))
+        .onPreferenceChange(ReaderChromeFrames.self) { chromeFrames = $0 }
         .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: bars.visible)
         .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: bubble != nil)
         .overlay(alignment: .topLeading) { positionProbe }
@@ -314,6 +322,30 @@ enum ReaderSelectionChrome {
     /// taking long presses through `wordHighlightEnabled`).
     static func wordHighlightChanged(_ on: Bool, _ translation: ReaderTranslationModel?) {
         if !on { translation?.clearSelection() }
+    }
+}
+
+/// The frames (window coordinates) of the reader's chrome laid over the list — the top bar, the
+/// banners that take touches, the footer, the word bubble — collected for the list
+/// (`ReaderList.chromeFrames`), which then ignores touches there. On the iPad simulator UIKit's hit
+/// test went through this SwiftUI chrome to the list's text (a press on the footer selected a word
+/// hidden under it); on the iPhone it did not. A view that is gone reports nothing.
+struct ReaderChromeFrames: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+extension View {
+    /// This view is chrome over the reader's list: touches on it never reach the list.
+    func readerChrome() -> some View {
+        background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: ReaderChromeFrames.self, value: [proxy.frame(in: .global)])
+            }
+        }
     }
 }
 

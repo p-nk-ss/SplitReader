@@ -247,7 +247,7 @@ struct WordBubbleTests {
                     content: content, appearance: .defaults, pendingJump: nil, startsAtTop: true, flushToken: 0,
                     onJumpConsumed: {}, onPositionChanged: { _ in }, onBookEndChanged: { _ in },
                     selection: nil, wordHighlightEnabled: true, onWordPressed: { _, _, _ in }, onSelectionDrag: { _, _ in },
-                    onSelectionDragEnd: {}, onTap: {})
+                    onSelectionDragEnd: {}, chromeFrames: [], onTap: {})
             }, size: ReaderListHarness.phone)
         defer { window.isHidden = true; window.rootViewController = nil }
         await Self.settle(window)

@@ -199,8 +199,11 @@ struct ReaderSelectionTests {
         let list = r.h.list
         #expect(lp.view === list)
         // UIKit's own recognizers of a collection view are there too; the list adds one of each kind.
-        // The handles' drag (Task 5) is the controller's other one.
-        let ours = (list.gestureRecognizers ?? []).filter { $0.delegate === c && $0 !== c.handleRecognizer }
+        // The handles' drag (Task 5) is the controller's other one; the tap's delegate it is only to
+        // refuse a touch under the chrome (Task 8).
+        let ours = (list.gestureRecognizers ?? []).filter {
+            $0.delegate === c && $0 !== c.handleRecognizer && $0 !== c.tapRecognizer
+        }
         #expect(ours.count == 1 && ours.first === lp, "\(ours)")
         let taps = (list.gestureRecognizers ?? []).filter { $0 is UITapGestureRecognizer && $0.isEnabled }
         #expect(taps.count == 1 && taps.first === c.tapRecognizer, "\(taps)")
@@ -216,7 +219,10 @@ struct ReaderSelectionTests {
             #expect(delegate.gestureRecognizer?(lp, shouldRecognizeSimultaneouslyWith: other) != true)
         }
         #expect(c.divider.gestureRecognizer(grip, shouldBeRequiredToFailBy: lp) == false)
-        #expect(tap.delegate == nil)
+        // The tap does not wait for the long press either way, and begins anywhere.
+        #expect(delegate.gestureRecognizer?(tap, shouldRequireFailureOf: lp) != true)
+        #expect(delegate.gestureRecognizer?(tap, shouldBeRequiredToFailBy: lp) != true)
+        #expect(delegate.gestureRecognizerShouldBegin?(tap) != false)
         // Begins only over a word (its location is where the finger is).
         let word = PressAt(r.point(of: 2, in: r.cell(0, 1)), in: list)
         #expect(c.gestureRecognizerShouldBegin(word))

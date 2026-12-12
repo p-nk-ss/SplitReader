@@ -131,7 +131,7 @@ extension ReaderListController: UIGestureRecognizerDelegate {
 
     /// The long press begins only over a word: anywhere else it fails at once, and the touch is the
     /// tap's and the scroll's exactly as without it. The handles' drag begins only on a handle. (The
-    /// controller is the delegate of these two recognizers only.)
+    /// controller is the delegate of these two recognizers and of the list's tap only.)
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         let point = gestureRecognizer.location(in: collectionView)
         if gestureRecognizer is HandleDragRecognizer { return handleReceives(at: point) }
@@ -140,16 +140,26 @@ extension ReaderListController: UIGestureRecognizerDelegate {
     }
 
     /// The handles' drag receives a touch only on a handle; the long press never does (the handle
-    /// claims it, as on Android, so a still press on a handle selects no word).
+    /// claims it, as on Android, so a still press on a handle selects no word). None of the three
+    /// (with the tap) receives a touch under the reader's chrome.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         receives(gestureRecognizer, at: touch.location(in: collectionView))
     }
 
     /// `shouldReceive` for a touch at `point` (the collection view's coordinates).
     func receives(_ gestureRecognizer: UIGestureRecognizer, at point: CGPoint) -> Bool {
+        if underChrome(point) { return false }
         if gestureRecognizer === handleRecognizer { return handleReceives(at: point) }
         if gestureRecognizer === longPressRecognizer { return !handleReceives(at: point) }
         return true
+    }
+
+    /// Whether `point` (the collection view's coordinates) lies under the reader's chrome
+    /// (`chromeFrames`, window coordinates).
+    func underChrome(_ point: CGPoint) -> Bool {
+        guard isViewLoaded, !chromeFrames.isEmpty else { return false }
+        let p = collectionView.convert(point, to: nil)
+        return chromeFrames.contains { $0.contains(p) }
     }
 
     /// The list's pan waits for the handles' drag to fail (only for a touch the drag receives), as it

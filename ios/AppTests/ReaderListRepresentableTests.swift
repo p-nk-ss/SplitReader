@@ -29,6 +29,7 @@ struct ReaderListRepresentableTests {
         var drags: [[Int]] = []
         var dragEnds = 0
         var taps = 0
+        var chromeFrames: [CGRect] = []
     }
 
     struct Host: View {
@@ -53,7 +54,7 @@ struct ReaderListRepresentableTests {
                 onVisibleRange: { _, _ in model.ranges += 1 }, onDownload: { model.downloads.append($0) },
                 selection: model.selection, wordHighlightEnabled: model.wordHighlight,
                 onWordPressed: { model.pressed.append([$0, $1, $2]) }, onSelectionDrag: { model.drags.append([$0, $1]) },
-                onSelectionDragEnd: { model.dragEnds += 1 }, onTap: { model.taps += 1 })
+                onSelectionDragEnd: { model.dragEnds += 1 }, chromeFrames: model.chromeFrames, onTap: { model.taps += 1 })
         }
     }
 
@@ -250,17 +251,22 @@ struct ReaderListRepresentableTests {
         let selected = ListSelection(chapter: 0, paragraph: 2, range: 0..<4)
         model.selection = selected
         model.wordHighlight = false
+        let footer = CGRect(x: 0, y: 700, width: 390, height: 60)
+        model.chromeFrames = [footer]
         await settle()
         #expect(list.selection == selected)
         #expect(!list.wordHighlightEnabled)
+        #expect(list.chromeFrames == [footer], "the chrome's frames reach the list")
         let cell = try #require(list.collectionView.cellForItem(at: IndexPath(item: content.index.itemIndexOf(chapter: 0, paragraph: 2), section: 0)) as? ParagraphCell)
         #expect(cell.textBlock.highlight == 0..<4, "drawn on the selected row")
 
         model.selection = nil
         model.wordHighlight = true
+        model.chromeFrames = []
         await settle()
         #expect(list.selection == nil)
         #expect(list.wordHighlightEnabled)
+        #expect(list.chromeFrames.isEmpty, "… and their going")
 
         list.onWordPressed?(0, 2, 5)
         list.onSelectionDrag?(1, 9)
