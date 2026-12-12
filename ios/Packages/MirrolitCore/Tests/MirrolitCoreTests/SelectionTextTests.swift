@@ -84,9 +84,19 @@ struct SelectionTextTests {
         #expect(SelectionText.word(in: "नमस्ते दुनिया", at: 0) == 0..<6)
     }
 
-    @Test("Chinese with no spaces selects the whole run, as on Android")
-    func chineseRun() {
+    @Test("Chinese and Japanese with no spaces: a press selects the whole run, inner \"，\" \"。\" \"、\" included, and the run reads as a word, as on Android")
+    func chineseRun() throws {
         #expect(SelectionText.word(in: "我爱北京天安门。", at: 3) == 0..<7)
+        // 我爱北京，天安门。东京です。: the inner comma and full stop are not whitespace; only the last
+        // full stop is trimmed.
+        let chinese = "我爱北京，天安门。东京です。"
+        #expect(SelectionText.word(in: chinese, at: 1) == 0..<13)
+        #expect(SelectionText.word(in: chinese, at: 10) == 0..<13)
+        let japanese = "東京は、雨です。"
+        #expect(SelectionText.word(in: japanese, at: 5) == 0..<7)
+        // The run with its inner punctuation is a word, not a sentence (no whitespace in it).
+        let run = try #require(SelectionText.range(in: chinese, start: 0, end: 13, current: 0..<2))
+        #expect(run.type == .word)
     }
 
     @Test("an offset beyond either end is clamped to the text")

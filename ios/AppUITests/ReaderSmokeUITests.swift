@@ -926,6 +926,20 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertEqual(settledPosition(app), placeAtDrag, "the handle's drag did not scroll")
         XCTAssertEqual(element(app, sentenceTarget.id).frame.minY, paragraphFrame.minY, accuracy: 1, "… the text did not move")
         screenshot(app, "word-popup-sentence")
+        // A tap on the end handle keeps the selection and its bubble; a still press on it selects no
+        // word (the handle claims the touch at once). Each has a second defence (the tap's handle
+        // check, the long press refusing a touch on a handle): only a double break fails them. The
+        // bars are not checked: a tap that reached the list would close the bubble without toggling
+        // them, so no break could fail such a check.
+        func bubbleNow() -> String {
+            popup.exists ? "\(header.exists ? header.label : "-") \(selected.exists ? selected.label : "-")" : "no bubble"
+        }
+        endHandle.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(bubbleNow(), "SENTENCE \(sentence)", "a tap on a handle keeps the selection and its bubble")
+        endHandle.press(forDuration: 0.8)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(bubbleNow(), "SENTENCE \(sentence)", "a still press on a handle selects no word")
         close.tap()
         _ = waitForAbsence(popup, timeout: 3)
 

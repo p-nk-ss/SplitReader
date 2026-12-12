@@ -293,7 +293,7 @@ struct SelectionHandleGestureTests {
         #expect(ends == ends.sorted() && !ends.isEmpty, "\(ends)")
     }
 
-    @Test("a handle drag holds the row queue as a finger on the list: a row above the top that grows while it runs waits, and the offset is not written; when it ends the row is re-configured and the text on top is kept in place")
+    @Test("a handle drag holds the row queue as a finger on the list: a row above the top that grows while it runs waits, and the offset is not written; when it ends the row is re-configured")
     func listUnmovedDuringDrag() async throws {
         let filler = String(repeating: "The river ran slowly past the mill and the miller watched it. ", count: 6)
         let clock = ManualClock()
@@ -312,7 +312,6 @@ struct SelectionHandleGestureTests {
         try #require(f.h.list.contentOffset.y - topFrame.minY > topFrame.height / 2)
         f.owner = true
         f.select(f.words[2])
-        let offset = f.h.list.contentOffset
         let writes = c.place.offsetWrites
         try f.drag(.end, to: f.point(of: f.words[5].lowerBound + 1), end: nil)
         #expect(!f.drags.isEmpty)
@@ -416,6 +415,47 @@ struct SelectionHandleGestureTests {
         f.c.handleDragged(.cancelled, at: away)
         #expect(f.ends == 3)
         #expect(f.drags.count == reports)
+    }
+
+    @Test("a drag is tied to the selection it began on: another paragraph selected under it ends the drag once at the next move (the hold released, nothing reported for the new paragraph); its later moves and release do nothing")
+    func dragTiedToItsSelection() async throws {
+        let f = await Fixture(["Intro.", Self.alphabet, Self.alphabet])
+        defer { f.close() }
+        f.select(f.words[2])
+        let centre = try f.centres().end
+        f.c.handleDragged(.began, at: centre)
+        try #require(f.c.handleDrag != nil)
+        let other = ListSelection(chapter: 0, paragraph: 2, range: f.words[3])
+        f.c.setSelection(other)
+        let item = f.c.content.index.itemIndexOf(chapter: 0, paragraph: 2)
+        try #require((f.c.collectionView.cellForItem(at: IndexPath(item: item, section: 0)) as? ParagraphCell)?.textBlock.highlight == other.range)
+        f.c.handleDragged(.changed, at: CGPoint(x: centre.x + 60, y: centre.y))
+        #expect(f.drags.isEmpty, "\(f.drags)")
+        #expect(f.ends == 1)
+        #expect(f.c.handleDrag == nil)
+        #expect(f.c.place.selectionGestures == 0)
+        f.c.handleDragged(.changed, at: CGPoint(x: centre.x + 90, y: centre.y))
+        f.c.handleDragged(.ended, at: CGPoint(x: centre.x + 90, y: centre.y))
+        #expect(f.drags.isEmpty && f.ends == 1, "\(f.drags) \(f.ends)")
+    }
+
+    @Test("an owner that ends the drag from its report ends it once: the move does not bring the drag back, and the release ends nothing more")
+    func ownerEndsDragFromReport() async throws {
+        let f = await Fixture(["Intro.", Self.alphabet])
+        defer { f.close() }
+        f.select(f.words[2])
+        f.c.onSelectionDrag = { [unowned f] s, e in
+            f.drags.append((s, e))
+            f.c.cancelHandleDrag()
+        }
+        try f.drag(.end, to: f.point(of: f.words[4].lowerBound + 1), end: nil)
+        #expect(f.drags.count == 1, "\(f.drags)")
+        #expect(f.ends == 1)
+        #expect(f.c.handleDrag == nil)
+        #expect(f.c.place.selectionGestures == 0)
+        f.c.handleDragged(.ended, at: .zero)
+        #expect(f.ends == 1)
+        #expect(f.c.place.selectionGestures == 0)
     }
 
     @Test("the selected paragraph without a cell on screen: a move reports nothing, and the drag still ends cleanly")
@@ -597,7 +637,7 @@ struct SelectionHandleGestureTests {
     // MARK: Timing
 
     @Test("timing (opt-in, TEST_RUNNER_MIRROLIT_TIMING=1): one drag step's geometry (the caret nearest the point) on a 50,000-character paragraph's line, phone and tablet, and a whole move with no range change",
-          .enabled(if: ProcessInfo.processInfo.environment["MIRROLIT_TIMING"] != nil),
+          .enabled(if: ProcessInfo.processInfo.environment["MIRROLIT_TIMING"] == "1"),
           arguments: ["phone", "tablet"])
     func dragStepTiming(_ device: String) async throws {
         var text = ""

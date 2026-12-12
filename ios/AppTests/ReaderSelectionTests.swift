@@ -9,10 +9,13 @@ import UIKit
 @MainActor
 struct ReaderSelectionTests {
     /// Chapter 0: 40 paragraphs of prose, a picture anchored at paragraph 3; chapter 1: 10 more.
-    static func book(_ files: ReaderTestFiles) -> Book {
+    /// `replacing` puts other text in chapter 0's paragraphs it names.
+    static func book(_ files: ReaderTestFiles, replacing: [Int: String] = [:]) -> Book {
         let picture = files.picture("p.png", width: 300, height: 200)
+        var first = prose(40, chapter: 0)
+        for (paragraph, text) in replacing { first[paragraph] = text }
         return makeBook([
-            ("One", prose(40, chapter: 0), [ChapterImage(anchorParagraph: 3, path: picture)]),
+            ("One", first, [ChapterImage(anchorParagraph: 3, path: picture)]),
             ("Two", prose(10, chapter: 1), []),
         ])
     }
@@ -30,10 +33,10 @@ struct ReaderSelectionTests {
 
         init(
             translated: Bool = true, showIllustrations: Bool = true, size: CGSize = ReaderListHarness.phone,
-            notes: [Int: [Int: ParagraphNote]] = [:]
+            notes: [Int: [Int: ParagraphNote]] = [:], replacing: [Int: String] = [:]
         ) async throws {
             files = try ReaderTestFiles()
-            book = ReaderSelectionTests.book(files)
+            book = ReaderSelectionTests.book(files, replacing: replacing)
             content = await ReaderContent.make(book: book, showIllustrations: showIllustrations, sizes: PictureSizes())
             var snapshot = translated ? TwoColumnRowTests.snapshot(book) : .off
             snapshot.notes = notes
@@ -137,9 +140,11 @@ struct ReaderSelectionTests {
         }
     }
 
-    @Test("a long press reports nothing — no haptic, the pan untouched, the recognizer does not begin — on the translation column, the note and its button, a masthead, a picture, the end padding, the margin, the paragraph spacing and the divider's strip")
+    @Test("a long press reports nothing — no haptic, the pan untouched, the recognizer does not begin — on the translation column, the note and its button, a masthead, a picture, the end padding, the margin, the paragraph spacing, the divider's strip, and a character of the original that selects no word (a lone dash, \"…\", \"*\")")
     func longPressOffWords() async throws {
-        let r = try await Reading(notes: [0: [6: .needsModel(.german, .bergamot)]])
+        let r = try await Reading(
+            notes: [0: [6: .needsModel(.german, .bergamot)]],
+            replacing: [2: "Before the bridge — after it … and a star * here, then the end of the line."])
         defer { r.close() }
         let pan = r.h.list.panGestureRecognizer
         let recorder = EnabledRecorder(pan)
@@ -164,6 +169,13 @@ struct ReaderSelectionTests {
         #expect(!noted.noteView.isHidden && !noted.noteView.button.isHidden)
         check("note", r.centre(of: noted.noteView.label), row: r.item(0, 6))
         check("note's button", r.centre(of: noted.noteView.button), row: r.item(0, 6))
+        let marks = r.cell(0, 2)
+        let marked = r.book.chapters[0].paragraphs[2] as NSString
+        #expect(r.controller.word(at: r.point(of: marked.range(of: "bridge").location, in: marks)) != nil,
+                "a word of the same paragraph is one")
+        for mark in ["—", "…", "*"] {
+            check("\"\(mark)\"", r.point(of: marked.range(of: mark).location, in: marks), row: r.item(0, 2))
+        }
         let picture = try #require(rows.firstIndex(of: .image(chapter: 0, image: 0)))
         for (name, item) in [("masthead", 0), ("picture", picture), ("second masthead", rows.firstIndex(of: .masthead(chapter: 1))!),
                              ("end padding", rows.count - 1)] {
@@ -537,14 +549,13 @@ struct ReaderSelectionTests {
         let r = try await Reading(notes: [0: [6: .needsModel(.german, .bergamot)]])
         defer { r.close() }
         let list = r.h.list
-        let noted = r.cell(0, 6)
-        let button = r.centre(of: noted.noteView.button)
         let cell = r.cell(0, 6)
+        let button = r.centre(of: cell.noteView.button)
         let word = r.point(of: 3, in: cell)
         let strip = r.controller.divider.strip
         let onStrip = CGPoint(x: r.inList(CGPoint(x: strip.bounds.midX, y: 0), of: strip).x, y: word.y)
         #expect(list.hitTest(word, with: nil)?.isDescendant(of: cell.textBlock) == true, "the text")
-        #expect(list.hitTest(button, with: nil)?.isDescendant(of: noted.noteView.button) == true, "the button")
+        #expect(list.hitTest(button, with: nil)?.isDescendant(of: cell.noteView.button) == true, "the button")
         #expect(list.hitTest(onStrip, with: nil)?.isDescendant(of: list) == true, "the strip, the list's")
         func around(_ p: CGPoint) -> CGRect {
             let w = list.convert(p, to: nil)
@@ -554,6 +565,11 @@ struct ReaderSelectionTests {
         #expect(list.hitTest(word, with: nil) == nil, "the text under the chrome")
         #expect(list.hitTest(button, with: nil) == nil, "the download button under the chrome")
         #expect(list.hitTest(onStrip, with: nil) == nil, "the strip under the chrome")
+        // The divider lies over the list as its sibling: the guard covers its grip only because the
+        // divider takes no touch itself (the grip's recognizer is on the list).
+        let divider: SplitDivider = r.controller.divider
+        let overStrip = r.controller.view.hitTest(r.controller.view.convert(onStrip, from: list), with: nil)
+        #expect(overStrip?.isDescendant(of: divider) != true, "the divider under the chrome: \(String(describing: overStrip))")
         r.controller.chromeFrames = []
         #expect(list.hitTest(word, with: nil)?.isDescendant(of: cell.textBlock) == true, "the chrome gone")
     }

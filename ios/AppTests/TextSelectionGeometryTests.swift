@@ -717,7 +717,7 @@ struct TextSelectionGeometryTests {
     }
 
     @Test("timing (opt-in, TEST_RUNNER_MIRROLIT_TIMING=1): one highlight change on a 50,000-character paragraph (and a 600-character one), layout, handles and drawing included",
-          .enabled(if: ProcessInfo.processInfo.environment["MIRROLIT_TIMING"] != nil),
+          .enabled(if: ProcessInfo.processInfo.environment["MIRROLIT_TIMING"] == "1"),
           arguments: ["one column", "two columns", "one column, 600 characters"])
     func highlightChangeTiming(_ layout: String) async throws {
         let length = layout.hasSuffix("600 characters") ? 600 : 50_000

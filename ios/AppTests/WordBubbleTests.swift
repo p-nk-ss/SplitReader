@@ -154,6 +154,8 @@ struct WordBubbleTests {
         var bars = true
         var bubbleFrame: CGRect?
         var footerFrame: CGRect?
+        /// The reader chrome's frames, as `ReaderScreen` collects them for the list.
+        var chromeFrames: [CGRect] = []
         var content = WordBubbleContent(header: "WORD", selected: "run", body: .progress("Translating…"))
     }
 
@@ -173,6 +175,7 @@ struct WordBubbleTests {
                     ReaderStatusFooter(chapterIndex: 0, chapterCount: 3, progress: 0.2, languages: "EN → DE", palette: WordBubbleTests.palette)
                         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { chrome.footerFrame = $0 }
                 }))
+            .onPreferenceChange(ReaderChromeFrames.self) { chrome.chromeFrames = $0 }
         }
     }
 
@@ -247,7 +250,7 @@ struct WordBubbleTests {
                     content: content, appearance: .defaults, pendingJump: nil, startsAtTop: true, flushToken: 0,
                     onJumpConsumed: {}, onPositionChanged: { _ in }, onBookEndChanged: { _ in },
                     selection: nil, wordHighlightEnabled: true, onWordPressed: { _, _, _ in }, onSelectionDrag: { _, _ in },
-                    onSelectionDragEnd: {}, chromeFrames: [], onTap: {})
+                    onSelectionDragEnd: {}, chromeFrames: chrome.chromeFrames, onTap: {})
             }, size: ReaderListHarness.phone)
         defer { window.isHidden = true; window.rootViewController = nil }
         await Self.settle(window)
@@ -278,8 +281,12 @@ struct WordBubbleTests {
         #expect(state() == without)
         #expect(textTop() == topWithout)
         let bubble = try #require(chrome.bubbleFrame)
-        let onBubble = window.hitTest(CGPoint(x: bubble.midX, y: bubble.midY), with: nil)
+        let centre = CGPoint(x: bubble.midX, y: bubble.midY)
+        let onBubble = window.hitTest(centre, with: nil)
         #expect(onBubble?.isDescendant(of: view) == false, "\(String(describing: onBubble))")
+        // The list's own hit test finds nothing there: the bubble reached it as reader chrome.
+        let inList = view.hitTest(view.convert(centre, from: window), with: nil)
+        #expect(inList == nil, "the list under the bubble: \(String(describing: inList))")
         let above = window.hitTest(CGPoint(x: bubble.midX, y: bubble.minY - 40), with: nil)
         #expect(above?.isDescendant(of: view) == true, "\(String(describing: above))")
 
