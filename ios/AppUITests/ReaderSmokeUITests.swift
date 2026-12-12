@@ -861,6 +861,17 @@ final class ReaderSmokeUITests: XCTestCase {
         chromePointOverText(app, "footer_percent")?.tap()
         Thread.sleep(forTimeInterval: 1)
         XCTAssertTrue(back(app).exists, "a tap on the footer leaves the bars shown")
+        // A drag that starts on the top bar does not scroll the list under it (the list can scroll back
+        // here: the drags above brought a paragraph under the top bar). (Not from the footer: on
+        // the iPad it lies within the Dock's swipe-up area at the screen's bottom edge, and a drag up
+        // from there was taken by the system.)
+        let beforeChromeDrag = settledPosition(app)
+        showBars(app)
+        if let start = chromePointOverText(app, "reader_title") {
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 200)),
+                        withVelocity: XCUIGestureVelocity(rawValue: 300), thenHoldForDuration: 0.3)
+        }
+        XCTAssertEqual(settledPosition(app), beforeChromeDrag, "a drag that starts on the top bar does not scroll the list")
 
         // The bars do not hide while the bubble is open; a tap on its text and Close leave them; they
         // hide 3.5 s after it closed.

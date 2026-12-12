@@ -179,7 +179,6 @@ private struct ReaderReady: View {
                     WordBubble(content: bubble, palette: palette, maxHeight: maxHeight) {
                         translation?.clearSelection()
                     }
-                    .readerChrome()
                 }
             },
             footer: {
@@ -187,7 +186,6 @@ private struct ReaderReady: View {
                     chapterIndex: viewModel.currentChapterIndex, chapterCount: content.book.chapters.count,
                     progress: viewModel.progress, languages: translation.map { LanguageBadges.of($0).pair },
                     palette: palette)
-                .readerChrome()
                 .transition(barTransition(edge: .bottom))
             }))
         .onPreferenceChange(ReaderChromeFrames.self) { chromeFrames = $0 }
@@ -327,9 +325,10 @@ enum ReaderSelectionChrome {
 
 /// The frames (window coordinates) of the reader's chrome laid over the list — the top bar, the
 /// banners that take touches, the footer, the word bubble — collected for the list
-/// (`ReaderList.chromeFrames`), which then ignores touches there. On the iPad simulator UIKit's hit
-/// test went through this SwiftUI chrome to the list's text (a press on the footer selected a word
-/// hidden under it); on the iPhone it did not. A view that is gone reports nothing.
+/// (`ReaderList.chromeFrames`), whose hit test then finds nothing there (`ReaderCollectionView`):
+/// no tap, press, button, grip or scroll of the list starts under the chrome. On the iPad simulator
+/// UIKit's hit test went through this SwiftUI chrome to the list's text (a press on the footer
+/// selected a word hidden under it); on the iPhone it did not. A view that is gone reports nothing.
 struct ReaderChromeFrames: PreferenceKey {
     static let defaultValue: [CGRect] = []
 

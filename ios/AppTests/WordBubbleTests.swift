@@ -294,4 +294,28 @@ struct WordBubbleTests {
         for child in view.children { if let c = controller(in: child) { return c } }
         return nil
     }
+
+    @Test("the bubble and the footer each report their own frame as reader chrome while shown, and nothing when gone")
+    func bottomChromeFrames() async throws {
+        func chrome(bubble: Bool, bars: Bool) -> some View {
+            Color.clear.modifier(ReaderBottomChrome(
+                bubbleShown: bubble, barsVisible: bars,
+                bubble: { _ in Color.red.frame(height: 100) }, footer: { Color.blue.frame(height: 40) }))
+        }
+        let both = try await ChromeFrameProbe.measure(chrome(bubble: true, bars: true))
+        let heights = both.frames.map { $0.height }.sorted()
+        #expect(heights == [40, 100], "\(both.frames)")
+        // The card itself, not its padding; the footer full width, below the bubble's bottom gap.
+        let bubble = both.frames.first { $0.width == 390 - 2 * WordBubble.outerPadding }
+        #expect(bubble?.height == 100, "\(both.frames)")
+        let footer = both.frames.first { $0.width == 390 }
+        #expect(footer?.height == 40, "\(both.frames)")
+        #expect((footer?.minY ?? 0) >= (bubble?.maxY ?? .infinity) + WordBubble.outerPadding - 0.5, "\(both.frames)")
+        let bubbleOnly = try await ChromeFrameProbe.measure(chrome(bubble: true, bars: false))
+        #expect(bubbleOnly.frames.map { $0.height } == [100], "\(bubbleOnly.frames)")
+        let footerOnly = try await ChromeFrameProbe.measure(chrome(bubble: false, bars: true))
+        #expect(footerOnly.frames.map { $0.height } == [40], "\(footerOnly.frames)")
+        let none = try await ChromeFrameProbe.measure(chrome(bubble: false, bars: false))
+        #expect(none.frames.isEmpty, "\(none.frames)")
+    }
 }

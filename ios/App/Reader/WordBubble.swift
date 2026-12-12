@@ -109,10 +109,12 @@ struct WordBubble: View {
         }
         .background(RoundedRectangle(cornerRadius: Self.radius).fill(Color(palette.bg2)))
         .overlay(RoundedRectangle(cornerRadius: Self.radius).strokeBorder(Color(palette.edge), lineWidth: 1))
-        // Android's `clickable {}`: a touch on the bubble never reaches the list. A filled SwiftUI
-        // background is not enough: on the iPad simulator UIKit's hit test went through it to the
-        // list's text (and the list's tap and long press would see the touch). A UIKit view under the
-        // bubble is the hit view instead; the list is not its ancestor, SwiftUI's host (Close) is.
+        // Android's `clickable {}`: a touch on the bubble never reaches the list. What guarantees it
+        // is the list's hit test, which finds nothing under the reader's chrome, the bubble included
+        // (`ReaderChromeFrames`, `ReaderCollectionView.hitTest`). This UIKit view was Task 7's answer
+        // to an iPad hit test that went through the card; Task 8 measured that such a view behind the
+        // footer did not become the hit view there, and the bubble's smoke checks passed on the iPad
+        // without it. Whether it is still needed is an open follow-up; it is kept until then.
         .background(TouchBlocker().clipShape(RoundedRectangle(cornerRadius: Self.radius)))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader_word_popup")
@@ -256,11 +258,13 @@ struct ReaderBottomChrome<Bubble: View, Footer: View>: ViewModifier {
                     Spacer(minLength: 0)
                     if bubbleShown {
                         bubble(max(0, proxy.size.height / 2 - 2 * WordBubble.outerPadding))
+                            .readerChrome()
                             .frame(maxWidth: WordBubble.maxWidth)
                             .padding(WordBubble.outerPadding)
                             .transition(.opacity)
                     }
-                    if barsVisible { footer() }
+                    // Both are chrome: the list takes no touch under them (`ReaderChromeFrames`).
+                    if barsVisible { footer().readerChrome() }
                 }
                 .frame(maxWidth: .infinity)
             }

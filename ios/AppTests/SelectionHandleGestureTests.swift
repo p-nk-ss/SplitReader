@@ -195,28 +195,6 @@ struct SelectionHandleGestureTests {
         #expect(f.pressed == 1)
     }
 
-    @Test("a touch under the reader's chrome (the bars, a banner, the bubble) reaches neither the long press, the handle catch nor the tap; with no chrome there, all three take it again")
-    func aTouchUnderTheChromeNeverReachesTheList() async throws {
-        let f = await Fixture(["Intro.", Self.alphabet])
-        defer { f.close() }
-        f.select(f.words[2])
-        let handle = try f.centres().end
-        let word = try f.away()
-        func around(_ p: CGPoint) -> CGRect {
-            let w = f.h.list.convert(p, to: nil)
-            return CGRect(x: w.x - 20, y: w.y - 10, width: 40, height: 20)
-        }
-        f.c.chromeFrames = [around(handle), around(word)]
-        #expect(!f.c.receives(f.c.handleRecognizer, at: handle), "the handle catch")
-        #expect(!f.c.receives(f.c.longPressRecognizer, at: word), "the long press")
-        #expect(!f.c.receives(f.c.tapRecognizer, at: word), "the tap")
-        // Beside the chrome nothing changes.
-        f.c.chromeFrames = [around(CGPoint(x: word.x, y: word.y + 200))]
-        #expect(f.c.receives(f.c.handleRecognizer, at: handle))
-        #expect(f.c.receives(f.c.longPressRecognizer, at: word))
-        #expect(f.c.receives(f.c.tapRecognizer, at: word))
-    }
-
     // MARK: The drag
 
     @Test("dragging the end handle right by two words reports each snapped end once per change: past the space, the next word's end, past the next space, the word after's end")
@@ -507,7 +485,7 @@ struct SelectionHandleGestureTests {
 
     // MARK: The recognizer
 
-    @Test("the handles' drag is the list's: on the collection view, one touch, the controller its delegate (and the long press's and the tap's, only to refuse touches); the list's pan waits for it (as for the grip) and nothing else does; it waits for nothing; no second tap recognizer; a touch reaching it begins it at once")
+    @Test("the handles' drag is the list's: on the collection view, one touch, the controller its delegate; the list's pan waits for it (as for the grip) and nothing else does; it waits for nothing; no second tap recognizer; a touch reaching it begins it at once")
     func recognizerRelations() async throws {
         let f = await Fixture(["Intro.", Self.alphabet])
         defer { f.close() }
@@ -519,10 +497,10 @@ struct SelectionHandleGestureTests {
         #expect(hr.maximumNumberOfTouches == 1)
         #expect(hr.delegate === c)
         let ours = (list.gestureRecognizers ?? []).filter { $0.delegate === c }
-        #expect(ours.count == 3 && ours.contains { $0 === hr } && ours.contains { $0 === c.longPressRecognizer }
-                && ours.contains { $0 === c.tapRecognizer })
+        #expect(ours.count == 2 && ours.contains { $0 === hr } && ours.contains { $0 === c.longPressRecognizer })
         let taps = (list.gestureRecognizers ?? []).filter { $0 is UITapGestureRecognizer && $0.isEnabled }
         #expect(taps.count == 1 && taps.first === c.tapRecognizer)
+        #expect(c.tapRecognizer.delegate == nil)
         let delegate: any UIGestureRecognizerDelegate = c
         #expect(delegate.gestureRecognizer?(hr, shouldBeRequiredToFailBy: list.panGestureRecognizer) == true)
         let grip = c.divider.dragRecognizer

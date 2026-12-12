@@ -475,6 +475,65 @@ struct TranslationBannersTests {
         #expect(size.width <= width)
         #expect(size.height >= 10 + eyebrow + 2 + body + 10 + (7 + button + 7) + 10 - 1)
     }
+
+    @Test("each banner that takes touches reports its own frame as reader chrome (the untranslated banner, the progress pill, the failure card, the compact pill), below the stack's top gap; the fallback strip, which lets taps through, and no banner report none")
+    func bannersAreChrome() async throws {
+        let notice = "Translated by Offline HQ (System unavailable)"
+        let cases: [(name: String, banners: TranslationBanners, count: Int)] = [
+            ("untranslated", TranslationBanners(
+                banner: .none, translatable: false, detection: .unsupported("fi"), barsVisible: true,
+                palette: Self.palette, onRetry: {}, onChooseLanguage: {}), 1),
+            ("pill", Self.banners(.translating(5), bars: true), 1),
+            ("card", Self.banners(Self.transient("No network"), bars: true), 1),
+            ("compact pill", Self.banners(Self.transient("No network"), bars: false), 1),
+            ("strip", Self.banners(.none, bars: true, notice: notice), 0),
+            ("none", Self.banners(.none, bars: true), 0),
+        ]
+        let strip = try #require(cases.first { $0.name == "strip" })
+        #expect(strip.banners.fallbackStrip == notice, "the strip shows in its case")
+        for item in cases {
+            let probe = try await ChromeFrameProbe.measure(item.banners.frame(width: 390))
+            #expect(probe.frames.count == item.count, "\(item.name): \(probe.frames)")
+            for frame in probe.frames {
+                #expect(frame.width > 40 && frame.height > 10, "\(item.name): \(frame)")
+                // Its own frame, not the stack's padding above it.
+                #expect(abs(frame.minY - (probe.container.minY + TranslationBannerMetrics.stackTop)) < 0.5,
+                        "\(item.name): \(frame) in \(probe.container)")
+            }
+        }
+    }
+}
+
+/// Hosts a view in a window and reads the `ReaderChromeFrames` it reports, and its own frame (both
+/// in window coordinates).
+@MainActor
+enum ChromeFrameProbe {
+    final class Box {
+        var frames: [CGRect] = []
+        var container: CGRect = .zero
+    }
+
+    static func measure<V: View>(_ view: V, size: CGSize = CGSize(width: 390, height: 844)) async throws
+        -> (frames: [CGRect], container: CGRect)
+    {
+        let box = Box()
+        let root = VStack(spacing: 0) {
+            view.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { box.container = $0 }
+            Spacer(minLength: 0)
+        }
+        .onPreferenceChange(ReaderChromeFrames.self) { box.frames = $0 }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(origin: .zero, size: size)
+        window.rootViewController = UIHostingController(rootView: root)
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for _ in 0..<40 {
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return (box.frames, box.container)
+    }
 }
 
 /// Sizes of SwiftUI views and texts, measured the way the app draws them.

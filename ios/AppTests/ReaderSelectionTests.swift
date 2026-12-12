@@ -199,11 +199,8 @@ struct ReaderSelectionTests {
         let list = r.h.list
         #expect(lp.view === list)
         // UIKit's own recognizers of a collection view are there too; the list adds one of each kind.
-        // The handles' drag (Task 5) is the controller's other one; the tap's delegate it is only to
-        // refuse a touch under the chrome (Task 8).
-        let ours = (list.gestureRecognizers ?? []).filter {
-            $0.delegate === c && $0 !== c.handleRecognizer && $0 !== c.tapRecognizer
-        }
+        // The handles' drag (Task 5) is the controller's other one.
+        let ours = (list.gestureRecognizers ?? []).filter { $0.delegate === c && $0 !== c.handleRecognizer }
         #expect(ours.count == 1 && ours.first === lp, "\(ours)")
         let taps = (list.gestureRecognizers ?? []).filter { $0 is UITapGestureRecognizer && $0.isEnabled }
         #expect(taps.count == 1 && taps.first === c.tapRecognizer, "\(taps)")
@@ -219,10 +216,7 @@ struct ReaderSelectionTests {
             #expect(delegate.gestureRecognizer?(lp, shouldRecognizeSimultaneouslyWith: other) != true)
         }
         #expect(c.divider.gestureRecognizer(grip, shouldBeRequiredToFailBy: lp) == false)
-        // The tap does not wait for the long press either way, and begins anywhere.
-        #expect(delegate.gestureRecognizer?(tap, shouldRequireFailureOf: lp) != true)
-        #expect(delegate.gestureRecognizer?(tap, shouldBeRequiredToFailBy: lp) != true)
-        #expect(delegate.gestureRecognizerShouldBegin?(tap) != false)
+        #expect(tap.delegate == nil)
         // Begins only over a word (its location is where the finger is).
         let word = PressAt(r.point(of: 2, in: r.cell(0, 1)), in: list)
         #expect(c.gestureRecognizerShouldBegin(word))
@@ -536,5 +530,31 @@ struct ReaderSelectionTests {
         let atOld = try #require(r.h.cell(oldItem) as? ParagraphCell)
         #expect(atOld.textBlock.highlight == nil && !atOld.handles.isShowing)
         #expect(Self.alpha(atOld.translationColumn, is: 0.2))
+    }
+
+    @Test("the list's hit test finds nothing under the reader's chrome — not the text (the tap, the long press, the handles, the scroll), not a note's download button, not the divider's strip (its grip) — and finds each of them beside it; the chrome gone, the text again")
+    func hitTestUnderChrome() async throws {
+        let r = try await Reading(notes: [0: [6: .needsModel(.german, .bergamot)]])
+        defer { r.close() }
+        let list = r.h.list
+        let noted = r.cell(0, 6)
+        let button = r.centre(of: noted.noteView.button)
+        let cell = r.cell(0, 6)
+        let word = r.point(of: 3, in: cell)
+        let strip = r.controller.divider.strip
+        let onStrip = CGPoint(x: r.inList(CGPoint(x: strip.bounds.midX, y: 0), of: strip).x, y: word.y)
+        #expect(list.hitTest(word, with: nil)?.isDescendant(of: cell.textBlock) == true, "the text")
+        #expect(list.hitTest(button, with: nil)?.isDescendant(of: noted.noteView.button) == true, "the button")
+        #expect(list.hitTest(onStrip, with: nil)?.isDescendant(of: list) == true, "the strip, the list's")
+        func around(_ p: CGPoint) -> CGRect {
+            let w = list.convert(p, to: nil)
+            return CGRect(x: w.x - 10, y: w.y - 5, width: 20, height: 10)
+        }
+        r.controller.chromeFrames = [around(word), around(button), around(onStrip)]
+        #expect(list.hitTest(word, with: nil) == nil, "the text under the chrome")
+        #expect(list.hitTest(button, with: nil) == nil, "the download button under the chrome")
+        #expect(list.hitTest(onStrip, with: nil) == nil, "the strip under the chrome")
+        r.controller.chromeFrames = []
+        #expect(list.hitTest(word, with: nil)?.isDescendant(of: cell.textBlock) == true, "the chrome gone")
     }
 }

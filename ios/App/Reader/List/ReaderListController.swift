@@ -68,10 +68,11 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     /// The list's one tap recognizer: no row has its own, so a tap anywhere toggles once.
     let tapRecognizer = UITapGestureRecognizer()
     /// The reader's chrome over the list (the bars, the banners, the word bubble) in window
-    /// coordinates, from `ReaderList`. A touch inside one never reaches the list's tap, long press or
-    /// handle catch (`+Selection`, `receives`): on the iPad simulator UIKit's hit test went through
-    /// the SwiftUI chrome to the list's text, so a press on the footer selected a hidden word.
-    var chromeFrames: [CGRect] = []
+    /// coordinates, from `ReaderList`, handed to the collection view, whose hit test finds nothing
+    /// under it (`ReaderCollectionView.hitTest`).
+    var chromeFrames: [CGRect] = [] {
+        didSet { if isViewLoaded { collectionView.chromeFrames = chromeFrames } }
+    }
     let pictures: PictureSizes
     /// Measured paragraph and masthead heights for the current layout style.
     let heights = RowHeights()
@@ -164,9 +165,8 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         list.dataSource = self
         list.delegate = self
         tapRecognizer.addTarget(self, action: #selector(tapped(_:)))
-        // Only to refuse a touch under the chrome (`receives`).
-        tapRecognizer.delegate = self
         list.addGestureRecognizer(tapRecognizer)
+        list.chromeFrames = chromeFrames
         list.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(list)
         let safe = view.safeAreaLayoutGuide
@@ -551,6 +551,26 @@ final class ReaderCollectionView: UICollectionView {
     /// A touch on the list ended or was cancelled (a finger resting without a drag sends no scroll
     /// callback when it lifts).
     var touchesFinished: (() -> Void)?
+
+    /// The reader's chrome over the list, in window coordinates (`ReaderListController.chromeFrames`).
+    var chromeFrames: [CGRect] = []
+
+    /// Nothing of the list — its text, a note's button, its recognizers (the tap, the long press,
+    /// the handles', the divider's grip, the scroll) — takes a touch under the reader's chrome. On
+    /// the iPad simulator UIKit's hit test went through the SwiftUI chrome (the top bar, the footer)
+    /// to the list's text view (Plan 2D Task 8): a press on the footer selected a word hidden under
+    /// it. With no view here the touch goes to the chrome's own host, as on the iPhone.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if underChrome(point) { return nil }
+        return super.hitTest(point, with: event)
+    }
+
+    /// Whether `point` (this view's coordinates) lies under the reader's chrome.
+    func underChrome(_ point: CGPoint) -> Bool {
+        guard !chromeFrames.isEmpty else { return false }
+        let p = convert(point, to: nil)
+        return chromeFrames.contains { $0.contains(p) }
+    }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
