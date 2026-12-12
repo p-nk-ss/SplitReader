@@ -142,10 +142,6 @@ import Foundation
             for await update in stream {
                 guard let self else { return }
                 switch update {
-                // A finished download (1) means the translation itself is now running: "Translating…",
-                // not a "100%" that would sit there until the answer arrives.
-                case .downloadingModel(let progress), .fetchingModel(let progress):
-                    self.apply(mine, selection, .translating(downloadProgress: progress.flatMap { $0 < 1 ? $0 : nil }))
                 case let .fallbackNotice(requested, servedBy, reason):
                     notice = FallbackNote(requested: requested, servedBy: servedBy, reason: reason)
                 case .partial(_, let text, _):
@@ -165,7 +161,8 @@ import Foundation
                             ? Self.packMissingText(provider, source, target)
                             : Self.needsDownloadText(provider, source, target)))
                     }
-                case .idle, .translating:
+                // Never a pack state: under `preparesMissingPacks: false` the use case does not prepare.
+                case .idle, .translating, .downloadingModel, .fetchingModel:
                     break
                 }
             }
@@ -175,6 +172,7 @@ import Foundation
                 readerDownload = nil
                 for await progress in reader {
                     guard let self else { return }
+                    // A finished download (1) shows "Translating…", not a "100%" that would sit there.
                     self.apply(mine, selection, .translating(downloadProgress: progress.flatMap { $0 < 1 ? $0 : nil }))
                 }
                 continue attempts

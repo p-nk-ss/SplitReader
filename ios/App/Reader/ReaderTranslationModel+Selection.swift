@@ -8,11 +8,13 @@ import MirrolitCore
 /// `SelectionText.lookup` gives for the paragraph's published note; a paragraph shown as it is
 /// (`needsModel`, `original`) is never looked up, so no language is prepared for it.
 ///
-/// Nothing is downloaded by a lookup, on a press or a release (ruling T6-a): the use case decides
-/// after `resolve()`, for the engine that really answers. A pack that is not installed fails the
-/// lookup with the pack-missing text (Core's `SelectionTranslator`), unless the reader's engine is
-/// downloading that same pack at the request (`readerDownloadsPack`): the lookup then joins that
-/// download and shows its progress. The selection appears in the same turn as the press.
+/// Nothing is downloaded by a lookup, on a press or a release (rulings T6-a, T6-c): the use case
+/// never prepares a pack for it and decides after `resolve()`, for the engine that really answers.
+/// A pack that is not installed fails the lookup with the pack-missing text (Core's
+/// `SelectionTranslator`), unless the reader's engine is downloading that same pack at the request
+/// (`readerDownloadProgress`): the lookup then shows that download's progress until it ends and asks
+/// once more, still without preparing — it never fetches. The selection appears in the same turn as
+/// the press.
 ///
 /// The selection is dropped (and its request cancelled) on: a target change, a source change, a
 /// provider change, a key saved for a provider or cleared from the current one, "Show translation"

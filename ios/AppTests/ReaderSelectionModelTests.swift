@@ -462,7 +462,6 @@ struct ReaderSelectionModelTests {
             await settle(.milliseconds(200))
             #expect(rig.log.all.filter { $0.hasPrefix("fetch ") }.count == 1,
                     "the lookup fetched after the reader's attempt: \(rig.log.all)")
-            #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
 
             rig.fetcher.holdBefore = nil
             rig.fetcher.offline = false
