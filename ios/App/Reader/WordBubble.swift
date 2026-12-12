@@ -74,7 +74,7 @@ struct WordBubbleContent: Equatable {
 
 /// The bubble (reader notes §7.3): `bg2`, a 1 pt `edge`, radius 14, 16 pt inside, 10 pt between
 /// the parts. Header and Close, the selected text (6 lines at most), a rule, the body. Taps on it
-/// never reach the list (its filled background takes them). At large text sizes the part under the
+/// never reach the list (it is reader chrome). At large text sizes the part under the
 /// header scrolls inside `maxHeight`. Every part has its own accessibility id; the container's
 /// (`reader_word_popup`) only contains them.
 struct WordBubble: View {
@@ -109,15 +109,13 @@ struct WordBubble: View {
         }
         .background(RoundedRectangle(cornerRadius: Self.radius).fill(Color(palette.bg2)))
         .overlay(RoundedRectangle(cornerRadius: Self.radius).strokeBorder(Color(palette.edge), lineWidth: 1))
-        // Android's `clickable {}`: a touch on the bubble never reaches the list. What guarantees it
-        // is the list's hit test, which finds nothing under the reader's chrome, the bubble included
-        // (`ReaderChromeFrames`, `ReaderCollectionView.hitTest`). This UIKit view was Task 7's answer
-        // to an iPad hit test that went through the card; Task 8 measured that such a view behind the
-        // footer did not become the hit view there, and the bubble's smoke checks passed on the iPad
-        // without it. Whether it is still needed is an open follow-up; it is kept until then.
-        .background(TouchBlocker().clipShape(RoundedRectangle(cornerRadius: Self.radius)))
+        // Android's `clickable {}`: a touch on the bubble never reaches the list, because the list's
+        // hit test finds nothing under the reader's chrome, the bubble included (`.readerChrome()` in
+        // `ReaderBottomChrome`, `ReaderChromeFrames`, `ReaderCollectionView.hitTest`).
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader_word_popup")
+        // VoiceOver's escape (a two-finger Z) closes the bubble, as Close does.
+        .accessibilityAction(.escape) { onClose() }
     }
 
     private var header: some View {
@@ -209,19 +207,6 @@ struct WordBubble: View {
     private var rule: some View {
         Rectangle().fill(Color(palette.edge)).frame(height: 1).accessibilityHidden(true)
     }
-}
-
-/// A plain UIKit view that takes the touches on its area (it is the hit view), so nothing under it,
-/// the reader's list included, sees them. Hidden from accessibility.
-private struct TouchBlocker: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .clear
-        view.isAccessibilityElement = false
-        return view
-    }
-
-    func updateUIView(_ view: UIView, context: Context) {}
 }
 
 /// Offers its one subview at most `cap` points of height and takes the subview's own size: a
