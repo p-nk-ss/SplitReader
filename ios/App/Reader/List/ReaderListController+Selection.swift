@@ -73,8 +73,8 @@ extension ReaderListController: UIGestureRecognizerDelegate {
     /// The long press at `point` (the collection view's coordinates) reached `state`. On `.began`
     /// over a word of a paragraph's original: this touch no longer scrolls the list, a light haptic
     /// tap, `onWordPressed` with the character's paragraph and UTF-16 offset, and the press holds the
-    /// row queue as a finger on the list until it ends or is cancelled (ruling T4-a). Anywhere else,
-    /// or with the word highlight off: nothing.
+    /// row queue as a finger on the list until it ends or is cancelled, or a reload releases it first
+    /// (`releaseLongPressHold`; ruling T4-a). Anywhere else, or with the word highlight off: nothing.
     func longPressed(_ state: UIGestureRecognizer.State, at point: CGPoint) {
         switch state {
         case .ended, .cancelled, .failed:
@@ -115,7 +115,8 @@ extension ReaderListController: UIGestureRecognizerDelegate {
     /// The paragraph and UTF-16 offset of the original's character under `point` (the collection
     /// view's coordinates); nil off a paragraph's original text — the translation column with its
     /// note and button, a masthead, a picture, the end padding, the margins, the paragraph spacing,
-    /// the divider's strip — or with the word highlight off.
+    /// the divider's strip — on a character that selects no word (`SelectionText.word`, the model's
+    /// own rule: a lone dash, "…", "*"), or with the word highlight off.
     func word(at point: CGPoint) -> (chapter: Int, paragraph: Int, offset: Int)? {
         guard wordHighlightEnabled, isViewLoaded else { return nil }
         // A second defence: the strip lies between the columns' gaps, but a glyph's box may reach past
@@ -125,13 +126,16 @@ extension ReaderListController: UIGestureRecognizerDelegate {
         guard let path = collectionView.indexPathForItem(at: point), rows.indices.contains(path.item),
               case let .paragraph(chapter, paragraph) = rows[path.item],
               let cell = collectionView.cellForItem(at: path) as? ParagraphCell,
-              let offset = cell.originalIndex(at: cell.convert(point, from: collectionView)) else { return nil }
+              let offset = cell.originalIndex(at: cell.convert(point, from: collectionView)),
+              SelectionText.word(in: cell.textBlock.text, at: offset) != nil else { return nil }
         return (chapter, paragraph, offset)
     }
 
     /// The long press begins only over a word: anywhere else it fails at once, and the touch is the
     /// tap's and the scroll's exactly as without it. The handles' drag begins only on a handle. (The
-    /// controller is the delegate of these two recognizers only.)
+    /// controller is the delegate of these two recognizers only. Matched by class here, not by
+    /// identity as in `receives`, so a test can ask with a stand-in that reports a location of its
+    /// own.)
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         let point = gestureRecognizer.location(in: collectionView)
         if gestureRecognizer is HandleDragRecognizer { return handleReceives(at: point) }
