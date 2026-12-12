@@ -170,6 +170,9 @@ extension ReaderListController: UIGestureRecognizerDelegate {
     struct HandleDrag {
         enum Side { case start, end }
         var side: Side
+        /// The paragraph whose selection the drag began on: a move that finds another paragraph
+        /// selected ends the drag.
+        var chapter, paragraph: Int
         /// From the finger to the point the end is read from: where the handle was caught, the end
         /// lay at its edge, at the middle of its line — the finger does not cover the letter, and a
         /// drag that has not moved changes nothing.
@@ -231,7 +234,8 @@ extension ReaderListController: UIGestureRecognizerDelegate {
     /// snaps it to a word boundary (`SelectionText`), keeps at least one whole character against
     /// the other end — read from `selection`, which only its owner changes — and reports the range
     /// through `onSelectionDrag` only when the dragged end changed. `.ended`, `.cancelled` or
-    /// `.failed` after a begin release the hold and call `onSelectionDragEnd` once.
+    /// `.failed` after a begin release the hold and call `onSelectionDragEnd` once. A move that finds
+    /// another paragraph selected than the one the drag began on ends the drag as cancelled.
     func handleDragged(_ state: UIGestureRecognizer.State, at point: CGPoint) {
         switch state {
         case .began:
@@ -239,7 +243,8 @@ extension ReaderListController: UIGestureRecognizerDelegate {
                   let carets = caught.cell.selectionCarets() else { return }
             let from = caught.cell.convert(caught.side == .start ? carets.start : carets.end, to: collectionView)
             handleDrag = HandleDrag(
-                side: caught.side, lift: CGVector(dx: from.x - point.x, dy: from.y - point.y),
+                side: caught.side, chapter: sel.chapter, paragraph: sel.paragraph,
+                lift: CGVector(dx: from.x - point.x, dy: from.y - point.y),
                 boundary: caught.side == .start ? sel.range.lowerBound : sel.range.upperBound)
             selectionGestureBegan()
         case .changed:
@@ -252,12 +257,19 @@ extension ReaderListController: UIGestureRecognizerDelegate {
     }
 
     private func dragMoved(to point: CGPoint) {
-        guard var drag = handleDrag, let sel = selected, let cell = selectedCell() else { return }
+        guard var drag = handleDrag, let sel = selected else { return }
+        // Another selection appeared under the drag (a second finger's long press): this drag's
+        // side, lift and boundary are the old one's, so it ends rather than move the new range.
+        guard sel.chapter == drag.chapter, sel.paragraph == drag.paragraph else {
+            cancelHandleDrag()
+            return
+        }
+        guard let cell = selectedCell() else { return }
         let lifted = CGPoint(x: point.x + drag.lift.dx, y: point.y + drag.lift.dy)
         guard let caret = cell.originalCaret(nearest: cell.convert(lifted, from: collectionView)),
               caret != drag.caret else { return }
         drag.caret = caret
-        defer { handleDrag = drag }
+        handleDrag = drag
         let text = cell.textBlock.text
         let length = text.utf16.count
         let boundary: Int
@@ -271,6 +283,8 @@ extension ReaderListController: UIGestureRecognizerDelegate {
         }
         guard boundary != drag.boundary else { return }
         drag.boundary = boundary
+        // Stored before the owner hears of it: a callback that ends the drag is not undone after.
+        handleDrag = drag
         switch drag.side {
         case .start: onSelectionDrag?(boundary, sel.range.upperBound)
         case .end: onSelectionDrag?(sel.range.lowerBound, boundary)
