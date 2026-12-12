@@ -366,11 +366,12 @@ private struct RussianDetector: LanguageDetector {
 
     // MARK: - iOS (Plan 2D Task 1)
 
-    @Test("a pack being fetched shows its progress")
+    @Test("a pack the reader is fetching shows its progress")
     func fetchingShowsProgress() async {
         held.hold("run")
         let repo = repo(prepareProgress: [0.25], ready: { _ in false })
         let t = translator(repo)
+        t.readerDownloads = { _, _ in true }
         let watch = Watch(t)
 
         pick(t, "run", provider: ON_DEVICE)
@@ -382,6 +383,74 @@ private struct RussianDetector: LanguageDetector {
         held.answer("run")
         await settle(t)
         #expect(t.state?.translation == ready("t:run"))
+    }
+
+    // MARK: - No download by a lookup (Plan 2D ruling T6-a)
+
+    @Test("a missing pack fails the lookup with the pack's text, and nothing is downloaded")
+    func missingPackFails() async {
+        let repo = repo(prepareProgress: [0.5], ready: { _ in false })
+        let t = translator(repo)
+
+        pick(t, "run", provider: ON_DEVICE)
+        await settle(t)
+
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(repo.prepared.isEmpty, "a download was started: \(repo.prepared)")
+    }
+
+    @Test("the pack text names the engine that would have answered, not the one chosen")
+    func missingPackAfterFallback() async {
+        let repo = repo(
+            resolution: { p, _ in .fallback(requested: p, servedBy: ON_DEVICE, reason: .unsupportedPair) },
+            ready: { _ in false })
+        let t = translator(repo)
+
+        pick(t, "run", provider: .deepl)
+        await settle(t)
+
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(repo.prepared.isEmpty)
+    }
+
+    @Test("the reader's download is asked at each request: a release after it ended downloads nothing")
+    func releaseAfterTheReadersDownloadEnded() async {
+        let downloading = Flag(true)
+        let repo = repo(prepareProgress: [0.5], ready: { _ in false })
+        let t = translator(repo)
+        var asked: [String] = []
+        t.readerDownloads = { s, tgt in asked.append("\(s.code)>\(tgt.code)"); return downloading.value }
+
+        pick(t, "run", provider: ON_DEVICE)
+        await settle(t)
+        #expect(repo.prepared == [ON_DEVICE], "precondition: the press joined the reader's download")
+        downloading.value = false
+
+        t.dragTo(text: "run fast", start: 0, end: 8, type: .sentence)
+        t.dragEnd()
+        await settle(t)
+
+        #expect(asked == ["en>ru", "en>ru"])
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(repo.prepared == [ON_DEVICE], "the release started a download")
+    }
+
+    @Test("a lookup refused for its pack translates on the release once the pack is here")
+    func releaseAfterThePackArrived() async {
+        let installed = Flag(false)
+        let repo = repo(ready: { _ in installed.value })
+        let t = translator(repo)
+
+        pick(t, "run", provider: ON_DEVICE)
+        await settle(t)
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        installed.value = true
+
+        t.dragTo(text: "run fast", start: 0, end: 8, type: .sentence)
+        t.dragEnd()
+        await settle(t)
+
+        #expect(t.state?.translation == ready("t:run fast"))
     }
 
     @Test("System languages not downloaded fail the lookup, and nothing is downloaded")
@@ -521,5 +590,16 @@ private struct RussianDetector: LanguageDetector {
         await settle(t)
 
         #expect(resolved.entries == ["en"], "the dragged request started its segment: \(resolved.entries)")
+    }
+}
+
+/// A Bool the test flips while the translator reads it from another task.
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Bool
+    init(_ value: Bool) { _value = value }
+    var value: Bool {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
     }
 }

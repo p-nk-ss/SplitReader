@@ -169,20 +169,41 @@ struct ReaderSelectionModelTests {
         }
     }
 
-    /// With Offline HQ a press waits for the pack check before its lookup: a clearing event in that
-    /// wait drops the press too.
-    @Test("a clearing event while a press waits for its pack check drops the press")
-    func clearingDuringThePackCheck() async throws {
+    /// Clearing Offline HQ's entry while it is current changes no provider: only `clearProvider`
+    /// itself can drop the selection.
+    @Test("clearing the current Offline HQ's entry drops the selection")
+    func clearingOfflineHQDropsTheSelection() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             try await Self.install(rig)
             let model = await rig.opened(Self.runBook)
-            await settle(.milliseconds(100))
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
+
+            await model.clearProvider(.bergamot)
+
+            #expect(model.selection == nil, "the selection survived the cleared entry")
+        }
+    }
+
+    /// Ruling T6-a: no asynchronous check before a lookup, so nothing flickers.
+    @Test("with Offline HQ the selection appears in the same turn as the press, and a re-press never publishes nil")
+    func selectionInTheSameTurn() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            try await Self.install(rig)
+            let model = await rig.opened(Self.runBook)
 
             model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
-            model.setTargetLanguage(.french)
-            await settle(.milliseconds(200))
+            #expect(model.selection?.word == "run", "not in the press's turn")
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
+            var seen: [WordSelection?] = []
+            let mirror = model.selectionTranslator.onChange
+            model.selectionTranslator.onChange = { seen.append($0); mirror?($0) }
 
-            #expect(model.selection == nil, "the press outlived the target change")
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+
+            #expect(model.selection?.word == "walk", "not in the re-press's turn")
+            await eventually { model.selection?.translation == .ready(text: "[en-de]walk", notice: nil) }
+            #expect(!seen.contains { $0 == nil }, "the re-press published nil in between")
         }
     }
 
@@ -353,7 +374,7 @@ struct ReaderSelectionModelTests {
             // Emptied: a re-plan would now reach the library.
             await rig.composition.cache.clearAll()
             let translations = model.snapshot.translations
-            let texts = rig.bridge.texts.count, retries = model.engineRetries
+            let texts = rig.bridge.texts.count, retries = model.engineRetries, position = model.position
             var published: [TranslationSnapshot] = []
             model.didPublish = { published.append($0) }
 
@@ -364,6 +385,7 @@ struct ReaderSelectionModelTests {
             #expect(Array(rig.bridge.texts.dropFirst(texts)) == ["alpha"], "the engine asked again")
             #expect(model.engineRetries == retries)
             #expect(published.allSatisfy { $0.translations == translations }, "the lookup changed the shown text")
+            #expect(model.position == position, "the lookup moved the reading position")
         }
     }
 
@@ -409,6 +431,105 @@ struct ReaderSelectionModelTests {
             }
             gate.open()
             await eventually { model.selection?.translation == .ready(text: "[en-de]walk", notice: nil) }
+        }
+    }
+
+    @Test("a release after the reader's download failed starts no download and says the pack is missing")
+    func releaseAfterTheReadersDownloadFailed() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let gate = AsyncGate()
+            rig.fetcher.holdBefore = gate
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { rig.log.all.contains { $0.hasPrefix("fetch ") } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { if case .translating = model.selection?.translation { true } else { false } }
+            rig.fetcher.offline = true
+            gate.open()
+            await eventually { if case .failed = model.banner { true } else { false } }
+            await eventually { if case .failed = model.selection?.translation { true } else { false } }
+            rig.fetcher.holdBefore = nil
+            rig.fetcher.offline = false
+            await settle(.milliseconds(100))
+            let log = rig.log.all.count
+
+            model.dragSelection(start: 0, end: 8)
+            model.selectionDragEnded()
+
+            await eventually {
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+            }
+            await settle(.milliseconds(100))
+            #expect(Array(rig.log.all.dropFirst(log)) == [], "the release started a download")
+            #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
+        }
+    }
+
+    @Test("a lookup refused for its missing pack translates on a release once the pack is here")
+    func releaseAfterThePackArrived() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.fetcher.offline = true
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually {
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+            }
+            rig.fetcher.offline = false
+            try await Self.install(rig)
+
+            model.dragSelection(start: 0, end: 8)
+            model.selectionDragEnded()
+
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run fast", notice: nil) }
+        }
+    }
+
+    /// The engine does not run an online provider while the translation is hidden: the fallback is
+    /// unknown to the model, and only the use case, after `resolve()`, sees Offline HQ answer.
+    @Test("translation hidden, an online provider without the pair: a press downloads nothing and names Offline HQ's pair")
+    func hiddenOnlineProviderWithoutThePair() async throws {
+        try await withTranslationRig(preferences: Self.preferences(.hindi)) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            rig.live.update { var a = $0; a.showTranslation = false; return a }
+            let model = await rig.opened(Self.runBook)
+            await settle(.milliseconds(100))
+            #expect(model.answering == .deepl, "precondition: no fallback reported")
+            let log = rig.log.all.count
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+
+            await eventually {
+                model.selection?.translation == .failed("Offline HQ's English → Hindi language pack isn't downloaded yet")
+            }
+            await settle(.milliseconds(100))
+            #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup started a download")
+        }
+    }
+
+    /// `resolve()` is per pair: the book's pair falls back to Offline HQ, the paragraph's Russian is
+    /// System's.
+    @Test("the book's pair fell back to Offline HQ, a paragraph System translates: the lookup is answered by System")
+    func paragraphAnsweredBySystem() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+            rig.system.downloads.markInstalled(source: .russian, target: .german)
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { (0...2).allSatisfy { !model.snapshot.text(0, $0).isEmpty } }
+            await settle(.milliseconds(100))
+            model.receive(TranslationUpdate(
+                notice: .fallbackNotice(requested: .system, servedBy: .bergamot, reason: .unsupportedPair),
+                notes: [0: [1: .translatedFrom(.russian)]]))
+            #expect(model.answering == .bergamot, "precondition: the book's pair fell back")
+
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+
+            await eventually {
+                model.selection?.translation == .ready(text: DebugTranslationTransport.translated(.system, "walk"), notice: nil)
+            }
         }
     }
 }

@@ -8,10 +8,11 @@ import MirrolitCore
 /// `SelectionText.lookup` gives for the paragraph's published note; a paragraph shown as it is
 /// (`needsModel`, `original`) is never looked up, so no language is prepared for it.
 ///
-/// Nothing is downloaded by a lookup: when the translator that answers uses packs, its pack for the
-/// lookup's pair is not installed and the reader's engine is not preparing one, the lookup fails
-/// with `packMissingText` and makes no call. While the engine prepares the book's pack the lookup
-/// joins that download and shows its progress.
+/// Nothing is downloaded by a lookup, on a press or a release (ruling T6-a): the use case decides
+/// after `resolve()`, for the engine that really answers. A pack that is not installed fails the
+/// lookup with the pack-missing text (Core's `SelectionTranslator`), unless the reader's engine is
+/// downloading that same pack at the request (`readerDownloadsPack`): the lookup then joins that
+/// download and shows its progress. The selection appears in the same turn as the press.
 ///
 /// The selection is dropped (and its request cancelled) on: a target change, a source change, a
 /// provider change, a key saved for a provider or cleared from the current one, "Show translation"
@@ -20,12 +21,6 @@ import MirrolitCore
 /// another paragraph, a banner, a fill or a scroll leave it alone. A selection never asks the
 /// engine for anything: it moves no text and no reading position.
 extension ReaderTranslationModel {
-    /// The failure of a lookup whose pack is neither installed nor being downloaded by the reader.
-    static func packMissingText(_ provider: TranslationProvider, _ source: Language, _ target: Language) -> String {
-        "\(provider.displayName)'s \(LanguageName.english(source.code)) → \(LanguageName.english(target.code)) "
-            + "language pack isn't downloaded yet"
-    }
-
     /// A long press at `utf16Offset` of a paragraph's original text: selects the word there and looks
     /// it up. Nothing when the model is closed, the book or paragraph is unknown, or no word is there.
     func selectWord(chapter: Int, paragraph: Int, utf16Offset: Int) {
@@ -33,33 +28,10 @@ extension ReaderTranslationModel {
               let range = SelectionText.word(in: text, at: utf16Offset) else { return }
         let word = (text as NSString).substring(with: NSRange(location: range.lowerBound, length: range.count))
         let lookup = currentLookup(chapter, paragraph)
-        selectionCheck?.cancel()
-        selectionCheck = nil
-        let select = { [selectionTranslator, target, provider] (source: Language?, untranslatable: String?) in
-            // A pressed selection is a word whatever its text; only a drag makes a sentence.
-            selectionTranslator.select(
-                word: word, chapter: chapter, paragraph: paragraph, start: range.lowerBound, end: range.upperBound,
-                source: source, target: target, provider: provider, type: .word, untranslatable: untranslatable)
-        }
-        guard let source = lookup.source, answering.usesModelPacks else {
-            return select(lookup.source, lookup.reason)
-        }
-        // The pack check is asynchronous: the old selection goes now, so neither it nor a drag of it
-        // outlives the press.
-        selectionTranslator.clear()
-        selectionCheck = Task { [weak self] in
-            guard let self else { return }
-            let wouldDownload = await lookupWouldDownload(from: source)
-            // Cancelled by any clearing event; a note published meanwhile that changed the lookup
-            // drops the press rather than look the word up in the wrong language.
-            guard !Task.isCancelled, !isClosed, currentLookup(chapter, paragraph) == lookup else { return }
-            selectionCheck = nil
-            if wouldDownload {
-                select(nil, Self.packMissingText(answering, source, target))
-            } else {
-                select(source, nil)
-            }
-        }
+        // A pressed selection is a word whatever its text; only a drag makes a sentence.
+        selectionTranslator.select(
+            word: word, chapter: chapter, paragraph: paragraph, start: range.lowerBound, end: range.upperBound,
+            source: lookup.source, target: target, provider: provider, type: .word, untranslatable: lookup.reason)
     }
 
     /// A handle moved to `start`..<`end` (UTF-16 offsets into the selected paragraph): the range as
@@ -78,10 +50,8 @@ extension ReaderTranslationModel {
         selectionTranslator.dragEnd()
     }
 
-    /// Drops the selection and cancels its request (also a press still waiting for its pack check).
+    /// Drops the selection and cancels its request.
     func clearSelection() {
-        selectionCheck?.cancel()
-        selectionCheck = nil
         selectionTranslator.clear()
     }
 

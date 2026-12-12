@@ -466,6 +466,73 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         #expect(repo.prepared.count == 4)
     }
 
+    // ── A selection lookup never downloads (`preparesMissingPacks: false`, Plan 2D ruling T6-a) ──
+
+    private func lookup(
+        _ repo: any TranslationRepository, _ provider: TranslationProvider, prepares: Bool = false
+    ) async -> [TranslationState] {
+        await collect(useCase(repo)(
+            paragraphs: ["a"], sourceLanguage: .english, targetLanguage: .russian, provider: provider,
+            startIndex: 0, endIndex: 0, detectParagraphs: false, preparesMissingPacks: prepares
+        ))
+    }
+
+    @Test("a lookup that may not download: a missing pack ends asking for it, nothing prepared or translated")
+    func lookupMissingPack() async {
+        let repo = ScriptedTranslationRepository(prepareProgress: [0.5], ready: { _ in false })
+        let states = await lookup(repo, .bergamot)
+
+        #expect(states == [.needsDownload(source: .english, target: .russian, provider: .bergamot)])
+        #expect(repo.prepared.isEmpty, "a download was started")
+        #expect(repo.calls.isEmpty)
+    }
+
+    @Test("a lookup that may not download asks for the pack of the engine that really answers, after a fallback")
+    func lookupMissingPackAfterFallback() async {
+        let repo = ScriptedTranslationRepository(
+            prepareProgress: [0.5],
+            resolution: { p, _ in .fallback(requested: p, servedBy: .bergamot, reason: .unsupportedPair) },
+            ready: { _ in false })
+        let states = await lookup(repo, .deepl)
+
+        #expect(states == [
+            .fallbackNotice(requested: .deepl, servedBy: .bergamot, reason: .unsupportedPair),
+            .needsDownload(source: .english, target: .russian, provider: .bergamot),
+        ])
+        #expect(repo.prepared.isEmpty)
+    }
+
+    @Test("a lookup that may not download translates with an installed pack, and an online engine as before")
+    func lookupInstalledPack() async {
+        let repo = ScriptedTranslationRepository()
+        #expect(await lookup(repo, .bergamot) == [.downloadingModel(nil), .partial(index: 0, text: "t:a", note: nil)])
+        #expect(await lookup(ScriptedTranslationRepository(ready: { _ in false }), .deepl)
+            == [.partial(index: 0, text: "t:a", note: nil)])
+    }
+
+    @Test("a lookup joining the reader's download waits for the pack and shows its progress")
+    func lookupJoinsDownload() async {
+        let repo = ScriptedTranslationRepository(prepareProgress: [0.5], ready: { _ in false })
+        let states = await lookup(repo, .bergamot, prepares: true)
+
+        #expect(states == [.fetchingModel(nil), .fetchingModel(0.5), .partial(index: 0, text: "t:a", note: nil)])
+        #expect(repo.prepared == [.bergamot])
+    }
+
+    @Test("a lookup that may not download does not repair a damaged pack: it asks for it")
+    func lookupDamagedPack() async {
+        let needed = repairNeeded
+        let repo = ScriptedTranslationRepository(transientFailures: ["a": 1], error: { _ in needed }, prepareProgress: [1])
+        let states = await lookup(repo, .bergamot)
+
+        #expect(states == [
+            .downloadingModel(nil), .downloadingModel(1),
+            .needsDownload(source: .english, target: .russian, provider: .bergamot),
+        ])
+        #expect(repo.prepared.count == 1, "the installed pack's check only, no repair download")
+        #expect(repo.calls == ["a"])
+    }
+
     @Test("a damaged pack found again after a cured repair is not repaired twice in one segment")
     func secondDamageInSegment() async {
         let needed = repairNeeded

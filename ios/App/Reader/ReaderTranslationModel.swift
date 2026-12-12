@@ -196,9 +196,6 @@ final class ReaderTranslationModel {
     /// per handle release); its state is mirrored into `selection`. Used only by the selection
     /// extension.
     @ObservationIgnored let selectionTranslator: SelectionTranslator
-    /// A long press waiting for the pack check before its lookup (`selectWord`); cancelled by
-    /// `clearSelection`.
-    @ObservationIgnored var selectionCheck: Task<Void, Never>?
     /// The subscription to the engine's snapshots the model follows (its generation and task); an
     /// older one is cancelled when a new one starts, and the current one at `close`.
     @ObservationIgnored private var following = 0
@@ -212,7 +209,7 @@ final class ReaderTranslationModel {
     /// The last engine snapshot, and its state as the banner last saw it.
     @ObservationIgnored private var update = TranslationUpdate()
     /// The top paragraph as last reported (the engine re-opens there after a source change).
-    @ObservationIgnored private var position = ReadingPosition.START
+    @ObservationIgnored private(set) var position = ReadingPosition.START
     /// The last visible range the list reported: the list does not report an unchanged range again,
     /// so the model re-sends it after every `open`.
     @ObservationIgnored private var lastRange: (start: ReadingPosition, end: ReadingPosition)?
@@ -306,6 +303,9 @@ final class ReaderTranslationModel {
             }
         }
         selectionTranslator.onChange = { [weak self] in self?.selection = $0 }
+        selectionTranslator.readerDownloads = { [weak self] source, target in
+            self?.readerDownloadsPack(source, target) ?? false
+        }
     }
 
     isolated deinit {
@@ -952,17 +952,15 @@ final class ReaderTranslationModel {
         return paragraphs.indices.contains(paragraph) ? paragraphs[paragraph] : nil
     }
 
-    /// Whether a lookup translated from `source` would download a pack the reader has not started:
-    /// the translator that answers uses packs, its pack for `source` → `target` is not installed, and
-    /// the reader's own engine is not preparing one (a lookup may join that download and show its
-    /// progress, as reading does).
-    func lookupWouldDownload(from source: Language) async -> Bool {
-        let provider = answering, target = target
-        guard provider.usesModelPacks else { return false }
-        if await useCase.isReady(source, target, provider) { return false }
+    /// Whether the reader's engine is preparing the pack of `source` → `target` now, asked by the
+    /// selection translator at each lookup: the pair is the book's and the engine's state is a pack
+    /// fetch. Such a lookup (with the same translator, so the same engine answers) joins that download
+    /// and shows its progress; any other lookup never prepares a missing pack (ruling T6-a).
+    private func readerDownloadsPack(_ source: Language, _ target: Language) -> Bool {
+        guard engineOpen, source == self.source, target == self.target else { return false }
         switch update.state {
-        case .downloadingModel, .fetchingModel: return false
-        default: return true
+        case .downloadingModel, .fetchingModel: return true
+        default: return false
         }
     }
 
