@@ -40,12 +40,39 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     var onPositionChanged: ((ReadingPosition) -> Void)?
     /// True on entering the end-of-book state, false on leaving it.
     var onBookEndChanged: ((Bool) -> Void)?
+    /// A long press began on the original's character at this UTF-16 offset (`+Selection`).
+    var onWordPressed: ((_ chapter: Int, _ paragraph: Int, _ utf16Offset: Int) -> Void)?
+    /// A long press on a word reports it; false: a long press does nothing.
+    var wordHighlightEnabled = true
+    /// The selection drawn; written by `setSelection` (`+Selection`), and dropped with the old book
+    /// when another one is shown (`update(content:appearance:)`).
+    var selected: ListSelection?
+    /// The list's one long press (`+Selection`), on the collection view.
+    let longPressRecognizer = UILongPressGestureRecognizer()
+    /// Test hook: called in place of the light haptic tap of a long press on a word.
+    var selectionHaptic: (() -> Void)?
+    /// The long press selected a word and holds the row queue until it ends (`+Selection`).
+    var longPressHolds = false
+    /// The selection's handles' one drag recognizer (`+Selection`), on the collection view.
+    let handleRecognizer: UIPanGestureRecognizer = HandleDragRecognizer()
+    /// A handle was dragged: the selection's ends after snapping (UTF-16), once per change (`+Selection`).
+    var onSelectionDrag: ((_ start: Int, _ end: Int) -> Void)?
+    /// A handle drag ended: released or cancelled — always, once per drag (`+Selection`).
+    var onSelectionDragEnd: (() -> Void)?
+    /// The handle drag under way, nil when none; while set it holds the row queue (`+Selection`).
+    var handleDrag: HandleDrag?
 
     private(set) var collectionView: ReaderCollectionView!
     /// The grip between the columns, over the list (`SplitDivider`).
     private(set) var divider: SplitDivider!
     /// The list's one tap recognizer: no row has its own, so a tap anywhere toggles once.
     let tapRecognizer = UITapGestureRecognizer()
+    /// The reader's chrome over the list (the bars, the banners, the word bubble) in window
+    /// coordinates, from `ReaderList`, handed to the collection view, whose hit test finds nothing
+    /// under it (`ReaderCollectionView.hitTest`).
+    var chromeFrames: [CGRect] = [] {
+        didSet { if isViewLoaded { collectionView.chromeFrames = chromeFrames } }
+    }
     let pictures: PictureSizes
     /// Measured paragraph and masthead heights for the current layout style.
     let heights = RowHeights()
@@ -139,6 +166,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         list.delegate = self
         tapRecognizer.addTarget(self, action: #selector(tapped(_:)))
         list.addGestureRecognizer(tapRecognizer)
+        list.chromeFrames = chromeFrames
         list.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(list)
         let safe = view.safeAreaLayoutGuide
@@ -174,6 +202,8 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         divider.clock = clock
         list.addGestureRecognizer(divider.dragRecognizer)
         self.divider = divider
+        installLongPress()
+        installHandleDrag()
         heightStyle = currentHeightStyle()
         // Dynamic Type changes the chrome fonts; another display scale moves the columns to its pixels.
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) { (controller: Self, _) in
@@ -207,7 +237,10 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     /// of colours only recolours the rows in place; another book starts unplaced.
     func update(content: ReaderContent, appearance: ReadingAppearance) {
         let sameBook = content.book.filePath == self.content.book.filePath
-        if !sameBook { forgetPlace() }
+        if !sameBook {
+            forgetPlace()
+            selected = nil  // the old book's paragraph; the reload below draws the cells without it
+        }
         let before = isViewLoaded ? placeBeforeChange() : nil
         let sameRows = sameBook && content.index.rows == self.content.index.rows
         if !sameRows { dropWaitingRows() }  // their indices name other rows now
@@ -295,6 +328,11 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     /// Reloads every row; a placed list then jumps back to `before` with a fresh hold.
     private func reloadKeepingPlace(_ before: ReaderJump?) {
+        // A selection gesture counts as a finger on the list and would end the jump's hold at once:
+        // a handle drag ends here, as cancelled (the rows it reads are re-laid anyway); a held long
+        // press stops holding (`+Selection`).
+        cancelHandleDrag()
+        releaseLongPressHold()
         reloads += 1
         collectionView.reloadData()
         if let before { jump(before) }
@@ -335,7 +373,9 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        (cell as? ParagraphCell)?.placeholder.setShimmerRunning(true)
+        guard let cell = cell as? ParagraphCell else { return }
+        cell.placeholder.setShimmerRunning(true)
+        applySelection(to: cell, item: indexPath.item, always: false)  // a cell made ahead of a change
     }
 
     func collectionView(
@@ -346,7 +386,15 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
 
     /// A tap recognizer (a discrete gesture) calls its action once, when the tap is recognized.
     @objc func tapped(_ recognizer: UITapGestureRecognizer) {
+        tapped(at: recognizer.location(in: collectionView))
+    }
+
+    /// A tap at `point` (the collection view's coordinates). A tap on a selection's handle is the
+    /// handle's (`+Selection`; its recognizer has already prevented this one): it does not reach
+    /// `onTap`, so the popup stays.
+    func tapped(at point: CGPoint) {
         flushQueuedRows()  // rows that changed while the finger was down
+        guard !handleReceives(at: point) else { return }
         onTap?()
     }
 
@@ -404,6 +452,7 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
                 margin: margin, spacing: ParagraphLayout.bottomSpacing(appearance),
                 chapter: chapter, paragraph: paragraph,
                 translation: translationDrawing(chapter, paragraph, original: original))
+            applySelection(to: cell, item: indexPath.item, always: true)  // in this palette
             return cell
         case let .image(chapter, image):
             let cell = dequeue(IllustrationCell.self, IllustrationCell.reuseIdentifier, indexPath)
@@ -502,6 +551,26 @@ final class ReaderCollectionView: UICollectionView {
     /// A touch on the list ended or was cancelled (a finger resting without a drag sends no scroll
     /// callback when it lifts).
     var touchesFinished: (() -> Void)?
+
+    /// The reader's chrome over the list, in window coordinates (`ReaderListController.chromeFrames`).
+    var chromeFrames: [CGRect] = []
+
+    /// Nothing of the list — its text, a note's button, its recognizers (the tap, the long press,
+    /// the handles', the divider's grip, the scroll) — takes a touch under the reader's chrome. On
+    /// the iPad simulator UIKit's hit test went through the SwiftUI chrome (the top bar, the footer)
+    /// to the list's text view (Plan 2D Task 8): a press on the footer selected a word hidden under
+    /// it. With no view here the touch goes to the chrome's own host, as on the iPhone.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if underChrome(point) { return nil }
+        return super.hitTest(point, with: event)
+    }
+
+    /// Whether `point` (this view's coordinates) lies under the reader's chrome.
+    func underChrome(_ point: CGPoint) -> Bool {
+        guard !chromeFrames.isEmpty else { return false }
+        let p = convert(point, to: nil)
+        return chromeFrames.contains { $0.contains(p) }
+    }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)

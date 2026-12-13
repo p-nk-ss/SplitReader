@@ -107,6 +107,12 @@ private struct ReaderReady: View {
     /// set back by the sheet's dismissal.
     @State private var showTranslatorPicker = false
     @State private var flushToken = 0
+    /// Display's "Word highlight on tap": on at each reader entry, never stored (Kotlin
+    /// `remember { true }`).
+    @State private var wordHighlight = ReaderSelectionChrome.wordHighlightAtEntry
+    /// The chrome over the list as it is laid out now (`ReaderChromeFrames`): the list ignores
+    /// touches there.
+    @State private var chromeFrames: [CGRect] = []
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -131,7 +137,13 @@ private struct ReaderReady: View {
             barsVisible: bars.visible,
             // The grip's ratio is stored as the Display sheet's slider stores it.
             onSplitRatio: { viewModel.updateAppearance(AppearanceControls.set(\.splitRatio, $0)) },
-            onTap: { bars.toggle() })
+            selection: ReaderSelectionChrome.listSelection(translation?.selection),
+            wordHighlightEnabled: wordHighlight,
+            onWordPressed: { translation?.selectWord(chapter: $0, paragraph: $1, utf16Offset: $2) },
+            onSelectionDrag: { translation?.dragSelection(start: $0, end: $1) },
+            onSelectionDragEnd: { translation?.selectionDragEnded() },
+            chromeFrames: chromeFrames,
+            onTap: { ReaderSelectionChrome.tapped(translation, bars: bars) })
         .overlay {
             if let notice = EmptyBookNotice.of(content.book, showIllustrations: appearance.showIllustrations) {
                 EmptyBookNoticeView(notice: notice, palette: palette)
@@ -149,6 +161,7 @@ private struct ReaderReady: View {
                         },
                         onTranslator: { showTranslatorPicker = true },
                         onBack: onBack, onDisplay: { showDisplay = true }, onChapters: { showChapters = true })
+                    .readerChrome()
                     .transition(barTransition(edge: .top))
                 }
                 if let translation {
@@ -159,19 +172,28 @@ private struct ReaderReady: View {
                 }
             }
         }
-        .overlay(alignment: .bottom) {
-            if bars.visible {
+        .modifier(ReaderBottomChrome(
+            bubbleShown: bubble != nil, barsVisible: bars.visible,
+            bubble: { maxHeight in
+                if let bubble {
+                    WordBubble(content: bubble, palette: palette, maxHeight: maxHeight) {
+                        translation?.clearSelection()
+                    }
+                }
+            },
+            footer: {
                 ReaderStatusFooter(
                     chapterIndex: viewModel.currentChapterIndex, chapterCount: content.book.chapters.count,
                     progress: viewModel.progress, languages: translation.map { LanguageBadges.of($0).pair },
                     palette: palette)
                 .transition(barTransition(edge: .bottom))
-            }
-        }
+            }))
+        .onPreferenceChange(ReaderChromeFrames.self) { chromeFrames = $0 }
         .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: bars.visible)
+        .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: bubble != nil)
         .overlay(alignment: .topLeading) { positionProbe }
         .sheet(isPresented: $showDisplay) {
-            DisplaySheet(appearance: appearance) { viewModel.updateAppearance($0) }
+            DisplaySheet(appearance: appearance, wordHighlight: $wordHighlight) { viewModel.updateAppearance($0) }
         }
         .sheet(isPresented: $showChapters) {
             ChapterPickerSheet(
@@ -197,7 +219,19 @@ private struct ReaderReady: View {
         }
         // The key sheet is only ever over the picker: the picker's flag covers both.
         .onChange(of: showDisplay || showChapters || languagePicker != nil || showTranslatorPicker) { _, open in
-            bars.sheetChanged(open: open)
+            ReaderSelectionChrome.sheetChanged(open: open, translation, bars: bars)
+        }
+        // iOS's own download sheet closes the selection too (it does not pause the bars, as before).
+        .onChange(of: translation?.systemDownloadRequest != nil) { _, open in
+            if open { translation?.clearSelection() }
+        }
+        .onChange(of: wordHighlight) { _, on in ReaderSelectionChrome.wordHighlightChanged(on, translation) }
+        .onChange(of: bubble != nil, initial: true) { _, shown in bars.bubbleChanged(shown: shown) }
+        .onChange(of: bubble) { old, new in
+            // With VoiceOver: the bubble when it appears, its body when it becomes an answer.
+            if let text = WordBubbleContent.announcement(from: old, to: new) {
+                UIAccessibility.post(notification: .announcement, argument: text)
+            }
         }
         .onChange(of: translation?.banner) { old, new in
             // With VoiceOver a new failure or needs-download banner is said once (a failure hidden
@@ -219,6 +253,12 @@ private struct ReaderReady: View {
             flushToken += 1
             viewModel.didLeave()
         }
+    }
+
+    /// The bubble for the model's selection, nil while none is shown.
+    private var bubble: WordBubbleContent? {
+        guard let translation, let selection = translation.selection else { return nil }
+        return WordBubbleContent.make(selection, source: translation.source, target: translation.target)
     }
 
     /// The model's request for iOS's download sheet; the sheet's host sets it back to nil.
@@ -245,6 +285,66 @@ private struct ReaderReady: View {
             .accessibilityValue(value)
             .accessibilityIdentifier("reader_position")
         #endif
+    }
+}
+
+/// The screen's part of the word selection (reader notes §7.1, §7.3): a tap closes a shown
+/// selection and otherwise toggles the bars, never both; a sheet opening and Display's "Word
+/// highlight on tap" turned off close it. The haptic is the list's, on the press itself.
+@MainActor
+enum ReaderSelectionChrome {
+    /// "Word highlight on tap" when the reader opens: on.
+    nonisolated static let wordHighlightAtEntry = true
+
+    /// The model's selection as the list draws it.
+    static func listSelection(_ s: WordSelection?) -> ListSelection? {
+        s.map { ListSelection(chapter: $0.chapter, paragraph: $0.paragraph, range: $0.start..<$0.end) }
+    }
+
+    /// A tap on the list.
+    static func tapped(_ translation: ReaderTranslationModel?, bars: ReaderBars) {
+        if let translation, translation.selection != nil {
+            translation.clearSelection()
+        } else {
+            bars.toggle()
+        }
+    }
+
+    /// A sheet over the reader opened (`true`) or every one closed.
+    static func sheetChanged(open: Bool, _ translation: ReaderTranslationModel?, bars: ReaderBars) {
+        if open { translation?.clearSelection() }
+        bars.sheetChanged(open: open)
+    }
+
+    /// Display's "Word highlight on tap" changed: off closes an open selection (the list stops
+    /// taking long presses through `wordHighlightEnabled`).
+    static func wordHighlightChanged(_ on: Bool, _ translation: ReaderTranslationModel?) {
+        if !on { translation?.clearSelection() }
+    }
+}
+
+/// The frames (window coordinates) of the reader's chrome laid over the list — the top bar, the
+/// banners that take touches, the footer, the word bubble — collected for the list
+/// (`ReaderList.chromeFrames`), whose hit test then finds nothing there (`ReaderCollectionView`):
+/// no tap, press, button, grip or scroll of the list starts under the chrome. On the iPad simulator
+/// UIKit's hit test went through this SwiftUI chrome to the list's text (a press on the footer
+/// selected a word hidden under it); on the iPhone it did not. A view that is gone reports nothing.
+struct ReaderChromeFrames: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+extension View {
+    /// This view is chrome over the reader's list: touches on it never reach the list.
+    func readerChrome() -> some View {
+        background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: ReaderChromeFrames.self, value: [proxy.frame(in: .global)])
+            }
+        }
     }
 }
 
@@ -313,8 +413,8 @@ struct TranslatorPickerHost: View {
 }
 
 /// The reader's bars: shown at open, hidden `autoHideSeconds` later; a tap on the list toggles
-/// them and a tap that shows them starts the full delay again; while a sheet is open the timer is
-/// paused, and closing it starts the full delay again. Scrolling does nothing to them
+/// them and a tap that shows them starts the full delay again; while a sheet or the word bubble is
+/// open the timer is paused, and closing it starts the full delay again. Scrolling does nothing to them
 /// (`ReaderScreen.kt:234-243`). While VoiceOver runs they never hide by themselves: Back, Display and
 /// Chapters would leave the accessibility tree. The timer starts with `start`, not at init (SwiftUI
 /// builds a `@State` default on every pass of the view that holds it).
@@ -328,6 +428,7 @@ final class ReaderBars {
 
     private(set) var visible = true
     private(set) var sheetOpen = false
+    private(set) var bubbleShown = false
 
     @ObservationIgnored private let clock: any ReaderListClock
     @ObservationIgnored private let voiceOverRunning: @MainActor () -> Bool
@@ -368,11 +469,19 @@ final class ReaderBars {
         restartTimer()
     }
 
+    /// The word bubble appeared (`true`) or went ("Differs" 5: while it is open the bars do not hide
+    /// by themselves). A pause of its own: a sheet closing does not end it, nor it a sheet's.
+    func bubbleChanged(shown: Bool) {
+        guard shown != bubbleShown else { return }
+        bubbleShown = shown
+        restartTimer()
+    }
+
     /// Kotlin's `LaunchedEffect(barsVisible, anyDialogOpen)`: any change of either starts over.
     private func restartTimer() {
         timer?.cancel()
         timer = nil
-        guard started, visible, !sheetOpen, !voiceOverRunning() else { return }
+        guard started, visible, !sheetOpen, !bubbleShown, !voiceOverRunning() else { return }
         timer = clock.after(Self.autoHideSeconds) { [weak self] in
             // VoiceOver may have started during the delay.
             guard let self, !self.voiceOverRunning() else { return }

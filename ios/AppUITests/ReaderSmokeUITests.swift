@@ -764,6 +764,339 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(google.label.contains("TAP TO ADD API KEY"), "the key did not: \(google.label)")
     }
 
+    /// The word popup (Plan 2D) on `en-novel.epub`, translated en→de by the real Offline HQ pack
+    /// (`TEST_RUNNER_BERGAMOT_PACKS`, as `testTranslation`; skipped without it), with
+    /// `-debugTranslators` for Quick Translate's canned "[QUICK_TRANSLATE] <text>". A long press of
+    /// 0.8 s on the first line of a paragraph of the original (clearly over the list's 0.5 s) selects a
+    /// word; the bubble is `reader_word_popup` (`word_popup_header`, `_text`, `_body`, `_close`), the
+    /// selection's ends `selection_handle_start` / `_end`. Every press waits for that paragraph's own
+    /// translation: a press while the pack installs can show the pack-missing text instead.
+    func testWordPopup() throws {
+        guard let packs = ProcessInfo.processInfo.environment["BERGAMOT_PACKS"], !packs.isEmpty else {
+            throw XCTSkip("testWordPopup needs the en→de pack: TEST_RUNNER_BERGAMOT_PACKS=<repo>/ios/tools/bergamot/packs")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(packs)/ende/model.bin"), "no en→de pack in \(packs)")
+        XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let app = launch(
+            ["-debugFreshData", "-debugImport", books("en-novel.epub"), "-debugTarget", "de", "-debugTranslators"],
+            packs: packs)
+        waitForCards(app, [novel])
+        open(app, novel)
+        _ = waitUntil(timeout: 240) { self.awaitedOnScreen(app).isEmpty && !self.rowsOnScreen(app, "translation_").isEmpty }
+        _ = waitForAbsence(back(app), timeout: 6)
+        let popup = element(app, "reader_word_popup")
+        let header = element(app, "word_popup_header")
+        let selected = element(app, "word_popup_text")
+        let close = element(app, "word_popup_close")
+        let startHandle = element(app, "selection_handle_start")
+        let endHandle = element(app, "selection_handle_end")
+
+        // A quick drag on the original's text (a 0.2 s press, then 300 pt/s) scrolls and opens nothing.
+        let atOpen = settledPosition(app)
+        dragText(app, by: -200, hold: true, x: 0.25)
+        XCTAssertGreaterThan(settledPosition(app), atOpen, "a quick drag on the text scrolls")
+        XCTAssertFalse(popup.exists, "… and opens no bubble")
+
+        // 1. Bars hidden. A 0.8 s press on a word: the bubble, "WORD", a word of the paragraph, both
+        // handles, then the word's translation; the place and the text do not move.
+        let target = wordTarget(app)
+        let placeBefore = settledPosition(app)
+        let frameBefore = element(app, target.id).frame
+        let word = pressWord(app, target)
+        XCTAssertEqual(header.label, "WORD")
+        XCTAssertFalse(word.isEmpty, "a word is selected")
+        XCTAssertTrue(target.text.contains(word), "the selected \"\(word)\" is a part of \(target.id)")
+        XCTAssertTrue(startHandle.exists && endHandle.exists, "both handles show while a word is selected")
+        let wordTranslation = bubbleTranslation(app)
+        print("ReaderSmokeUITests.wordPopup: \(target.id) \"\(word)\" → \"\(wordTranslation)\"")
+        XCTAssertEqual(settledPosition(app), placeBefore, "the popup leaves the place")
+        XCTAssertEqual(element(app, target.id).frame.minY, frameBefore.minY, accuracy: 1, "… and the text where it was")
+        screenshot(app, "word-popup")
+
+        // A long press and a tap on the bubble's text: the bubble stays as it was, the bars stay hidden
+        // (the touches never reach the list behind the card).
+        selected.press(forDuration: 0.8)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertTrue(popup.exists && header.label == "WORD" && selected.label == word,
+                      "a long press on the bubble changes nothing: \(popup.exists) \(header.label) \(selected.label)")
+        selected.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(popup.exists, "a tap on the bubble keeps it")
+        XCTAssertFalse(back(app).exists, "the touches on the bubble leave the bars hidden")
+        // Close: the bubble and the handles go, the bars stay hidden.
+        close.tap()
+        XCTAssertTrue(waitForAbsence(popup, timeout: 3), "Close closes the bubble")
+        XCTAssertFalse(startHandle.exists || endHandle.exists, "… and the selection")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(back(app).exists, "Close leaves the bars hidden")
+
+        // 2. Bars hidden: a tap on the list closes the bubble and leaves the bars; the next tap shows them.
+        pressWord(app, wordTarget(app))
+        tapList(app)
+        XCTAssertTrue(waitForAbsence(popup, timeout: 3), "a tap on the list closes the bubble")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(back(app).exists, "… without showing the bars")
+        tapList(app)
+        XCTAssertTrue(back(app).waitForExistence(timeout: 2), "the next tap shows the bars")
+
+        // Bars shown: a long press on the footer where a line of the original lies under it selects
+        // nothing (the list's text under the footer is not reached).
+        chromePointOverText(app, "footer_percent")?.press(forDuration: 0.8)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertFalse(popup.exists, "a long press on the footer opens no bubble: \(selected.exists ? selected.label : "")")
+        // … nor one on the top bar's title over the text under it; and a tap on the footer leaves the
+        // bars shown (as on the iPhone, where the list never sees it).
+        // The book's start has its masthead under the top bar: slow drags bring a paragraph there.
+        for _ in 0..<5 {
+            showBars(app)
+            if chromePointOverText(app, "reader_title", required: false) != nil { break }
+            dragText(app, by: -50, hold: true)
+        }
+        showBars(app)
+        chromePointOverText(app, "reader_title")?.press(forDuration: 0.8)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertFalse(popup.exists, "a long press on the top bar opens no bubble: \(selected.exists ? selected.label : "")")
+        showBars(app)
+        chromePointOverText(app, "footer_percent")?.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(back(app).exists, "a tap on the footer leaves the bars shown")
+        // A drag that starts on the top bar does not scroll the list under it (the list can scroll back
+        // here: the drags above brought a paragraph under the top bar). (Not from the footer: on
+        // the iPad it lies within the Dock's swipe-up area at the screen's bottom edge, and a drag up
+        // from there was taken by the system.)
+        let beforeChromeDrag = settledPosition(app)
+        showBars(app)
+        if let start = chromePointOverText(app, "reader_title") {
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 200)),
+                        withVelocity: XCUIGestureVelocity(rawValue: 300), thenHoldForDuration: 0.3)
+        }
+        XCTAssertEqual(settledPosition(app), beforeChromeDrag, "a drag that starts on the top bar does not scroll the list")
+
+        // The bars do not hide while the bubble is open; a tap on its text and Close leave them; they
+        // hide 3.5 s after it closed.
+        showBars(app)
+        pressWord(app, wordTarget(app))
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertTrue(back(app).exists, "the bars stay while the bubble is open")
+        selected.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(popup.exists, "a tap on the bubble keeps it (bars shown)")
+        XCTAssertTrue(back(app).exists, "… and leaves the bars shown")
+        close.tap()
+        let closed = Date()
+        XCTAssertTrue(waitForAbsence(popup, timeout: 3), "Close closes the bubble (bars shown)")
+        Thread.sleep(forTimeInterval: max(0, 2 - Date().timeIntervalSince(closed)))
+        XCTAssertTrue(back(app).exists, "Close leaves the bars shown")
+        XCTAssertTrue(waitForAbsence(back(app), timeout: 4.5), "the bars hide by themselves after the bubble closed")
+        print("ReaderSmokeUITests.wordPopup: the bars hid \(String(format: "%.1f", Date().timeIntervalSince(closed))) s after Close")
+
+        // Bars shown: a tap on the list closes the bubble and leaves the bars; the next tap hides them.
+        showBars(app)
+        pressWord(app, wordTarget(app))
+        tapList(app)
+        XCTAssertTrue(waitForAbsence(popup, timeout: 3), "a tap on the list closes the bubble (bars shown)")
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertTrue(back(app).exists, "… without hiding the bars")
+        tapList(app)
+        XCTAssertTrue(waitForAbsence(back(app), timeout: 2), "the next tap hides the bars")
+
+        // 3. The end handle dragged from its dot to the right end of the line below: "SENTENCE", a longer
+        // text of the paragraph, a new translation after release; the list did not scroll (the drag's
+        // 24 pt down would scroll it past the touch slop). "Release to translate" shows only while the
+        // finger is down, inside XCUITest's one blocking gesture: not observable here.
+        let sentenceTarget = wordTarget(app)
+        let firstWord = pressWord(app, sentenceTarget)
+        let firstTranslation = bubbleTranslation(app)
+        let placeAtDrag = settledPosition(app)
+        let paragraphFrame = element(app, sentenceTarget.id).frame
+        // The dot's centre: the handle's frame starts at its anchor (the line's bottom); the dot's
+        // centre is 6 + 6 pt below it.
+        let dot = endHandle.frame
+        let from = window(app).withOffset(CGVector(dx: dot.midX, dy: dot.minY + 12))
+        let to = window(app).withOffset(CGVector(dx: paragraphFrame.maxX - 12, dy: dot.minY + 12 + 24))
+        from.press(forDuration: 0.2, thenDragTo: to, withVelocity: XCUIGestureVelocity(rawValue: 300), thenHoldForDuration: 0.3)
+        XCTAssertTrue(waitUntil(timeout: 5) { header.label == "SENTENCE" }, "the drag makes a sentence: \(header.label)")
+        let sentence = selected.label
+        XCTAssertGreaterThan(sentence.utf16.count, firstWord.utf16.count, "the selection grew: \"\(firstWord)\" → \"\(sentence)\"")
+        XCTAssertTrue(sentenceTarget.text.contains(sentence), "\"\(sentence)\" is a part of \(sentenceTarget.id)")
+        let sentenceTranslation = bubbleTranslation(app)
+        print("ReaderSmokeUITests.wordPopup: \"\(sentence)\" → \"\(sentenceTranslation)\"")
+        XCTAssertNotEqual(sentenceTranslation, firstTranslation, "a new translation after the release")
+        XCTAssertEqual(settledPosition(app), placeAtDrag, "the handle's drag did not scroll")
+        XCTAssertEqual(element(app, sentenceTarget.id).frame.minY, paragraphFrame.minY, accuracy: 1, "… the text did not move")
+        screenshot(app, "word-popup-sentence")
+        // A tap on the end handle keeps the selection and its bubble; a still press on it selects no
+        // word (the handle claims the touch at once). Each has a second defence (the tap's handle
+        // check, the long press refusing a touch on a handle): only a double break fails them. The
+        // bars are not checked: a tap that reached the list would close the bubble without toggling
+        // them, so no break could fail such a check.
+        func bubbleNow() -> String {
+            popup.exists ? "\(header.exists ? header.label : "-") \(selected.exists ? selected.label : "-")" : "no bubble"
+        }
+        endHandle.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(bubbleNow(), "SENTENCE \(sentence)", "a tap on a handle keeps the selection and its bubble")
+        endHandle.press(forDuration: 0.8)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(bubbleNow(), "SENTENCE \(sentence)", "a still press on a handle selects no word")
+        close.tap()
+        _ = waitForAbsence(popup, timeout: 3)
+
+        // Display opened with the bubble open closes it.
+        showBars(app)
+        pressWord(app, wordTarget(app))
+        app.buttons["reader:displaySettingsButton"].tap()
+        _ = app.buttons["theme_NIGHT"].waitForExistence(timeout: 5)
+        closeSheet(app)
+        XCTAssertFalse(popup.exists, "opening Display closed the bubble")
+
+        // 4. The translator picker opened with the bubble open: the bubble is gone while the sheet
+        // shows. Quick Translate; a new long press answers with its canned text.
+        showBars(app)
+        pressWord(app, wordTarget(app))
+        app.buttons["reader:translatorPickerButton"].tap()
+        _ = translatorRow(app, "quick_translate").waitForExistence(timeout: 5)
+        XCTAssertFalse(popup.exists, "the picker's opening closed the bubble")
+        translatorRow(app, "quick_translate").tap()
+        _ = waitForAbsence(translatorRow(app, "quick_translate"), timeout: 5)
+        _ = waitForAbsence(back(app), timeout: 6)
+        let quickWord = pressWord(app, wordTarget(app))
+        XCTAssertTrue(waitUntil(timeout: 30) { self.bodyText(app) == "[QUICK_TRANSLATE] \(quickWord)" },
+                      "Quick Translate's text for \"\(quickWord)\": \(bodyText(app))")
+        close.tap()
+        _ = waitForAbsence(popup, timeout: 3)
+
+        // 5. Display's "Word highlight on tap": there and on; off, a long press opens nothing.
+        showBars(app)
+        app.buttons["reader:displaySettingsButton"].tap()
+        _ = app.buttons["theme_NIGHT"].waitForExistence(timeout: 5)
+        let highlight = app.switches["word_highlight_switch"]
+        scrollDisplaySheet(app, until: highlight)
+        XCTAssertTrue(highlight.exists, "Word highlight on tap is in Display")
+        XCTAssertEqual(highlight.value as? String, "1", "… on")
+        closeSheet(app)
+        setSwitch(app, "word_highlight_switch", "Word highlight on tap", on: false)
+        _ = waitForAbsence(back(app), timeout: 6)
+        pressOn(app, wordTarget(app))
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertFalse(popup.exists, "with the highlight off a long press opens nothing")
+
+        // Not in Settings (its "Reading" section ends with "Show illustrations").
+        showBars(app)
+        back(app).tap()
+        openSettings(app)
+        scrollSettings(app, to: app.switches["show_illustrations_switch"])
+        XCTAssertFalse(app.switches["word_highlight_switch"].exists, "Word highlight on tap is not in Settings")
+
+        // Leaving and re-entering the reader turns it on again.
+        app.buttons["Library"].firstMatch.tap()
+        open(app, novel)
+        _ = waitUntil(timeout: 60) { self.awaitedOnScreen(app).isEmpty }
+        _ = waitForAbsence(back(app), timeout: 6)
+        pressWord(app, wordTarget(app))
+    }
+
+    // MARK: - Word popup
+
+    /// A paragraph of the original whose first line is in the upper middle of the screen (below the
+    /// top bar, above any bubble), long enough to have several words on it, with its translation in.
+    private func wordTarget(_ app: XCUIApplication) -> (id: String, text: String, frame: CGRect) {
+        let height = app.windows.firstMatch.frame.height
+        var found: (id: String, text: String, frame: CGRect)?
+        // Tall two-column paragraphs may leave no first line there: a slow drag brings the next one.
+        for attempt in 0..<6 {
+            if attempt > 0 { dragText(app, by: -height * 0.15, hold: true) }
+            _ = waitUntil(timeout: 10) {
+                let rows = self.snapshotElements(app) { $0.hasPrefix("original_") || $0.hasPrefix("translation_") }
+                let inPlace = rows.filter { id, row in
+                    id.hasPrefix("original_") && row.label.utf16.count > 40
+                        && row.frame.minY > height * 0.25 && row.frame.minY < height * 0.5
+                }
+                // Its translation in (with none in place, drag at once).
+                let candidates = inPlace.filter { id, _ in
+                    rows["translation_" + id.dropFirst("original_".count)].map { $0.label != self.awaited } ?? false
+                }
+                found = candidates.min { $0.value.frame.minY < $1.value.frame.minY }.map { ($0.key, $0.value.label, $0.value.frame) }
+                return found != nil || inPlace.isEmpty
+            }
+            if let found { return found }
+        }
+        XCTFail("no translated paragraph with its first line in the upper middle of the screen")
+        return ("", "", .zero)
+    }
+
+    /// A still press of 0.8 s on the first word-ish point of `target`'s first line.
+    private func pressOn(_ app: XCUIApplication, _ target: (id: String, text: String, frame: CGRect)) {
+        // The text view is 4 pt larger than its text on every side: 20 pt into the line, its middle.
+        window(app).withOffset(CGVector(dx: target.frame.minX + 24, dy: target.frame.minY + 16)).press(forDuration: 0.8)
+    }
+
+    /// Long-presses `target` and returns the selected text once the bubble shows it.
+    @discardableResult
+    private func pressWord(_ app: XCUIApplication, _ target: (id: String, text: String, frame: CGRect)) -> String {
+        pressOn(app, target)
+        let popup = element(app, "reader_word_popup")
+        XCTAssertTrue(popup.waitForExistence(timeout: 3), "a long press on \(target.id) opens the bubble")
+        return element(app, "word_popup_text").label
+    }
+
+    /// A point on the chrome element `id` (the bars shown) over a line of the original's text that
+    /// lies under it: on the footer at a line's start (no first-line indent by default); on the top
+    /// bar 60 % into the column (clear of Back) and not on a paragraph's last line, which may end
+    /// before that.
+    private func chromePointOverText(_ app: XCUIApplication, _ id: String, required: Bool = true) -> XCUICoordinate? {
+        let chrome = element(app, id).frame
+        let rows = snapshotElements(app) { $0.hasPrefix("original_") }
+        let topBar = id == "reader_title"
+        for dy in [0, 8, -8, 14, -14] as [CGFloat] {
+            let y = chrome.midY + dy
+            if let row = rows.values.first(where: { $0.frame.minY + 6 < y && $0.frame.maxY - (topBar ? 36 : 6) > y }) {
+                let x = topBar ? row.frame.minX + row.frame.width * 0.6 : row.frame.minX + 12
+                return window(app).withOffset(CGVector(dx: x, dy: y))
+            }
+        }
+        if required { XCTFail("no line of the original under \(id) at \(chrome.midY): \(rows.mapValues { $0.frame })") }
+        return nil
+    }
+
+    /// The bubble's body now ("" without one).
+    private func bodyText(_ app: XCUIApplication) -> String {
+        let body = element(app, "word_popup_body")
+        return body.exists ? body.label : ""
+    }
+
+    /// The bubble's translation once it is neither awaited nor a progress.
+    private func bubbleTranslation(_ app: XCUIApplication) -> String {
+        var text = ""
+        let arrived = waitUntil(timeout: 30) {
+            text = self.bodyText(app)
+            return !text.isEmpty && text != "Translating…" && text != "Release to translate"
+                && !text.hasPrefix("Downloading language model")
+        }
+        XCTAssertTrue(arrived, "the bubble's translation arrives: \(text)")
+        return text
+    }
+
+    /// A tap on the list away from the bubble, the handles and the bars.
+    private func tapList(_ app: XCUIApplication) {
+        let frame = app.windows.firstMatch.frame
+        let snapshot = snapshotElements(app) {
+            ["reader_word_popup", "selection_handle_start", "selection_handle_end", "reader:backButton", "footer_percent"].contains($0)
+        }
+        let avoid = snapshot.map { $0.value.frame.insetBy(dx: -40, dy: -40) }
+        let x = frame.width * 0.25
+        let point = [0.6, 0.55, 0.65, 0.5, 0.7, 0.4, 0.3].map { CGPoint(x: x, y: frame.height * $0) }
+            .first { p in !avoid.contains { $0.contains(p) } }
+        guard let point else { return XCTFail("no free point on the list: \(snapshot.keys.sorted())") }
+        window(app).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
+    }
+
+    /// The window's top-left corner.
+    private func window(_ app: XCUIApplication) -> XCUICoordinate {
+        app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+    }
+
     // MARK: - Translators
 
     private func translatorRow(_ app: XCUIApplication, _ name: String) -> XCUIElement {
@@ -1185,15 +1518,26 @@ final class ReaderSmokeUITests: XCTestCase {
     private func tapText(_ app: XCUIApplication) { center(app).tap() }
 
     /// A drag of the text by `dy` points (negative: forward). With `hold`, the finger rests before it
-    /// lifts, so the list does not fling.
-    private func dragText(_ app: XCUIApplication, by dy: CGFloat, hold: Bool) {
-        let start = center(app).withOffset(CGVector(dx: 0, dy: -dy / 2))
-        // 300 pt/s after a 0.5 s press: the text follows the finger, less the 10 pt touch slop, every
-        // time (a faster or shorter press sometimes travels farther in the simulator).
+    /// lifts, so a long drag does not fling (a short one is kept from flinging by its speed, below).
+    /// `x`: where across the window (0.5, the middle, is the divider's strip in two columns).
+    private func dragText(_ app: XCUIApplication, by dy: CGFloat, hold: Bool, x: CGFloat = 0.5) {
+        let start = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5))
+            .withOffset(CGVector(dx: 0, dy: -dy / 2))
+        // After a short press the text follows the finger, less the touch slop (10 pt on the iPhone,
+        // about 12 pt slow and 17 pt at 300 pt/s on the iPad). The press must stay well under the
+        // list's long press (UIKit's 0.5 s): a still finger for 0.5 s on a word selects it, and that
+        // touch then never scrolls (as in iOS's own text views). A drag shorter than 100 pt moves at
+        // 100 pt/s: at 300 pt/s one of 15–50 pt flung the list 70–180 pt on both simulators whatever
+        // the press (0.2 or 0.5 s), the start or the final hold (0.5 or 1 s); at 100 pt/s it follows
+        // the finger. Longer drags keep 300 pt/s, the speed the yardsticks were measured at.
+        let velocity: CGFloat = abs(dy) < 100 ? 100 : 300
         start.press(
-            forDuration: 0.5, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
-            withVelocity: XCUIGestureVelocity(rawValue: 300), thenHoldForDuration: hold ? 0.5 : 0)
+            forDuration: Self.dragPressSeconds, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
+            withVelocity: XCUIGestureVelocity(rawValue: velocity), thenHoldForDuration: hold ? 0.5 : 0)
     }
+
+    /// `dragText`'s press before it moves: well under the long press's 0.5 s.
+    private static let dragPressSeconds: TimeInterval = 0.2
 
     /// A fast fling back untouched, then the same fling with a tap at once: the tap only stops it.
     /// Checks the tap did land on a moving list: the caught fling went less far than the free one.

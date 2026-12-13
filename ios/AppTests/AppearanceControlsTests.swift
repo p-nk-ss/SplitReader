@@ -97,4 +97,14 @@ struct AppearanceControlsTests {
         #expect(stored == [0.62, 0.45])
         #expect(draft.value == nil)
     }
+
+    @Test("the reader's own Word highlight on tap: Android's labels, its id, on at each reader entry, in Display only")
+    func wordHighlightSwitch() {
+        #expect(AppearanceControls.wordHighlightLabel == "Word highlight on tap")
+        #expect(AppearanceControls.wordHighlightSub == "Show definition popover when long-pressing a word")
+        #expect(AppearanceControls.wordHighlightID == "word_highlight_switch")
+        #expect(ReaderSelectionChrome.wordHighlightAtEntry == true)
+        #expect(AppearanceControls.Place.display.showsWordHighlight == true)
+        #expect(AppearanceControls.Place.settings.showsWordHighlight == false)
+    }
 }

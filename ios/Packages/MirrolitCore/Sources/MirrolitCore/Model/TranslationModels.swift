@@ -38,8 +38,9 @@ public enum TranslationState: Equatable, Sendable {
     /// Progress 0…1, or nil when unknown: a pack that was not installed when the use case asked is
     /// really being downloaded (a first download, or the repair of a damaged or deleted pack). The
     /// reader shows it whatever segment asked (Plan 2C "Differs" 7); `ReaderTranslationEngine`
-    /// publishes it as `downloadingModel`, so `TranslationUpdate.state` never holds it. Any other
-    /// consumer of the use case's stream reads it as `downloadingModel`.
+    /// publishes it as `downloadingModel`, so `TranslationUpdate.state` never holds it. The reader
+    /// model reads it as `downloadingModel`; `SelectionTranslator` ignores both (a lookup never
+    /// prepares a pack: it reads the reader's download from the engine instead).
     case fetchingModel(Float?)
     case translating(Int)
     /// Paragraph `index`'s translation; `note` says when it is not an ordinary one.

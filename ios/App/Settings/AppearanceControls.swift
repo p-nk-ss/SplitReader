@@ -13,6 +13,8 @@ struct AppearanceControls: View {
     /// Where the controls are: Settings or the reader's Display sheet.
     let place: Place
     let onChange: (@Sendable (ReadingAppearance) -> ReadingAppearance) -> Void
+    /// Display's "Word highlight on tap" (the reader's own, never stored); nil in Settings.
+    var wordHighlight: Binding<Bool>? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicType
     /// The split slider's value while it is dragged (stored once, on release).
@@ -53,6 +55,9 @@ struct AppearanceControls: View {
                 }
                 toggle(Self.showTranslationLabel, Self.showTranslationSub(place), \.showTranslation, id: "show_translation_switch")
                 toggle("Show illustrations", "Display book images inline", \.showIllustrations, id: "show_illustrations_switch")
+                if place.showsWordHighlight, let wordHighlight {
+                    toggleRow(Self.wordHighlightLabel, Self.wordHighlightSub, wordHighlight, id: Self.wordHighlightID)
+                }
             }
         }
         .tint(Color(palette.accent))
@@ -64,11 +69,16 @@ struct AppearanceControls: View {
 
         /// Settings shows "Page margins"; the reader's Display sheet does not (Android: Settings only).
         nonisolated var showsMargins: Bool { self == .settings }
+        /// "Word highlight on tap" is the reader's alone (Android: the Display dialog only).
+        nonisolated var showsWordHighlight: Bool { self == .display }
     }
 
     // MARK: Labels (Android's unit strings; the decimals always with a dot)
 
     nonisolated static let showTranslationLabel = "Show translation"
+    nonisolated static let wordHighlightLabel = "Word highlight on tap"
+    nonisolated static let wordHighlightSub = "Show definition popover when long-pressing a word"
+    nonisolated static let wordHighlightID = "word_highlight_switch"
 
     /// The toggle's sub-line: the reader hides the pane, Settings sets the default.
     nonisolated static func showTranslationSub(_ place: Place) -> String {
@@ -255,10 +265,13 @@ struct AppearanceControls: View {
     private func toggle(
         _ label: String, _ sub: String, _ field: WritableKeyPath<ReadingAppearance, Bool> & Sendable, id: String
     ) -> some View {
-        Toggle(isOn: Binding(
-            get: { appearance[keyPath: field] },
-            set: { v in onChange(Self.set(field, v)) })
-        ) {
+        toggleRow(
+            label, sub,
+            Binding(get: { appearance[keyPath: field] }, set: { v in onChange(Self.set(field, v)) }), id: id)
+    }
+
+    private func toggleRow(_ label: String, _ sub: String, _ isOn: Binding<Bool>, id: String) -> some View {
+        Toggle(isOn: isOn) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(label)
                     .font(ChromeFonts.serif(14, weight: .medium, dynamicType: dynamicType))

@@ -152,6 +152,10 @@ final class ReaderTranslationModel {
     /// paragraph's "Download and translate" for a System note). The view's `systemLanguageDownload`
     /// shows the sheet and sets it back to nil when the sheet is done.
     var systemDownloadRequest: SystemDownloadRequest?
+    /// The reader's word selection and its translation, nil when there is none: the selection
+    /// translator's state (`ReaderTranslationModel+Selection.swift`). Dropped at every clearing event
+    /// listed there.
+    private(set) var selection: WordSelection?
     /// `appearance.showTranslation`, as last sent to the engine.
     private var paneVisible: Bool
 
@@ -188,6 +192,10 @@ final class ReaderTranslationModel {
     @ObservationIgnored private let useCase: TranslateTextUseCase
     @ObservationIgnored private let calls: AsyncStream<@Sendable (ReaderTranslationEngine) async -> Void>.Continuation
     @ObservationIgnored private var callsConsumer: Task<Void, Never>?
+    /// Translates the selection through the engine's own use case (one request per long press and
+    /// per handle release); its state is mirrored into `selection`. Used only by the selection
+    /// extension.
+    @ObservationIgnored let selectionTranslator: SelectionTranslator
     /// The subscription to the engine's snapshots the model follows (its generation and task); an
     /// older one is cancelled when a new one starts, and the current one at `close`.
     @ObservationIgnored private var following = 0
@@ -201,7 +209,7 @@ final class ReaderTranslationModel {
     /// The last engine snapshot, and its state as the banner last saw it.
     @ObservationIgnored private var update = TranslationUpdate()
     /// The top paragraph as last reported (the engine re-opens there after a source change).
-    @ObservationIgnored private var position = ReadingPosition.START
+    @ObservationIgnored private(set) var position = ReadingPosition.START
     /// The last visible range the list reported: the list does not report an unchanged range again,
     /// so the model re-sends it after every `open`.
     @ObservationIgnored private var lastRange: (start: ReadingPosition, end: ReadingPosition)?
@@ -270,6 +278,7 @@ final class ReaderTranslationModel {
         target = preferences.getTargetLanguage()
         paneVisible = appearance.value.showTranslation
         (engine, useCase) = composition.makeEngine()
+        selectionTranslator = SelectionTranslator(translateText: useCase)
         self.settings = Task { [composition] in
             if let settings { return settings }
             return await composition.settings
@@ -293,6 +302,10 @@ final class ReaderTranslationModel {
                 configChanged(value)
             }
         }
+        selectionTranslator.onChange = { [weak self] in self?.selection = $0 }
+        selectionTranslator.readerDownload = { [weak self] source, target in
+            self?.readerDownloadProgress(source, target)
+        }
     }
 
     isolated deinit {
@@ -313,6 +326,9 @@ final class ReaderTranslationModel {
         }.value
         await firstConfig()
         guard !closed else { return }
+        // A selection (or a handle drag the list cut short: it sends no drag end) is in the old
+        // book's text.
+        clearSelection()
         self.book = book
         self.position = position
         self.detection = detection
@@ -373,6 +389,7 @@ final class ReaderTranslationModel {
         source = newSource
         target = newTarget
         modelStatus = .unknown
+        clearSelection()
         if let newSource {
             openEngine(book, newSource)
         } else {
@@ -391,6 +408,8 @@ final class ReaderTranslationModel {
         modelStatus = .unknown
         forgetDownloads()
         systemDownloadRequest = nil
+        // The selection's translation is in the old language (Kotlin clears on every call).
+        clearSelection()
         let provider = provider, visible = paneVisible
         sendReset(changed) { await $0.settingsChanged(target: language, provider: provider, paneVisible: visible) }
         publish()
@@ -508,6 +527,8 @@ final class ReaderTranslationModel {
         let settings = await settings.value
         await settings.saveKey(p, key: key, secondary: secondary)
         guard !closed else { return }
+        // The selection was translated with the old key (Kotlin clears after every save).
+        clearSelection()
         // The engine runs the provider now current: re-planned with the stored key. Another one is
         // current: the provider change (from `configUpdates`) resets the engine; a re-plan here would
         // translate with the old provider in between.
@@ -522,6 +543,7 @@ final class ReaderTranslationModel {
         let wasCurrent = settings.config.current == p
         await settings.clear(p)
         guard !closed, wasCurrent else { return }
+        clearSelection()
         if settings.config.current == provider { invalidateEngine() }
     }
 
@@ -557,6 +579,8 @@ final class ReaderTranslationModel {
         modelStatus = .unknown
         forgetDownloads()
         systemDownloadRequest = nil
+        // Translated by the old provider (and a drag would still use it).
+        clearSelection()
         // Before the book: `bookLoaded` opens the engine with this provider.
         guard book != nil else { return }
         let target = target, provider = provider, visible = paneVisible
@@ -614,6 +638,8 @@ final class ReaderTranslationModel {
         guard !closed else { return }
         closed = true
         engineOpen = false
+        // No lookup outlives the reader.
+        clearSelection()
         preparingTimer?.cancel()
         systemCheck?.cancel()
         following += 1
@@ -851,7 +877,7 @@ final class ReaderTranslationModel {
 
     /// The fallback strip's text (`ReaderChrome.kt` `fallbackNoticeText`): language codes upper-cased,
     /// no spaces around the arrow.
-    static func fallbackNoticeText(
+    nonisolated static func fallbackNoticeText(
         requested: TranslationProvider, servedBy: TranslationProvider, reason: FallbackReason, source: Language,
         target: Language
     ) -> String {
@@ -880,6 +906,7 @@ final class ReaderTranslationModel {
         guard !closed else { return }
         if value.showTranslation != paneVisible {
             paneVisible = value.showTranslation
+            if !paneVisible { clearSelection() }
             let target = target, provider = provider, visible = paneVisible
             send { await $0.settingsChanged(target: target, provider: provider, paneVisible: visible) }
         }
@@ -911,8 +938,39 @@ final class ReaderTranslationModel {
             translations: showsEngine ? update.translations : [:], notes: showsEngine ? update.notes : [:],
             downloads: downloads)
         guard next != snapshot else { return }
+        closeStaleSelection(from: snapshot, to: next)
         snapshot = next
         didPublish?(next)
+    }
+
+    // MARK: - Selection hooks (`ReaderTranslationModel+Selection.swift`)
+
+    /// The original text of the loaded book's paragraph, nil when there is no book or no such paragraph.
+    func paragraphText(_ chapter: Int, _ paragraph: Int) -> String? {
+        guard let book, book.chapters.indices.contains(chapter) else { return nil }
+        let paragraphs = book.chapters[chapter].paragraphs
+        return paragraphs.indices.contains(paragraph) ? paragraphs[paragraph] : nil
+    }
+
+    /// The reader's own download of the pack of `source` → `target`, when its engine is preparing
+    /// one now (asked by the selection translator at each lookup): the pair is the book's, no reset
+    /// is waiting for the engine's answer (its last state may be the old pair's), and the engine's
+    /// state is a pack fetch. Its progress, read from the engine's own snapshots, ends when the
+    /// engine's state leaves the fetch, however the download ended. Lazy: nothing is subscribed until
+    /// a lookup that found the pack missing iterates it. A lookup only follows it; it never fetches
+    /// (ruling T6-c).
+    private func readerDownloadProgress(_ source: Language, _ target: Language) -> AsyncStream<Float?>? {
+        guard engineOpen, !awaitingReset, source == self.source, target == self.target,
+              Self.isPackFetch(update.state) else { return nil }
+        let reader = ReaderDownloadProgress(engine)
+        return AsyncStream(unfolding: { await reader.next() })
+    }
+
+    private static func isPackFetch(_ state: TranslationState) -> Bool {
+        switch state {
+        case .downloadingModel, .fetchingModel: true
+        default: false
+        }
     }
 
     // MARK: - Downloads
@@ -987,5 +1045,27 @@ final class ReaderTranslationModel {
         restartedOnce = []
         downloadProviders = [:]
         downloads = [:]
+    }
+}
+
+/// The engine's pack-fetch progress, one value per snapshot while its state is a fetch (nil when it
+/// ends). Iterated by one consumer at a time (`AsyncStream(unfolding:)` calls `next` serially); the
+/// subscription starts at the first `next`.
+private final class ReaderDownloadProgress: @unchecked Sendable {
+    private let engine: ReaderTranslationEngine
+    private var updates: AsyncStream<TranslationUpdate>.AsyncIterator?
+
+    init(_ engine: ReaderTranslationEngine) {
+        self.engine = engine
+    }
+
+    /// The next progress (`.some(nil)`: unknown), or nil once the engine is no longer fetching.
+    func next() async -> Float?? {
+        if updates == nil { updates = engine.updates().makeAsyncIterator() }
+        guard let update = await updates?.next() else { return nil }
+        switch update.state {
+        case .downloadingModel(let progress), .fetchingModel(let progress): return .some(progress)
+        default: return nil
+        }
     }
 }

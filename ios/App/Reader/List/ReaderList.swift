@@ -10,7 +10,12 @@ import SwiftUI
 /// `sourceLanguage` reach the controller when they changed (`update(translation:)`,
 /// `update(sourceLanguage:)`). While the translation is shown the divider's grip lies over the
 /// columns: prominent while `barsVisible`; a drag's release (or a VoiceOver step) hands
-/// `onSplitRatio` the new ratio once, for the reader to store through `LiveAppearance`.
+/// `onSplitRatio` the new ratio once, for the reader to store through `LiveAppearance`. `selection`
+/// reaches the controller when it changed (`setSelection`) — the owner hands back its selection
+/// after every drag report, since the next clamp reads the other end from it; a long press on a word
+/// calls `onWordPressed` unless `wordHighlightEnabled` is false; a handle's moves call
+/// `onSelectionDrag` and its release (or cancel) `onSelectionDragEnd`. `chromeFrames` are the frames
+/// (window coordinates) of the reader's chrome over the list: a touch there never reaches the list.
 struct ReaderList: UIViewControllerRepresentable {
     let content: ReaderContent
     let appearance: ReadingAppearance
@@ -26,6 +31,12 @@ struct ReaderList: UIViewControllerRepresentable {
     var onDownload: (Language) -> Void = { _ in }
     var barsVisible = true
     var onSplitRatio: (Float) -> Void = { _ in }
+    let selection: ListSelection?
+    let wordHighlightEnabled: Bool
+    let onWordPressed: (_ chapter: Int, _ paragraph: Int, _ utf16Offset: Int) -> Void
+    let onSelectionDrag: (_ start: Int, _ end: Int) -> Void
+    let onSelectionDragEnd: () -> Void
+    let chromeFrames: [CGRect]
     var onTap: () -> Void
 
     final class Coordinator {
@@ -57,6 +68,11 @@ struct ReaderList: UIViewControllerRepresentable {
         controller.onDownload = onDownload
         controller.onSplitRatio = onSplitRatio
         controller.barsVisible = barsVisible
+        controller.wordHighlightEnabled = wordHighlightEnabled
+        controller.onWordPressed = onWordPressed
+        controller.onSelectionDrag = onSelectionDrag
+        controller.onSelectionDragEnd = onSelectionDragEnd
+        controller.chromeFrames = chromeFrames
         if let old = seen.content, let oldAppearance = seen.appearance,
            !Self.sameContent(old, content) || oldAppearance != appearance {
             if old.book.filePath != content.book.filePath {
@@ -71,6 +87,8 @@ struct ReaderList: UIViewControllerRepresentable {
         // The controller compares these itself (unchanged: nothing happens); both at once make one
         // re-layout when both change it.
         controller.update(translation: translation, sourceLanguage: sourceLanguage)
+        // After the content: the selection names a paragraph of the rows shown now.
+        if controller.selection != selection { controller.setSelection(selection) }
 
         if let jump = pendingJump {
             if jump != seen.handledJump {

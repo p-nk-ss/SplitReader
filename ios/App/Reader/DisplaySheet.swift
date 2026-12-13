@@ -2,10 +2,13 @@ import MirrolitCore
 import SwiftUI
 
 /// The reader's "Display" sheet: the shared `AppearanceControls` without page margins (Android:
-/// Settings only), with "Show translation" and, while it is on, "Split position". Medium and large
+/// Settings only), with "Show translation", while it is on "Split position", and the reader's own
+/// "Word highlight on tap" (not stored, not in Settings). Medium and large
 /// detents; at the medium one the list stays visible above it, so a change shows at once.
 struct DisplaySheet: View {
     let appearance: ReadingAppearance
+    /// "Word highlight on tap": the reader's, on at each entry and never stored.
+    @Binding var wordHighlight: Bool
     let onChange: (@Sendable (ReadingAppearance) -> ReadingAppearance) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -29,9 +32,9 @@ struct DisplaySheet: View {
             .padding(.bottom, 16)
             Rectangle().fill(Color(palette.edge)).frame(height: 1)
             ScrollView {
-                AppearanceControls(appearance: appearance, place: .display) { transform in
-                    onChange(transform)
-                }
+                AppearanceControls(
+                    appearance: appearance, place: .display, onChange: { transform in onChange(transform) },
+                    wordHighlight: $wordHighlight)
                 .padding(.horizontal, 28)
                 .padding(.vertical, 16)
             }

@@ -81,6 +81,9 @@ struct ReaderListPlace {
     var retryScheduled = false
     /// Test hook: overrides the list's "a finger is on it" (`isTracking || isDragging`).
     var trackingOverride: Bool?
+    /// Selection gestures in progress (a long press that selected a word; Task 5's handle drag): each
+    /// is a finger on the list from its start to its end, whatever UIKit says of the touch it took.
+    var selectionGestures = 0
     /// Test hook: overrides the list's `isDecelerating`.
     var deceleratingOverride: Bool?
     /// `rowsChanged` is re-configuring rows and keeping the row on top in place: no hold pass, no
@@ -188,9 +191,25 @@ extension ReaderListController {
         place.holdTimer = clock.after(seconds) { [weak self] in self?.holdExpired() }
     }
 
-    /// A finger is on the list (touching or dragging it).
+    /// A finger is on the list (touching or dragging it, or holding a selection gesture).
     private var fingerOnList: Bool {
-        place.trackingOverride ?? (collectionView.isTracking || collectionView.isDragging)
+        place.selectionGestures > 0
+            || (place.trackingOverride ?? (collectionView.isTracking || collectionView.isDragging))
+    }
+
+    /// A selection gesture began (ruling T4-a): until `selectionGestureEnded`, the list counts a finger
+    /// on it — rows queue and no offset is written — even though the gesture took the touch from the
+    /// list (a recognised long press cancels it). Each call is paired with one `selectionGestureEnded`.
+    func selectionGestureBegan() {
+        place.selectionGestures += 1
+    }
+
+    /// A selection gesture ended or was cancelled: rows that waited for it are re-configured as at a
+    /// touch's end (next turn, once no finger is on the list; the retry stays armed meanwhile).
+    func selectionGestureEnded() {
+        guard place.selectionGestures > 0 else { return }
+        place.selectionGestures -= 1
+        touchesEnded()
     }
 
     /// Another book: nothing of the old book's place (hold, reports, end state) carries over; the
@@ -201,6 +220,9 @@ extension ReaderListController {
         place.queueRetry?.cancel()
         place.rangeTimer?.cancel()
         place = ReaderListPlace(jumpPasses: place.jumpPasses)
+        // The count of selection gestures starts again at 0: a gesture held across the change must not
+        // release a later gesture's hold when it ends (`+Selection`).
+        forgetSelectionGestures()
     }
 
     /// Starts the list at the top of the book (the saved place is the book's start): reports begin.

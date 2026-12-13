@@ -279,17 +279,19 @@ struct TranslationBanners: View {
         VStack(spacing: 0) {
             if showsUntranslated {
                 UntranslatedBannerView(detection: detection, palette: palette, onChoose: onChooseLanguage)
+                    .readerChrome()
                     .padding(.top, TranslationBannerMetrics.stackTop)
             }
             if let pill {
                 TranslationPillView(pill: pill, palette: palette)
+                    .readerChrome()
                     .padding(.top, TranslationBannerMetrics.stackTop)
             }
             if let errorCard {
-                errorCard.padding(.top, TranslationBannerMetrics.stackTop)
+                errorCard.readerChrome().padding(.top, TranslationBannerMetrics.stackTop)
             }
             if let errorPill {
-                errorPill.padding(.top, TranslationBannerMetrics.stackTop)
+                errorPill.readerChrome().padding(.top, TranslationBannerMetrics.stackTop)
             }
             if let fallbackStrip {
                 // Right under the top bar, or under a banner above it.

@@ -58,6 +58,11 @@ public struct TranslateTextUseCase: Sendable {
     ///
     /// `detectParagraphs`: tell each paragraph's own language (`ParagraphLanguage`); off for a
     /// selection in the word popup. `bookDetectedAs`: see `ParagraphLanguage.decide`.
+    /// `preparesMissingPacks`: false for a selection lookup, which never calls `prepare` at all (so it
+    /// can never fetch). Decided after `resolve()`: when the engine that really answers needs a pack
+    /// that is not installed (or turns out damaged), the request ends with
+    /// `.needsDownload(source, target, served)` and nothing is translated; an installed pack is used
+    /// as it is.
     /// Ending the iteration (or cancelling the task that iterates) cancels the work.
     public func callAsFunction(
         paragraphs: [String],
@@ -67,14 +72,16 @@ public struct TranslateTextUseCase: Sendable {
         startIndex: Int = 0,
         endIndex: Int = -1,
         detectParagraphs: Bool = true,
-        bookDetectedAs: String? = nil
+        bookDetectedAs: String? = nil,
+        preparesMissingPacks: Bool = true
     ) -> AsyncStream<TranslationState> {
         AsyncStream { continuation in
             let work = Task {
                 await run(
                     paragraphs: paragraphs, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
                     provider: provider, startIndex: startIndex, endIndex: endIndex,
-                    detectParagraphs: detectParagraphs, bookDetectedAs: bookDetectedAs
+                    detectParagraphs: detectParagraphs, bookDetectedAs: bookDetectedAs,
+                    preparesMissingPacks: preparesMissingPacks
                 ) { continuation.yield($0) }
                 continuation.finish()
             }
@@ -92,6 +99,7 @@ public struct TranslateTextUseCase: Sendable {
         endIndex: Int,
         detectParagraphs: Bool,
         bookDetectedAs: String?,
+        preparesMissingPacks: Bool = true,
         emit: (TranslationState) -> Void
     ) async {
         // Resolved once per segment: the engine that serves every paragraph below.
@@ -124,7 +132,17 @@ public struct TranslateTextUseCase: Sendable {
         if served.usesModelPacks {
             do {
                 let fetching = await !repository.isReady(sourceLanguage, targetLanguage, served)
-                try await prepareShowingProgress(sourceLanguage, targetLanguage, served, fetching: fetching, emit)
+                if !preparesMissingPacks {
+                    // A selection lookup: the pack is the reader's to download, never the lookup's;
+                    // an installed one is used without `prepare`, which is the only door to a fetch.
+                    if fetching {
+                        if Task.isCancelled { return }
+                        emit(.needsDownload(source: sourceLanguage, target: targetLanguage, provider: served))
+                        return
+                    }
+                } else {
+                    try await prepareShowingProgress(sourceLanguage, targetLanguage, served, fetching: fetching, emit)
+                }
             } catch {
                 if Self.isCancellation(error) { return }
                 emit(Self.friendlyError(error, served))
@@ -137,7 +155,7 @@ public struct TranslateTextUseCase: Sendable {
         // consecutive failures means the provider is down: give up rather than serially time out.
         var firstError: (any Error)?
         var consecutiveFailures = 0
-        var repair = RepairBudget()
+        var repair = RepairBudget(refused: !preparesMissingPacks)
         for index in Self.order(count: paragraphs.count, startIndex: startIndex, endIndex: endIndex) {
             if Task.isCancelled { return }
             do {
@@ -151,6 +169,11 @@ public struct TranslateTextUseCase: Sendable {
                 // another download. The segment stops here; Retry starts a fresh one.
                 if Self.isCancellation(e.cause) { return }
                 emit(Self.friendlyError(e.cause, served))
+                return
+            } catch let e as PackDownloadRefused {
+                // A damaged pack under a lookup that may not download: the reader's to repair.
+                if Task.isCancelled { return }
+                emit(.needsDownload(source: e.source, target: e.target, provider: served))
                 return
             } catch let e as SystemLanguagesNotInstalledError {
                 // The languages went away (or were never checked for this pair): no other paragraph
@@ -234,9 +257,15 @@ public struct TranslateTextUseCase: Sendable {
         }
     }
 
-    /// A segment's one repair of a damaged pack.
+    /// A segment's one repair of a damaged pack; `refused` when the segment may not download.
     struct RepairBudget {
         var used = false
+        var refused = false
+    }
+
+    /// A damaged pack found under `preparesMissingPacks == false`: the request ends asking for it.
+    private struct PackDownloadRefused: Error {
+        let source, target: Language
     }
 
     /// The segment's repair did not cure the pack (or it was already used): `cause` is what the
@@ -257,6 +286,7 @@ public struct TranslateTextUseCase: Sendable {
         do {
             return try await translateWithRateLimitRetry(text, source, target, provider)
         } catch let needed as OfflinePackRepairNeededError {
+            if repair.refused { throw PackDownloadRefused(source: source, target: target) }
             if repair.used { throw RepairDidNotCure(cause: OfflinePackCorruptError(pair: needed.pair)) }
             repair.used = true
             do {
