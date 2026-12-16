@@ -32,8 +32,20 @@ final class ScriptedCatalogTransport: CatalogTransport, Sendable {
     }
 
     private let state = Mutex(State())
+    private let arrivalsContinuation: AsyncStream<URL>.Continuation
 
-    init() {}
+    /// Every request's URL, yielded in the same locked step that appends it to `requests`, so a
+    /// test can await "the call has reached the transport" instead of polling. One consumer
+    /// (an `AsyncStream`); arrivals not yet read are buffered, none is dropped.
+    let arrivals: AsyncStream<URL>
+
+    init() {
+        (arrivals, arrivalsContinuation) = AsyncStream.makeStream(of: URL.self)
+    }
+
+    deinit {
+        arrivalsContinuation.finish()
+    }
 
     /// Sets (or replaces) the answer for `url`.
     func script(_ url: URL, _ answer: Answer) {
@@ -70,6 +82,7 @@ final class ScriptedCatalogTransport: CatalogTransport, Sendable {
     private func answer(for url: URL) async throws -> Answer {
         let answer = state.withLock { state -> Answer? in
             state.requests.append(url)
+            arrivalsContinuation.yield(url)
             return state.answers[url]
         }
         guard let answer else { throw UnscriptedURLError(url: url) }

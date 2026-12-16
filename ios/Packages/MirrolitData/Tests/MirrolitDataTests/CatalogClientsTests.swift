@@ -378,7 +378,12 @@ import Testing
 
     // MARK: Hostile queries (Review Focus 3)
 
-    @Test(arguments: ["a&b +c#d «é» 🙂", String(repeating: "ab+&#%é🙂", count: 625)])
+    @Test(arguments: [
+        "a&b +c#d «é» 🙂",
+        String(repeating: "ab+&#%é🙂", count: 625),
+        #"say "don't" 100% 'x' %20 %zz"#,
+        "שלום עולם مرحبا بالعالم",
+    ])
     func aHostileQueryReachesTheTransportAsOneExactValue(_ query: String) async throws {
         let transport = ScriptedCatalogTransport()
         transport.script(GutenbergFeed.searchURL(query), .body(try Self.captured("opds-dickens.xml")))
@@ -406,9 +411,11 @@ import Testing
         transport.script(GutenbergFeed.searchURL(""), .hang)
         let client = GutenbergCatalogClient(transport: transport)
 
+        var arrivals = transport.arrivals.makeAsyncIterator()
         let search = Task { try await client.search("", page: 1) }
-        for _ in 0..<10_000 where transport.requests.isEmpty { await Task.yield() }
-        #expect(transport.requests.count == 1)
+        let arrived = await arrivals.next()
+        #expect(arrived == GutenbergFeed.searchURL(""))
+        #expect(transport.requests == [GutenbergFeed.searchURL("")])
         search.cancel()
 
         let result = await search.result
