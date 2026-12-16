@@ -3,8 +3,9 @@ import MirrolitCore
 import Synchronization
 @testable import MirrolitData
 
-/// A scripted `CatalogTransport`: answers each URL from its script and records every request, in
-/// order, before answering. No network. A URL without a script throws `UnscriptedURLError`.
+/// A scripted `CatalogTransport`: answers each URL from its script (or, failing that, its host's)
+/// and records every request, in order, before answering. No network. A URL with neither throws
+/// `UnscriptedURLError`.
 final class ScriptedCatalogTransport: CatalogTransport, Sendable {
     enum Answer: Sendable {
         /// A 2xx answer with this body (`download` writes it to the file).
@@ -15,6 +16,9 @@ final class ScriptedCatalogTransport: CatalogTransport, Sendable {
         case failure(any Error)
         /// Never answers; ends with `CancellationError` when the calling task is cancelled.
         case hang
+        /// Never answers; when the calling task is cancelled, throws this error instead (a blocking
+        /// call that fails with its own timeout after its caller has gone).
+        case failWhenCancelled(any Error)
     }
 
     /// The request named a URL the test did not script.
@@ -24,6 +28,7 @@ final class ScriptedCatalogTransport: CatalogTransport, Sendable {
 
     private struct State {
         var answers: [URL: Answer] = [:]
+        var hostAnswers: [String: Answer] = [:]
         var requests: [URL] = []
         /// Hanging calls by id: the continuation once stored, or nil when the call was cancelled first.
         var hanging: [Int: CheckedContinuation<Void, any Error>] = [:]
@@ -52,6 +57,11 @@ final class ScriptedCatalogTransport: CatalogTransport, Sendable {
         state.withLock { $0.answers[url] = answer }
     }
 
+    /// Sets (or replaces) the answer for every URL on `host` that has no answer of its own.
+    func script(host: String, _ answer: Answer) {
+        state.withLock { $0.hostAnswers[host] = answer }
+    }
+
     /// Every URL asked for, `get` and `download` alike, in the order asked.
     var requests: [URL] { state.withLock { $0.requests } }
 
@@ -61,6 +71,7 @@ final class ScriptedCatalogTransport: CatalogTransport, Sendable {
         case .status(let status): throw CatalogHTTPError(status: status)
         case .failure(let error): throw error
         case .hang: try await hang(); throw CancellationError()
+        case .failWhenCancelled(let error): try? await hang(); throw error
         }
     }
 
@@ -71,6 +82,7 @@ final class ScriptedCatalogTransport: CatalogTransport, Sendable {
             case .status(let status): throw CatalogHTTPError(status: status)
             case .failure(let error): throw error
             case .hang: try await hang(); throw CancellationError()
+            case .failWhenCancelled(let error): try? await hang(); throw error
             }
         } catch {
             // As the real transport: on any error the file does not exist.
@@ -83,7 +95,7 @@ final class ScriptedCatalogTransport: CatalogTransport, Sendable {
         let answer = state.withLock { state -> Answer? in
             state.requests.append(url)
             arrivalsContinuation.yield(url)
-            return state.answers[url]
+            return state.answers[url] ?? url.host().flatMap { state.hostAnswers[$0] }
         }
         guard let answer else { throw UnscriptedURLError(url: url) }
         return answer
