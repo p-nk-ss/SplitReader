@@ -21,6 +21,8 @@ import MirrolitData
 /// - `-debugTranslators` replaces the online engines' transport (`DebugTranslationTransport`) and
 ///   Apple's translation (`DebugSystemBackend`): nothing reaches the network or the Translation
 ///   framework. The keys are kept in memory (`DebugKeychainItems`), never in the Keychain.
+/// - `-debugCatalog <folder>` answers every catalog request from `<folder>/catalog.json`
+///   (`DebugCatalogTransport`): the catalog never reaches the network.
 struct DebugLaunch {
     let freshData: Bool
     let translators: Bool
@@ -30,6 +32,10 @@ struct DebugLaunch {
     let target: Language?
     /// `-debugPackDelay`: the wait before a pack's model file is served; nil without a valid value.
     let packDelay: Duration?
+    /// `-debugCatalog` was given (with or without a usable folder).
+    let catalogAsked: Bool
+    /// `-debugCatalog`: an absolute folder, or nil (no flag, no value, a relative path).
+    let catalog: URL?
 
     init(arguments: [String]) {
         freshData = arguments.contains("-debugFreshData")
@@ -40,6 +46,8 @@ struct DebugLaunch {
             imports = []
         }
         (packs, packsProblem) = Self.packs(arguments)
+        catalogAsked = arguments.contains("-debugCatalog")
+        (catalog, catalogProblem) = Self.catalog(arguments)
         target = Self.value(of: "-debugTarget", in: arguments).flatMap { Language.fromCodeOrNull($0) }
         packDelay = Self.value(of: "-debugPackDelay", in: arguments).flatMap(Double.init).flatMap { seconds in
             seconds.isFinite && seconds >= 0 ? .milliseconds(Int((seconds * 1000).rounded())) : nil
@@ -63,6 +71,27 @@ struct DebugLaunch {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             return (folder, "-debugPacks folder \(path) does not exist; every pack download fails")
+        }
+        return (folder, nil)
+    }
+
+    /// Why `-debugCatalog` will not do what was asked, logged at launch: no folder given or a relative
+    /// one, or a folder without `catalog.json` (every catalog request fails as offline -- never the
+    /// network). Nil when all is well or the flag is absent.
+    let catalogProblem: String?
+
+    private static func catalog(_ arguments: [String]) -> (URL?, String?) {
+        guard arguments.contains("-debugCatalog") else { return (nil, nil) }
+        guard let path = value(of: "-debugCatalog", in: arguments) else {
+            return (nil, "-debugCatalog needs a folder; every catalog request fails as offline")
+        }
+        guard path.hasPrefix("/") else {
+            return (nil, "-debugCatalog needs an absolute folder, not \"\(path)\"; every catalog request fails as offline")
+        }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        let manifest = folder.appendingPathComponent(DebugCatalogTransport.manifestName)
+        guard FileManager.default.fileExists(atPath: manifest.path) else {
+            return (folder, "-debugCatalog folder \(path) has no \(DebugCatalogTransport.manifestName); every catalog request fails as offline until it is written")
         }
         return (folder, nil)
     }
@@ -106,6 +135,13 @@ struct DebugLaunch {
     /// `-debugPacks`: the local fetcher, or nil for the network.
     func packFetcher() -> (any PackFetcher)? {
         packs.map { DebugPackFetcher(folder: $0, delay: packDelay ?? .zero) }
+    }
+
+    /// `-debugCatalog`: the manifest's transport (offline for every request without a usable folder),
+    /// or nil for the network.
+    func catalogTransport() -> (any CatalogTransport)? {
+        guard catalogAsked else { return nil }
+        return catalog.map { DebugCatalogTransport(folder: $0) } ?? DebugCatalogTransport.offline
     }
 
     /// `-debugTarget`: stores the target language (before any screen reads it).
