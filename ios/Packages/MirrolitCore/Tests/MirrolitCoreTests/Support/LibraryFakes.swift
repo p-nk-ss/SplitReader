@@ -166,7 +166,15 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
         put(book.filePath, title: book.title)
     }
 
-    func touchBook(_ uri: String) async throws { try checkCancellation() }
+    private var _touched: [String] = []
+
+    /// Books `touchBook` was called for, in order.
+    var touched: [String] { lock.withLock { _touched } }
+
+    func touchBook(_ uri: String) async throws {
+        try checkCancellation()
+        lock.withLock { _touched.append(uri) }
+    }
 
     func removeBook(_ uri: String) async throws {
         try checkCancellation()
