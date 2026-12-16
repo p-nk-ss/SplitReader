@@ -1,0 +1,62 @@
+import Foundation
+import SwiftSoup
+
+/// Standard Ebooks' public listing HTML (`/ebooks?query=…`; its OPDS feed is for patrons only),
+/// as Kotlin `StandardEbooksCatalogClient.parseListing`. Each `<li typeof="schema:Book">` gives an
+/// `author/title` slug; the EPUB and the default cover are built from it.
+public enum StandardEbooksListing {
+    private static let host = "https://standardebooks.org"
+
+    /// The listing, with `?query=<q>` when the query is not blank.
+    public static func searchURL(_ query: String) -> URL {
+        query.kotlinIsBlank
+            ? URL(string: "\(host)/ebooks")!
+            : catalogURL("\(host)/ebooks", [URLQueryItem(name: "query", value: query)])
+    }
+
+    /// The listing's books in page order; an item without a slug or a title is skipped. Throws
+    /// `CatalogAnswerError` only when the text has no `<html` root at all.
+    public static func books(fromHTML html: String) throws -> [CatalogBook] {
+        guard html.range(of: "<html", options: [.caseInsensitive, .literal]) != nil,
+              let doc = try? SwiftSoup.parse(html, host),
+              let items = try? doc.select("li[typeof=schema:Book]")
+        else { throw CatalogAnswerError() }
+        return items.array().compactMap(book)
+    }
+
+    private static func book(_ li: Element) -> CatalogBook? {
+        // The `about` attribute is the stable slug; else the title link's href (the thumbnail
+        // link's text is empty — not that one).
+        let about = (try? li.attr("about")) ?? ""
+        let raw = about.kotlinIsBlank
+            ? ((try? li.select("p a[property=schema:url]").first()?.attr("href")) ?? "")
+            : about
+        let slug = raw.removingScalarPrefix(host).removingScalarPrefix("/ebooks/").kotlinTrim(["/"])
+        guard !slug.kotlinIsBlank, slug.unicodeScalars.contains("/") else { return nil }
+        // The first schema:name in the item is the title; the author's sits in p.author.
+        guard let title = try? li.select("[property=schema:name]").first()?.text(), !title.kotlinIsBlank
+        else { return nil }
+        let authorText = (try? li.select("p.author [property=schema:name]").first()?.text()) ?? ""
+        let author = authorText.kotlinIsBlank ? "Unknown author" : authorText
+        let thumbnail = (try? li.select("img[property=schema:image]").first()?.absUrl("src")) ?? ""
+        let fileName = String(String.UnicodeScalarView(slug.unicodeScalars.map { $0 == "/" ? "_" : $0 }))
+        // Without ?source=download the URL serves a "Your Download Has Started!" HTML page.
+        guard let epub = URL(string: "\(host)/ebooks/\(slug)/downloads/\(fileName).epub?source=download")
+        else { return nil }
+        let cover = (thumbnail.kotlinIsBlank ? nil : URL(string: thumbnail))
+            ?? URL(string: "\(host)/ebooks/\(slug)/downloads/cover.jpg")
+        return CatalogBook(
+            source: .standardEbooks, id: slug, title: title, author: author,
+            languages: ["en"], coverUrl: cover, epubUrl: epub
+        )
+    }
+}
+
+private extension String {
+    /// Kotlin `removePrefix`, compared scalar by scalar.
+    func removingScalarPrefix(_ prefix: String) -> String {
+        unicodeScalars.starts(with: prefix.unicodeScalars)
+            ? String(unicodeScalars.dropFirst(prefix.unicodeScalars.count))
+            : self
+    }
+}

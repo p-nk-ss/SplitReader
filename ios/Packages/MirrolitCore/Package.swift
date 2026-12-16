@@ -27,7 +27,9 @@ let package = Package(
                 "MirrolitCore",
                 // Tests build EPUBs (zip archives) with it.
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
-            ]
+            ],
+            // Captured catalog answers, read through `#filePath` like the repository's other fixtures.
+            exclude: ["Fixtures"]
         ),
     ]
 )
