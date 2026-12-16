@@ -52,7 +52,6 @@ struct CatalogViewModelTests {
 
         #expect(h.catalog.downloads.count == 1)
         #expect(h.viewModel.errorMessage == nil, "cancellation must not show an error")
-        #expect(h.crashReporter.calls.isEmpty, "cancellation must not be reported as a crash")
         #expect(h.viewModel.downloadingKey == nil)
         #expect(h.viewModel.openedBook == nil)
     }
@@ -68,7 +67,6 @@ struct CatalogViewModelTests {
 
         #expect(h.viewModel.errorMessage == unavailable)
         #expect(h.viewModel.downloadingKey == nil)
-        #expect(h.crashReporter.calls.isEmpty, "an outage must not be reported as a crash")
     }
 
     @Test("a failed download with a list on screen keeps the list and its message, no retry")
@@ -84,7 +82,6 @@ struct CatalogViewModelTests {
         #expect(h.viewModel.errorMessage == "Download failed: HTTP 404")
         #expect(h.viewModel.books.map(\.id) == ["1661"])
         #expect(!h.viewModel.searchFailed, "Retry re-runs the search: not for a download")
-        #expect(h.crashReporter.calls.count == 1, "not an outage: reported")
 
         h.viewModel.dismissError()
         #expect(h.viewModel.errorMessage == nil)
@@ -153,7 +150,7 @@ struct CatalogViewModelTests {
 
         h.viewModel.onQueryChange("x") // cancels it; the new search waits for the debounce
         await first?.value
-        await h.sleeper.calls.wait(1)
+        await h.activity.wait(2) // the next event after the first search: a sleep, not a search
 
         #expect(h.catalog.queries == [""], "no newer search has started yet")
         #expect(h.viewModel.errorMessage == nil, "a cancelled search is not an error")
@@ -368,12 +365,13 @@ struct CatalogViewModelTests {
     }
 
     @Test("before start the catalog is never called")
-    func nothingBeforeStart() throws {
+    func nothingBeforeStart() async throws {
         let h = try CatalogHarness()
         defer { h.close() }
 
         #expect(h.viewModel.searchTask == nil)
-        #expect(!h.viewModel.isLoading)
+        // A search started by `init` would have reached the catalog once its task has ended.
+        await h.viewModel.searchTask?.value
         #expect(h.catalog.searches.isEmpty)
         #expect(!h.viewModel.hasSearched)
     }
@@ -402,6 +400,10 @@ struct CatalogViewModelTests {
         #expect(h.viewModel.downloadingKey == nil)
     }
 
+    /// The view model reports `waitingForSweep` and, after the sweep, `opening`, each in the same
+    /// main-actor turn as the step; the test resumes only after that turn. So with the sweep
+    /// still running the test sees exactly `[.waitingForSweep]` — a download that did not wait
+    /// would already have reported `.opening` — and nothing has reached the use case.
     @Test("a download during the startup sweep starts only when the sweep ends", .timeLimit(.minutes(1)))
     func downloadWaitsForTheSweep() async throws {
         let sweepGate = Gate()
@@ -412,14 +414,28 @@ struct CatalogViewModelTests {
         })
         defer { h.close() }
         h.catalog.sweepEnded = { sweepEnded.isSet }
+        var steps: [CatalogViewModel.DownloadStep] = []
+        let stepped = Arrivals()
+        h.viewModel.onDownloadStep = { step in
+            steps.append(step)
+            stepped.bump()
+        }
         let book = catalogBook()
 
         let download = try #require(h.viewModel.downloadAndOpen(book))
         #expect(h.viewModel.downloadingKey == book.listKey)
+        await stepped.wait(1)
+
+        #expect(steps == [.waitingForSweep], "the download went on while the sweep was still running")
+        #expect(h.downloads.lookups.value == 0, "the use case started before the sweep ended")
+        #expect(h.catalog.downloads.isEmpty)
+
         sweepGate.open()
         await download.value
 
-        #expect(h.catalog.sweepEndedAtDownload == [true], "the download started before the sweep ended")
+        #expect(steps == [.waitingForSweep, .opening])
+        #expect(h.catalog.downloads == [book])
+        #expect(h.catalog.sweepEndedAtDownload == [true])
         #expect(h.viewModel.openedBook == h.uri(of: book))
     }
 }

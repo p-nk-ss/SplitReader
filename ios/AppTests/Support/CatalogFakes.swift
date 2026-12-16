@@ -46,6 +46,10 @@ final class FakeSleeper: @unchecked Sendable {
     private var _asked: [Duration] = []
     /// Every call, counted once it waits (or, cancelled before it began, once it has thrown).
     let calls = Arrivals()
+    /// Also counted on every call (shared with the catalog's searches: which came next).
+    let activity: Arrivals?
+
+    init(activity: Arrivals? = nil) { self.activity = activity }
 
     /// The durations asked for, in order.
     var asked: [Duration] { lock.withLock { _asked } }
@@ -62,6 +66,7 @@ final class FakeSleeper: @unchecked Sendable {
                 }
                 if cancelled { c.resume(throwing: CancellationError()) }
                 calls.bump()
+                activity?.bump()
             }
         } onCancel: {
             let c = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
@@ -124,6 +129,11 @@ final class FakeCatalogRepository: CatalogRepository, @unchecked Sendable {
 
     /// Every search asked (its call recorded), every download asked.
     let searchCalls = Arrivals()
+    /// Also counted on every search (shared with the sleeper: which came next).
+    let activity: Arrivals?
+
+    init(activity: Arrivals? = nil) { self.activity = activity }
+
     let downloadCalls = Arrivals()
     private var _sweepEnded: (@Sendable () -> Bool)?
     /// Read at each download's start (`sweepEndedAtDownload`).
@@ -177,6 +187,7 @@ final class FakeCatalogRepository: CatalogRepository, @unchecked Sendable {
             return (_searches.count - 1, _searchFailure, _holdsSearches, _listing)
         }
         searchCalls.bump()
+        activity?.bump()
         if let failure { throw failure }
         guard holds else { return CatalogPage(books: listing, hasNext: false) }
         let books = try await withTaskCancellationHandler {
@@ -259,19 +270,23 @@ final class FakeCatalogDownloads: CatalogDownloads, @unchecked Sendable {
 @MainActor
 final class CatalogHarness {
     let root: URL
-    let catalog = FakeCatalogRepository()
+    /// Every debounce sleep and every search, in one count.
+    let activity = Arrivals()
+    let catalog: FakeCatalogRepository
     let downloads = FakeCatalogDownloads()
     let library = FakeBookLibraryRepository()
     let files: FakeBookFiles
     let entitlement: FakeEntitlement
     let crashReporter = FakeCrashReporter()
-    let sleeper = FakeSleeper()
+    let sleeper: FakeSleeper
     let viewModel: CatalogViewModel
 
     init(premium: Bool = false, startupSweep: Task<Void, Never> = Task {}) throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("mirrolit-catalog-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        catalog = FakeCatalogRepository(activity: activity)
+        sleeper = FakeSleeper(activity: activity)
         files = FakeBookFiles(root: root)
         entitlement = FakeEntitlement(premium: premium)
         let environment = ParserEnvironment(

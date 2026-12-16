@@ -47,6 +47,18 @@ final class CatalogViewModel {
     @ObservationIgnored private var searchGeneration = 0
     @ObservationIgnored private var started = false
 
+    /// A download's steps, for the tests' seam `onDownloadStep`.
+    enum DownloadStep: Equatable {
+        /// About to wait for the startup sweep.
+        case waitingForSweep
+        /// The sweep has ended: the use case is called next.
+        case opening
+    }
+
+    /// Test seam: told each step of a download, on the main actor, in the same turn as the step
+    /// (a no-op in the app).
+    @ObservationIgnored var onDownloadStep: (DownloadStep) -> Void = { _ in }
+
     @ObservationIgnored private let catalog: any CatalogRepository
     @ObservationIgnored private let openBook: OpenCatalogBookUseCase
     @ObservationIgnored private let startupSweep: Task<Void, Never>
@@ -151,7 +163,9 @@ final class CatalogViewModel {
         errorMessage = nil
         searchFailed = false
         return Task { [startupSweep, openBook] in
+            onDownloadStep(.waitingForSweep)
             await startupSweep.value
+            onDownloadStep(.opening)
             let outcome: OpenCatalogBookUseCase.Outcome
             do {
                 outcome = try await openBook(book)
