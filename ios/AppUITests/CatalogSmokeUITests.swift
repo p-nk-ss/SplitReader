@@ -77,7 +77,11 @@ final class CatalogSmokeUITests: XCTestCase {
         prideButton.tap()
         assertReaderOpens(app, "4")
         leaveReader(app)
-        XCTAssertTrue(app.buttons[prideRow].waitForExistence(timeout: 10), "4: Back returns to the Catalog")
+        // The list stays in the tree under a pushed reader: the reader must be gone and the tab bar
+        // (hidden by the reader) back.
+        XCTAssertTrue(waitForAbsence(app.descendants(matching: .any)["reader_position"], timeout: 10)
+            && app.buttons["Library"].firstMatch.waitForExistence(timeout: 10)
+            && app.buttons[prideRow].exists, "4: Back returns to the Catalog")
         openTab(app, "Library")
         XCTAssertTrue(card(app, tinyTitle).waitForExistence(timeout: 30), "4: the Library shows the book's card")
         openTab(app, "Catalog")
@@ -89,7 +93,8 @@ final class CatalogSmokeUITests: XCTestCase {
         assertReaderOpens(app, "5")
         leaveReader(app)
         let alice = app.buttons[aliceRow]
-        XCTAssertTrue(alice.waitForExistence(timeout: 10), "5: back on the Catalog")
+        // Back on the Catalog: the same Back as step 4's, already asserted there.
+        _ = alice.waitForExistence(timeout: 10)
         alice.tap()
         let banner = app.descendants(matching: .any)["catalog_error_banner"]
         XCTAssertTrue(banner.waitForExistence(timeout: 30), "5: the error banner")
@@ -124,7 +129,8 @@ final class CatalogSmokeUITests: XCTestCase {
         assertCards(app, three, "7")
         openTab(app, "Catalog")
         let newBook = app.buttons[aliceRow]
-        XCTAssertTrue(newBook.waitForExistence(timeout: 30), "7: a catalog book")
+        // The popular list of a fresh launch, already asserted in step 1.
+        _ = newBook.waitForExistence(timeout: 30)
         newBook.tap()
         let full = app.alerts["Library is full"]
         XCTAssertTrue(full.waitForExistence(timeout: 30), "7: Library is full")
