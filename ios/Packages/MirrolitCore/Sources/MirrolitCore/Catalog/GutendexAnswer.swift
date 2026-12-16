@@ -25,7 +25,8 @@ public enum GutendexAnswer {
     }
 
     /// The page's text books that are not under copyright and have an EPUB. Throws
-    /// `CatalogAnswerError` for anything that is not a Gutendex page (Gson's own failure on Android).
+    /// `CatalogAnswerError` only for an answer that is not a JSON object (or whose `results` is not
+    /// a list); a book that cannot be read is skipped and the rest listed.
     public static func page(fromJSON data: Data) throws -> CatalogPage {
         let answer: Page
         do {
@@ -34,8 +35,8 @@ public enum GutendexAnswer {
             throw CatalogAnswerError()
         }
         return CatalogPage(
-            books: (answer.results ?? []).compactMap(book),
-            hasNext: answer.next != nil
+            books: answer.results.compactMap { $0.book.flatMap(book) },
+            hasNext: answer.hasNext
         )
     }
 
@@ -44,7 +45,7 @@ public enum GutendexAnswer {
         guard let number = dto.id else { return nil }
         let id = String(number)
         if dto.copyright == true || dto.mediaType != "Text" { return nil }
-        guard let epub = dto.formats?["application/epub+zip"], !epub.kotlinIsBlank else { return nil }
+        guard let epub = dto.formats?["application/epub+zip"] ?? nil, !epub.kotlinIsBlank else { return nil }
         guard let title = dto.title, !title.kotlinIsBlank else { return nil }
         return CatalogBook(
             source: .gutenberg,
@@ -101,10 +102,29 @@ public enum GutendexAnswer {
         return pieces
     }
 
-    // Gson DTOs on Android; every field optional, as there.
+    // Gson DTOs on Android; every field optional, as there. Decoding is more lenient than one
+    // `decode` of the whole page: a book that cannot be read becomes nil (skipped), and `next`
+    // counts when it is present and not null, whatever its type.
     private struct Page: Decodable {
-        let next: String?
-        let results: [Book]?
+        let hasNext: Bool
+        let results: [LenientBook]
+
+        enum CodingKeys: String, CodingKey { case next, results }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            hasNext = container.contains(.next) ? !(try container.decodeNil(forKey: .next)) : false
+            results = try container.decodeIfPresent([LenientBook].self, forKey: .results) ?? []
+        }
+    }
+
+    /// One element of `results`: the book, or nil when it cannot be read as one.
+    private struct LenientBook: Decodable {
+        let book: Book?
+
+        init(from decoder: any Decoder) throws {
+            book = try? Book(from: decoder)
+        }
     }
 
     private struct Book: Decodable {
@@ -113,7 +133,8 @@ public enum GutendexAnswer {
         let authors: [Person]?
         let copyright: Bool?
         let mediaType: String?
-        let formats: [String: String]?
+        /// A null value is kept as nil (Gson's map does the same).
+        let formats: [String: String?]?
 
         enum CodingKeys: String, CodingKey {
             case id, title, authors, copyright, formats

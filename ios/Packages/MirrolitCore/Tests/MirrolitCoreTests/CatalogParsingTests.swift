@@ -204,6 +204,26 @@ import Testing
         #expect(try GutendexAnswer.page(fromJSON: Data(withoutNext.utf8)) == CatalogPage(books: [], hasNext: false))
     }
 
+    @Test func aMalformedGutendexBookIsSkippedAndItsNeighboursListed() throws {
+        let json = """
+            {"count":3,"next":null,"results":[
+              {"id":10,"title":"Good","authors":[],"copyright":false,"media_type":"Text",
+               "formats":{"application/epub+zip":"https://example.org/10.epub","text/html":null}},
+              {"id":"eleven","title":5,"authors":[],"copyright":false,"media_type":"Text",
+               "formats":{"application/epub+zip":"https://example.org/11.epub"}},
+              {"id":12,"title":"Also good","authors":[{"name":"Austen, Jane"}],"copyright":false,"media_type":"Text",
+               "formats":{"application/epub+zip":"https://example.org/12.epub"}}]}
+            """
+
+        #expect(try GutendexAnswer.page(fromJSON: Data(json.utf8)).books.map(\.id) == ["10", "12"])
+    }
+
+    @Test func aGutendexNextThatIsNotAStringStillMeansANextPage() throws {
+        let json = #"{"count":0,"next":2,"results":[]}"#
+
+        #expect(try GutendexAnswer.page(fromJSON: Data(json.utf8)).hasNext)
+    }
+
     @Test func gutendexJSONThatIsNotAnObjectCannotBeRead() {
         #expect(throws: CatalogAnswerError()) { try GutendexAnswer.page(fromJSON: Data("[1,2]".utf8)) }
         #expect(throws: CatalogAnswerError()) { try GutendexAnswer.page(fromJSON: Data("not a feed".utf8)) }
