@@ -74,7 +74,7 @@ struct DebugLaunchTests {
         #expect(Set(DebugLaunch.erasedSuites) == [
             ReadingProgressManager.suiteName, EntitlementRepositoryImpl.suiteName,
             TranslationComposition.usageSuiteName, TranslationComposition.endpointsSuiteName,
-            TranslationComposition.keysCheckSuiteName,
+            TranslationComposition.keysCheckSuiteName, CatalogDownloadsStore.suiteName,
         ])
     }
 }

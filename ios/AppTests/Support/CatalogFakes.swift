@@ -1,5 +1,6 @@
 import Foundation
 import MirrolitCore
+import MirrolitData
 import Testing
 @testable import Mirrolit
 
@@ -337,4 +338,38 @@ func catalogBook(_ id: String = "1661", source: CatalogSource = .gutenberg) -> C
         source: source, id: id, title: "The Adventures of Sherlock Holmes", author: "Arthur Conan Doyle",
         languages: ["en"], coverUrl: nil,
         epubUrl: URL(string: "https://www.gutenberg.org/ebooks/\(id).epub.images")!)
+}
+
+/// The catalog's transport in memory: records every URL asked; `get` answers what `answer` set for
+/// that URL, anything else fails as offline; `download` always fails as offline (nothing in these
+/// tests downloads through it).
+final class FakeCatalogTransport: CatalogTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [URL: Result<Data, any Error>] = [:]
+    private var _requested: [URL] = []
+    /// Every request, counted.
+    let requests = Arrivals()
+
+    /// The URLs asked, in order.
+    var requested: [URL] { lock.withLock { _requested } }
+
+    func answer(_ url: URL, with result: Result<Data, any Error>) {
+        lock.withLock { answers[url] = result }
+    }
+
+    func get(_ url: URL) async throws -> Data {
+        let answer = lock.withLock { () -> Result<Data, any Error>? in
+            _requested.append(url)
+            return answers[url]
+        }
+        requests.bump()
+        guard let answer else { throw URLError(.notConnectedToInternet) }
+        return try answer.get()
+    }
+
+    func download(_ url: URL, to file: URL) async throws {
+        lock.withLock { _requested.append(url) }
+        requests.bump()
+        throw URLError(.notConnectedToInternet)
+    }
 }

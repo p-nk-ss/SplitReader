@@ -1,7 +1,9 @@
 import Foundation
 import MirrolitCore
 import MirrolitData
+import SwiftUI
 import Testing
+import UIKit
 @testable import Mirrolit
 
 /// The composition root with its real pieces over a temp folder and in-memory preference stores:
@@ -157,11 +159,72 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the catalog's first start() reaches the injected transport with the popular list; building the container reaches it with nothing", .timeLimit(.minutes(1)))
+    func catalogWired() async throws {
+        let transport = FakeCatalogTransport()
+        let popular = GutenbergFeed.searchURL("")
+        // A 4xx never falls back, so the popular list is the one request.
+        transport.answer(popular, with: .failure(CatalogHTTPError(status: 404)))
+        try await withContainer(plant: { _ in () }, catalogTransport: transport) { container, _ in
+            let viewModel = container.catalogViewModel
+            _ = container.catalogCovers
+            await container.startupSweep.value
+            // No search was started while the container was built (one would be its task).
+            #expect(viewModel.searchTask == nil)
+            #expect(transport.requested.isEmpty)
+
+            viewModel.start()
+            await viewModel.searchTask?.value
+
+            #expect(transport.requested == [popular])
+            #expect(container.catalogViewModel === viewModel)
+        }
+    }
+
+    @Test("the catalog's covers go through the injected transport, one cache for the app's life", .timeLimit(.minutes(1)))
+    func catalogCoversShareTheTransport() async throws {
+        let transport = FakeCatalogTransport()
+        let cover = URL(string: "https://www.gutenberg.org/cache/epub/1342/pg1342.cover.medium.jpg")!
+        try await withContainer(plant: { _ in () }, catalogTransport: transport) { container, _ in
+            _ = await container.catalogCovers.image(cover)
+            #expect(transport.requested == [cover])
+            #expect(container.catalogCovers === container.catalogCovers)
+        }
+    }
+
+    @Test("the tabs show the Library first and fetch nothing from the catalog until the Catalog tab is opened", .timeLimit(.minutes(1)))
+    func catalogTabFetchesOnlyWhenOpened() async throws {
+        let transport = FakeCatalogTransport()
+        transport.answer(GutenbergFeed.searchURL(""), with: .failure(CatalogHTTPError(status: 404)))
+        try await withContainer(plant: { _ in () }, catalogTransport: transport) { container, _ in
+            try await HostedTree.host(
+                UIHostingController(rootView: RootTabs(container: container)), size: ReaderListHarness.phone
+            ) { tree in
+                @MainActor func tab(_ label: String) -> HostedTree.Element? {
+                    tree.elements().first { $0.label == label && $0.traits.contains(.button) }
+                }
+                let shown = await tree.settle { _ in tab("Catalog") != nil }
+                #expect(shown)
+                #expect(tab("Library") != nil)
+                // The Library on screen, laid out over many passes: still nothing asked.
+                await tree.settle(passes: 100)
+                #expect(transport.requested.isEmpty)
+
+                let catalogTab = try #require(tab("Catalog"))
+                let control = try #require(catalogTab.node as? UIControl, "\(type(of: catalogTab.node))")
+                control.sendActions(for: .touchUpInside)  // a tap on the tab (its accessibility activation is refused)
+                await transport.requests.wait(1)
+                #expect(transport.requested == [GutenbergFeed.searchURL("")])
+            }
+        }
+    }
+
     /// A container over a fresh temp folder (its Inbox is `Documents/Inbox` beside `files`); `plant` runs on its paths before the container is
     /// built (the startup sweep runs at once).
     private func withContainer<P: Sendable>(
         plant: (AppPaths) throws -> P, now: @escaping @Sendable () -> Date = { Date() },
         suites: SuiteStores = SuiteStores(), translators: TranslatorBackends = AppContainerTests.fakeTranslators(),
+        catalogTransport: any CatalogTransport = FakeCatalogTransport(),
         _ body: (AppContainer, P) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory
@@ -175,7 +238,7 @@ struct AppContainerTests {
         let planted = try plant(paths)
         let container = try AppContainer(
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
-            stores: { suites.store($0) }, translators: translators, now: now)
+            stores: { suites.store($0) }, translators: translators, now: now, catalogTransport: catalogTransport)
         try await body(container, planted)
     }
 

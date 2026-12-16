@@ -81,7 +81,7 @@ struct DebugLaunch {
     static let erasedSuites = [
         ReadingProgressManager.suiteName, EntitlementRepositoryImpl.suiteName,
         TranslationComposition.usageSuiteName, TranslationComposition.endpointsSuiteName,
-        TranslationComposition.keysCheckSuiteName,
+        TranslationComposition.keysCheckSuiteName, CatalogDownloadsStore.suiteName,
     ]
 
     /// `-debugFreshData`: deletes the app's own folders and suites (before the container opens them).
