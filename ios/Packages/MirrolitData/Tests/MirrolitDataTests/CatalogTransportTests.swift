@@ -62,16 +62,19 @@ struct CatalogTransportTests {
         #expect(SHA256.hash(data: written) == SHA256.hash(data: payload))
     }
 
-    @Test("a request carries exactly the User-Agent and no other header")
-    func onlyUserAgent() async throws {
+    /// What the loader adds on the wire (its generic Accept / Accept-Encoding) is not visible to the
+    /// stub; this pins what the transport itself sets, and that the reader's languages are replaced.
+    @Test("the request sets exactly User-Agent and Accept-Language: en")
+    func setsUserAgentAndFixedLanguage() async throws {
         let server = StubServer([.response(status: 200, headers: [:]), .data(Data("ok".utf8))])
         defer { server.close() }
 
         _ = try await transport().get(server.url("/feed"))
 
         let request = try #require(server.requests.first)
-        #expect(request.allHTTPHeaderFields == ["User-Agent": userAgent])
+        #expect(request.allHTTPHeaderFields == ["User-Agent": userAgent, "Accept-Language": "en"])
         #expect(URLSessionCatalogTransport.userAgent == userAgent)
+        #expect(URLSessionCatalogTransport.acceptLanguage == "en")
     }
 
     @Test("a 302 to a 200 is followed")
@@ -214,25 +217,36 @@ struct CatalogTransportTests {
 
     // MARK: - Cancel
 
-    /// The stub sends part of the body and then holds the connection open until the client cancels,
-    /// so the cancel lands mid-body whatever the timing.
+    /// The stub sends two whole chunks and then holds the connection open until the client cancels.
+    /// The test cancels on the transport's first write (an event, not a timer), so the cancel lands
+    /// mid-body with bytes in the file; if the download ends before any write, the stream finishes and
+    /// the test fails at once with the download's result.
     @Test("a cancelled download throws CancellationError and leaves no file")
     func downloadCancelled() async throws {
-        let server = StubServer([.response(status: 200, headers: length(3 * 1024 * 1024)), .data(body(300_000)), .hang])
+        let chunk = URLSessionCatalogTransport.chunkSize
+        let server = StubServer([.response(status: 200, headers: length(3 * 1024 * 1024)), .data(body(2 * chunk)), .hang])
         defer { server.close() }
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("book.epub")
-        let transport = transport()
+        let (writes, written) = AsyncStream<Int64>.makeStream()
+        let transport = URLSessionCatalogTransport(session: StubURLProtocol.makeSession(),
+                                                   maxTextBytes: URLSessionCatalogTransport.maxTextBytes,
+                                                   maxBookBytes: URLSessionCatalogTransport.maxBookBytes,
+                                                   onWrite: { written.yield($0) })
 
-        let task = Task { try await transport.download(server.url("/ebooks/1.epub.images"), to: file) }
-        // Waits for bytes in the file: the download is then inside the body, held by the stub.
-        while ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0) == 0 {
-            try await Task.sleep(for: .milliseconds(5))
+        let task = Task {
+            defer { written.finish() }
+            try await transport.download(server.url("/ebooks/1.epub.images"), to: file)
         }
+        var firstWrite: Int64?
+        for await total in writes { firstWrite = total; break }
+        let bytesOnDisk = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
         task.cancel()
-
         let result = await task.result
+
+        #expect(firstWrite != nil, "the download ended before writing anything: \(result)")
+        #expect(bytesOnDisk > 0, "the cancel must land with bytes in the file")
         #expect(throws: CancellationError.self) { try result.get() }
         #expect(!exists(file))
     }

@@ -20,13 +20,18 @@ public struct CatalogTooLargeError: Error, Equatable, Sendable {
 /// `CatalogTransport` on `URLSession`.
 ///
 /// Unlike the translators' `URLSessionTransport`, redirects are followed (gutenberg.org's
-/// `…epub.images` answers 302): a catalog request carries nothing but the User-Agent, so nothing can
-/// leak to the host it is sent on to. A `URLError` from the session names the failing URL in its
+/// `…epub.images` answers 302): a catalog request sets only the User-Agent and a fixed
+/// Accept-Language, so nothing secret or personal goes to the host it is sent on to. A `URLError` from the session names the failing URL in its
 /// `userInfo`, so it is rethrown as a fresh `URLError` with the same code only; a non-2xx is its
 /// status only, never the body.
 public struct URLSessionCatalogTransport: CatalogTransport {
-    /// The one header every catalog request carries.
+    /// Set on every catalog request.
     public static let userAgent = "Mirrolit/1.0 (+https://github.com/p-nk-ss/SplitReader)"
+    /// Pinned on every catalog request: when a request does not set it, URLSession's loader sends the
+    /// device's preferred languages, which would tell the catalog something about the reader. The
+    /// listings are not localised, so a fixed "en" changes no answer. The loader's generic `Accept`
+    /// and `Accept-Encoding` say nothing about the device and are left to it.
+    public static let acceptLanguage = "en"
     /// The largest listing (feed, JSON, HTML page) read.
     public static let maxTextBytes = 8 * 1024 * 1024
     /// The largest book file downloaded.
@@ -37,16 +42,20 @@ public struct URLSessionCatalogTransport: CatalogTransport {
     private let session: URLSession
     private let textCap: Int
     private let bookCap: Int64
+    /// Called after each write to a download's file, with the bytes written so far.
+    private let onWrite: @Sendable (Int64) -> Void
 
     public init(session: URLSession = URLSessionCatalogTransport.productionSession()) {
         self.init(session: session, maxTextBytes: Self.maxTextBytes, maxBookBytes: Self.maxBookBytes)
     }
 
-    /// Tests inject small caps.
-    init(session: URLSession, maxTextBytes: Int, maxBookBytes: Int64) {
+    /// Tests inject small caps, and `onWrite` to learn that a download's file holds bytes.
+    init(session: URLSession, maxTextBytes: Int, maxBookBytes: Int64,
+         onWrite: @escaping @Sendable (Int64) -> Void = { _ in }) {
         self.session = session
         self.textCap = maxTextBytes
         self.bookCap = maxBookBytes
+        self.onWrite = onWrite
     }
 
     /// Ephemeral (nothing written to disk by the session), no cookies, no URL cache, a 30 s request
@@ -107,16 +116,19 @@ public struct URLSessionCatalogTransport: CatalogTransport {
                 try Task.checkCancellation()
                 try handle.write(contentsOf: buffer)
                 buffer.removeAll(keepingCapacity: true)
+                onWrite(total)
             }
         }
         try Task.checkCancellation()
         try handle.write(contentsOf: buffer)
+        onWrite(total)
     }
 
     /// Sends the GET and checks the answer's head: a 2xx whose announced length is within `cap`.
     private func open(_ url: URL, cap: Int64) async throws -> URLSession.AsyncBytes {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.acceptLanguage, forHTTPHeaderField: "Accept-Language")
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else {
             bytes.task.cancel()
