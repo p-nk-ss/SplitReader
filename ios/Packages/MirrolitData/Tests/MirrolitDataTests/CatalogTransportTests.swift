@@ -121,6 +121,33 @@ struct CatalogTransportTests {
         #expect(!exists(file))
     }
 
+    @Test("a 302 that leads to a 404 fails with status 404, leaves no file and names no URL")
+    func redirectToNotFound() async throws {
+        let target = StubServer([.response(status: 404, headers: [:]), .data(Data("<html>gone</html>".utf8))])
+        defer { target.close() }
+        let origin = StubServer([.redirect(status: 302, location: target.url("/cache/epub/1342/pg1342-images.epub"))])
+        defer { origin.close() }
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("book.epub")
+        try Data("an earlier file".utf8).write(to: file)
+
+        let error = await #expect(throws: (any Error).self) {
+            try await transport().download(origin.url("/ebooks/1342.epub.images"), to: file)
+        }
+
+        #expect(error as? CatalogHTTPError == CatalogHTTPError(status: 404))
+        #expect(!exists(file))
+        let texts = error.map { e in
+            [String(describing: e), String(reflecting: e), e.localizedDescription, "\((e as NSError).userInfo)",
+             CatalogMessages.text(for: e, .download)]
+        } ?? []
+        for text in texts {
+            #expect(!text.contains("://") && !text.contains(origin.host) && !text.contains(target.host)
+                    && !text.contains("1342"), "\(text)")
+        }
+    }
+
     // MARK: - Network errors
 
     @Test("a transport failure is rethrown as its code only, without the URL")

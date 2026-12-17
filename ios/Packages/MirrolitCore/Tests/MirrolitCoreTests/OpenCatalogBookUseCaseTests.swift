@@ -219,6 +219,34 @@ private struct Harness {
         }
     }
 
+    /// Two taps on one book's row land together: both downloads run and are released at once,
+    /// and the import's lock and content key make them one library book.
+    @Test("two opens of one book at once give one row, one file, the same key and no temp",
+          .timeLimit(.minutes(1)))
+    func twoOpensAtOnce() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            let firstArrived = Gate(), secondArrived = Gate(), release = Gate()
+            h.catalog.script(
+                .hold(arrived: firstArrived, release: release, then: Self.tinyBytes, plainCancellation: true),
+                .hold(arrived: secondArrived, release: release, then: Self.tinyBytes, plainCancellation: true)
+            )
+            let book = Self.gutenberg()
+
+            let first = Task { try await h.useCase(book) }
+            let second = Task { try await h.useCase(book) }
+            await firstArrived.wait()
+            await secondArrived.wait()
+            release.open()
+            let outcomes = [try await first.value, try await second.value]
+
+            #expect(outcomes == [.opened(uri: Self.tinyKey), .opened(uri: Self.tinyKey)])
+            #expect(h.library.books.map(\.uri) == [Self.tinyKey])
+            #expect(h.files.ownedFiles == ["\(Self.tinyKey).epub"])
+            #expect(h.files.tempFiles == [])
+        }
+    }
+
     @Test("a removed book (remembered, not in the library) downloads again")
     func removedBookDownloadsAgain() async throws {
         try await withTempDir { dir in

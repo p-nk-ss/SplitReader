@@ -95,6 +95,44 @@ import Testing
         #expect(try GutenbergFeed.books(fromFeed: xml).map(\.author) == ["Unknown author"])
     }
 
+    @Test func aTwoMegabyteFeedOnOneLineListsItsEntries() throws {
+        let count = 8_000
+        let entries = (1...count).map { i in
+            Self.entry(id: "https://www.gutenberg.org/ebooks/\(i).opds",
+                       title: "Book number \(i) of a very long single-line feed",
+                       author: "Author \(i) of a very long single-line feed, padded out")
+                + "<link rel=\"alternate\" href=\"https://www.gutenberg.org/ebooks/\(i)\"/>"
+        }.joined()
+        let xml = #"<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom">"#
+            + entries + "</feed>"
+        #expect(xml.utf8.count >= 2 * 1024 * 1024)
+        #expect(!xml.contains("\n"))
+
+        let books = try GutenbergFeed.books(fromFeed: xml)
+
+        #expect(books.count == count)
+        #expect(books.first?.id == "1")
+        #expect(books.last?.id == "\(count)")
+        #expect(books.last?.title == "Book number \(count) of a very long single-line feed")
+    }
+
+    @Test func anAuthorOf300CharactersIsKeptWhole() throws {
+        let author = String(repeating: "Abcdefghij ", count: 27) + "Abc"
+        #expect(author.count == 300)
+        let xml = Self.feed(entries: Self.entry(id: "https://www.gutenberg.org/ebooks/5.opds", title: "Five", author: author))
+
+        #expect(try GutenbergFeed.books(fromFeed: xml).map(\.author) == [author])
+    }
+
+    @Test func anEntryWithoutATitleElementIsSkippedAndItsNeighboursListed() throws {
+        let xml = Self.feed(entries:
+            Self.entry(id: "https://www.gutenberg.org/ebooks/1.opds", title: "One")
+                + "<entry><id>https://www.gutenberg.org/ebooks/2.opds</id><content type=\"text\">Someone</content></entry>"
+                + Self.entry(id: "https://www.gutenberg.org/ebooks/3.opds", title: "Three"))
+
+        #expect(try GutenbergFeed.books(fromFeed: xml).map(\.id) == ["1", "3"])
+    }
+
     @Test func textThatIsNotAFeedCannotBeRead() {
         #expect(throws: CatalogAnswerError()) { try GutenbergFeed.books(fromFeed: "not a feed") }
     }
