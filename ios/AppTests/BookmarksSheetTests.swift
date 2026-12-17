@@ -94,7 +94,7 @@ struct BookmarksSheetTests {
         }
     }
 
-    @Test("with 1,000 bookmarks the sheet settles, the toggle stays inside the window and the first row is there")
+    @Test("with 1,000 bookmarks the sheet settles, the toggle stays inside the window, the first row is there and the last is not made")
     func thousandBookmarks() async throws {
         let rows = (0..<1_000).map {
             BookmarkRow(
@@ -108,6 +108,8 @@ struct BookmarksSheetTests {
             let toggle = try #require(tree.element(Self.toggle))
             #expect(tree.window.bounds.contains(toggle.node.accessibilityFrame), "\(toggle.node.accessibilityFrame)")
             #expect(tree.element("bookmark_row_0_0") != nil)
+            // Laid out lazily: the last row, far below the window, has not been made.
+            #expect(tree.element("bookmark_row_0_999") == nil)
         }
     }
 }
