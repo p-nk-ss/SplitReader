@@ -123,7 +123,8 @@ final class CatalogSmokeUITests: XCTestCase {
         XCTAssertTrue(row(app, titled: gutendexOnly).waitForExistence(timeout: 30), "6: Retry shows the list")
         XCTAssertFalse(app.staticTexts[unavailable].exists, "6: the message is gone")
 
-        // 7. Three books already: a new catalog book is refused before any download.
+        // 7. Three books already: a new catalog book is refused before any download. Its EPUB is
+        // offline, so a download asked before the limit check would end in the banner, not the alert.
         app = launch(["-debugFreshData", "-debugImport", books("cover-b.epub", "full-features.fb2", "plain.mobi")])
         let three = ["The Blue Cover Book", "The Complete Letters", "Plain MOBI Test"]
         assertCards(app, three, "7")
@@ -131,9 +132,11 @@ final class CatalogSmokeUITests: XCTestCase {
         let newBook = app.buttons[aliceRow]
         // The popular list of a fresh launch, already asserted in step 1.
         _ = newBook.waitForExistence(timeout: 30)
+        try writeManifest(working().map { $0["url"] == aliceEpub ? ["url": aliceEpub, "error": "offline"] : $0 })
         newBook.tap()
         let full = app.alerts["Library is full"]
         XCTAssertTrue(full.waitForExistence(timeout: 30), "7: Library is full")
+        XCTAssertFalse(app.descendants(matching: .any)["catalog_error_banner"].exists, "7: nothing was fetched")
         full.buttons["Got it"].tap()
         openTab(app, "Library")
         assertCards(app, three, "7")
