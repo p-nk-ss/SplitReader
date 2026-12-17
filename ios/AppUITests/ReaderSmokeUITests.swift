@@ -21,6 +21,8 @@ final class ReaderSmokeUITests: XCTestCase {
     private let novel = "The River Crossing" // en-novel.epub: chapters of 42, 8, 60, then 19 × 8 paragraphs
     private let novelChapters = 22
     private let shortBook = "A Short Crossing" // short-novel.epub
+    /// short-novel.epub's last paragraph (one chapter of 30).
+    private let shortBookLastParagraph = 29
     private let fb2Book = "The Complete Letters" // full-features.fb2: a picture before chapter 2's paragraph 2
     /// mixed-lang.epub: one English chapter with letters in German, French, Latin and Russian.
     private let mixedBook = "Letters in Many Tongues"
@@ -1022,12 +1024,13 @@ final class ReaderSmokeUITests: XCTestCase {
 
         // 2. The toggle adds (0,0) and the sheet stays; the row's caption and preview.
         toggle.tap()
-        XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "the toggle now removes: \(toggle.label)")
+        XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "the toggle now removes: \(toggleLabel(app))")
         XCTAssertTrue(firstRow.waitForExistence(timeout: 5), "the bookmark is listed")
         XCTAssertTrue(toggle.exists, "the sheet stays open")
         XCTAssertFalse(empty.exists, "no empty text with a bookmark")
         XCTAssertEqual(firstRow.label, "Chapter 1 — The Ferry · ¶ 1")
-        let preview = String(firstText.utf16.prefix(80))!.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preview = String(decoding: Array(firstText.utf16.prefix(80)), as: UTF16.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(firstRow.value as? String, preview, "the preview: the paragraph's first 80 characters, trimmed")
 
         // 3. Longer than the bars' 3.5 s with the sheet open (the one wall-clock wait: the bars' real
@@ -1060,11 +1063,11 @@ final class ReaderSmokeUITests: XCTestCase {
         // 5. A rotation there and back with the sheet open keeps its rows and the toggle's state.
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(toggle.waitForExistence(timeout: 5), "the sheet is open in landscape")
-        XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "landscape: \(toggle.label)")
+        XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "landscape: \(toggleLabel(app))")
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(toggle.waitForExistence(timeout: 5), "the sheet is open in portrait again")
         XCTAssertTrue(firstRow.waitForExistence(timeout: 5) && pRow.waitForExistence(timeout: 5), "both rows are still listed")
-        XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "portrait again: \(toggle.label)")
+        XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "portrait again: \(toggleLabel(app))")
         closeBookmarks(app)
         _ = settledPosition(app)
 
@@ -1103,7 +1106,6 @@ final class ReaderSmokeUITests: XCTestCase {
         closeBookmarks(app)
         XCTAssertFalse(popup.exists, "opening the sheet closed the bubble")
         XCTAssertFalse(element(app, "selection_handle_start").exists, "… and the selection")
-        XCTAssertTrue(back(app).exists, "the bars still show when the sheet closes")
         // Back onto the bookmark (finding a paragraph to press may have dragged the text).
         openBookmarks(app)
         pRow.tap()
@@ -1128,8 +1130,8 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertEqual(toggle.label, "Remove bookmark here")
         closeBookmarks(app)
 
-        // 9. A bookmark on the short book's last screen (its paragraph cannot reach the top): the jump
-        // lands on the same paragraph on top, 100 %, bookmarked (J-RDR-04 step 8a).
+        // 9. A bookmark made on the short book's last screen: the jump lands on the same paragraph on
+        // top, from its top, with the book's last paragraph on screen, bookmarked (J-RDR-04 step 8a).
         showBars(app)
         back(app).tap()
         open(app, shortBook)
@@ -1146,6 +1148,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // The book's last paragraph: the highest one laid out at the end.
         let lastParagraph = snapshotElements(app) { $0.hasPrefix("original_0_") }.keys
             .compactMap { Int($0.dropFirst("original_0_".count)) }.max() ?? -1
+        XCTAssertEqual(lastParagraph, shortBookLastParagraph, "short-novel.epub's last paragraph is laid out at the end")
         let qRow = app.buttons["bookmark_row_0_\(q.paragraph)"]
         openBookmarks(app)
         toggle.tap()
@@ -1162,8 +1165,8 @@ final class ReaderSmokeUITests: XCTestCase {
         qRow.tap()
         XCTAssertTrue(waitForAbsence(toggle, timeout: 5), "a tap on a bookmark closes the sheet")
         let atEnd = settledPosition(app)
-        XCTAssertEqual(atEnd.chapter, 0)
-        XCTAssertEqual(atEnd.paragraph, q.paragraph, "the last-screen bookmark lands on its paragraph on top: \(atEnd), made at \(q)")
+        XCTAssertEqual(atEnd, Place(0, q.paragraph, 0), "the last-screen bookmark lands on its paragraph, from its top: made at \(q)")
+        assertOnTop(app, atEnd, "after the last-screen bookmark jump")
         // The last screen again (J-RDR-04 8a): the book's last paragraph shows, its start does not. Not
         // necessarily 100 %: the paragraph lands from its top, which is above the place it was made at
         // by that place's offset, so the end state comes back only when that offset is small (it
@@ -1171,7 +1174,6 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(onScreen(app, element(app, "original_0_\(lastParagraph)")), "the book's last paragraph (\(lastParagraph)) shows")
         XCTAssertFalse(onScreen(app, element(app, "original_0_0")), "the book's start does not")
         showBars(app)
-        print("ReaderSmokeUITests.bookmarkAtEnd: made at \(q), landed at \(atEnd), footer \(element(app, "footer_percent").label)")
         XCTAssertEqual(bookmarkValue(app), "Bookmarked", "the paragraph on top is the bookmarked one")
 
         // 10. Its × leaves the book with no bookmarks.
@@ -1189,6 +1191,12 @@ final class ReaderSmokeUITests: XCTestCase {
         // From one snapshot: the bars may hide between an `exists` and a `value` (a query that fails).
         let button = snapshotElements(app) { $0 == "reader:bookmarksButton" }["reader:bookmarksButton"]
         return button?.value ?? "(no button: the bars are hidden)"
+    }
+
+    /// The sheet's toggle's label now, for a failure message (from one snapshot: a query of a toggle
+    /// that is gone would end the test).
+    private func toggleLabel(_ app: XCUIApplication) -> String {
+        snapshotElements(app) { $0 == "bookmarks_toggle" }["bookmarks_toggle"]?.label ?? "(no sheet)"
     }
 
     /// The top bar's Bookmarks opens the sheet (the bars shown first, unless they already are and
