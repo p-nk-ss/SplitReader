@@ -115,6 +115,31 @@ struct ReaderBookmarksTests {
         #expect(repository.calls == [.add(uri, 1, 2), .remove(uri, 1, 2)])
     }
 
+    @Test("a × while a toggle's write runs still removes, and its end does not end the toggle's: another toggle stays dropped")
+    func removeDuringAToggleWrite() async throws {
+        let repository = FakeBookmarkRepository()
+        let (bookmarks, task) = await following(repository, seeded: [bookmark(1, 0, 4)])
+        defer { task.cancel() }
+        let gate = Gate()
+        repository.writeGate = gate
+
+        let toggle = try #require(bookmarks.toggle(at: at(1, 2)))
+        await eventually { gate.reached }
+        // The toggle's write holds the gate it took; the × takes none and ends now.
+        repository.writeGate = nil
+
+        await bookmarks.remove(chapter: 0, paragraph: 4).value
+        #expect(repository.calls == [.add(uri, 1, 2), .remove(uri, 0, 4)])
+        #expect(bookmarks.isWriting)
+        #expect(bookmarks.toggle(at: at(1, 2)) == nil)
+
+        gate.open()
+        await toggle.value
+        #expect(!bookmarks.isWriting)
+        #expect(repository.calls == [.add(uri, 1, 2), .remove(uri, 0, 4)])
+        await eventually { bookmarks.bookmarks == [bookmark(2, 1, 2)] }
+    }
+
     @Test("the list's × on a paragraph that is no longer bookmarked removes and never adds")
     func removeNeverAdds() async throws {
         let repository = FakeBookmarkRepository()

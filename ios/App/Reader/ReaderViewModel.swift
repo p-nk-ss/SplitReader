@@ -26,7 +26,7 @@ final class ReaderViewModel {
     private(set) var state: State = .loading
     /// The paragraph at the top of the list, as last reported (or the target of the last jump).
     private(set) var position = ReadingPosition.START
-    /// A jump for the list to make once (restore, chapter picker, illustrations toggle).
+    /// A jump for the list to make once (restore, chapter picker, bookmark, illustrations toggle).
     private(set) var pendingJump: ReaderJump?
     /// The saved place is the book's start: the list starts at the top with no jump.
     private(set) var startsAtTop = false

@@ -210,9 +210,14 @@ struct ReaderTranslationModelTests {
             let model = try #require(harness.viewModel.translation)
             await harness.viewModel.load()
 
+            // What the load set going has ended: the next text asked is the jump's.
+            await settle()
+            let asked = rig.bridge.texts.count
+
             harness.viewModel.jumpToBookmark(chapter: 2, paragraph: 5)
 
             await eventually { model.snapshot.text(2, 5) == "[en-de]c2p5" }
+            #expect(rig.bridge.texts.dropFirst(asked).first == "c2p5", "\(rig.bridge.texts.dropFirst(asked))")
         }
     }
 
