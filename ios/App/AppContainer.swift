@@ -57,12 +57,15 @@ final class AppContainer {
     /// Apple's translation (no default: a test passes fakes, so none touches the real Keychain).
     /// `fetcher`: nil is the network. `catalogTransport`: the catalog's requests (nil: the network,
     /// `URLSessionCatalogTransport`); nothing is asked until the Catalog's first search.
+    /// `background`: where pack downloads and catalog book downloads run (the system's background
+    /// tasks by default; tests record it).
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         translators: TranslatorBackends,
         now: @escaping @Sendable () -> Date = { Date() },
         resources: Bundle = .main, fetcher: (any PackFetcher)? = nil,
-        catalogTransport: (any CatalogTransport)? = nil
+        catalogTransport: (any CatalogTransport)? = nil,
+        background: any BackgroundWork = ApplicationBackgroundWork()
     ) throws {
         let assets = try TranslationAssets.bundled(resources)
         self.paths = paths
@@ -95,15 +98,18 @@ final class AppContainer {
             paths: paths, database: database, preferences: preferences, stores: stores,
             crashReporter: crashReporter, manifest: assets.manifest, prefixDirectory: assets.prefixDirectory,
             fetcher: fetcher ?? URLSessionPackFetcher(session: URLSessionPackFetcher.productionSession()),
-            background: ApplicationBackgroundWork(), transport: translators.transport,
+            background: background, transport: translators.transport,
             keyItems: translators.keyItems, systemBackend: translators.systemBackend)
         let catalogTransport = catalogTransport ?? URLSessionCatalogTransport()
-        let catalog = CatalogRepositoryImpl(clients: [
-            FailoverGutenbergClient(
-                primary: GutenbergCatalogClient(transport: catalogTransport),
-                fallback: GutendexCatalogClient(transport: catalogTransport), breaker: GutenbergBreaker()),
-            StandardEbooksCatalogClient(transport: catalogTransport),
-        ])
+        // A book download survives a short trip to the background; searches and covers do not need to.
+        let catalog = BackgroundCatalogRepository(
+            inner: CatalogRepositoryImpl(clients: [
+                FailoverGutenbergClient(
+                    primary: GutenbergCatalogClient(transport: catalogTransport),
+                    fallback: GutendexCatalogClient(transport: catalogTransport), breaker: GutenbergBreaker()),
+                StandardEbooksCatalogClient(transport: catalogTransport),
+            ]),
+            background: background)
         self.catalogTransport = catalogTransport
         self.catalog = catalog
         openCatalogBook = OpenCatalogBookUseCase(

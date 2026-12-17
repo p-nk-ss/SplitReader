@@ -280,9 +280,16 @@ final class CatalogHarness {
     let entitlement: FakeEntitlement
     let crashReporter = FakeCrashReporter()
     let sleeper: FakeSleeper
+    /// The use case the view model calls (over `wrap(catalog)`).
+    let openBook: OpenCatalogBookUseCase
     let viewModel: CatalogViewModel
 
-    init(premium: Bool = false, startupSweep: Task<Void, Never> = Task {}) throws {
+    /// `wrap`: what the use case and the view model see in place of the fake catalog (the app's
+    /// decorator over it, say); the fake itself by default.
+    init(
+        premium: Bool = false, startupSweep: Task<Void, Never> = Task {},
+        wrap: (any CatalogRepository) -> any CatalogRepository = { $0 }
+    ) throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("mirrolit-catalog-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -299,12 +306,14 @@ final class CatalogHarness {
         let importBook = ImportBookUseCase(
             files: files, keys: FakeBookContentKeys(), library: library, addBook: addBook, parse: parse,
             maxUnwrappedBytes: environment.textBudget)
+        let seen = wrap(catalog)
         let openBook = OpenCatalogBookUseCase(
-            catalog: catalog, downloads: downloads, importBook: importBook, addBook: addBook,
+            catalog: seen, downloads: downloads, importBook: importBook, addBook: addBook,
             library: library, files: files, crashReporter: crashReporter)
+        self.openBook = openBook
         let sleeper = sleeper
         viewModel = CatalogViewModel(
-            catalog: catalog, openBook: openBook, startupSweep: startupSweep,
+            catalog: seen, openBook: openBook, startupSweep: startupSweep,
             sleep: { try await sleeper.sleep($0) })
     }
 

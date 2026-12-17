@@ -95,6 +95,44 @@ import Testing
         #expect(try GutenbergFeed.books(fromFeed: xml).map(\.author) == ["Unknown author"])
     }
 
+    @Test func aTwoMegabyteFeedOnOneLineListsItsEntries() throws {
+        let count = 8_000
+        let entries = (1...count).map { i in
+            Self.entry(id: "https://www.gutenberg.org/ebooks/\(i).opds",
+                       title: "Book number \(i) of a very long single-line feed",
+                       author: "Author \(i) of a very long single-line feed, padded out")
+                + "<link rel=\"alternate\" href=\"https://www.gutenberg.org/ebooks/\(i)\"/>"
+        }.joined()
+        let xml = #"<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom">"#
+            + entries + "</feed>"
+        #expect(xml.utf8.count >= 2 * 1024 * 1024)
+        #expect(!xml.contains("\n"))
+
+        let books = try GutenbergFeed.books(fromFeed: xml)
+
+        #expect(books.count == count)
+        #expect(books.first?.id == "1")
+        #expect(books.last?.id == "\(count)")
+        #expect(books.last?.title == "Book number \(count) of a very long single-line feed")
+    }
+
+    @Test func anAuthorOf300CharactersIsKeptWhole() throws {
+        let author = String(repeating: "Abcdefghij ", count: 27) + "Abc"
+        #expect(author.count == 300)
+        let xml = Self.feed(entries: Self.entry(id: "https://www.gutenberg.org/ebooks/5.opds", title: "Five", author: author))
+
+        #expect(try GutenbergFeed.books(fromFeed: xml).map(\.author) == [author])
+    }
+
+    @Test func anEntryWithoutATitleElementIsSkippedAndItsNeighboursListed() throws {
+        let xml = Self.feed(entries:
+            Self.entry(id: "https://www.gutenberg.org/ebooks/1.opds", title: "One")
+                + "<entry><id>https://www.gutenberg.org/ebooks/2.opds</id><content type=\"text\">Someone</content></entry>"
+                + Self.entry(id: "https://www.gutenberg.org/ebooks/3.opds", title: "Three"))
+
+        #expect(try GutenbergFeed.books(fromFeed: xml).map(\.id) == ["1", "3"])
+    }
+
     @Test func textThatIsNotAFeedCannotBeRead() {
         #expect(throws: CatalogAnswerError()) { try GutenbergFeed.books(fromFeed: "not a feed") }
     }
@@ -271,6 +309,35 @@ import Testing
 
     @Test func textThatIsNotAListingCannotBeRead() {
         #expect(throws: CatalogAnswerError()) { try StandardEbooksListing.books(fromHTML: "not a feed") }
+    }
+
+    @Test func standardEbooksDefaultListingReadsItsTwelveBooks() throws {
+        let books = try StandardEbooksListing.books(fromHTML: Self.captured("se-default.html"))
+
+        #expect(books.count == 12)
+        #expect(books.first?.id == "sutton-e-griggs/overshadowed")
+    }
+
+    /// A Wi-Fi portal's login page or a redesigned site: an HTML page with neither books nor the
+    /// listing's results markup is an answer that cannot be read ("Search failed"), not "No books found".
+    @Test func anHTMLPageWithoutBooksOrResultsMarkupCannotBeRead() {
+        let portal = """
+            <!DOCTYPE html><html><head><title>Hotel Wi-Fi</title></head>
+            <body><form action="/login"><input name="room"><button>Connect</button></form></body></html>
+            """
+
+        #expect(throws: CatalogAnswerError()) { try StandardEbooksListing.books(fromHTML: portal) }
+    }
+
+    /// A real search with no results: the normal listing page, with its results markup.
+    @Test func aResultsPageWithNoBooksIsAnEmptyList() throws {
+        let html = """
+            <!DOCTYPE html><html><head><title>Ebooks - Standard Ebooks</title></head><body>
+            <main class="ebooks" typeof="schema:SearchResultsPage" about="https://standardebooks.org/ebooks?query=zzzz">
+            <p class="no-results">No ebooks matched your filters.</p></main></body></html>
+            """
+
+        #expect(try StandardEbooksListing.books(fromHTML: html) == [])
     }
 
     @Test func standardEbooksSearchURL() throws {

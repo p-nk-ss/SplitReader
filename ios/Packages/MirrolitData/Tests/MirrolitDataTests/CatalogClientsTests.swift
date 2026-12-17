@@ -231,6 +231,30 @@ import Testing
         #expect(dickens.books.count == 12)
     }
 
+    @Test func aStandardEbooksAnswerWithoutResultsMarkupIsAFailedSearch() async throws {
+        let transport = ScriptedCatalogTransport()
+        transport.script(StandardEbooksListing.searchURL("dickens"), .body(Self.maintenancePage))
+        let client = StandardEbooksCatalogClient(transport: transport)
+
+        let error = try #require(await Self.failure { _ = try await client.search("dickens", page: 1) })
+
+        #expect(error as? CatalogAnswerError == CatalogAnswerError())
+        #expect(CatalogMessages.text(for: error, .search) == "Search failed")
+    }
+
+    @Test func aStandardEbooksSearchWithNoResultsIsAnEmptyPage() async throws {
+        let transport = ScriptedCatalogTransport()
+        let html = """
+            <html><body><main typeof="schema:SearchResultsPage">
+            <p>No ebooks matched your filters.</p></main></body></html>
+            """
+        transport.script(StandardEbooksListing.searchURL("zzzz"), .body(Data(html.utf8)))
+
+        let page = try await StandardEbooksCatalogClient(transport: transport).search("zzzz", page: 1)
+
+        #expect(page == CatalogPage(books: [], hasNext: false))
+    }
+
     // MARK: Other errors pass unchanged
 
     @Test func a404StaysAnHTTPErrorForEveryClient() async throws {

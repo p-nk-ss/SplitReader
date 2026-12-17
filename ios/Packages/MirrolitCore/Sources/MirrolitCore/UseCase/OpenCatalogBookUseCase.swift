@@ -49,7 +49,8 @@ public struct OpenCatalogBookUseCase: Sendable {
     public func callAsFunction(_ book: CatalogBook) async throws -> Outcome {
         do {
             if let key = downloads.libraryKey(of: book), try await library.exists(key) {
-                try await library.touchBook(key)
+                // Bookkeeping only (the library's order): a failed write does not keep the book shut.
+                try? await library.touchBook(key)
                 return .opened(uri: key)
             }
             // A book not known to be in the library is new: at the limit it is not fetched.

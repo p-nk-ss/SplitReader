@@ -15,12 +15,19 @@ public enum StandardEbooksListing {
     }
 
     /// The listing's books in page order; an item without a slug or a title is skipped. Throws
-    /// `CatalogAnswerError` only when the text has no `<html` root at all.
+    /// `CatalogAnswerError` when the text has no `<html` root at all, and when a page has no book
+    /// items and no results markup (`typeof="schema:SearchResultsPage"`, which a real search with
+    /// no results carries): a Wi-Fi portal's login page or a redesigned site is a failed search,
+    /// not "No books found".
     public static func books(fromHTML html: String) throws -> [CatalogBook] {
         guard html.range(of: "<html", options: [.caseInsensitive, .literal]) != nil,
               let doc = try? SwiftSoup.parse(html, host),
               let items = try? doc.select("li[typeof=schema:Book]")
         else { throw CatalogAnswerError() }
+        if items.isEmpty() {
+            guard let marker = try? doc.select("[typeof=schema:SearchResultsPage]"), !marker.isEmpty()
+            else { throw CatalogAnswerError() }
+        }
         return items.array().compactMap(book)
     }
 
