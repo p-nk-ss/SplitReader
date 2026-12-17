@@ -103,9 +103,10 @@ macOS (`#if canImport(BergamotKit)`).
 | Reader smoke test (`ReaderSmokeUITests`, a few minutes; repeat with `name=iPad Pro 11-inch (M5)`; without `TEST_RUNNER_BERGAMOT_PACKS` its `testTranslation` is skipped) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
 | Translation smoke test (`ReaderSmokeUITests.testTranslation`: the real en→de model from the local packs, no network; needs `fetch-pack.sh en de`; repeat on the iPad. It does not prove the cache after a restart: that is `OfflineHQEndToEndTests` above and the repository unit tests) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslation` |
 | Translators smoke test (`ReaderSmokeUITests.testTranslators`: every engine but Offline HQ canned by `-debugTranslators`, the real en→de pack for Offline HQ, no network, no Keychain; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslators` |
+| Bookmarks smoke test (`ReaderSmokeUITests.testBookmarks`, a few minutes, no packs; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testBookmarks` |
 | Catalog smoke test (`CatalogSmokeUITests`, about two minutes, no network: `-debugCatalog` over the committed fixtures; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/CatalogSmokeUITests` |
 | Every UI smoke test with translation (the whole UI target, the packs given; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
-| Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters and Display sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
+| Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters, Display and Bookmarks sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
 `swift test` runs MirrolitData's tests on macOS without the Bergamot ones (BergamotKit has iOS
@@ -351,6 +352,57 @@ a new press; "Word highlight on tap" in Display, on, absent from Settings, off (
 nothing) and on again after the reader is reopened. The smoke suite's slow drags press for 0.2 s
 before they move (`dragText`): their earlier 0.5 s press selected a word once the long press
 arrived, and the drag did not scroll.
+
+## Bookmarks
+
+A bookmark is a paragraph of a book: the book's content key (`books.uri`, the same key the reader
+and the library use) with a chapter and a paragraph index, in the existing `bookmarks` table (Plan
+4A; the schema is Room v6's, unchanged). No offset into the paragraph is stored and nothing is ever
+re-keyed: the same file is the same book, so a book that was Removed and is added again gets its
+bookmarks back; deleting a book with its reading data deletes them.
+
+The top bar's Bookmarks button (`reader:bookmarksButton`, after Chapters) is filled in the accent
+colour, with the accessibility value "Bookmarked", while the paragraph on top is bookmarked; the
+reader follows the book's bookmarks from the moment it shows, so the button is right before the
+sheet first opens. It opens the "Bookmarks" sheet: the book's title in small capitals over
+"Bookmarks", one toggle row for the paragraph on top (`bookmarks_toggle`: "Bookmark this page" /
+"Remove bookmark here"; a tap leaves the sheet open), then the bookmarks in book order, or
+"No bookmarks yet. Tap “Bookmark this page” to add one." (`bookmarks_empty`). A row
+(`bookmark_row_<chapter>_<paragraph>`) shows a caption — the chapter's title and "¶ N" — over the
+paragraph's first 80 characters (two lines); VoiceOver reads the caption as its label and the
+preview as its value. A tap on it jumps there and closes the sheet; its × (`bookmark_remove_<chapter>_<paragraph>`,
+"Remove") removes it and leaves the sheet open. Only the bookmarks scroll; the header and the
+toggle stay. The sheet closes by a drag, a tap outside on the iPad, or a tap on a bookmark; while it
+is open the bars do not hide by themselves, and opening it closes a word selection.
+
+A bookmark jump goes through the reader's one jump path (`ReaderViewModel.jumpToBookmark` →
+`pendingJump` → `ReaderListController.jump`), as a chapter does: the paragraph lands on top from
+its start; a paragraph past its chapter's end lands on the chapter's nearest one; a chapter that
+no longer exists does nothing. A bookmark made on the book's last screen lands with the same
+paragraph on top and the book's last paragraph on screen; since it lands from the paragraph's top
+(no offset is stored, as on Android), it shows 100 % again only when that top was close enough to
+the end. The translation starts at the target.
+
+**Differs from Android.** The toggle row adds or removes; it is not a toggle in the database: it
+removes when the paragraph is bookmarked and otherwise adds only when no bookmark is there (one
+statement), and a tap while the previous toggle's write is running is dropped — a double tap
+leaves exactly one bookmark (Android's find-then-insert can leave two, BMK-012). The × only ever
+removes (Android's × calls the same toggle, so on a stale list it adds the bookmark back). A failed
+write (the book's row gone) is reported as a non-fatal and changes nothing, where Android would
+crash. A toggle right after a jump acts on the jump's target (Android's BMK-011 cannot happen). The
+list is a system sheet at the medium and large detents with no close button, and the icons are
+the SF Symbols `bookmark` / `bookmark.fill`; the copy and the states are Android's. No labels, no
+swipe-to-delete, no bookmark list outside the reader (Android has none).
+
+**Smoke test.** `ReaderSmokeUITests.testBookmarks` (on the iPhone and the iPad, no packs):
+a book never read is not bookmarked and its sheet is empty; the toggle adds (0,0) and the row's
+caption and preview; the sheet open for 5 s and closed with the bars still shown; a second bookmark
+in chapter 3 listed below; a rotation with the sheet open keeps the rows and the toggle; a jump from
+chapter 2 to it (the paragraph on top, the button filled); a word bubble closed by opening the
+sheet, the × removing one bookmark; after a relaunch the button filled before the sheet opens and
+exactly one bookmark listed; a bookmark on the short book's last screen jumped to from its start
+(the same paragraph on top, the book's last paragraph on screen and its start not, filled); its ×
+leaves the sheet empty.
 
 ## Translation core
 
