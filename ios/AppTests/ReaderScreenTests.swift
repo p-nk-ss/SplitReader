@@ -143,6 +143,59 @@ struct ReaderScreenTests {
         #expect(bookmarks.bookmarks == [bookmark(1, 0, 3, uri: "book-a"), bookmark(2, 0, 7, uri: "book-a")])
     }
 
+    @Test("opening the Bookmarks sheet reports the place the list shows at once, not 300 ms later")
+    func bookmarksFlushesPosition() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let preferences = FakeReadingPreferences()
+        let books = files.root.appendingPathComponent("books", isDirectory: true)
+        try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+        try Data("a book".utf8).write(to: books.appendingPathComponent("book-a.epub"))
+        let parse = ParseBookUseCase(
+            parsers: [ScriptedBookParser([.success(Self.book("book-a"))])],
+            environment: ParserEnvironment(
+                filesDir: files.root.appendingPathComponent("files", isDirectory: true),
+                cacheDir: files.root.appendingPathComponent("cache", isDirectory: true)),
+            crashReporter: .none)
+        let live = LiveAppearance(preferences: preferences)
+        let bookFiles = FakeBookFiles(root: files.root)
+        let repository = FakeBookmarkRepository()
+        var made: ReaderViewModel?
+        let host = UIHostingController(rootView: Host(model: Model(), live: live) { uri in
+            let model = ReaderViewModel(
+                uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
+                pictureSizes: PictureSizes(),
+                makeBookmarks: { ReaderBookmarks(uri: $0, repository: repository, crashReporter: .none) })
+            made = model
+            return model
+        })
+
+        try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
+            await tree.settle { _ in Self.controller(in: host) != nil && tree.element("reader:bookmarksButton") != nil }
+            let list = try #require(Self.controller(in: host))
+            let viewModel = try #require(made)
+            // The button found before the scroll: walking the tree takes time the 300 ms do not have.
+            let button = try #require(tree.element("reader:bookmarksButton"))
+            #expect(viewModel.position == .START)
+
+            list.scrollViewWillBeginDragging(list.collectionView)
+            list.collectionView.contentOffset.y += 600
+            list.scrollViewDidEndDragging(list.collectionView, willDecelerate: false)
+            tree.window.layoutIfNeeded()
+            let shown = list.currentPosition()
+            #expect(shown != .START)
+            let scrolled = Date()
+            _ = button.node.accessibilityActivate()
+            for _ in 0..<6 {
+                tree.window.layoutIfNeeded()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            let elapsed = Date().timeIntervalSince(scrolled)
+            #expect(elapsed < ReaderListController.reportDelay, "checked \(elapsed) s after the scroll")
+            #expect(viewModel.position == shown, "the place the list shows, at once: \(viewModel.position), shown \(shown)")
+        }
+    }
+
     /// A parse that never ends by itself: it waits until its task is cancelled, and says so.
     final class HangingBookParser: BookParser, @unchecked Sendable {
         private let lock = NSLock()

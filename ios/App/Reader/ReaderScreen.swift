@@ -237,6 +237,11 @@ private struct ReaderReady: View {
             _, open in
             ReaderSelectionChrome.sheetChanged(open: open, translation, bars: bars)
         }
+        // The button and the sheet's toggle read `viewModel.position`, which the list reports 300 ms
+        // after it last moved: opening the sheet reports the place it shows now (as leaving does).
+        .onChange(of: showBookmarks) { _, open in
+            if open { flushToken += 1 }
+        }
         // iOS's own download sheet closes the selection too (it does not pause the bars, as before).
         .onChange(of: translation?.systemDownloadRequest != nil) { _, open in
             if open { translation?.clearSelection() }
