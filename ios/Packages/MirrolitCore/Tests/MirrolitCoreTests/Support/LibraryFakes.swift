@@ -171,9 +171,18 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
     /// Books `touchBook` was called for, in order.
     var touched: [String] { lock.withLock { _touched } }
 
+    private var _failTouch: (any Error)?
+
+    /// Thrown by `touchBook` (after it records the call).
+    var failTouch: (any Error)? {
+        get { lock.withLock { _failTouch } }
+        set { lock.withLock { _failTouch = newValue } }
+    }
+
     func touchBook(_ uri: String) async throws {
         try checkCancellation()
         lock.withLock { _touched.append(uri) }
+        if let failTouch { throw failTouch }
     }
 
     func removeBook(_ uri: String) async throws {

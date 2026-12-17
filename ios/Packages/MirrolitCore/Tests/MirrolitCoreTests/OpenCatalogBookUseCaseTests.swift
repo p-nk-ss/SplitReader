@@ -185,6 +185,40 @@ private struct Harness {
         }
     }
 
+    @Test("an owned book opens even when its timestamp cannot be written")
+    func touchFailureStillOpens() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.catalog.script(.write(Self.tinyBytes))
+            let book = Self.gutenberg()
+            _ = try await h.useCase(book)
+            h.library.failTouch = FakeFailure("database is locked")
+
+            let outcome = try await h.useCase(book)
+
+            #expect(outcome == .opened(uri: Self.tinyKey))
+            #expect(h.library.touched == [Self.tinyKey])
+            #expect(h.catalog.calls.count == 1)
+        }
+    }
+
+    @Test("a remembered book whose library check fails is a failed download, with nothing fetched")
+    func existsFailureIsAFailure() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.catalog.script(.write(Self.tinyBytes))
+            let book = Self.gutenberg()
+            _ = try await h.useCase(book)
+            h.library.failExists = FakeFailure("database is locked")
+
+            let outcome = try await h.useCase(book)
+
+            #expect(outcome == .failed(message: "Download failed"))
+            #expect(h.catalog.calls.count == 1)
+            #expect(h.library.touched == [])
+        }
+    }
+
     @Test("a removed book (remembered, not in the library) downloads again")
     func removedBookDownloadsAgain() async throws {
         try await withTempDir { dir in

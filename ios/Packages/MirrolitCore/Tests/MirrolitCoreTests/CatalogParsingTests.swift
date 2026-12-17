@@ -273,6 +273,35 @@ import Testing
         #expect(throws: CatalogAnswerError()) { try StandardEbooksListing.books(fromHTML: "not a feed") }
     }
 
+    @Test func standardEbooksDefaultListingReadsItsTwelveBooks() throws {
+        let books = try StandardEbooksListing.books(fromHTML: Self.captured("se-default.html"))
+
+        #expect(books.count == 12)
+        #expect(books.first?.id == "sutton-e-griggs/overshadowed")
+    }
+
+    /// A Wi-Fi portal's login page or a redesigned site: an HTML page with neither books nor the
+    /// listing's results markup is an answer that cannot be read ("Search failed"), not "No books found".
+    @Test func anHTMLPageWithoutBooksOrResultsMarkupCannotBeRead() {
+        let portal = """
+            <!DOCTYPE html><html><head><title>Hotel Wi-Fi</title></head>
+            <body><form action="/login"><input name="room"><button>Connect</button></form></body></html>
+            """
+
+        #expect(throws: CatalogAnswerError()) { try StandardEbooksListing.books(fromHTML: portal) }
+    }
+
+    /// A real search with no results: the normal listing page, with its results markup.
+    @Test func aResultsPageWithNoBooksIsAnEmptyList() throws {
+        let html = """
+            <!DOCTYPE html><html><head><title>Ebooks - Standard Ebooks</title></head><body>
+            <main class="ebooks" typeof="schema:SearchResultsPage" about="https://standardebooks.org/ebooks?query=zzzz">
+            <p class="no-results">No ebooks matched your filters.</p></main></body></html>
+            """
+
+        #expect(try StandardEbooksListing.books(fromHTML: html) == [])
+    }
+
     @Test func standardEbooksSearchURL() throws {
         #expect(StandardEbooksListing.searchURL(" ").absoluteString == "https://standardebooks.org/ebooks")
         let url = StandardEbooksListing.searchURL("a+b")
