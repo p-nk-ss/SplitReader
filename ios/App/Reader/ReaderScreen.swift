@@ -101,6 +101,7 @@ private struct ReaderReady: View {
     @State private var bars = ReaderBars()
     @State private var showDisplay = false
     @State private var showChapters = false
+    @State private var showBookmarks = false
     /// The language picker, open on this tab.
     @State private var languagePicker: LanguagePickerTab?
     /// The translator picker: set by the top bar's Translator and the banners' Switch translator;
@@ -118,6 +119,7 @@ private struct ReaderReady: View {
 
     private var appearance: ReadingAppearance { viewModel.appearance }
     private var translation: ReaderTranslationModel? { viewModel.translation }
+    private var bookmarks: ReaderBookmarks? { viewModel.bookmarks }
     private var palette: ReaderPalette { ReaderPalette.of(appearance.theme) }
 
     var body: some View {
@@ -160,7 +162,9 @@ private struct ReaderReady: View {
                             languagePicker = LanguageBadges.pickerTab(translatable: translation?.translatable ?? true)
                         },
                         onTranslator: { showTranslatorPicker = true },
-                        onBack: onBack, onDisplay: { showDisplay = true }, onChapters: { showChapters = true })
+                        onBack: onBack, onDisplay: { showDisplay = true }, onChapters: { showChapters = true },
+                        isBookmarked: bookmarks?.isBookmarked(viewModel.position) ?? false,
+                        onBookmarks: { showBookmarks = true })
                     .readerChrome()
                     .transition(barTransition(edge: .top))
                 }
@@ -201,6 +205,17 @@ private struct ReaderReady: View {
                 onSelect: { viewModel.selectChapter($0) })
             .presentationDetents([.large])
         }
+        .sheet(isPresented: $showBookmarks) {
+            if let bookmarks {
+                BookmarksSheet(
+                    bookTitle: content.book.title, rows: BookmarkRow.rows(bookmarks.bookmarks, in: content.book),
+                    isCurrentBookmarked: bookmarks.isBookmarked(viewModel.position), palette: palette,
+                    onToggle: { _ = bookmarks.toggle(at: viewModel.position) },
+                    onRemove: { _ = bookmarks.remove(chapter: $0, paragraph: $1) },
+                    onJump: { viewModel.jumpToBookmark(chapter: $0, paragraph: $1) })
+                .presentationDetents([.medium, .large])
+            }
+        }
         .sheet(item: $languagePicker) { tab in
             if let translation {
                 LanguagePickerHost(translation: translation, tab: tab, palette: palette)
@@ -218,7 +233,8 @@ private struct ReaderReady: View {
             }
         }
         // The key sheet is only ever over the picker: the picker's flag covers both.
-        .onChange(of: showDisplay || showChapters || languagePicker != nil || showTranslatorPicker) { _, open in
+        .onChange(of: showDisplay || showChapters || showBookmarks || languagePicker != nil || showTranslatorPicker) {
+            _, open in
             ReaderSelectionChrome.sheetChanged(open: open, translation, bars: bars)
         }
         // iOS's own download sheet closes the selection too (it does not pause the bars, as before).
@@ -249,6 +265,9 @@ private struct ReaderReady: View {
             }
         }
         .onAppear { bars.start() }
+        // The book's bookmarks from the moment it shows: the top bar's button is right before the
+        // sheet first opens. Ends when the book's screen goes.
+        .task { await bookmarks?.follow() }
         .onDisappear {
             flushToken += 1
             viewModel.didLeave()

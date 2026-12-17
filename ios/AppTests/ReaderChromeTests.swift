@@ -219,7 +219,7 @@ struct ReaderChromeTests {
         #expect(wide.height < 44 + chipText + 2 * 7 + 6)  // one row
         #expect(wide.width <= 744)
 
-        // Four buttons and the chip need two rows on the narrowest phones, the chip whole under the buttons.
+        // Five buttons and the chip need two rows on the narrowest phones, the chip whole under the buttons.
         for (badges, width) in [
             (LanguageBadges(source: "EN", target: "RU"), CGFloat(320)), (LanguageBadges(source: "EN", target: "RU"), 375),
             (LanguageBadges(source: "HI-LATN", target: "—"), 375), (LanguageBadges(source: "HI-LATN", target: "—"), 393),
@@ -230,7 +230,7 @@ struct ReaderChromeTests {
         }
     }
 
-    @Test("the top bar has Translator between the chip and Display: one row needs room for four buttons beside the chip")
+    @Test("the top bar has Translator between the chip and Display: one row needs room for five buttons beside the chip")
     func topBarHasTranslator() {
         var taps = 0
         let translator = ReaderBarButton.translator(palette: ReaderPalette.of(.PAPER)) { taps += 1 }
@@ -243,12 +243,35 @@ struct ReaderChromeTests {
         let badges = LanguageBadges(source: "EN", target: "RU")
         let chip = Hosted.size(
             LanguageChip(badges: badges, palette: ReaderPalette.of(.PAPER), action: {}), width: 1000, dynamicType: .large)
-        // Back, Translator, Display, Chapters; the title's room; the bar's and the title's paddings.
-        let oneRow = 4 * 44 + ReaderTopBar.titleRoom + 2 * 4 + 2 * 4 + chip.width
+        // Back, Translator, Display, Chapters, Bookmarks; the title's room; the bar's and the title's paddings.
+        let oneRow = 5 * 44 + ReaderTopBar.titleRoom + 2 * 4 + 2 * 4 + chip.width
         let fits = Hosted.size(Self.bar(badges), width: ceil(oneRow) + 2, dynamicType: .large)
         #expect(fits.height < 44 + 20, "\(fits)")  // one row
         let short = Hosted.size(Self.bar(badges), width: ceil(oneRow) - 30, dynamicType: .large)
         #expect(short.height >= 44 + chip.height, "\(short)")  // one button fewer would still fit one row
+    }
+
+    @Test("the top bar's Bookmarks: bookmark.fill in accent with the value Bookmarked while the paragraph on top is bookmarked, else bookmark in ink2 with no value")
+    func bookmarksButton() {
+        let palette = ReaderPalette.of(.PAPER)
+        var taps = 0
+        let filled = ReaderBarButton.bookmarks(palette: palette, isBookmarked: true) { taps += 1 }
+        #expect(filled.id == "reader:bookmarksButton")
+        #expect(filled.label == "Bookmarks")
+        #expect(filled.symbol == "bookmark.fill")
+        #expect(filled.value == "Bookmarked")
+        #expect(filled.tint == palette.accent)
+        filled.action()
+        #expect(taps == 1)
+
+        let empty = ReaderBarButton.bookmarks(palette: palette, isBookmarked: false) { taps += 10 }
+        #expect(empty.id == "reader:bookmarksButton")
+        #expect(empty.label == "Bookmarks")
+        #expect(empty.symbol == "bookmark")
+        #expect(empty.value == nil)
+        #expect(empty.tint == palette.ink2)
+        empty.action()
+        #expect(taps == 11)
     }
 
     @Test("a control shows the hidden bars with the full delay; when shown it does nothing")
