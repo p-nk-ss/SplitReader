@@ -199,6 +199,28 @@ struct ReaderTranslationModelTests {
         }
     }
 
+    @Test("a bookmark jump is forwarded: the target paragraph is translated first")
+    func bookmarkJumpForwarded() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let harness = try ReaderHarness(
+                files: files, results: [.success(TranslationBooks.numbered(10, 10, 10))], preferences: rig.preferences,
+                live: rig.live, makeTranslation: { rig.model($0) })
+            let model = try #require(harness.viewModel.translation)
+            await harness.viewModel.load()
+
+            // What the load set going has ended: the next text asked is the jump's.
+            await settle()
+            let asked = rig.bridge.texts.count
+
+            harness.viewModel.jumpToBookmark(chapter: 2, paragraph: 5)
+
+            await eventually { model.snapshot.text(2, 5) == "[en-de]c2p5" }
+            #expect(rig.bridge.texts.dropFirst(asked).first == "c2p5", "\(rig.bridge.texts.dropFirst(asked))")
+        }
+    }
+
     // MARK: - Review Focus 2–4
 
     @Test("a book whose language cannot be detected is untranslatable until a language is chosen")

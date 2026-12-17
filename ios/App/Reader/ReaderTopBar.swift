@@ -1,9 +1,8 @@
 import MirrolitCore
 import SwiftUI
 
-/// The reader's top bar (`ReaderChrome.kt:66-143`, without the bookmark button): Back, the title
-/// chain "title · author · CH n" on one truncating line, the language chip, Translator, Display and
-/// Chapters. At least 48 pt high (it grows with the chip at a large text size), `bg2`, a 1 pt `edge`
+/// The reader's top bar (`ReaderChrome.kt:66-143`): Back, the title chain "title · author · CH n"
+/// on one truncating line, the language chip, Translator, Display, Chapters and Bookmarks. At least 48 pt high (it grows with the chip at a large text size), `bg2`, a 1 pt `edge`
 /// line below.
 struct ReaderTopBar: View {
     let title: String
@@ -18,6 +17,10 @@ struct ReaderTopBar: View {
     let onBack: () -> Void
     let onDisplay: () -> Void
     let onChapters: () -> Void
+    /// The paragraph on top is bookmarked: the Bookmarks button is filled.
+    var isBookmarked = false
+    /// Bookmarks: the Bookmarks sheet.
+    var onBookmarks: () -> Void = {}
 
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -64,6 +67,7 @@ struct ReaderTopBar: View {
                 symbol: "textformat.size", label: "Display", id: "reader:displaySettingsButton", palette: palette,
                 action: onDisplay)
             ReaderBarButton(symbol: "list.bullet", label: "Chapters", id: "reader:chaptersButton", palette: palette, action: onChapters)
+            ReaderBarButton.bookmarks(palette: palette, isBookmarked: isBookmarked, action: onBookmarks)
         }
     }
 
@@ -80,12 +84,16 @@ struct ReaderTopBar: View {
 
 }
 
-/// A 44 pt icon button of the reader's chrome, in the palette's `ink2`.
+/// A 44 pt icon button of the reader's chrome, in the palette's `ink2` unless `tint` says otherwise.
 struct ReaderBarButton: View {
     let symbol: String
     let label: String
     let id: String
     let palette: ReaderPalette
+    /// The icon's colour; nil: `ink2`.
+    var tint: UIColor? = nil
+    /// The accessibility value; nil: none.
+    var value: String? = nil
     let action: () -> Void
 
     /// The reader's Back: in the top bar, and over the loading spinner (the only way out while a
@@ -100,16 +108,26 @@ struct ReaderBarButton: View {
             symbol: "translate", label: "Translator", id: "reader:translatorPickerButton", palette: palette, action: action)
     }
 
+    /// The top bar's Bookmarks, after Chapters (`ReaderChrome.kt:134-141`): filled in `accent`
+    /// while the paragraph on top is bookmarked, else outlined in `ink2`; the Bookmarks sheet.
+    static func bookmarks(palette: ReaderPalette, isBookmarked: Bool, action: @escaping () -> Void) -> ReaderBarButton {
+        ReaderBarButton(
+            symbol: isBookmarked ? "bookmark.fill" : "bookmark", label: "Bookmarks", id: "reader:bookmarksButton",
+            palette: palette, tint: isBookmarked ? palette.accent : palette.ink2,
+            value: isBookmarked ? "Bookmarked" : nil, action: action)
+    }
+
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(Color(palette.ink2))
+                .foregroundStyle(Color(tint ?? palette.ink2))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .accessibilityValue(value ?? "")
         .accessibilityIdentifier(id)
     }
 }

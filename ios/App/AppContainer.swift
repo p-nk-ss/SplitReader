@@ -15,6 +15,8 @@ final class AppContainer {
     /// Where handled failures go: nothing yet (Crashlytics arrives in Phase 5).
     let crashReporter: any CrashReporter = .none
     let library: any BookLibraryRepository
+    /// The bookmarks on the app database: each reader's `ReaderBookmarks` writes through it.
+    let bookmarkRepository: any BookmarkRepository
     let files: any BookFiles
     let preferences: any ReadingPreferences
     /// The reading appearance every screen draws with (Settings, the app's scheme and tint, the reader).
@@ -84,6 +86,7 @@ final class AppContainer {
         let lock = LibraryLock()
         let addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement, lock: lock)
         self.library = library
+        bookmarkRepository = BookmarkRepositoryImpl(database: database, crashReporter: crashReporter)
         self.files = files
         self.entitlement = entitlement
         self.preferences = preferences
@@ -148,6 +151,9 @@ final class AppContainer {
             makeTranslation: { [translation, preferences, appearance] uri in
                 ReaderTranslationModel(
                     uri: uri, composition: translation, preferences: preferences, appearance: appearance)
+            },
+            makeBookmarks: { [bookmarkRepository, crashReporter] uri in
+                ReaderBookmarks(uri: uri, repository: bookmarkRepository, crashReporter: crashReporter)
             })
     }
 
