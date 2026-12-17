@@ -1043,8 +1043,8 @@ final class ReaderSmokeUITests: XCTestCase {
 
     /// A point on the chrome element `id` (the bars shown) over a line of the original's text that
     /// lies under it: on the footer at a line's start (no first-line indent by default); on the top
-    /// bar 60 % into the column (clear of Back) and not on a paragraph's last line, which may end
-    /// before that.
+    /// bar 60 % into the column (clear of Back) but no further than the title's middle (the chip and
+    /// the buttons follow it), and not on a paragraph's last line, which may end before that.
     private func chromePointOverText(_ app: XCUIApplication, _ id: String, required: Bool = true) -> XCUICoordinate? {
         let chrome = element(app, id).frame
         let rows = snapshotElements(app) { $0.hasPrefix("original_") }
@@ -1052,7 +1052,10 @@ final class ReaderSmokeUITests: XCTestCase {
         for dy in [0, 8, -8, 14, -14] as [CGFloat] {
             let y = chrome.midY + dy
             if let row = rows.values.first(where: { $0.frame.minY + 6 < y && $0.frame.maxY - (topBar ? 36 : 6) > y }) {
-                let x = topBar ? row.frame.minX + row.frame.width * 0.6 : row.frame.minX + 12
+                // On the top bar, no further than the title's middle: the chip follows the title, and
+                // a press a few points from it is the chip's (the title is narrow on a phone).
+                let x = topBar
+                    ? min(row.frame.minX + row.frame.width * 0.6, chrome.midX) : row.frame.minX + 12
                 return window(app).withOffset(CGVector(dx: x, dy: y))
             }
         }
