@@ -181,6 +181,33 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the container's catalog downloads a book inside background work; its search begins none", .timeLimit(.minutes(1)))
+    func catalogDownloadInsideBackgroundWork() async throws {
+        let transport = FakeCatalogTransport()
+        let popular = GutenbergFeed.searchURL("")
+        transport.answer(popular, with: .failure(CatalogHTTPError(status: 404)))
+        let log = EventLog()
+        try await withContainer(
+            plant: { _ in () }, catalogTransport: transport, background: RecordingBackgroundWork(log: log)
+        ) { container, _ in
+            await container.startupSweep.value
+            let viewModel = container.catalogViewModel
+            viewModel.start()
+            await viewModel.searchTask?.value
+            #expect(transport.requested == [popular])
+            #expect(log.all.isEmpty, "a search begins no background work: \(log.all)")
+
+            // The fake transport fails every download as offline.
+            let book = catalogBook()
+            let outcome = try await container.openCatalogBook(book)
+            #expect(outcome == .failed(message: "No internet connection."))
+            // The book's URL, then its mirror (the Gutenberg fallback), inside the one piece of work.
+            #expect(transport.requested.dropFirst().first == book.epubUrl, "\(transport.requested)")
+            let name = BackgroundCatalogRepository.workName
+            #expect(log.all == ["begin \(name)", "threw \(name)"])
+        }
+    }
+
     @Test("the catalog's covers go through the injected transport, one cache for the app's life", .timeLimit(.minutes(1)))
     func catalogCoversShareTheTransport() async throws {
         let transport = FakeCatalogTransport()
@@ -225,6 +252,7 @@ struct AppContainerTests {
         plant: (AppPaths) throws -> P, now: @escaping @Sendable () -> Date = { Date() },
         suites: SuiteStores = SuiteStores(), translators: TranslatorBackends = AppContainerTests.fakeTranslators(),
         catalogTransport: any CatalogTransport = FakeCatalogTransport(),
+        background: any BackgroundWork = ApplicationBackgroundWork(),
         _ body: (AppContainer, P) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory
@@ -238,7 +266,8 @@ struct AppContainerTests {
         let planted = try plant(paths)
         let container = try AppContainer(
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
-            stores: { suites.store($0) }, translators: translators, now: now, catalogTransport: catalogTransport)
+            stores: { suites.store($0) }, translators: translators, now: now, catalogTransport: catalogTransport,
+            background: background)
         try await body(container, planted)
     }
 
