@@ -30,15 +30,23 @@ final class AppContainer {
     let pictureSizes = PictureSizes()
     /// Offline HQ, the translation repository, settings and detector: the app's one instance.
     let translation: TranslationComposition
+    /// The catalog's one transport: its searches, its book downloads and its covers.
+    let catalogTransport: any CatalogTransport
+    /// Turns a catalog book into a library book (through `importBook`).
+    let openCatalogBook: OpenCatalogBookUseCase
+    private let catalog: any CatalogRepository
 
     /// The app's own container, with the `UserDefaults` suites of the reading data, entitlement and
     /// translation. `fetcher`: where packs come from (nil: the network; Debug: `-debugPacks`).
     /// `translators`: nil is production (the network, the Keychain, Apple's translation); Debug:
-    /// `-debugTranslators`.
-    static func live(fetcher: (any PackFetcher)? = nil, translators: TranslatorBackends? = nil) throws -> AppContainer {
+    /// `-debugTranslators`. `catalogTransport`: nil is the network.
+    static func live(
+        fetcher: (any PackFetcher)? = nil, translators: TranslatorBackends? = nil,
+        catalogTransport: (any CatalogTransport)? = nil
+    ) throws -> AppContainer {
         try AppContainer(
             paths: AppPaths.container(), inbox: AppPaths.inbox(), stores: { UserDefaultsStore(suiteName: $0) },
-            translators: translators ?? .production(), fetcher: fetcher)
+            translators: translators ?? .production(), fetcher: fetcher, catalogTransport: catalogTransport)
     }
 
     /// `stores` gives the key-value store for a suite name (`ReadingProgressManager.suiteName`,
@@ -47,12 +55,14 @@ final class AppContainer {
     /// HQ's manifest and prefix lists are read from (a missing or unreadable one throws
     /// `TranslationLaunchError`). `translators`: the online engines' transport, the Keychain and
     /// Apple's translation (no default: a test passes fakes, so none touches the real Keychain).
-    /// `fetcher`: nil is the network.
+    /// `fetcher`: nil is the network. `catalogTransport`: the catalog's requests (nil: the network,
+    /// `URLSessionCatalogTransport`); nothing is asked until the Catalog's first search.
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         translators: TranslatorBackends,
         now: @escaping @Sendable () -> Date = { Date() },
-        resources: Bundle = .main, fetcher: (any PackFetcher)? = nil
+        resources: Bundle = .main, fetcher: (any PackFetcher)? = nil,
+        catalogTransport: (any CatalogTransport)? = nil
     ) throws {
         let assets = try TranslationAssets.bundled(resources)
         self.paths = paths
@@ -87,6 +97,18 @@ final class AppContainer {
             fetcher: fetcher ?? URLSessionPackFetcher(session: URLSessionPackFetcher.productionSession()),
             background: ApplicationBackgroundWork(), transport: translators.transport,
             keyItems: translators.keyItems, systemBackend: translators.systemBackend)
+        let catalogTransport = catalogTransport ?? URLSessionCatalogTransport()
+        let catalog = CatalogRepositoryImpl(clients: [
+            FailoverGutenbergClient(
+                primary: GutenbergCatalogClient(transport: catalogTransport),
+                fallback: GutendexCatalogClient(transport: catalogTransport), breaker: GutenbergBreaker()),
+            StandardEbooksCatalogClient(transport: catalogTransport),
+        ])
+        self.catalogTransport = catalogTransport
+        self.catalog = catalog
+        openCatalogBook = OpenCatalogBookUseCase(
+            catalog: catalog, downloads: CatalogDownloadsStore(store: stores(CatalogDownloadsStore.suiteName)),
+            importBook: importBook, addBook: addBook, library: library, files: files, crashReporter: crashReporter)
         let sweep = SweepOrphanBookFilesUseCase(library: library, files: files)
         startupSweep = Task.detached(priority: .utility) {
             await sweep()
@@ -102,6 +124,15 @@ final class AppContainer {
     /// The Settings screen's view model: one for the app's life (its streams are followed only
     /// while the screen shows).
     private(set) lazy var settingsViewModel = SettingsViewModel(translation: translation, preferences: preferences)
+
+    /// The Catalog screen's view model: one for the app's life (it is never torn down, so its
+    /// search and download are never cancelled by leaving the tab). Its first search runs when the
+    /// Catalog first appears, not here.
+    private(set) lazy var catalogViewModel = CatalogViewModel(
+        catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep)
+
+    /// The catalog rows' covers, through the catalog's transport: one cache for the app's life.
+    private(set) lazy var catalogCovers = CatalogCovers(transport: catalogTransport)
 
     /// The reader's view model for the book `uri`: one per opened reader.
     func makeReaderViewModel(uri: String) -> ReaderViewModel {

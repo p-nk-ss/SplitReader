@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The app's tabs. Catalog, Words and Almanac arrive with their phases. A book file opened from
+/// The app's tabs. Words and Almanac arrive with their phases. A book file opened from
 /// another app ("Open in Mirrolit") switches to the Library and is imported there. The whole app
 /// takes the reading palette's light or dark scheme and its accent as tint (Android repaints every
 /// screen in the palette; iOS keeps the system's own controls), never the system's dark mode.
@@ -9,6 +9,7 @@ struct RootTabs: View {
 
     enum Destination: Hashable {
         case library
+        case catalog
         case settings
     }
 
@@ -20,6 +21,13 @@ struct RootTabs: View {
                 LibraryScreen(
                     viewModel: container.libraryViewModel, appearance: container.appearance,
                     makeReader: { container.makeReaderViewModel(uri: $0) })
+            }
+            Tab("Catalog", systemImage: "building.columns", value: Destination.catalog) {
+                CatalogScreen(
+                    viewModel: container.catalogViewModel, covers: container.catalogCovers,
+                    appearance: container.appearance,
+                    makeReader: { container.makeReaderViewModel(uri: $0) },
+                    onReaderClosed: { container.libraryViewModel.refreshReadingData() })
             }
             Tab("Settings", systemImage: "gearshape", value: Destination.settings) {
                 SettingsScreen(

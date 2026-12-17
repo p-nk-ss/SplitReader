@@ -32,11 +32,12 @@ struct MirrolitApp: App {
     private static func makeContainer() throws -> AppContainer {
         #if DEBUG
         let launch = DebugLaunch.current
-        if let problem = launch.packsProblem {
+        for problem in [launch.packsProblem, launch.catalogProblem].compactMap({ $0 }) {
             Logger(subsystem: "io.mirrolit.app", category: "debug").error("\(problem, privacy: .public)")
         }
         try launch.eraseDataIfAsked()
-        let container = try AppContainer.live(fetcher: launch.packFetcher(), translators: launch.translatorBackends())
+        let container = try AppContainer.live(fetcher: launch.packFetcher(), translators: launch.translatorBackends(),
+            catalogTransport: launch.catalogTransport())
         launch.applyTarget(to: container.preferences)
         launch.startImports(into: container.libraryViewModel)
         return container

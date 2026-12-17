@@ -103,6 +103,7 @@ macOS (`#if canImport(BergamotKit)`).
 | Reader smoke test (`ReaderSmokeUITests`, a few minutes; repeat with `name=iPad Pro 11-inch (M5)`; without `TEST_RUNNER_BERGAMOT_PACKS` its `testTranslation` is skipped) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
 | Translation smoke test (`ReaderSmokeUITests.testTranslation`: the real en→de model from the local packs, no network; needs `fetch-pack.sh en de`; repeat on the iPad. It does not prove the cache after a restart: that is `OfflineHQEndToEndTests` above and the repository unit tests) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslation` |
 | Translators smoke test (`ReaderSmokeUITests.testTranslators`: every engine but Offline HQ canned by `-debugTranslators`, the real en→de pack for Offline HQ, no network, no Keychain; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslators` |
+| Catalog smoke test (`CatalogSmokeUITests`, about two minutes, no network: `-debugCatalog` over the committed fixtures; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/CatalogSmokeUITests` |
 | Every UI smoke test with translation (the whole UI target, the packs given; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters and Display sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
@@ -396,6 +397,55 @@ named in the shipped manifest from its `baseUrl` (each request carries the URL,
 `Accept-Encoding: identity` and, when it resumes a cut transfer, `Range: bytes=<offset>-`; nothing
 else), verifies it and translates one sentence.
 
+## The catalog
+
+The Catalog tab lists free public-domain books from two sources, picked with the segmented
+control at the top:
+
+- **Open Library** is Project Gutenberg (the label keeps that name out of the app): its OPDS feed
+  at gutenberg.org, the most-downloaded list for an empty query, the search feed otherwise; a book
+  is the feed's `…/ebooks/<id>.epub.images` EPUB (gutenberg.org answers it with a 302, which the
+  catalog's transport follows).
+- **Standard Ebooks**: the public listing page `standardebooks.org/ebooks[?query=…]` (its OPDS feed
+  is for patrons only); every book is English.
+
+Only page 1 is asked for. The first listing is fetched when the tab is first shown, never before;
+a book is fetched only by a tap on its row. Every catalog request goes through one transport
+(`URLSessionCatalogTransport`: ephemeral, no cookies, no cache) with the User-Agent
+`Mirrolit/1.0 (+https://github.com/p-nk-ss/SplitReader)` and a fixed `Accept-Language: en`; an
+answer over 8 MB (a listing, a cover) or 200 MB (a book) is refused. Request URLs are never logged,
+and no message shown names a URL or a source.
+
+**Fallback and breaker.** When gutenberg.org fails as unavailable (HTTP 5xx), offline (no route,
+no DNS) or unreachable (a timeout, a reset, TLS), the Open Library tab asks Gutendex
+(`gutendex.com/books/`) and downloads from the `gutenberg.pglaf.org` mirror, once. Unless both
+failed as offline (the device has no network), a fallback opens a breaker: for 10 minutes every
+Open Library search and download goes straight to the fallback. The breaker lives in memory; a
+relaunch closes it. Both down: "This catalog is temporarily unavailable. Try again later." (no
+source named) with Retry.
+
+**A catalog book becomes a library book** only through the Library's import
+(`ImportBookUseCase`), so the free tier's three-book limit applies as to any file.
+
+**What differs from Android, on purpose:**
+
+1. The downloaded EPUB is imported (keyed by its content, kept as `books/<key>.epub`) and the
+   temporary file deleted; there is no `catalog/` folder.
+2. Which library book a catalog book became is remembered (suite `catalog_downloads`): "Read" on a
+   book still in the library opens it at once, without the network and without counting against
+   the limit.
+3. The limit is checked before the download: at the limit, a book that is not remembered and in
+   the library shows "Library is full" and nothing is fetched.
+4. Error texts are fixed English, never the platform's error text.
+5. The system look: a navigation title, the search field in the navigation bar, a segmented
+   picker; the copy and the states are Android's. No Google Drive source.
+6. Redirects are followed (the translators' transport refuses them).
+
+**Without the network:** `-debugCatalog <folder>` (below) answers every catalog request from a
+manifest; the smoke test `CatalogSmokeUITests` runs the whole journey on it (popular list,
+search, Standard Ebooks, a download that opens the reader, offline, the fallback, the limit). The
+real servers are not reached by any test.
+
 ## Open in Mirrolit
 
 The app is an alternate viewer for EPUB (`org.idpf.epub-container`), FB2 (`io.mirrolit.fb2`,
@@ -418,6 +468,7 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 | `-debugPackDelay <seconds>` | With `-debugPacks`, the local fetcher waits that long before it serves a pack's model file (once per fetch of it), so a pack's download — "Preparing translation…" — lasts long enough to be seen; `testTranslators` passes 5. Absent, empty, not a number or negative: no delay (the other smoke tests pass none). |
 | `-debugTarget <language code>` | Stores that target language at launch (`de`, `fr`, …); an unknown code is ignored. |
 | `-debugTranslators` | No translator reaches the network or Apple's Translation framework (`App/Debug/DebugTranslators.swift`). The online engines' transport is `DebugTranslationTransport`: it answers Quick Translate, Google Cloud, DeepL and Azure each in that service's own response format (so the engines' real parsing runs) with the translation `[<PROVIDER>] <original text>` (`[DEEPL] Hello.`), and answers 401 to the key `bad`; it logs nothing. System (Apple) is `DebugSystemBackend`: English, German and Russian; every pair of them is "supported, not installed" until `DebugSystemDownloads.install(source:target:)` marks both languages downloaded (where iOS's sheet would), then it translates as `[SYSTEM] <text>`; before that a translate throws "not downloaded"; any other pair is unsupported. The keys go through the app's one key store as in production, but its items are `DebugKeychainItems`, kept in the process's memory: nothing is written to the Keychain, and the keys are gone when the app ends. Without the flag the Keychain is the real one (`SecItemKeychain`). |
+| `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
 
 Pass them in Xcode (scheme → Run → Arguments) or with
 `xcrun simctl launch <device> io.mirrolit.app.dev -debugFreshData -debugImport /path/a.epub,/path/b.fb2`.
