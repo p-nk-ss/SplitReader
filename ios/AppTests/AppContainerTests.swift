@@ -87,6 +87,24 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the reader's view model gets the book's bookmarks over the container's repository")
+    func readerBookmarks() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let key = contentKey(try Data(contentsOf: fixture("cover-b.epub")))
+            await container.libraryViewModel.importBook(fixture("cover-b.epub"), displayName: "cover-b.epub").value
+            let viewModel = container.makeReaderViewModel(uri: key)
+            let bookmarks = try #require(viewModel.bookmarks)
+            #expect(bookmarks.uri == key)
+            let following = Task { await bookmarks.follow() }
+            defer { following.cancel() }
+
+            try await container.bookmarkRepository.add(key, chapterIndex: 0, paragraphIndex: 1)
+
+            await eventually { bookmarks.bookmarks.map { [$0.chapterIndex, $0.paragraphIndex] } == [[0, 1]] }
+            #expect(bookmarks.bookmarks.first?.bookUri == key)
+        }
+    }
+
     @Test("a file opened from another app goes through the container to the library's view model")
     func incomingFilesHandOff() async throws {
         try await withContainer(plant: { paths in

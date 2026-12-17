@@ -362,4 +362,104 @@ struct ReaderViewModelTests {
 
         #expect(finishedSeen == [false, true])
     }
+
+    // ── Bookmarks ───────────────────────────────────────────────────────────
+
+    private func at(_ chapter: Int, _ paragraph: Int) -> ReadingPosition {
+        ReadingPosition(chapter: chapter, paragraph: paragraph, offset: 0)
+    }
+
+    @Test("jumping to a bookmark sets and then clears pendingJump")
+    func jumpToBookmarkSetsAndClearsPendingJump() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let restored = ReadingPosition(chapter: 0, paragraph: 1, offset: 7)
+        let h = try await opened(plainBook(chapters: 3, paragraphs: 4), saved: restored, files: files)
+        h.viewModel.consumePendingJump()
+
+        h.viewModel.jumpToBookmark(chapter: 1, paragraph: 2)
+
+        #expect(h.viewModel.pendingJump == ReaderJump(position: at(1, 2)))
+        #expect(h.viewModel.position == at(1, 2))
+        h.viewModel.consumePendingJump()
+        #expect(h.viewModel.pendingJump == nil)
+        #expect(h.preferences.getReadingPosition(uri) == restored, "nothing is saved until the list reports")
+    }
+
+    @Test("a bookmark in a chapter past the book is ignored; a paragraph out of range lands on the nearest")
+    func bookmarkJumpOutOfRange() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let restored = at(1, 2)
+        let h = try await opened(plainBook(chapters: 3, paragraphs: 4), saved: restored, files: files)
+        h.viewModel.consumePendingJump()
+
+        h.viewModel.jumpToBookmark(chapter: 3, paragraph: 0)
+        h.viewModel.jumpToBookmark(chapter: -1, paragraph: 0)
+        #expect(h.viewModel.pendingJump == nil)
+        #expect(h.viewModel.position == restored)
+
+        h.viewModel.jumpToBookmark(chapter: 0, paragraph: 99)
+        #expect(h.viewModel.pendingJump == ReaderJump(position: at(0, 3)))
+        #expect(h.viewModel.position == at(0, 3))
+
+        h.viewModel.jumpToBookmark(chapter: 0, paragraph: -5)
+        #expect(h.viewModel.pendingJump == ReaderJump(position: at(0, 0)))
+        #expect(h.viewModel.position == at(0, 0))
+    }
+
+    @Test("a bookmark on the first or the last paragraph is a plain jump; the second of two jumps wins")
+    func bookmarkJumpEdges() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let h = try await opened(plainBook(chapters: 3, paragraphs: 4), saved: at(1, 2), files: files)
+
+        h.viewModel.jumpToBookmark(chapter: 0, paragraph: 0)
+        #expect(h.viewModel.pendingJump == ReaderJump(position: .START))
+
+        h.viewModel.jumpToBookmark(chapter: 2, paragraph: 3)
+        #expect(h.viewModel.pendingJump == ReaderJump(position: at(2, 3)))
+        #expect(h.viewModel.position == at(2, 3))
+
+        h.viewModel.selectChapter(1)
+        h.viewModel.jumpToBookmark(chapter: 1, paragraph: 3)
+        h.viewModel.jumpToBookmark(chapter: 2, paragraph: 1)
+        #expect(h.viewModel.pendingJump == ReaderJump(position: at(2, 1)))
+        #expect(h.viewModel.position == at(2, 1))
+    }
+
+    @Test("a bookmark jump before the book is ready does nothing")
+    func bookmarkJumpBeforeReady() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let h = try ReaderHarness(files: files, book: plainBook(chapters: 3, paragraphs: 4))
+
+        h.viewModel.jumpToBookmark(chapter: 1, paragraph: 2)
+
+        #expect(h.viewModel.pendingJump == nil)
+        #expect(h.viewModel.position == .START)
+    }
+
+    /// BMK-011 cannot happen on iOS ("Differs from Android" 4): the position is the target at once.
+    @Test("right after a bookmark jump the place shown is that bookmark")
+    func bookmarkedRightAfterTheJump() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let repository = FakeBookmarkRepository()
+        repository.seed([bookmark(1, 2, 1)])
+        let h = try ReaderHarness(
+            files: files, results: [.success(plainBook(chapters: 3, paragraphs: 4))],
+            makeBookmarks: { ReaderBookmarks(uri: $0, repository: repository, crashReporter: .none) })
+        await h.viewModel.load()
+        let bookmarks = try #require(h.viewModel.bookmarks)
+        #expect(bookmarks.uri == uri)
+        let following = Task { await bookmarks.follow() }
+        defer { following.cancel() }
+        await eventually { !bookmarks.bookmarks.isEmpty }
+        #expect(!bookmarks.isBookmarked(h.viewModel.position))
+
+        h.viewModel.jumpToBookmark(chapter: 2, paragraph: 1)
+
+        #expect(bookmarks.isBookmarked(h.viewModel.position))
+    }
 }

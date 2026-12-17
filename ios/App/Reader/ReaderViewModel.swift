@@ -36,6 +36,9 @@ final class ReaderViewModel {
     /// The book's translation (nil only in tests that build no composition): the view model owns it,
     /// forwards to it and closes it when the reader leaves; it keeps no translation state of its own.
     @ObservationIgnored let translation: ReaderTranslationModel?
+    /// The book's bookmarks (nil only in tests that give none): their state and writes live there;
+    /// the view model only jumps to one (`jumpToBookmark`).
+    @ObservationIgnored let bookmarks: ReaderBookmarks?
 
     /// The reading appearance now (the app's one `LiveAppearance`).
     var appearance: ReadingAppearance { live.value }
@@ -59,7 +62,8 @@ final class ReaderViewModel {
     init(
         uri: String, files: any BookFiles, parse: ParseBookUseCase, preferences: any ReadingPreferences,
         appearance: LiveAppearance, pictureSizes: PictureSizes,
-        makeTranslation: ((String) -> ReaderTranslationModel)? = nil
+        makeTranslation: ((String) -> ReaderTranslationModel)? = nil,
+        makeBookmarks: ((String) -> ReaderBookmarks)? = nil
     ) {
         self.uri = uri
         self.files = files
@@ -68,6 +72,7 @@ final class ReaderViewModel {
         live = appearance
         self.pictureSizes = pictureSizes
         translation = makeTranslation?(uri)
+        bookmarks = makeBookmarks?(uri)
         following = Task { [weak self, live] in
             for await value in Observations({ live.value }) {
                 guard let self else { return }
@@ -190,6 +195,17 @@ final class ReaderViewModel {
         position = target
         pendingJump = ReaderJump(position: target, atChapterStart: true)
         // Seeds the translation there; the list's report widens it once the chapter is laid out.
+        translation?.jumped(to: target)
+    }
+
+    /// Jumps to a bookmarked paragraph, at its start, through the one jump path
+    /// (ReaderViewModel.kt:503-510). A chapter outside the book is ignored; a paragraph outside its
+    /// chapter lands on the nearest one. Nothing is saved until the list reports where it landed.
+    func jumpToBookmark(chapter: Int, paragraph: Int) {
+        guard case .ready(let content) = state, content.book.chapters.indices.contains(chapter) else { return }
+        let target = ReadingPosition(chapter: chapter, paragraph: paragraph, offset: 0).coercedTo(content.book)
+        position = target
+        pendingJump = ReaderJump(position: target)
         translation?.jumped(to: target)
     }
 

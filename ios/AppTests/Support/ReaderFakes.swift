@@ -50,7 +50,8 @@ final class ReaderHarness {
     init(
         files: ReaderTestFiles, results: [Result<Book, FakeFailure>], fileExists: Bool = true, parseGate: Gate? = nil,
         preferences: FakeReadingPreferences = FakeReadingPreferences(),
-        live: LiveAppearance? = nil, makeTranslation: ((String) -> ReaderTranslationModel)? = nil
+        live: LiveAppearance? = nil, makeTranslation: ((String) -> ReaderTranslationModel)? = nil,
+        makeBookmarks: ((String) -> ReaderBookmarks)? = nil
     ) throws {
         self.files = files
         self.preferences = preferences
@@ -69,7 +70,7 @@ final class ReaderHarness {
             uri: Self.uri, files: bookFiles,
             parse: ParseBookUseCase(parsers: [parser], environment: environment, crashReporter: .none),
             preferences: preferences, appearance: self.live, pictureSizes: PictureSizes(),
-            makeTranslation: makeTranslation)
+            makeTranslation: makeTranslation, makeBookmarks: makeBookmarks)
     }
 
     convenience init(files: ReaderTestFiles, book: Book) throws {
