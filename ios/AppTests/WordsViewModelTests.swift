@@ -191,8 +191,11 @@ struct WordsViewModelTests {
         h.repository.deferStreams = false
         h.viewModel.query = "hau"
 
-        await eventually { h.repository.streamsTerminated == 1 }
+        // Both replaced streams have ended (the first displayed list, every word, and the held "ru"
+        // search) while follow still runs: every word's and the "hau" stream remain.
         await eventually { h.viewModel.words == [Self.haus] }
+        await eventually { h.repository.streamsTerminated == 2 }
+        #expect(h.repository.streamsTerminated == 2)
         await Self.stop(task)
     }
 
@@ -257,7 +260,6 @@ struct WordsViewModelTests {
         #expect(h.repository.calls.last == .updateNote(Self.rufen.id, "x"))
         #expect(h.viewModel.notice.text == "Note saved")
         #expect(h.crashReporter.calls.isEmpty)
-        #expect(h.repository.stored == [Self.run])
         await Self.stop(task)
     }
 

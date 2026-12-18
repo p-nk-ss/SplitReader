@@ -85,7 +85,7 @@ final class WordsViewModel {
     /// Follows observeAll and the displayed stream until the calling task is cancelled (or every
     /// word's stream ends); a change of `filter` or `query` replaces the displayed stream. Every
     /// stream it made has ended, and every iteration with it, when it returns. A second call while
-    /// one runs returns at once.
+    /// one runs returns at once, so the screen must be its one caller (one `.task` while it shows).
     func follow() async {
         guard !following else { return }
         following = true
@@ -150,7 +150,6 @@ final class WordsViewModel {
     }
 
     private func writeFailed(_ error: any Error) {
-        guard !(error is CancellationError) else { return }
         crashReporter.recordNonFatal(error, message: Self.writeFailedMessage)
     }
 
