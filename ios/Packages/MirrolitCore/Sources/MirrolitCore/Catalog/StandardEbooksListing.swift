@@ -2,7 +2,8 @@ import Foundation
 import SwiftSoup
 
 /// Standard Ebooks' public listing HTML (`/ebooks?query=…`; its OPDS feed is for patrons only),
-/// as Kotlin `StandardEbooksCatalogClient.parseListing`. Each `<li typeof="schema:Book">` gives an
+/// as Kotlin `StandardEbooksCatalogClient.parseListing`, except that an item is matched by one
+/// `typeof` token (see `bookItems`). Each `<li typeof="schema:Book">` gives an
 /// `author/title` slug; the EPUB and the default cover are built from it.
 public enum StandardEbooksListing {
     private static let host = "https://standardebooks.org"

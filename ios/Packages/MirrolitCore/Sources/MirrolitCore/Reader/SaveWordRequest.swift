@@ -33,7 +33,8 @@ public struct SaveWordRequest: Equatable, Sendable {
     /// has a language (`SelectionText.lookup(note:bookSource:target:).source != nil`, so never for a
     /// `.needsModel` / `.original` paragraph or an untranslatable book): a Save never translates and
     /// never files a word under a language its lookup did not use. `sourceLang` =
-    /// `wordLanguage(note:book: bookSource)`; `note` is the selected paragraph's.
+    /// `wordLanguage(note:book: bookSource)`; `note` is the selected paragraph's. A nil `bookSource`
+    /// (an untranslatable book) gives nil even for a paragraph noted as another language.
     public static func make(
         selection: WordSelection?, book: Book, bookUri: String, note: ParagraphNote?,
         bookSource: Language?, target: Language
