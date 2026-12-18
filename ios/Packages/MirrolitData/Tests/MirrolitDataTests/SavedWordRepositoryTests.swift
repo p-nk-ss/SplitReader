@@ -292,7 +292,7 @@ struct SavedWordRepositoryTests {
             _ = try await repo.insertIfAbsent(sample("a", savedAt: 1))
             _ = try await repo.insertIfAbsent(sample("b", savedAt: 2))
             _ = try await repo.insertIfAbsent(sample("c", savedAt: 3))
-            let middle = try rows(f)[1].id
+            let middle = try #require(try rows(f).dropFirst().first).id
             try await repo.delete(id: middle)
             #expect(try rows(f).map(\.word) == ["a", "c"])
         }
@@ -340,10 +340,11 @@ struct SavedWordRepositoryTests {
     }
 
     /// Stopping the collector cancels the observation, so a replaced stream (a search the user typed
-    /// past) reads nothing more: after it, a read that would fail is never made. Proved on the
-    /// in-memory queue, where a live observation re-reads inside the write that changed the table and
-    /// so queues its report before the second observation even starts; the second observation's
-    /// report is the event the test waits for.
+    /// past) reads nothing more: after it, a read that would fail is never made. Run on the in-memory
+    /// queue, where a live observation re-reads inside the write that changed the table. Its report is
+    /// then very likely queued before the second observation's, but each observation has its own
+    /// queue, so the order is not guaranteed. The second observation's report is the event the test
+    /// waits for, so a leaked observation can rarely go unseen; correct code never fails the test.
     @Test("a stream ends when its collector stops, and its observation with it")
     func endsWhenCollectorStops() async throws {
         let crashes = FakeCrashReporter()

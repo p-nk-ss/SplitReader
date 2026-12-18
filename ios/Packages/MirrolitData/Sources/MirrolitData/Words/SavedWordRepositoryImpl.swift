@@ -33,9 +33,9 @@ public final class SavedWordRepositoryImpl: SavedWordRepository {
     /// A `LIKE … ESCAPE '\'` pattern matching every text that starts with `query` literally.
     static func likePrefix(_ query: String) -> String {
         var pattern = ""
-        for character in query.unicodeScalars {
-            if character == "\\" || character == "%" || character == "_" { pattern.unicodeScalars.append("\\") }
-            pattern.unicodeScalars.append(character)
+        for scalar in query.unicodeScalars {
+            if scalar == "\\" || scalar == "%" || scalar == "_" { pattern.unicodeScalars.append("\\") }
+            pattern.unicodeScalars.append(scalar)
         }
         return pattern + "%"
     }
