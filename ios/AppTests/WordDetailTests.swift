@@ -94,20 +94,20 @@ struct WordDetailTests {
         }
     }
 
-    private typealias RGB = (r: Double, g: Double, b: Double)
+    typealias RGB = (r: Double, g: Double, b: Double)
 
-    private static func rgb(_ color: UIColor) -> RGB {
+    static func rgb(_ color: UIColor) -> RGB {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         color.getRed(&r, green: &g, blue: &b, alpha: &a)
         return (Double(r) * 255, Double(g) * 255, Double(b) * 255)
     }
 
-    private static func distance(_ a: RGB, _ b: RGB) -> Double {
+    static func distance(_ a: RGB, _ b: RGB) -> Double {
         ((a.r - b.r) * (a.r - b.r) + (a.g - b.g) * (a.g - b.g) + (a.b - b.b) * (a.b - b.b)).squareRoot()
     }
 
     /// `rect` of the window as drawn on screen, as sRGB pixels.
-    private static func pixels(_ window: UIWindow, in rect: CGRect) -> [RGB] {
+    static func pixels(_ window: UIWindow, in rect: CGRect) -> [RGB] {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
         format.preferredRange = .standard

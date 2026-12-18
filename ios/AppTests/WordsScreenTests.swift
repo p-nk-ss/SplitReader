@@ -51,9 +51,12 @@ struct WordsScreenTests {
     /// Measured (Task 8): the hosted split view follows that override (at 393 pt it switches to the
     /// two-column layout), and a 1194 pt window is regular on the iPhone simulator without it.
     private static func withScreen(
-        _ h: Harness, size: CGSize = phone, regular: Bool = false, _ body: (HostedTree) async throws -> Void
+        _ h: Harness, size: CGSize = phone, regular: Bool = false, theme: ReaderThemeKey = .PAPER,
+        _ body: (HostedTree) async throws -> Void
     ) async throws {
-        let appearance = LiveAppearance(preferences: FakeReadingPreferences())
+        let preferences = FakeReadingPreferences()
+        preferences.updateAppearance { var appearance = $0; appearance.theme = theme; return appearance }
+        let appearance = LiveAppearance(preferences: preferences)
         let screen = WordsScreen(viewModel: h.viewModel, appearance: appearance)
         let controller = regular
             ? UIHostingController(rootView: AnyView(screen.environment(\.horizontalSizeClass, .regular)))
@@ -302,6 +305,48 @@ struct WordsScreenTests {
             #expect(tree.element("word_row_en_w1000") != nil)
             // Laid out lazily: the last row, far below the window, has not been made.
             #expect(tree.element("word_row_en_w1") == nil)
+        }
+    }
+
+    // MARK: - Colours (drawn)
+
+    /// The empty hint is readable text: drawn in the palette's ink3, never the decorative ink4.
+    @Test("the empty hint is drawn in the palette's ink3, not ink4")
+    func emptyHintInk3() async throws {
+        let h = Self.harness([])
+        let paper = ReaderPalette.of(.PAPER)
+        try await Self.withScreen(h) { tree in
+            await tree.settle { _ in tree.element("words_empty_hint") != nil }
+            let hint = try #require(tree.element("words_empty_hint"))
+            let frame = tree.window.convert(hint.node.accessibilityFrame, from: nil)
+            let pixels = WordDetailTests.pixels(tree.window, in: frame.insetBy(dx: 1, dy: 1))
+            let ground = try #require(pixels.first)
+            // The pixel least like the ground is the text's own colour (or nearest it, antialiased).
+            let text = try #require(pixels.max {
+                WordDetailTests.distance($0, ground) < WordDetailTests.distance($1, ground)
+            })
+            let ink3 = WordDetailTests.rgb(paper.ink3)
+            let ink4 = WordDetailTests.rgb(paper.ink4)
+            #expect(WordDetailTests.distance(text, ink3) < WordDetailTests.distance(text, ink4), "\(text)")
+            #expect(WordDetailTests.distance(text, ink3) < 40, "\(text)")
+        }
+    }
+
+    /// The notice takes the reader palette, as the reader's does: on Night its capsule is the
+    /// palette's bg2, not the system material.
+    @Test("on Night the notice's capsule is drawn in the palette's bg2")
+    func noticeTakesPalette() async throws {
+        let h = Self.harness(Self.three)
+        let night = ReaderPalette.of(.NIGHT)
+        try await Self.withScreen(h, theme: .NIGHT) { tree in
+            h.viewModel.notice.show("Word deleted")
+            await tree.settle { _ in tree.element("transient_notice") != nil }
+            let notice = try #require(tree.element("transient_notice"))
+            let frame = tree.window.convert(notice.node.accessibilityFrame, from: nil)
+            // Inside the capsule, in its left padding: the fill, no text.
+            let spot = CGRect(x: frame.minX + 6, y: frame.midY - 1, width: 2, height: 2)
+            let fill = try #require(WordDetailTests.pixels(tree.window, in: spot).first)
+            #expect(WordDetailTests.distance(fill, WordDetailTests.rgb(night.bg2)) < 12, "\(fill)")
         }
     }
 }

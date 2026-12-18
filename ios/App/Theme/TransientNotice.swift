@@ -59,7 +59,7 @@ private extension Clock where Self.Duration == Swift.Duration {
 /// The notice's capsule: the text verbatim, labelled with it; it takes no touches, so whatever is
 /// under it keeps them (it is not reader chrome). With a reader palette it is drawn as the reader's
 /// other pills (`bg2`, a 1 pt `edge`, `ink2` text: `TranslationPillView`), so it belongs on every
-/// theme; without one (Words) in the system's look.
+/// theme (the reader and Words both pass theirs); without one in the system's look.
 struct TransientNoticeView: View {
     let text: String
     let palette: ReaderPalette?

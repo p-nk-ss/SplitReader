@@ -43,7 +43,7 @@ struct WordsScreen: View {
         }
         .overlay(alignment: .bottom) {
             if let text = viewModel.notice.text {
-                TransientNoticeView(text: text)
+                TransientNoticeView(text: text, palette: palette)
                     .padding(.bottom, 16)
             }
         }
@@ -142,7 +142,8 @@ struct WordsScreen: View {
                 .accessibilityIdentifier("words_empty")
             Text(Self.emptyHint)
                 .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink4))
+                // ink3, not Android's ink4: ink4 is never readable text (ReaderPalette).
+                .foregroundStyle(Color(palette.ink3))
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("words_empty_hint")
         }
