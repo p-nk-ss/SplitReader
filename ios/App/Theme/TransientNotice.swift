@@ -57,25 +57,30 @@ private extension Clock where Self.Duration == Swift.Duration {
 }
 
 /// The notice's capsule: the text verbatim, labelled with it; it takes no touches, so whatever is
-/// under it keeps them (it is not reader chrome).
+/// under it keeps them (it is not reader chrome). With a reader palette it is drawn as the reader's
+/// other pills (`bg2`, a 1 pt `edge`, `ink2` text: `TranslationPillView`), so it belongs on every
+/// theme; without one (Words) in the system's look.
 struct TransientNoticeView: View {
     let text: String
+    let palette: ReaderPalette?
 
     @Environment(\.dynamicTypeSize) private var dynamicType
 
-    init(text: String) {
+    init(text: String, palette: ReaderPalette? = nil) {
         self.text = text
+        self.palette = palette
     }
 
     var body: some View {
         Text(text)
             .font(ChromeFonts.serif(14, dynamicType: dynamicType))
-            .foregroundStyle(.primary)
+            .foregroundStyle(palette.map { AnyShapeStyle(Color($0.ink2)) } ?? AnyShapeStyle(.primary))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(.separator, lineWidth: 1))
+            .background(palette.map { AnyShapeStyle(Color($0.bg2)) } ?? AnyShapeStyle(.regularMaterial), in: Capsule())
+            .overlay(Capsule().strokeBorder(
+                palette.map { AnyShapeStyle(Color($0.edge)) } ?? AnyShapeStyle(.separator), lineWidth: 1))
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(text)

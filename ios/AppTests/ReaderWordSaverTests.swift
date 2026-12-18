@@ -59,6 +59,34 @@ struct ReaderWordSaverTests {
         #expect(announced.texts == ["Saved to dictionary", "Already in your dictionary", "Nothing to save"])
     }
 
+    /// The real repository's observation drops an unchanged list (`removeDuplicates`); the fake
+    /// matches it by telling its streams only of a write that changed something.
+    @Test("a duplicate save changes no list: a stream hears the first save, nothing for the duplicate, then the next word; a language's stream hears only its words")
+    func duplicateTellsNoStream() async throws {
+        let repository = FakeSavedWordRepository()
+        let (saver, _, _) = Self.saver(repository)
+        var lists = repository.observeAll().makeAsyncIterator()
+        var german = repository.observeByLang("de").makeAsyncIterator()
+        #expect(await lists.next()?.map(\.word) == [])
+        #expect(await german.next()?.map(\.word) == [])
+
+        await saver.save(Self.request())?.value
+        #expect(await lists.next()?.map(\.word) == ["run"])
+        await saver.save(Self.request())?.value
+        #expect(saver.notice.text == "Already in your dictionary")
+        await saver.save(Self.request("walk"))?.value
+
+        // The next list is the one with "walk": the duplicate sent none.
+        #expect(await lists.next()?.map(\.word).sorted() == ["run", "walk"])
+
+        let laufen = SaveWordRequest(
+            word: "laufen", contextSnippet: "wir laufen", sourceLang: .german, targetLang: .english, bookUri: Self.uri,
+            bookTitle: "T", chapterIndex: 0, paragraphIndex: 0, translation: "run")
+        await saver.save(laufen)?.value
+        // The German stream's next list is its first word: the English saves sent it none.
+        #expect(await german.next()?.map(\.word) == ["laufen"])
+    }
+
     @Test("save(nil) returns nil, calls nothing and shows nothing")
     func nilRequest() async throws {
         let repository = FakeSavedWordRepository()

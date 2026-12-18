@@ -9,8 +9,10 @@ import MirrolitCore
 ///
 /// Every call is recorded in order when it arrives, before the gate. With `writeGate`, a write waits
 /// for it; with `writeFailure`, a write throws it and changes nothing. A stream gets the current
-/// list first, then every change; with `deferStreams` on when it is made, it yields nothing until
-/// `flush()`, which sends each held stream its current list and lets it run on as any other.
+/// list first, then each change that alters its list (Data's `removeDuplicates`: a write that changes
+/// nothing, or nothing a stream lists, sends that stream nothing); with `deferStreams` on when it is
+/// made, it yields nothing until `flush()`, which sends each held stream its current list and lets it
+/// run on as any other.
 final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
     enum Call: Equatable {
         case observeAll
@@ -31,6 +33,8 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
         let filter: Filter
         let continuation: AsyncStream<[SavedWord]>.Continuation
         var held: Bool
+        /// The list it was sent last.
+        var last: [SavedWord]?
     }
 
     private let lock = NSLock()
@@ -76,8 +80,10 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
         let updates = lock.withLock { () -> [(AsyncStream<[SavedWord]>.Continuation, [SavedWord])] in
             var updates: [(AsyncStream<[SavedWord]>.Continuation, [SavedWord])] = []
             for (id, subscriber) in subscribers where subscriber.held {
+                let current = list(subscriber.filter)
                 subscribers[id]?.held = false
-                updates.append((subscriber.continuation, list(subscriber.filter)))
+                subscribers[id]?.last = current
+                updates.append((subscriber.continuation, current))
             }
             return updates
         }
@@ -129,27 +135,30 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
         }
         let current = lock.withLock { () -> [SavedWord]? in
             recorded.append(call)
-            subscribers[id] = Subscriber(filter: filter, continuation: continuation, held: deferring)
-            return deferring ? nil : list(filter)
+            let current = deferring ? nil : list(filter)
+            subscribers[id] = Subscriber(filter: filter, continuation: continuation, held: deferring, last: current)
+            return current
         }
         if let current { continuation.yield(current) }
         return stream
     }
 
     /// Records `call`, waits at the gate, throws the failure or applies `change` (true: something
-    /// changed, and the streams hear of it).
-    private func write<T>(_ call: Call, _ change: () -> T) async throws -> T {
+    /// changed, and the streams hear of it; false: they hear nothing, as the real observation drops
+    /// an unchanged list with `removeDuplicates`).
+    @discardableResult
+    private func write(_ call: Call, _ change: () -> Bool) async throws -> Bool {
         let gate = lock.withLock { () -> Gate? in
             recorded.append(call)
             return self.gate
         }
         if let gate { await gate.wait() }
-        let result = try lock.withLock { () -> T in
+        let changed = try lock.withLock { () -> Bool in
             if let failure { throw failure }
             return change()
         }
-        publish()
-        return result
+        if changed { publish() }
+        return changed
     }
 
     /// The rows `filter` keeps, savedAt DESC, id DESC (Data's order). Called under the lock.
@@ -165,9 +174,17 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
         .sorted { ($0.savedAt, $0.id) > ($1.savedAt, $1.id) }
     }
 
+    /// Sends each stream that is not held its list, when it differs from the one it was sent last.
     private func publish() {
-        let updates = lock.withLock {
-            subscribers.values.filter { !$0.held }.map { ($0.continuation, list($0.filter)) }
+        let updates = lock.withLock { () -> [(AsyncStream<[SavedWord]>.Continuation, [SavedWord])] in
+            var updates: [(AsyncStream<[SavedWord]>.Continuation, [SavedWord])] = []
+            for (id, subscriber) in subscribers where !subscriber.held {
+                let current = list(subscriber.filter)
+                guard current != subscriber.last else { continue }
+                subscribers[id]?.last = current
+                updates.append((subscriber.continuation, current))
+            }
+            return updates
         }
         updates.forEach { $0.0.yield($0.1) }
     }

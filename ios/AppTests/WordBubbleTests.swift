@@ -59,6 +59,24 @@ struct WordBubbleTests {
         #expect(noSource.body == .ready(text: "laufen", notice: nil))
     }
 
+    /// POP-011: Save for a word only; the screen passes `canSave` only for a `.ready` WORD selection.
+    @Test("Save for a word only, enabled once there is a translation")
+    func saveButton() {
+        func save(_ translation: SelectionTranslation, type: SelectionType = .word, canSave: Bool) -> WordBubbleContent.SaveButton {
+            WordBubbleContent.make(Self.selection(translation, type: type), source: .english, target: .german, canSave: canSave).save
+        }
+        let ready = SelectionTranslation.ready(text: "laufen", notice: nil)
+        #expect(save(ready, canSave: true) == .enabled)
+        #expect(save(ready, canSave: false) == .disabled)
+        #expect(save(.pending, canSave: false) == .disabled)
+        #expect(save(.translating(downloadProgress: nil), canSave: false) == .disabled)
+        #expect(save(.failed("Already in German"), canSave: false) == .disabled)
+        #expect(save(ready, type: .sentence, canSave: true) == .hidden)
+        #expect(save(.failed("x"), type: .sentence, canSave: false) == .hidden)
+        // Without `canSave` (the 2D callers): no Save offered.
+        #expect(WordBubbleContent.make(Self.selection(ready), source: .english, target: .german).save == .disabled)
+    }
+
     @Test("VoiceOver hears the bubble when it appears and its body when it becomes an answer; not a drag, a progress or a close")
     func announcements() {
         let pending = Self.make(.pending)
@@ -83,7 +101,7 @@ struct WordBubbleTests {
         UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
     }
 
-    @Test("at 320 pt and the largest text size nothing is cut: each part adds its whole height (the selected text, the answer, the fallback line)", arguments: [
+    @Test("at 320 pt and the largest text size nothing is cut: each part adds its whole height (the selected text, the answer, the fallback line, the chip row)", arguments: [
         DynamicTypeSize.large, .accessibility5,
     ])
     func nothingClipped(size: DynamicTypeSize) {
@@ -94,13 +112,19 @@ struct WordBubbleTests {
         let width: CGFloat = 320 - 2 * WordBubble.outerPadding
         let inner = width - 2 * WordBubble.innerPadding
         let t = Self.traits(size)
-        func bubble(_ selected: String, _ answer: String, _ notice: String?) -> CGSize {
+        func bubble(_ selected: String, _ answer: String, _ notice: String?, save: WordBubbleContent.SaveButton = .enabled) -> CGSize {
             Hosted.size(
                 WordBubble(
-                    content: WordBubbleContent(header: "SENTENCE", selected: selected, body: .ready(text: answer, notice: notice)),
+                    content: WordBubbleContent(
+                        header: "WORD", selected: selected, body: .ready(text: answer, notice: notice), save: save),
                     palette: Self.palette, maxHeight: 10_000, onClose: {}),
                 width: width, dynamicType: size)
         }
+        // The chip row: a rule and the chip (its label and 10 pt above and below, at least 44 pt),
+        // each after the 10 pt spacing.
+        let chipFont = ChromeFonts.serifUIFont(11, weight: .regular, italic: true, traits: t)
+        let chipRow = 2 * WordBubble.spacing + 1 + max(44, Hosted.textHeight("Save", chipFont, width: inner) + 20)
+        #expect(bubble(selected, answer, notice).height - bubble(selected, answer, notice, save: .hidden).height >= chipRow - 1, "\(size)")
         let full = bubble(selected, answer, notice)
         #expect(full.width <= width)
         let selectedFont = ChromeFonts.serifUIFont(15, weight: .medium, italic: true, traits: t)
@@ -144,6 +168,87 @@ struct WordBubbleTests {
             WordBubble(content: content, palette: Self.palette, maxHeight: 400, onClose: {}), width: 288, dynamicType: .accessibility5)
         #expect(limited.height <= 400)
         #expect(limited.height >= 380, "the limit is used, not left empty")
+    }
+
+    // MARK: Save
+
+    private static let hostSize = CGSize(width: 393, height: 852)
+
+    /// What the bubble's closures were called with, in order.
+    final class Calls {
+        var all: [String] = []
+    }
+
+    private static func content(_ save: WordBubbleContent.SaveButton) -> WordBubbleContent {
+        WordBubbleContent(header: "WORD", selected: "run", body: .ready(text: "laufen", notice: nil), save: save)
+    }
+
+    private func withBubble(
+        _ save: WordBubbleContent.SaveButton, calls: Calls = Calls(), _ body: (HostedTree) async throws -> Void
+    ) async throws {
+        let bubble = WordBubble(
+            content: Self.content(save), palette: Self.palette, maxHeight: 400,
+            onSave: { calls.all.append("save") }, onClose: { calls.all.append("close") })
+        try await HostedTree.host(UIHostingController(rootView: bubble), size: Self.hostSize, body)
+    }
+
+    @Test("an enabled Save is labelled Save, enabled, at least 44 pt tall; activating it calls onSave once and not onClose")
+    func saveEnabled() async throws {
+        let calls = Calls()
+        try await withBubble(.enabled, calls: calls) { tree in
+            await tree.settle { _ in tree.element("word_popup_save") != nil }
+            let save = try #require(tree.element("word_popup_save"))
+            #expect(save.label == "Save")
+            #expect(save.enabled)
+            #expect(save.traits.contains(.button))
+            #expect(save.node.accessibilityFrame.height >= 44, "\(save.node.accessibilityFrame)")
+
+            _ = save.node.accessibilityActivate()
+            #expect(calls.all == ["save"])
+        }
+    }
+
+    @Test("a disabled Save is there and not enabled; activating it calls nothing")
+    func saveDisabled() async throws {
+        let calls = Calls()
+        try await withBubble(.disabled, calls: calls) { tree in
+            await tree.settle { _ in tree.element("word_popup_save") != nil }
+            let save = try #require(tree.element("word_popup_save"))
+            #expect(save.label == "Save")
+            #expect(!save.enabled)
+
+            _ = save.node.accessibilityActivate()
+            await tree.settle()
+            #expect(calls.all.isEmpty)
+        }
+    }
+
+    @Test("with Save hidden there is no chip, and the bubble is shorter than with it")
+    func saveHidden() async throws {
+        try await withBubble(.hidden) { tree in
+            await tree.settle { _ in tree.element("word_popup_close") != nil }
+            #expect(tree.element("word_popup_close") != nil)
+            #expect(tree.element("word_popup_save") == nil)
+        }
+        func height(_ save: WordBubbleContent.SaveButton) -> CGFloat {
+            Hosted.size(
+                WordBubble(content: Self.content(save), palette: Self.palette, maxHeight: 10_000, onClose: {}),
+                width: Self.hostSize.width - 2 * WordBubble.outerPadding, dynamicType: .large).height
+        }
+        #expect(height(.hidden) < height(.enabled))
+        #expect(height(.disabled) == height(.enabled))
+    }
+
+    @Test("the transient notice is one element labelled with its text, in the system look and in the reader's", arguments: [false, true])
+    func transientNoticeLabel(reader: Bool) async throws {
+        let text = "Saved to dictionary"
+        let view = reader ? TransientNoticeView(text: text, palette: ReaderPalette.of(.SEPIA)) : TransientNoticeView(text: text)
+        try await HostedTree.host(UIHostingController(rootView: view), size: Self.hostSize) { tree in
+            await tree.settle { _ in tree.element("transient_notice") != nil }
+            let notice = try #require(tree.element("transient_notice"))
+            #expect(notice.label == text)
+            #expect(tree.elements().filter { $0.label == text }.count == 1)
+        }
     }
 
     // MARK: Over the reader
