@@ -196,6 +196,50 @@ struct WordsScreenTests {
         }
     }
 
+    @Test("the detail's Add note opens the note sheet, whose Save stores the note for that word; Delete asks")
+    func detailNoteAndDelete() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h) { tree in
+            await tree.settle { $0.contains { $0.identifier == "word_row_en_run" } }
+            h.viewModel.selectedID = 2
+            await tree.settle { $0.contains { $0.identifier == "word_detail_add_note" } }
+
+            _ = try #require(tree.element("word_detail_add_note")).node.accessibilityActivate()
+            await tree.settle { $0.contains { $0.identifier == "word_note_save" } }
+            _ = try #require(tree.element("word_note_save")).node.accessibilityActivate()
+
+            await eventually { h.repository.calls.contains(.updateNote(2, "")) }
+            #expect(h.repository.calls.contains(.updateNote(2, "")))
+            await tree.settle { !$0.contains { $0.identifier == "word_note_save" } }
+            #expect(tree.element("word_note_save") == nil)
+
+            _ = try #require(tree.element("word_detail_delete")).node.accessibilityActivate()
+            #expect(h.viewModel.pendingDelete?.id == 2)
+            h.viewModel.cancelDelete()
+        }
+    }
+
+    /// Review Focus 5: the selected word gone by another path than the detail's Delete (the stream
+    /// sends a list without it). `selectedID` stays; `selected` reads nil.
+    @Test("regular width: the selected word gone from the stream puts the detail back on Select a word")
+    func selectedGoneFromStream() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h, size: Self.tablet, regular: true) { tree in
+            await tree.settle { $0.contains { $0.identifier == "word_row_en_run" } }
+            h.viewModel.selectedID = 2
+            await tree.settle { $0.contains { $0.identifier == "word_detail_translation" } }
+            #expect(tree.element("word_detail_translation")?.label == "бежать")
+
+            h.repository.seed([Self.three[0], Self.three[2]])
+            await tree.settle { $0.contains { $0.identifier == "words_select_prompt" } }
+
+            #expect(h.viewModel.selectedID == 2)
+            #expect(h.viewModel.selected == nil)
+            #expect(tree.element("words_select_prompt")?.label == "Select a word")
+            #expect(tree.element("word_detail_word") == nil)
+        }
+    }
+
     @Test("the picked language's last word deleted: its pill goes and All is selected again")
     func lastWordOfLanguage() async throws {
         let h = Self.harness(Self.three)

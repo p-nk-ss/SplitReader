@@ -12,6 +12,8 @@ struct WordsScreen: View {
     let appearance: LiveAppearance
 
     @Environment(\.dynamicTypeSize) private var dynamicType
+    /// The word whose note sheet shows.
+    @State private var noteWord: SavedWord?
 
     init(viewModel: WordsViewModel, appearance: LiveAppearance) {
         self.viewModel = viewModel
@@ -33,7 +35,7 @@ struct WordsScreen: View {
                 .navigationTitle("Words")
                 .searchable(text: $viewModel.query, prompt: "Search words…")
         } detail: {
-            WordsDetailColumn(viewModel: viewModel)
+            WordsDetailColumn(viewModel: viewModel) { noteWord = $0 }
         }
         .overlay(alignment: .bottom) {
             if let text = viewModel.notice.text {
@@ -52,6 +54,12 @@ struct WordsScreen: View {
             Button("Cancel", role: .cancel) { viewModel.cancelDelete() }
         } message: { word in
             Text(Self.deleteMessage(word.word))
+        }
+        .sheet(item: $noteWord) { word in
+            WordNoteSheet(note: word.note) { text in
+                // Not kept: the write finishes even when the sheet or the screen goes.
+                _ = viewModel.saveNote(word, note: text)
+            }
         }
         .task { await viewModel.follow() }
     }
@@ -173,14 +181,18 @@ struct WordsScreen: View {
     }
 }
 
-/// The detail column until Task 9's word detail: "Select a word" while no word is selected.
+/// The detail column: the selected word's detail, or "Select a word" while none is selected (also
+/// once the selected word is gone from every word, by any path: `selected` reads nil then).
 struct WordsDetailColumn: View {
     let viewModel: WordsViewModel
+    let onAddNote: (SavedWord) -> Void
 
     var body: some View {
         if let word = viewModel.selected {
-            Text(word.word)
-                .accessibilityIdentifier("word_detail_word")
+            WordDetailView(
+                word: word,
+                onAddNote: { onAddNote(word) },
+                onDelete: { viewModel.requestDelete(word) })
         } else {
             VStack(spacing: 12) {
                 Image(systemName: "bookmark")
