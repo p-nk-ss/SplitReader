@@ -287,10 +287,23 @@ private struct HeightCap: Layout {
 
 /// The reader's bottom chrome, laid over the list (never resizing it, never moving its text): the
 /// word bubble above the footer while the bars show, at the bottom safe-area edge while they are
-/// hidden ("Differs" 3), at most 520 pt wide, 16 pt from the edges, at most half the reader high.
+/// hidden ("Differs" 3), at most 520 pt wide, 16 pt from the edges, at most `bubbleCap` high.
 /// The bubble's identity follows "a selection is shown", so a re-press replaces its content without
 /// animating it out and in.
 struct ReaderBottomChrome<Bubble: View, Footer: View>: ViewModifier {
+    /// The least height cap: an ordinary one-word bubble with its chip row (177 pt at the default
+    /// text size) fits whole on a phone in landscape, where half the reader less 32 is about 154 pt.
+    static var bubbleCapFloor: CGFloat { 190 }
+
+    /// The bubble's height limit in a reader `height` points high (the safe area's height): half of
+    /// it less the bubble's outer padding, at least `bubbleCapFloor`, never more than the reader less
+    /// that padding (the bubble cannot leave the screen; above the footer the stack leaves it less).
+    /// The list does not move for the bubble (Plan 2D: a covered line is scrolled to by the reader).
+    static func bubbleCap(readerHeight height: CGFloat) -> CGFloat {
+        let padding = 2 * WordBubble.outerPadding
+        return max(0, min(max(height / 2 - padding, bubbleCapFloor), height - padding))
+    }
+
     let bubbleShown: Bool
     let barsVisible: Bool
     @ViewBuilder let bubble: (_ maxHeight: CGFloat) -> Bubble
@@ -302,7 +315,7 @@ struct ReaderBottomChrome<Bubble: View, Footer: View>: ViewModifier {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     if bubbleShown {
-                        bubble(max(0, proxy.size.height / 2 - 2 * WordBubble.outerPadding))
+                        bubble(Self.bubbleCap(readerHeight: proxy.size.height))
                             .readerChrome()
                             .frame(maxWidth: WordBubble.maxWidth)
                             .padding(WordBubble.outerPadding)

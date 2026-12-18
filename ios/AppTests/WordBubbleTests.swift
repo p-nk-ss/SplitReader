@@ -264,6 +264,44 @@ struct WordBubbleTests {
         }
     }
 
+    private typealias Bottom = ReaderBottomChrome<EmptyView, EmptyView>
+
+    @Test("the bubble's cap: half the reader less 32, at least 190 pt, never more than the reader less 32")
+    func bubbleCap() {
+        // An iPhone 17 in portrait (874 − 62 − 34): half less 32.
+        #expect(Bottom.bubbleCap(readerHeight: 778) == 357)
+        // In landscape (393 − 21): the floor.
+        #expect(Bottom.bubbleCap(readerHeight: 372) == 190)
+        // A reader too short for the floor: the reader less the padding.
+        #expect(Bottom.bubbleCap(readerHeight: 200) == 168)
+        #expect(Bottom.bubbleCap(readerHeight: 10) == 0)
+    }
+
+    @Test("on a phone in landscape a one-word bubble with Save shows the word, the translation and the whole chip without scrolling")
+    func oneWordFitsInLandscape() async throws {
+        let chrome = Chrome()
+        chrome.content = Self.content(.enabled)
+        let size = CGSize(width: 852, height: 393)
+        try await HostedTree.host(UIHostingController(rootView: ChromeHost(chrome: chrome) { Color.clear }), size: size) { tree in
+            await tree.settle { _ in tree.element("word_popup_save") != nil && chrome.bubbleFrame != nil }
+            let bubble = try #require(chrome.bubbleFrame)
+            let natural = Hosted.size(
+                WordBubble(content: chrome.content, palette: Self.palette, maxHeight: 10_000, onClose: {}),
+                width: bubble.width, dynamicType: .large)
+            #expect(bubble.height >= natural.height - 0.5, "the whole bubble, not its scrolling form: \(bubble) of \(natural)")
+            let inside = bubble.insetBy(dx: -0.5, dy: -0.5)
+            var frames: [CGRect] = []
+            for id in ["word_popup_text", "word_popup_body", "word_popup_save"] {
+                let frame = try #require(tree.element(id)).node.accessibilityFrame
+                #expect(inside.contains(frame), "\(id) \(frame) in \(bubble)")
+                frames.append(frame)
+            }
+            // A translation scrolled out of sight lies under the pinned chip row (an accessibility
+            // frame is not clipped by its scroll view).
+            #expect(frames[1].maxY <= frames[2].minY + 0.5, "the translation above the chip: \(frames)")
+        }
+    }
+
     @Test("the transient notice is one element labelled with its text, in the system look and in the reader's", arguments: [false, true])
     func transientNoticeLabel(reader: Bool) async throws {
         let text = "Saved to dictionary"
