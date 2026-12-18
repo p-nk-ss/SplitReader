@@ -33,7 +33,11 @@ struct WordsScreen: View {
             list
                 .navigationSplitViewColumnWidth(ideal: 380)
                 .navigationTitle("Words")
-                .searchable(text: $viewModel.query, prompt: "Search words…")
+                // Always shown, as Android's master pane: in a split view's compact column the
+                // automatic placement hides the field until the list is pulled down.
+                .searchable(
+                    text: $viewModel.query, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "Search words…")
         } detail: {
             WordsDetailColumn(viewModel: viewModel, palette: palette) { noteWord = $0 }
         }
