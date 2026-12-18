@@ -165,6 +165,7 @@ struct WordsScreen: View {
                 .tint(.red)
         }
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel("\(word.word), \(word.translation)")
         .accessibilityValue(badge)
         .accessibilityIdentifier("word_row_\(word.sourceLang)_\(word.word)")

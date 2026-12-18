@@ -52,6 +52,8 @@ final class WordsViewModel {
     @ObservationIgnored private let timeZone: () -> TimeZone
     /// `follow` is running.
     @ObservationIgnored private var following = false
+    /// The calls of `follow` waiting for the running one to end.
+    @ObservationIgnored private var followWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// The source the displayed iteration follows, while `follow` runs.
     @ObservationIgnored private var followed: Source?
     /// The displayed iteration; replaced (cancelled) when the source changes.
@@ -85,9 +87,14 @@ final class WordsViewModel {
     /// Follows observeAll and the displayed stream until the calling task is cancelled (or every
     /// word's stream ends); a change of `filter` or `query` replaces the displayed stream. Every
     /// stream it made has ended, and every iteration with it, when it returns. A second call while
-    /// one runs returns at once, so the screen must be its one caller (one `.task` while it shows).
+    /// one runs waits until that one ends (or its own task is cancelled), then follows: the screen's
+    /// `.task`, cancelled when the tab is left and started anew when it is re-entered, can start the
+    /// next call before the cancelled one has left its loop. The screen must be its one caller.
     func follow() async {
-        guard !following else { return }
+        while following {
+            guard !Task.isCancelled else { return }
+            await followEnded()
+        }
         following = true
         let all = repository.observeAll()
         startDisplayed()
@@ -105,7 +112,24 @@ final class WordsViewModel {
         followed = nil
         generation += 1
         for iteration in running { iteration.cancel() }
+        // A call waiting for this one may follow now: the state above is reset, and the iterations
+        // still ending are cancelled and of an old generation, so they change nothing.
+        let waiting = followWaiters.values
+        followWaiters = [:]
+        for waiter in waiting { waiter.resume() }
         for iteration in running { await iteration.value }
+    }
+
+    /// Returns when the running `follow` ends, or at once when the calling task is (or gets) cancelled.
+    private func followEnded() async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if Task.isCancelled { continuation.resume() } else { followWaiters[id] = continuation }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.followWaiters.removeValue(forKey: id)?.resume() }
+        }
     }
 
     func requestDelete(_ word: SavedWord) {

@@ -102,6 +102,7 @@ struct WordsScreenTests {
             let run = try #require(tree.element("word_row_en_run"))
             #expect(run.label == "run, бежать")
             #expect(run.value == "EN")
+            #expect(run.traits.contains(.button))
             let pills = tree.elements().filter { $0.identifier?.hasPrefix("words_pill_") == true }
                 .sorted { $0.node.accessibilityFrame.minX < $1.node.accessibilityFrame.minX }
             #expect(pills.map(\.label) == ["All", "DE", "EN"])
@@ -222,16 +223,9 @@ struct WordsScreenTests {
         }
         let h = Self.harness(words)
         try await Self.withScreen(h) { tree in
-            // Not `settle`: it checks its condition on each of its 2,000 passes even once it holds,
-            // and over an eager list (1,000 rows in the tree) that outlasts the time limit before
-            // the laziness check below could fail. This stops at the first pass where it holds.
-            var settled = false
-            for _ in 0..<2_000 {
-                tree.window.layoutIfNeeded()
-                if tree.element("word_row_en_w1000") != nil { settled = true; break }
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-            await tree.settle(passes: 0)
+            // The condition reads the elements `settle` already walked: over an eager list (1,000 rows
+            // in the tree) a second walk per pass would only slow the failing case down.
+            let settled = await tree.settle { $0.contains { $0.identifier == "word_row_en_w1000" } }
             #expect(settled)
 
             #expect(tree.element("words_count")?.label == "1000 saved words")

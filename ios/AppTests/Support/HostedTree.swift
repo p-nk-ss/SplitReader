@@ -45,10 +45,11 @@ struct HostedTree {
 
     /// Lays the window out until `condition` holds over its elements (bounded: about 10 s), then a
     /// few more passes — the hosted-view settle of the existing tests (`LanguagePickerTests`).
-    /// Returns whether the condition held.
+    /// Stops at the first pass where the condition holds. Returns whether the condition held.
     @discardableResult
     func settle(until condition: ([Element]) -> Bool = { _ in false }, passes: Int = 2_000) async -> Bool {
-        for _ in 0..<passes where !condition(elements()) {
+        for _ in 0..<passes {
+            if condition(elements()) { break }
             window.layoutIfNeeded()
             try? await Task.sleep(for: .milliseconds(5))
         }

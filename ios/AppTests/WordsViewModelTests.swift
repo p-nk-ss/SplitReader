@@ -361,6 +361,49 @@ struct WordsViewModelTests {
         await Self.stop(task)
     }
 
+    /// The screen's `.task` is cancelled when the tab is left and started anew when it is re-entered:
+    /// the new `follow` can start before the cancelled one has left its loop. `Task.immediate` runs
+    /// the second call up to its first suspension before the first call resumes, which is that case.
+    @Test("follow again right after the previous follow's task was cancelled: a new list still reaches groups")
+    func followAgainAfterCancel() async throws {
+        let h = Self.harness()
+        let task = await Self.following(h)
+        let viewModel = h.viewModel
+
+        task.cancel()
+        let again = Task.immediate { await viewModel.follow() }
+        defer { again.cancel() }
+        await task.value
+        let walk = Self.word(4, "walk", "en", savedAt: Self.now - 60_000)
+        h.repository.seed(Self.seeded + [walk])
+
+        await eventually { viewModel.groups.first?.words.first == walk }
+        #expect(viewModel.groups.first?.words.first == walk)
+        #expect(viewModel.allWords.first == walk)
+        await Self.stop(again)
+    }
+
+    @Test("a second follow waiting for a running one returns when its own task is cancelled; the first follows on")
+    func waitingFollowCancelled() async throws {
+        let h = Self.harness()
+        let task = await Self.following(h)
+        defer { task.cancel() }
+        let viewModel = h.viewModel
+        let ended = Announced()
+
+        // Runs up to its wait now: the first call still follows.
+        let second = Task.immediate { await viewModel.follow(); ended.texts.append("ended") }
+        second.cancel()
+
+        await eventually { ended.texts == ["ended"] }
+        #expect(ended.texts == ["ended"])
+        let walk = Self.word(4, "walk", "en", savedAt: Self.now - 60_000)
+        h.repository.seed(Self.seeded + [walk])
+        await eventually { viewModel.words.first == walk }
+        #expect(viewModel.words.first == walk)
+        await Self.stop(task)
+    }
+
     @Test("cancelling follow's task ends both streams")
     func cancellingEndsStreams() async throws {
         let h = Self.harness()
