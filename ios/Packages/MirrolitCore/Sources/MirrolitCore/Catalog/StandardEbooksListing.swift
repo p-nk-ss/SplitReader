@@ -9,7 +9,10 @@ public enum StandardEbooksListing {
 
     /// `typeof` holds a list of types: each selector takes one whitespace-separated token of it,
     /// ignoring case as `=` did. SwiftSoup's `~=` is a regular expression (Jsoup's), not CSS's
-    /// word match, so the token's edges are spelled out.
+    /// word match, so the token's edges are spelled out. This differs from Android on purpose:
+    /// Kotlin's `li[typeof=schema:Book]` matches only a value that is exactly that one type, so an
+    /// item listing several types (`typeof="schema:Book schema:CreativeWork"`) is found here and
+    /// skipped there (Android has no results-markup check).
     private static let bookItems = #"li[typeof~=(?i)(^|\s)schema:Book(\s|$)]"#
     private static let resultsMarkup = #"[typeof~=(?i)(^|\s)schema:SearchResultsPage(\s|$)]"#
 

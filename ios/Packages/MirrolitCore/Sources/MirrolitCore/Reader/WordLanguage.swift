@@ -11,7 +11,7 @@ public func wordLanguageCode(note: ParagraphNote?, bookCode: String) -> String {
     switch note {
     case let .translatedFrom(language): language.code
     case let .needsModel(language, _): language.code
-    case let .original(code): code.hasSuffix("-latn") ? bookCode : code
+    case let .original(code): code.kotlinHasSuffix("-latn") ? bookCode : code
     case nil: bookCode
     }
 }

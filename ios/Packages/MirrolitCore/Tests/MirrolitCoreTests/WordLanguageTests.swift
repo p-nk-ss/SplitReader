@@ -34,4 +34,11 @@ import Testing
     func romanisedRuleIsCaseSensitive() {
         #expect(wordLanguageCode(note: .original("hi-Latn"), bookCode: "en") == "hi-Latn")
     }
+
+    @Test("the romanised rule compares code points, as Kotlin's endsWith, not whole characters")
+    func romanisedRuleComparesCodePoints() {
+        // U+0600 is a grapheme "Prepend": with it, "-" is not a character of its own, so Swift's
+        // `hasSuffix("-latn")` is false while Kotlin's `endsWith` is true.
+        #expect(wordLanguageCode(note: .original("hi\u{0600}-latn"), bookCode: "en") == "en")
+    }
 }
