@@ -340,6 +340,28 @@ import Testing
         #expect(try StandardEbooksListing.books(fromHTML: html) == [])
     }
 
+    /// `typeof` is a list of types: a book item or a results page that carries more than one type
+    /// is still one; a longer type that only starts with the name is not.
+    @Test func typeofIsMatchedByWholeToken() throws {
+        let listing = """
+            <html><body><ol>
+            <li typeof="schema:Book schema:CreativeWork" about="/ebooks/jane-austen/emma">
+            <p><span property="schema:name">Emma</span></p></li>
+            <li typeof="schema:BookSeries" about="/ebooks/jane-austen/series">
+            <p><span property="schema:name">Series</span></p></li>
+            <li typeof="SCHEMA:BOOK" about="/ebooks/jane-austen/persuasion">
+            <p><span property="schema:name">Persuasion</span></p></li>
+            </ol></body></html>
+            """
+        #expect(try StandardEbooksListing.books(fromHTML: listing).map(\.id) == ["jane-austen/emma", "jane-austen/persuasion"])
+
+        let noResults = """
+            <html><body><main typeof="schema:WebPage schema:SearchResultsPage">
+            <p class="no-results">No ebooks matched your filters.</p></main></body></html>
+            """
+        #expect(try StandardEbooksListing.books(fromHTML: noResults) == [])
+    }
+
     @Test func standardEbooksSearchURL() throws {
         #expect(StandardEbooksListing.searchURL(" ").absoluteString == "https://standardebooks.org/ebooks")
         let url = StandardEbooksListing.searchURL("a+b")

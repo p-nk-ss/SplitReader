@@ -7,6 +7,12 @@ import SwiftSoup
 public enum StandardEbooksListing {
     private static let host = "https://standardebooks.org"
 
+    /// `typeof` holds a list of types: each selector takes one whitespace-separated token of it,
+    /// ignoring case as `=` did. SwiftSoup's `~=` is a regular expression (Jsoup's), not CSS's
+    /// word match, so the token's edges are spelled out.
+    private static let bookItems = #"li[typeof~=(?i)(^|\s)schema:Book(\s|$)]"#
+    private static let resultsMarkup = #"[typeof~=(?i)(^|\s)schema:SearchResultsPage(\s|$)]"#
+
     /// The listing, with `?query=<q>` when the query is not blank.
     public static func searchURL(_ query: String) -> URL {
         query.kotlinIsBlank
@@ -22,10 +28,10 @@ public enum StandardEbooksListing {
     public static func books(fromHTML html: String) throws -> [CatalogBook] {
         guard html.range(of: "<html", options: [.caseInsensitive, .literal]) != nil,
               let doc = try? SwiftSoup.parse(html, host),
-              let items = try? doc.select("li[typeof=schema:Book]")
+              let items = try? doc.select(bookItems)
         else { throw CatalogAnswerError() }
         if items.isEmpty() {
-            guard let marker = try? doc.select("[typeof=schema:SearchResultsPage]"), !marker.isEmpty()
+            guard let marker = try? doc.select(resultsMarkup), !marker.isEmpty()
             else { throw CatalogAnswerError() }
         }
         return items.array().compactMap(book)
