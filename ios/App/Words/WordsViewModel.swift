@@ -34,6 +34,9 @@ final class WordsViewModel {
     var query = "" {
         didSet { sourceChanged() }
     }
+    /// The word the detail shows. Cleared when that word leaves every word (observeAll) by any path,
+    /// so the compact layout returns to the list; a search or a language filter that only hides it
+    /// from the displayed list keeps it (`selected` reads every word).
     var selectedID: Int64?
     /// The word whose delete waits for the user's confirmation.
     var pendingDelete: SavedWord?
@@ -74,7 +77,8 @@ final class WordsViewModel {
         self.timeZone = timeZone
     }
 
-    /// The word of `allWords` with `selectedID`: nil once it is deleted, its latest note when changed.
+    /// The word of `allWords` with `selectedID`: nil once it is deleted (until the next list clears
+    /// `selectedID`), its latest note when changed.
     var selected: SavedWord? {
         guard let selectedID else { return nil }
         return allWords.first { $0.id == selectedID }
@@ -100,6 +104,9 @@ final class WordsViewModel {
         startDisplayed()
         for await list in all {
             allWords = list
+            if let id = selectedID, !list.contains(where: { $0.id == id }) {
+                selectedID = nil
+            }
             if case let .language(code) = filter, !list.contains(where: { $0.sourceLang == code }) {
                 filter = .all
             }
@@ -140,8 +147,8 @@ final class WordsViewModel {
         pendingDelete = nil
     }
 
-    /// Deletes `pendingDelete` by id and clears it; on success clears the selection when it was that
-    /// word and says "Word deleted". Nil when nothing is pending.
+    /// Deletes `pendingDelete` by id and clears it; on success says "Word deleted" (the selection, when
+    /// it was that word, is cleared by the list that follows: `selectedID`). Nil when nothing is pending.
     @discardableResult
     func confirmDelete() -> Task<Void, Never>? {
         guard let word = pendingDelete else { return nil }
@@ -150,7 +157,6 @@ final class WordsViewModel {
         return Task {
             do {
                 try await repository.delete(id: word.id)
-                if selectedID == word.id { selectedID = nil }
                 notice.show(Self.deletedText)
             } catch {
                 writeFailed(error)

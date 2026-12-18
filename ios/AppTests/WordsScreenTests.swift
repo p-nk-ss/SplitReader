@@ -220,7 +220,7 @@ struct WordsScreenTests {
     }
 
     /// Review Focus 5: the selected word gone by another path than the detail's Delete (the stream
-    /// sends a list without it). `selectedID` stays; `selected` reads nil.
+    /// sends a list without it): the selection is cleared.
     @Test("regular width: the selected word gone from the stream puts the detail back on Select a word")
     func selectedGoneFromStream() async throws {
         let h = Self.harness(Self.three)
@@ -228,14 +228,40 @@ struct WordsScreenTests {
             await tree.settle { $0.contains { $0.identifier == "word_row_en_run" } }
             h.viewModel.selectedID = 2
             await tree.settle { $0.contains { $0.identifier == "word_detail_translation" } }
-            #expect(tree.element("word_detail_translation")?.label == "бежать")
+            // A precondition: the detail shows the word before it goes.
+            let shown = try #require(tree.element("word_detail_translation"))
+            #expect(shown.label == "бежать")
 
             h.repository.seed([Self.three[0], Self.three[2]])
             await tree.settle { $0.contains { $0.identifier == "words_select_prompt" } }
 
-            #expect(h.viewModel.selectedID == 2)
+            #expect(h.viewModel.selectedID == nil)
             #expect(h.viewModel.selected == nil)
             #expect(tree.element("words_select_prompt")?.label == "Select a word")
+            #expect(tree.element("word_detail_word") == nil)
+        }
+    }
+
+    /// Review Focus 5 on compact width: the pushed detail pops back to the list.
+    @Test("compact width: the selected word gone from the stream pops the detail back to the list")
+    func selectedGoneFromStreamCompact() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h) { tree in
+            await tree.settle { $0.contains { $0.identifier == "word_row_en_run" } }
+            h.viewModel.selectedID = 2
+            let pushed = await tree.settle { elements in
+                elements.contains { $0.identifier == "word_detail_word" }
+                    && !elements.contains { $0.identifier == "word_row_en_walk" }
+            }
+            try #require(pushed)
+
+            h.repository.seed([Self.three[0], Self.three[2]])
+            await tree.settle { elements in
+                elements.contains { $0.identifier == "word_row_en_walk" }
+                    && !elements.contains { $0.identifier == "word_detail_word" }
+            }
+
+            #expect(tree.element("word_row_en_walk") != nil)
             #expect(tree.element("word_detail_word") == nil)
         }
     }

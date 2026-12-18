@@ -231,6 +231,31 @@ struct WordsViewModelTests {
 
         await eventually { h.viewModel.allWords == [Self.haus, Self.run] }
         #expect(h.viewModel.selected == nil)
+        // Cleared, so the compact layout returns to the list (ruling T9-2).
+        #expect(h.viewModel.selectedID == nil)
+        await Self.stop(task)
+    }
+
+    /// Ruling T9-2's other side: only leaving every word clears the selection.
+    @Test("a search or a filter that hides the selected word from the displayed list keeps it selected")
+    func hiddenSelectedWordStaysSelected() async throws {
+        let h = Self.harness()
+        let task = await Self.following(h)
+        defer { task.cancel() }
+        h.viewModel.selectedID = Self.run.id
+
+        h.viewModel.query = "haus"
+        await eventually { h.viewModel.words == [Self.haus] }
+        // A later write reaches observeAll after the search's list: the selection survives a new list.
+        await h.viewModel.saveNote(Self.haus, note: "n").value
+        await eventually { h.viewModel.allWords.first?.note == "n" }
+        #expect(h.viewModel.selectedID == Self.run.id)
+
+        h.viewModel.query = ""
+        h.viewModel.filter = .language("de")
+        await eventually { h.viewModel.words.map(\.id) == [Self.haus.id, Self.rufen.id] }
+        #expect(h.viewModel.selectedID == Self.run.id)
+        #expect(h.viewModel.selected == Self.run)
         await Self.stop(task)
     }
 
@@ -290,6 +315,8 @@ struct WordsViewModelTests {
         #expect(h.repository.calls.last == .delete(Self.rufen.id))
         #expect(h.viewModel.notice.text == "Word deleted")
         #expect(h.announced.texts == ["Note saved", "Word deleted"])
+        // Cleared by the list without the word (ruling T9-2), which follows the delete.
+        await eventually { h.viewModel.allWords.map(\.id) == [Self.haus.id, Self.run.id] }
         #expect(h.viewModel.selectedID == nil)
         await Self.stop(task)
     }

@@ -35,7 +35,7 @@ struct WordsScreen: View {
                 .navigationTitle("Words")
                 .searchable(text: $viewModel.query, prompt: "Search words…")
         } detail: {
-            WordsDetailColumn(viewModel: viewModel) { noteWord = $0 }
+            WordsDetailColumn(viewModel: viewModel, palette: palette) { noteWord = $0 }
         }
         .overlay(alignment: .bottom) {
             if let text = viewModel.notice.text {
@@ -56,7 +56,7 @@ struct WordsScreen: View {
             Text(Self.deleteMessage(word.word))
         }
         .sheet(item: $noteWord) { word in
-            WordNoteSheet(note: word.note) { text in
+            WordNoteSheet(note: word.note, palette: palette) { text in
                 // Not kept: the write finishes even when the sheet or the screen goes.
                 _ = viewModel.saveNote(word, note: text)
             }
@@ -182,26 +182,28 @@ struct WordsScreen: View {
 }
 
 /// The detail column: the selected word's detail, or "Select a word" while none is selected (also
-/// once the selected word is gone from every word, by any path: `selected` reads nil then).
+/// once the selected word is gone from every word, by any path: the view model then clears the
+/// selection, and on compact width the detail pops back to the list).
 struct WordsDetailColumn: View {
     let viewModel: WordsViewModel
+    let palette: ReaderPalette
     let onAddNote: (SavedWord) -> Void
 
     var body: some View {
         if let word = viewModel.selected {
             WordDetailView(
-                word: word,
+                word: word, palette: palette,
                 onAddNote: { onAddNote(word) },
                 onDelete: { viewModel.requestDelete(word) })
         } else {
             VStack(spacing: 12) {
                 Image(systemName: "bookmark")
                     .font(.system(size: 40))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color(palette.ink4))
                     .accessibilityHidden(true)
                 Text("Select a word")
                     .font(.title3.italic())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color(palette.ink3))
                     .accessibilityIdentifier("words_select_prompt")
             }
         }
