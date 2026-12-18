@@ -83,8 +83,8 @@ struct WordBubbleContent: Equatable {
 /// The bubble (reader notes §7.3): `bg2`, a 1 pt `edge`, radius 14, 16 pt inside, 10 pt between
 /// the parts. Header and Close, the selected text (6 lines at most), a rule, the body, and unless
 /// Save is hidden a rule and the chip row (`ReaderPane.kt:252-268`). Taps on it
-/// never reach the list (it is reader chrome). At large text sizes the part under the
-/// header scrolls inside `maxHeight`. Every part has its own accessibility id; the container's
+/// never reach the list (it is reader chrome). When the bubble is taller than `maxHeight`
+/// the text between the header and the chip row scrolls; the header and the chip row stay whole. Every part has its own accessibility id; the container's
 /// (`reader_word_popup`) only contains them.
 struct WordBubble: View {
     let content: WordBubbleContent
@@ -111,10 +111,15 @@ struct WordBubble: View {
         HeightCap(cap: maxHeight) {
             VStack(alignment: .leading, spacing: Self.spacing) {
                 header
-                // Below the header: whole when it fits, otherwise scrolling in what is left.
+                // Below the header: whole when it fits, otherwise scrolling in what is left; the
+                // chip row stays whole under it (Android always shows its chips).
                 ViewThatFits(in: .vertical) {
                     details
                     ScrollView { details }
+                }
+                if content.save != .hidden {
+                    rule
+                    chips.fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(Self.innerPadding)
@@ -171,13 +176,14 @@ struct WordBubble: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("word_popup_body")
-            if content.save != .hidden {
-                rule
-                HStack(spacing: Self.chipSpacing) {
-                    BubbleChip(label: "Save", enabled: content.save == .enabled, palette: palette, action: onSave)
-                        .accessibilityIdentifier("word_popup_save")
-                }
-            }
+        }
+    }
+
+    /// The chip row (`ReaderPane.kt:252-268`): Save only until 4C puts Listen before it.
+    private var chips: some View {
+        HStack(spacing: Self.chipSpacing) {
+            BubbleChip(label: "Save", enabled: content.save == .enabled, palette: palette, action: onSave)
+                .accessibilityIdentifier("word_popup_save")
         }
     }
 

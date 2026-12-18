@@ -67,13 +67,14 @@ struct ReaderWordSaverTests {
         let (saver, _, _) = Self.saver(repository)
         var lists = repository.observeAll().makeAsyncIterator()
         var german = repository.observeByLang("de").makeAsyncIterator()
-        #expect(await lists.next()?.map(\.word) == [])
-        #expect(await german.next()?.map(\.word) == [])
+        // Preconditions (pinned by `savedDuplicateEmpty`): the first lists, the first save, the duplicate.
+        try #require(await lists.next()?.map(\.word) == [])
+        try #require(await german.next()?.map(\.word) == [])
 
         await saver.save(Self.request())?.value
-        #expect(await lists.next()?.map(\.word) == ["run"])
+        try #require(await lists.next()?.map(\.word) == ["run"])
         await saver.save(Self.request())?.value
-        #expect(saver.notice.text == "Already in your dictionary")
+        try #require(saver.notice.text == "Already in your dictionary")
         await saver.save(Self.request("walk"))?.value
 
         // The next list is the one with "walk": the duplicate sent none.

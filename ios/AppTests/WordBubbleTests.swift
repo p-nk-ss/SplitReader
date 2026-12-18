@@ -227,7 +227,8 @@ struct WordBubbleTests {
     func saveHidden() async throws {
         try await withBubble(.hidden) { tree in
             await tree.settle { _ in tree.element("word_popup_close") != nil }
-            #expect(tree.element("word_popup_close") != nil)
+            // Precondition: the bubble is there.
+            _ = try #require(tree.element("word_popup_close"))
             #expect(tree.element("word_popup_save") == nil)
         }
         func height(_ save: WordBubbleContent.SaveButton) -> CGFloat {
@@ -237,6 +238,30 @@ struct WordBubbleTests {
         }
         #expect(height(.hidden) < height(.enabled))
         #expect(height(.disabled) == height(.enabled))
+    }
+
+    /// The bubble's frame, as laid out.
+    final class FrameProbe {
+        var frame: CGRect?
+    }
+
+    /// An ordinary word with Save is 177 pt tall; an iPhone 17 in landscape gives the bubble about
+    /// 154 pt (half the reader less 32).
+    @Test("a bubble taller than its cap scrolls its text and keeps the whole Save chip inside it")
+    func saveStaysWholeUnderTheCap() async throws {
+        let probe = FrameProbe()
+        let cap: CGFloat = 150
+        let bubble = WordBubble(content: Self.content(.enabled), palette: Self.palette, maxHeight: cap, onClose: {})
+            .frame(width: 520)
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { probe.frame = $0 }
+        try await HostedTree.host(UIHostingController(rootView: bubble), size: CGSize(width: 852, height: 393)) { tree in
+            await tree.settle { _ in tree.element("word_popup_save") != nil && probe.frame != nil }
+            let popup = try #require(probe.frame)
+            try #require(popup.height <= cap + 0.5, "the cap is in force: \(popup)")
+            let save = try #require(tree.element("word_popup_save")).node.accessibilityFrame
+            #expect(popup.insetBy(dx: -0.5, dy: -0.5).contains(save), "Save \(save) in the bubble \(popup)")
+            #expect(save.height >= 44 - 0.01, "\(save)")
+        }
     }
 
     @Test("the transient notice is one element labelled with its text, in the system look and in the reader's", arguments: [false, true])
