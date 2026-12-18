@@ -396,8 +396,9 @@ extension String {
         return String(unicodeScalars[..<end])
     }
 
-    /// Kotlin `trim()`: strips leading and trailing `Char.isWhitespace` characters.
-    func kotlinTrim() -> String {
+    /// Kotlin `trim()`: strips leading and trailing `Char.isWhitespace` characters. Public for the
+    /// app's Words search (Plan 4B "Differs from Android" 6).
+    public func kotlinTrim() -> String {
         let scalars = unicodeScalars
         guard let first = scalars.firstIndex(where: { !$0.isKotlinWhitespace }) else { return "" }
         let last = scalars.lastIndex(where: { !$0.isKotlinWhitespace })!

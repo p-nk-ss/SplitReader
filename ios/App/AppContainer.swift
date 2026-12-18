@@ -143,6 +143,12 @@ final class AppContainer {
     private(set) lazy var catalogViewModel = CatalogViewModel(
         catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep)
 
+    /// The Words screen's view model: one for the app's life (its streams are followed only while
+    /// the screen shows).
+    private(set) lazy var wordsViewModel = WordsViewModel(
+        repository: savedWordRepository, crashReporter: crashReporter, notice: TransientNotice(),
+        now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
+
     /// The catalog rows' covers, through the catalog's transport: one cache for the app's life.
     private(set) lazy var catalogCovers = CatalogCovers(transport: catalogTransport)
 
