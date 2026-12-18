@@ -17,6 +17,8 @@ final class AppContainer {
     let library: any BookLibraryRepository
     /// The bookmarks on the app database: each reader's `ReaderBookmarks` writes through it.
     let bookmarkRepository: any BookmarkRepository
+    /// The saved words on the app database: each reader's `ReaderWordSaver` saves through it.
+    let savedWordRepository: any SavedWordRepository
     let files: any BookFiles
     let preferences: any ReadingPreferences
     /// The reading appearance every screen draws with (Settings, the app's scheme and tint, the reader).
@@ -87,6 +89,7 @@ final class AppContainer {
         let addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement, lock: lock)
         self.library = library
         bookmarkRepository = BookmarkRepositoryImpl(database: database, crashReporter: crashReporter)
+        savedWordRepository = SavedWordRepositoryImpl(database: database, crashReporter: crashReporter)
         self.files = files
         self.entitlement = entitlement
         self.preferences = preferences
@@ -154,6 +157,11 @@ final class AppContainer {
             },
             makeBookmarks: { [bookmarkRepository, crashReporter] uri in
                 ReaderBookmarks(uri: uri, repository: bookmarkRepository, crashReporter: crashReporter)
+            },
+            makeWordSaver: { [savedWordRepository, crashReporter] uri in
+                ReaderWordSaver(
+                    uri: uri, save: SaveWordUseCase(repository: savedWordRepository),
+                    crashReporter: crashReporter, notice: TransientNotice())
             })
     }
 
