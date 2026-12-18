@@ -14,10 +14,11 @@ ios/
 │   │   └── List/            # the row list (UIKit): controller, jump and hold, layout, cells, TextKit paragraphs
 │   ├── Theme/               # reader palettes, reading and chrome fonts, LiveAppearance
 │   ├── Settings/            # Settings, with the shared appearance controls
+│   ├── Words/               # the Words tab: list, detail, note sheet, WordsViewModel
 │   ├── Translation/         # TranslationComposition (Offline HQ for the app), background work for downloads
 │   └── Resources/OFL.txt    # the fonts' licence
 ├── AppTests/                # MirrolitTests: hosted unit tests of the view models and the reader list, fakes in Support/
-├── AppUITests/              # MirrolitUITests: the Library and Reader smoke tests
+├── AppUITests/              # MirrolitUITests: the Library, Reader and Catalog smoke tests (8 tests)
 ├── Packages/
 │   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/)
 │   ├── MirrolitData/        # depends on MirrolitCore, GRDB, BergamotKit (iOS only); database, engine bridge
@@ -105,7 +106,8 @@ macOS (`#if canImport(BergamotKit)`).
 | Translators smoke test (`ReaderSmokeUITests.testTranslators`: every engine but Offline HQ canned by `-debugTranslators`, the real en→de pack for Offline HQ, no network, no Keychain; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslators` |
 | Bookmarks smoke test (`ReaderSmokeUITests.testBookmarks`, a few minutes, no packs; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testBookmarks` |
 | Catalog smoke test (`CatalogSmokeUITests`, about two minutes, no network: `-debugCatalog` over the committed fixtures; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/CatalogSmokeUITests` |
-| Every UI smoke test with translation (the whole UI target, the packs given; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
+| Saved words smoke test (`ReaderSmokeUITests.testSavedWords`, about a minute; the real en→de pack, skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testSavedWords` |
+| Every UI smoke test with translation (the whole UI target, 8 tests, the packs given; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters, Display and Bookmarks sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
@@ -323,8 +325,8 @@ scroll — as in iOS's own text views. A scroll that starts at once is unaffecte
 
 **Differs from Android.** The selection's ends have visible handles (a short line and a dot in the
 accent colour; Android draws none and only underlines the edge letters, which iOS keeps too); a
-handle takes a touch within 28 pt of its dot, as Android's invisible one. The bubble has no Save and
-no Listen yet (saved words and read-aloud come in Phase 4). The bubble sits above the footer while
+handle takes a touch within 28 pt of its dot, as Android's invisible one. The bubble has no Listen
+yet (read-aloud comes in Plan 4C); its Save is in "Saved words" below. The bubble sits above the footer while
 the bars show and at the bottom safe-area edge while they are hidden. A light haptic tap marks the
 selection. While the bubble is open the bars do not hide by themselves (their 3.5 s start again when
 it closes). A lookup never downloads: Android's lookup fetches a missing pack itself and shows its
@@ -403,6 +405,69 @@ sheet, the × removing one bookmark; after a relaunch the button filled before t
 exactly one bookmark listed; a bookmark on the short book's last screen jumped to from its start
 (the same paragraph on top, the book's last paragraph on screen and its start not, filled); its ×
 leaves the sheet empty.
+
+## Saved words
+
+**Save.** The word bubble of a WORD selection has a Save chip (`word_popup_save`; none for a
+SENTENCE). It is enabled only once the bubble shows a ready translation, and a tap stores that
+text: Save never asks the translator again (`SaveWordRequest.make` is the one gate, read by
+`ReaderWordSaver`; `SaveWordUseCase` writes). The word is normalised as Android's `normalizeWord`
+(trimmed, punctuation off both ends, lower-cased) and filed under the language its lookup used —
+the paragraph's own language when it was detected as another one (`wordLanguage(note:book:)`) —
+with the book, the chapter and paragraph, the paragraph's first 120 characters as context, and the
+time. A word already saved in that language is not stored again: the duplicate check is part of the
+insert's one statement (`insertIfAbsent`), so a double tap stores one row. The answer is a
+`TransientNotice`: "Saved to dictionary", "Already in your dictionary" or "Nothing to save".
+
+**`TransientNotice`.** Every short message of this feature (the three above, "Note saved", "Word
+deleted") is a small capsule (`transient_notice`) shown for 2 s — a newer one replaces it and
+restarts the 2 s — and posted as a VoiceOver announcement. In the reader it sits under the top bar
+and the banners (at the top safe area while the bars hide); in Words 16 pt above the bottom. It
+takes no touches.
+
+**The Words tab** (`character.book.closed`, between Catalog and Settings) is a split view: the list
+beside the selected word on regular width; on compact width the word pushes over the list. The
+list: the count line (`words_count`, "1 saved word" / "N saved words"), the language pills
+(`words_pill_all`, `words_pill_<code>`; "UA" for Ukrainian), then the words newest first under date
+headers (`words_group_<n>`: "TODAY", "YESTERDAY", "N DAYS AGO", "1 WEEK AGO", "N WEEKS AGO", then
+"MMM YYYY"). A row (`word_row_<lang>_<word>`) is one button read as "<word>, <translation>" with
+the language as its value; its swipe action (and VoiceOver action) "Delete" asks first. No words:
+"No saved words yet" (`words_empty`) and its hint (`words_empty_hint`). The search field ("Search
+words…", always shown) matches the start of the word or of the translation; while it holds text the
+language filter is ignored. Nothing selected on regular width: "Select a word"
+(`words_select_prompt`). The detail (`word_detail_*`): the language chip, the word, the translation
+under its language, the quoted context (4 lines), the book and chapter ("<title> · ch. N"; no tap
+action, and the title stays after the book is removed or deleted), "Add note" and "Delete", and the
+note (a tap edits it). The note sheet "Edit note" (`word_note_field`, `word_note_save`,
+`word_note_cancel`) stores the text as typed. Delete asks in the alert "Delete word" — "\"<word>\"
+will be removed from your dictionary." — and says "Word deleted". A selected word that leaves the
+list by any path closes the detail (on compact width back to the list); one only hidden by the
+search or a language filter stays selected. The detail and the note sheet use the reader palette's
+neutrals, as the list.
+
+**Differs from Android.**
+1. One feedback for all five Toasts: the 2 s `TransientNotice` plus a VoiceOver announcement.
+2. The duplicate check and the insert are one statement, and a Save tapped while one runs is dropped (Android can store two rows).
+3. `normalizeWord` keeps a trailing combining mark with its letter ("café" stays "café"; Kotlin trims per UTF-16 unit).
+4. "1 week ago" (Android "1 weeks ago"); a future save time reads "Today"; month labels in English.
+5. The language pills come from every word; a picked language whose last word goes puts the filter back on All.
+6. The search escapes `%`, `_` and `\` and trims the query.
+7. Words saved at the same time are ordered by id, newest first.
+8. A note change writes only the note.
+9. A failed write is reported as a non-fatal and shows nothing (Android would crash).
+10. The system look: a split view, `.navigationTitle("Words")`, `.searchable`, swipe-to-delete for the row's trash icon, a sheet for the note, an alert for the delete; Android's copy and states.
+11. Language badges are `Language.badge` ("UA", Android "UK").
+12. The Save chip is at least 44 pt tall; a SENTENCE shows no chip row until Listen (4C).
+13. The tabs read Library, Catalog, Words, Settings; Almanac goes before Words in Plan 4D.
+
+**Smoke test.** `ReaderSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
+pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`): the four tabs in order and the empty Words
+tab; Save in a word's bubble ("Saved to dictionary", the bubble stays), Save again ("Already in
+your dictionary"); the list ("1 saved word", "TODAY", the row's label and value, the EN pill); a
+swipe's Delete cancelled in the alert keeps the word; the search ("zz" and "%" find nothing, the
+word's first two letters find it); the detail (word, translation, "<title> · ch. N", the quoted
+context); a note ("Note saved", shown in the detail); Delete through the alert ("Word deleted", the
+empty list and "0 saved words").
 
 ## Translation core
 

@@ -89,7 +89,7 @@ struct WordBubbleContent: Equatable {
 struct WordBubble: View {
     let content: WordBubbleContent
     let palette: ReaderPalette
-    /// The bubble's height limit (half the reader).
+    /// The bubble's height limit (`ReaderBottomChrome.bubbleCap(readerHeight:)`).
     let maxHeight: CGFloat
     /// The Save chip's action (declared before `onClose`, so a trailing closure stays Close).
     var onSave: () -> Void = {}
