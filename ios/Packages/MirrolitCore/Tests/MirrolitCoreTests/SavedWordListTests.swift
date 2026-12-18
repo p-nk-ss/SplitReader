@@ -86,7 +86,7 @@ import Testing
         )
     }
 
-    @Test("groups are consecutive runs by label, words in input order")
+    @Test("groups in first-appearance order, words in input order")
     func groupsInOrder() {
         let words = [
             Self.word("a", savedAt: Self.now - Self.hour),
