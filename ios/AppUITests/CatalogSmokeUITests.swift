@@ -198,19 +198,6 @@ final class CatalogSmokeUITests: XCTestCase {
             format: "identifier BEGINSWITH 'catalog_read_' AND label BEGINSWITH %@", title + ", ")).firstMatch
     }
 
-    /// On the iPad in portrait the four-tab bar leaves the navigation bar no room for the field, and
-    /// the system shows it as a "Search" button that expands it: tapped first when there is no field.
-    /// On the iPad only: a field collapsed on an iPhone fails the test.
-    private func searchField(_ app: XCUIApplication) -> XCUIElement {
-        let field = app.searchFields.firstMatch
-        let collapsed = app.navigationBars.buttons["Search"].firstMatch
-        if UIDevice.current.userInterfaceIdiom == .pad, !field.waitForExistence(timeout: 3), collapsed.exists {
-            collapsed.tap()
-        }
-        XCTAssertTrue(field.waitForExistence(timeout: 10), "the search field")
-        return field
-    }
-
     private func search(_ app: XCUIApplication, _ text: String) {
         let field = searchField(app)
         field.tap()
