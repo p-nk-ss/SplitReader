@@ -1,0 +1,243 @@
+import MirrolitCore
+import SwiftUI
+import Testing
+import UIKit
+@testable import Mirrolit
+
+/// The Words tab's list column (WordsMasterPane.kt, the plan's "Differs from Android" 10) hosted
+/// over a real `WordsViewModel` and a fake repository: what it shows, what its controls call, and the
+/// list changing under it (Review Focus 5).
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct WordsScreenTests {
+    private static let phone = CGSize(width: 393, height: 852)
+    private static let tablet = CGSize(width: 1194, height: 834)
+    private static let day: Int64 = 86_400_000
+    /// The injected "now": 2026-12-18 12:00 UTC.
+    private static let now: Int64 = 1_797_595_200_000
+
+    private static func word(
+        _ id: Int64, _ text: String, _ lang: String, translation: String, savedAt: Int64
+    ) -> SavedWord {
+        SavedWord(
+            id: id, word: text, sourceLang: lang, targetLang: lang == "en" ? "ru" : "en", translation: translation,
+            bookUri: "book", bookTitle: "T", chapterIndex: 0, paragraphIndex: 0, contextSnippet: "c", note: nil,
+            savedAt: savedAt)
+    }
+
+    /// Two "en" words today, one "de" word yesterday.
+    private static let three = [
+        word(1, "haus", "de", translation: "house", savedAt: now - day - 1),
+        word(2, "run", "en", translation: "бежать", savedAt: now - 3_600_000),
+        word(3, "walk", "en", translation: "идти", savedAt: now - 60_000),
+    ]
+
+    private struct Harness {
+        let viewModel: WordsViewModel
+        let repository: FakeSavedWordRepository
+    }
+
+    private static func harness(_ words: [SavedWord]) -> Harness {
+        let repository = FakeSavedWordRepository()
+        repository.seed(words)
+        let notice = TransientNotice(clock: TestClock(), announce: { _ in })
+        let viewModel = WordsViewModel(
+            repository: repository, crashReporter: FakeCrashReporter(), notice: notice, now: { now },
+            timeZone: { TimeZone(identifier: "UTC")! })
+        return Harness(viewModel: viewModel, repository: repository)
+    }
+
+    /// Hosts the screen at `size`; `regular` sets the environment's horizontal size class to regular.
+    /// Measured (Task 8): the hosted split view follows that override (at 393 pt it switches to the
+    /// two-column layout), and a 1194 pt window is regular on the iPhone simulator without it.
+    private static func withScreen(
+        _ h: Harness, size: CGSize = phone, regular: Bool = false, _ body: (HostedTree) async throws -> Void
+    ) async throws {
+        let appearance = LiveAppearance(preferences: FakeReadingPreferences())
+        let screen = WordsScreen(viewModel: h.viewModel, appearance: appearance)
+        let controller = regular
+            ? UIHostingController(rootView: AnyView(screen.environment(\.horizontalSizeClass, .regular)))
+            : UIHostingController(rootView: AnyView(screen))
+        try await HostedTree.host(controller, size: size, body)
+    }
+
+    /// Performs `element`'s custom accessibility action `name` (what VoiceOver's Actions rotor does).
+    private static func perform(_ name: String, on element: HostedTree.Element) throws {
+        let actions = (element.node.accessibilityCustomActions ?? []).filter { $0.name == name }
+        let action = try #require(actions.first, "no \(name) action: \(element)")
+        if let handler = action.actionHandler {
+            _ = handler(action)
+        } else {
+            _ = (action.target as? NSObject)?.perform(action.selector, with: action)
+        }
+    }
+
+    @Test("no words: the empty text and its hint, 0 saved words, only the All pill")
+    func noWords() async throws {
+        let h = Self.harness([])
+        try await Self.withScreen(h) { tree in
+            await tree.settle { _ in tree.element("words_empty") != nil }
+
+            #expect(tree.element("words_empty")?.label == "No saved words yet")
+            #expect(tree.element("words_empty_hint")?.label == "Long-press any word in the reader\nto save it to your words.")
+            #expect(tree.element("words_count")?.label == "0 saved words")
+            let pills = tree.elements().compactMap(\.identifier).filter { $0.hasPrefix("words_pill_") }
+            #expect(pills == ["words_pill_all"])
+        }
+    }
+
+    @Test("three words: the count, TODAY above YESTERDAY, a row's label and badge, the pills All, DE, EN")
+    func threeWords() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h) { tree in
+            await tree.settle { _ in tree.element("word_row_de_haus") != nil }
+
+            #expect(tree.element("words_count")?.label == "3 saved words")
+            #expect(tree.element("words_empty") == nil)
+            let today = try #require(tree.element("words_group_0"))
+            let yesterday = try #require(tree.element("words_group_1"))
+            #expect(today.label == "TODAY")
+            #expect(yesterday.label == "YESTERDAY")
+            #expect(today.node.accessibilityFrame.maxY <= yesterday.node.accessibilityFrame.minY)
+            let run = try #require(tree.element("word_row_en_run"))
+            #expect(run.label == "run, бежать")
+            #expect(run.value == "EN")
+            let pills = tree.elements().filter { $0.identifier?.hasPrefix("words_pill_") == true }
+                .sorted { $0.node.accessibilityFrame.minX < $1.node.accessibilityFrame.minX }
+            #expect(pills.map(\.label) == ["All", "DE", "EN"])
+            #expect(pills.map(\.identifier) == ["words_pill_all", "words_pill_de", "words_pill_en"])
+            #expect(pills.map { $0.traits.contains(.selected) } == [true, false, false])
+        }
+    }
+
+    @Test("activating the DE pill picks German")
+    func pillPicksLanguage() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h) { tree in
+            await tree.settle { _ in tree.element("words_pill_de") != nil }
+
+            _ = try #require(tree.element("words_pill_de")).node.accessibilityActivate()
+
+            #expect(h.viewModel.filter == .language("de"))
+            await tree.settle { _ in tree.element("word_row_en_run") == nil }
+            #expect(tree.element("word_row_en_run") == nil)
+            #expect(tree.element("words_pill_de")?.traits.contains(.selected) == true)
+        }
+    }
+
+    @Test("a row's Delete action asks for the confirmation and deletes nothing")
+    func deleteActionAsks() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h) { tree in
+            await tree.settle { _ in tree.element("word_row_en_run") != nil }
+
+            try Self.perform("Delete", on: try #require(tree.element("word_row_en_run")))
+            // A few passes, so a delete task started by the action would have reached the repository.
+            await tree.settle(passes: 20)
+
+            #expect(h.viewModel.pendingDelete?.id == 2)
+            #expect(!h.repository.calls.contains { if case .delete = $0 { true } else { false } })
+            h.viewModel.cancelDelete()
+        }
+    }
+
+    @Test("the confirmation's message")
+    func deleteMessage() {
+        #expect(WordsScreen.deleteMessage("run") == "\"run\" will be removed from your dictionary.")
+    }
+
+    @Test("regular width with nothing selected: the detail column says Select a word")
+    func selectPrompt() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h, size: Self.tablet, regular: true) { tree in
+            await tree.settle { _ in tree.element("words_select_prompt") != nil && tree.element("word_row_en_run") != nil }
+
+            #expect(tree.element("words_select_prompt")?.label == "Select a word")
+            #expect(tree.element("word_row_en_run") != nil)
+        }
+    }
+
+    @Test("regular width: the selected word deleted from its row's action closes the detail to the prompt")
+    func selectedDeletedOnRegular() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h, size: Self.tablet, regular: true) { tree in
+            await tree.settle { _ in tree.element("word_row_en_run") != nil }
+            h.viewModel.selectedID = 2
+            await tree.settle { _ in tree.element("word_detail_word") != nil }
+            #expect(tree.element("words_select_prompt") == nil)
+            #expect(tree.element("word_detail_word")?.label == "run")
+
+            try Self.perform("Delete", on: try #require(tree.element("word_row_en_run")))
+            await h.viewModel.confirmDelete()?.value
+            await tree.settle { _ in tree.element("words_select_prompt") != nil }
+
+            #expect(h.viewModel.selectedID == nil)
+            #expect(tree.element("words_select_prompt")?.label == "Select a word")
+            #expect(tree.element("word_row_en_run") == nil)
+        }
+    }
+
+    @Test("compact width: a selection pushes the detail over the list, and a nil selection returns to it")
+    func compactReturnsToList() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h) { tree in
+            await tree.settle { _ in tree.element("word_row_en_run") != nil }
+            h.viewModel.selectedID = 2
+            await tree.settle { _ in tree.element("word_detail_word") != nil && tree.element("word_row_en_run") == nil }
+            #expect(tree.element("word_detail_word") != nil)
+            #expect(tree.element("word_row_en_run") == nil)
+
+            h.viewModel.selectedID = nil
+            await tree.settle { _ in tree.element("word_row_en_run") != nil && tree.element("word_detail_word") == nil }
+
+            #expect(tree.element("word_row_en_run") != nil)
+            #expect(tree.element("word_detail_word") == nil)
+        }
+    }
+
+    @Test("the picked language's last word deleted: its pill goes and All is selected again")
+    func lastWordOfLanguage() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h) { tree in
+            await tree.settle { _ in tree.element("words_pill_de") != nil }
+            _ = try #require(tree.element("words_pill_de")).node.accessibilityActivate()
+            await tree.settle { _ in tree.element("word_row_en_run") == nil }
+
+            try Self.perform("Delete", on: try #require(tree.element("word_row_de_haus")))
+            await h.viewModel.confirmDelete()?.value
+            await tree.settle { _ in tree.element("words_pill_de") == nil && tree.element("word_row_en_run") != nil }
+
+            #expect(h.viewModel.filter == .all)
+            #expect(tree.element("words_pill_de") == nil)
+            #expect(tree.element("words_pill_all")?.traits.contains(.selected) == true)
+            #expect(tree.element("word_row_en_run") != nil)
+        }
+    }
+
+    @Test("with 1,000 words the tree settles, the count reads 1000 saved words, and the list is lazy")
+    func thousandWords() async throws {
+        // Newest first: word 1000 on top, word 1 far below the window.
+        let words = (1...1_000).map {
+            Self.word(Int64($0), "w\($0)", "en", translation: "t\($0)", savedAt: Self.now - 1_000 + Int64($0))
+        }
+        let h = Self.harness(words)
+        try await Self.withScreen(h) { tree in
+            // Not `settle`: it checks its condition on each of its 2,000 passes even once it holds,
+            // and over an eager list (1,000 rows in the tree) that outlasts the time limit before
+            // the laziness check below could fail. This stops at the first pass where it holds.
+            var settled = false
+            for _ in 0..<2_000 {
+                tree.window.layoutIfNeeded()
+                if tree.element("word_row_en_w1000") != nil { settled = true; break }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            await tree.settle(passes: 0)
+            #expect(settled)
+
+            #expect(tree.element("words_count")?.label == "1000 saved words")
+            #expect(tree.element("word_row_en_w1000") != nil)
+            // Laid out lazily: the last row, far below the window, has not been made.
+            #expect(tree.element("word_row_en_w1") == nil)
+        }
+    }
+}
