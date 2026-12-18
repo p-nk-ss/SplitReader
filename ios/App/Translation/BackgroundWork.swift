@@ -2,9 +2,10 @@ import Synchronization
 import UIKit
 
 /// Work that should survive a short trip to the background ("Differs from Android" 5): an Offline
-/// HQ pack download. `body` runs once; its result or error is the caller's. When the system's time
-/// runs out the body's task is cancelled (a pack download keeps its `.part` and resumes when it is
-/// asked again).
+/// HQ pack download, or a catalog book's download (`BackgroundCatalogRepository`). `body` runs once;
+/// its result or error is the caller's. When the system's time runs out the body's task is
+/// cancelled (a pack download keeps its `.part` and resumes when it is asked again; a catalog
+/// download ends as a cancel and leaves no file).
 protocol BackgroundWork: Sendable {
     func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T
 }

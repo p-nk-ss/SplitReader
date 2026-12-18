@@ -208,6 +208,7 @@ struct BookmarkRepositoryTests {
             #expect(collector.values.count == 1)
             #expect(crashes.calls.count == 1)
             #expect(crashes.calls.first?.message == "Bookmarks read failed")
+            // A `DatabaseError` because `breakBookmarksTable` leaves a table the query cannot read.
             #expect(crashes.calls.first?.error is DatabaseError)
         }
     }
@@ -299,9 +300,10 @@ struct BookmarkRepositoryTests {
     @Test("an add for a uri without a book row throws and writes nothing", arguments: Storage.allCases)
     func addWithoutBookThrows(storage: Storage) async throws {
         try await withBook(on: storage) { f, repo in
-            await #expect(throws: DatabaseError.self) {
+            let error = await #expect(throws: DatabaseError.self) {
                 try await repo.add(other, chapterIndex: 0, paragraphIndex: 0)
             }
+            #expect(error?.extendedResultCode == .SQLITE_CONSTRAINT_FOREIGNKEY, "\(String(describing: error))")
             let remaining = try rows(f)
             #expect(remaining.isEmpty)
         }

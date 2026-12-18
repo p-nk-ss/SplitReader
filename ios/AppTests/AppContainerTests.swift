@@ -219,7 +219,7 @@ struct AppContainerTests {
             let book = catalogBook()
             let outcome = try await container.openCatalogBook(book)
             #expect(outcome == .failed(message: "No internet connection."))
-            // The book's URL, then its mirror (the Gutenberg fallback), inside the one piece of work.
+            // The book's URL is the first download asked for, inside the one piece of work.
             #expect(transport.requested.dropFirst().first == book.epubUrl, "\(transport.requested)")
             let name = BackgroundCatalogRepository.workName
             #expect(log.all == ["begin \(name)", "threw \(name)"])

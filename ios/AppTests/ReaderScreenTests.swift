@@ -176,14 +176,16 @@ struct ReaderScreenTests {
             let viewModel = try #require(made)
             // The button found before the scroll: walking the tree takes time the 300 ms do not have.
             let button = try #require(tree.element("reader:bookmarksButton"))
-            #expect(viewModel.position == .START)
+            // Preconditions of the test, not claims about the app: a fresh book at its start, a
+            // scroll that really moved the list, and a check made inside the 300 ms.
+            try #require(viewModel.position == .START, "position is START before")
 
             list.scrollViewWillBeginDragging(list.collectionView)
             list.collectionView.contentOffset.y += 600
             list.scrollViewDidEndDragging(list.collectionView, willDecelerate: false)
             tree.window.layoutIfNeeded()
             let shown = list.currentPosition()
-            #expect(shown != .START)
+            try #require(shown != .START, "the list moved (shown != START)")
             let scrolled = Date()
             _ = button.node.accessibilityActivate()
             for _ in 0..<6 {
@@ -191,7 +193,7 @@ struct ReaderScreenTests {
                 try? await Task.sleep(for: .milliseconds(5))
             }
             let elapsed = Date().timeIntervalSince(scrolled)
-            #expect(elapsed < ReaderListController.reportDelay, "checked \(elapsed) s after the scroll")
+            try #require(elapsed < ReaderListController.reportDelay, "checked \(elapsed) s after the scroll")
             #expect(viewModel.position == shown, "the place the list shows, at once: \(viewModel.position), shown \(shown)")
         }
     }
