@@ -60,7 +60,11 @@ struct CatalogScreen: View {
                 content
             }
             .navigationTitle("Catalog")
-            .searchable(text: query, prompt: "Search by title or author…")
+            // Always shown, as on the Words tab (the user's answer of 2026-12-19): on the iPad in
+            // portrait the automatic placement collapsed it into a "Search" button.
+            .searchable(
+                text: query, placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search by title or author…")
             .navigationDestination(item: $viewModel.openedBook) { uri in
                 ReaderScreen(uri: uri, makeViewModel: makeReader, appearance: appearance) {
                     onReaderClosed()

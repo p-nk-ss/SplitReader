@@ -21,7 +21,11 @@ struct LibraryScreen: View {
                         Button("Open book") { showImporter = true }
                     }
                 }
-                .searchable(text: $viewModel.query, prompt: "Search by title or author")
+                // Always shown, as on the Words tab (the user's answer of 2026-12-19): the automatic
+                // placement hid the field until the list was pulled down.
+                .searchable(
+                    text: $viewModel.query, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "Search by title or author")
                 .navigationDestination(item: $viewModel.openedBook) { uri in
                     ReaderScreen(uri: uri, makeViewModel: makeReader, appearance: appearance) {
                         viewModel.refreshReadingData()
