@@ -34,7 +34,8 @@ struct WordsScreen: View {
                 .navigationSplitViewColumnWidth(ideal: 380)
                 .navigationTitle("Words")
                 // Always shown, as Android's master pane: in a split view's compact column the
-                // automatic placement hides the field until the list is pulled down.
+                // automatic placement hides the field until the list is pulled down (iPhone
+                // simulator: no search field at rest, one under the title after a swipe down).
                 .searchable(
                     text: $viewModel.query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: "Search words…")
