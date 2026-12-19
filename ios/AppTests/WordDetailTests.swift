@@ -68,14 +68,36 @@ struct WordDetailTests {
         }
     }
 
-    @Test("the language chip is the palette's bg on its accent, for every palette")
+    @Test("the language chip is the palette's onAccent on its accent, for every palette")
     func chipColors() {
         for key in ReaderThemeKey.allCases {
             let palette = ReaderPalette.of(key)
             let colors = WordDetailView.chipColors(palette)
-            #expect(colors.text == palette.bg, "\(key)")
+            #expect(colors.text == palette.onAccent, "\(key)")
             #expect(colors.fill == palette.accent, "\(key)")
         }
+    }
+
+    /// The user's answer of 2026-12-19: on Paper the chip's text is white (the bg read 3.95:1).
+    @Test("on Paper the chip's text is drawn white, not in the palette's bg")
+    func chipDrawnOnPaper() async throws {
+        try await Self.withDetail(Self.word(), palette: .of(.PAPER)) { tree in
+            let chip = try #require(tree.element("word_detail_language"))
+            let frame = tree.window.convert(chip.node.accessibilityFrame, from: nil)
+            #expect(Self.whitePixels(Self.pixels(tree.window, in: Self.insideCapsule(frame))) > 0)
+        }
+    }
+
+    /// Pixels drawn pure white (each channel 250 or more): no palette colour is, so only text in
+    /// `onAccent` on a light palette.
+    static func whitePixels(_ pixels: [RGB]) -> Int {
+        pixels.filter { $0.r >= 250 && $0.g >= 250 && $0.b >= 250 }.count
+    }
+
+    /// A band through the middle of a capsule or rounded shape at `frame`, its round ends left out: only
+    /// the shape's fill and what is drawn on it, never the (possibly white) ground around it.
+    static func insideCapsule(_ frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX + frame.height / 2, y: frame.midY - 3, width: frame.width - frame.height, height: 6)
     }
 
     /// The chip as drawn on Night: its text pixels are the palette's bg (dark), not white (2.6:1).

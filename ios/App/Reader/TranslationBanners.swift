@@ -461,7 +461,7 @@ struct TranslationErrorPill: View {
     private func chip(_ text: String) -> some View {
         Text(text)
             .font(ChromeFonts.mono(TranslationBannerMetrics.labelSize, weight: .medium, dynamicType: dynamicType))
-            .foregroundStyle(Color(palette.bg))
+            .foregroundStyle(Color(palette.onAccent))
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, Self.chipHorizontal)
@@ -583,7 +583,7 @@ private struct BannerButton: View {
         Button(action: action) {
             Text(title)
                 .font(ChromeFonts.mono(12, weight: style == .filled ? .medium : .regular, dynamicType: dynamicType))
-                .foregroundStyle(Color(style == .filled ? palette.bg : palette.ink2))
+                .foregroundStyle(Color(style == .filled ? palette.onAccent : palette.ink2))
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16)

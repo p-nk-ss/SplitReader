@@ -155,6 +155,28 @@ struct TranslationBannersTests {
         #expect(TranslationErrorPill.control(.showBars) == ("Show controls", "translation_show_bars"))
     }
 
+    /// The user's answer of 2026-12-19: text on the accent is white on a light palette. Pixels drawn
+    /// pure white: no Paper colour is, so only the filled button's or the chip's text.
+    @Test("on Paper the card's filled Retry and the compact pill's Retry chip draw their text white")
+    func retryTextWhiteOnPaper() async throws {
+        let card = TranslationErrorBanner(card: Self.failureCard, palette: Self.palette, onAction: { _ in })
+        try await HostedTree.host(UIHostingController(rootView: card), size: CGSize(width: 393, height: 300)) { tree in
+            await tree.settle { _ in tree.element("translation_retry") != nil }
+            let retry = try #require(tree.element("translation_retry"))
+            let frame = tree.window.convert(retry.node.accessibilityFrame, from: nil)
+            #expect(WordDetailTests.whitePixels(WordDetailTests.pixels(tree.window, in: WordDetailTests.insideCapsule(frame))) > 0)
+        }
+        let pill = TranslationErrorPill(
+            pill: try #require(TranslationBannerText.compactPill(Self.transient("No network"))), palette: Self.palette,
+            onTap: {})
+        try await HostedTree.host(UIHostingController(rootView: pill), size: CGSize(width: 393, height: 200)) { tree in
+            await tree.settle { _ in tree.element("translation_retry") != nil }
+            let retry = try #require(tree.element("translation_retry"))
+            let frame = tree.window.convert(retry.node.accessibilityFrame, from: nil)
+            #expect(WordDetailTests.whitePixels(WordDetailTests.pixels(tree.window, in: WordDetailTests.insideCapsule(frame))) > 0)
+        }
+    }
+
     @Test("the card's buttons: Retry and Download filled, Switch translator outlined, each with its own identifier")
     func cardButtons() {
         #expect(TranslationErrorBanner.button(.retry) == ("Retry", "translation_retry", .filled))

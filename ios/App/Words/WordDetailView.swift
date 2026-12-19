@@ -25,9 +25,10 @@ struct WordDetailView: View {
         self.onDelete = onDelete
     }
 
-    /// The language chip's text and fill: the palette's `bg` on its `accent` (Android's `WordDetail`).
+    /// The language chip's text and fill: `onAccent` on the palette's `accent` (Android's `WordDetail`
+    /// puts `bg` there; white on the light palettes is the user's answer of 2026-12-19).
     static func chipColors(_ palette: ReaderPalette) -> (text: UIColor, fill: UIColor) {
-        (palette.bg, palette.accent)
+        (palette.onAccent, palette.accent)
     }
 
     /// "<bookTitle> · ch. <chapterIndex + 1>"

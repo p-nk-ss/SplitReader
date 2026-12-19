@@ -39,6 +39,37 @@ struct ReaderPaletteTests {
         #expect(ReaderThemeKey.allCases.filter { ReaderPalette.of($0).isDark } == [.NIGHT, .AMOLED])
     }
 
+    /// The user's answer of 2026-12-19: text on the accent is white on a light palette, bg on a dark one.
+    @Test("onAccent: white on Paper and Sepia, the palette's bg on Night and AMOLED", arguments: table.indices)
+    func onAccent(_ row: Int) {
+        let key = Self.table[row].0
+        let p = ReaderPalette.of(key)
+        let expected: UInt32 = switch key {
+        case .PAPER, .SEPIA: 0xFFFFFF
+        case .NIGHT: 0x15171F
+        case .AMOLED: 0x000000
+        }
+        #expect(hex(p.onAccent) == expected, "\(key): \(String(hex(p.onAccent), radix: 16))")
+        // Reads better on the accent than the bg did (Paper: 3.95:1 before).
+        #expect(contrast(p.onAccent, p.accent) >= contrast(p.bg, p.accent), "\(key)")
+        #expect(contrast(p.onAccent, p.accent) >= 4.5, "\(key): \(contrast(p.onAccent, p.accent))")
+    }
+
+    /// WCAG contrast ratio of two opaque colours.
+    private func contrast(_ a: UIColor, _ b: UIColor) -> Double {
+        func luminance(_ c: UIColor) -> Double {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, al: CGFloat = 0
+            c.getRed(&r, green: &g, blue: &b, alpha: &al)
+            func linear(_ v: CGFloat) -> Double {
+                let v = Double(v)
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        let (la, lb) = (luminance(a), luminance(b))
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
     /// The colour as 0xRRGGBB in sRGB, alpha 1 required.
     private func hex(_ colour: UIColor) -> UInt32 {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0

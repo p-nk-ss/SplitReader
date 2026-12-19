@@ -11,6 +11,12 @@ struct ReaderPalette: Sendable {
     let bg, bg2, bg3, edge, rule, ink, ink2, ink3, ink4, accent, accentSoft, moss, mossSoft: UIColor
     let isDark: Bool
 
+    /// Text and symbols on an `accent` ground (a selected pill, a chip, a filled button): white on the
+    /// light palettes (`bg` on Paper's accent read 3.95:1; white reads 4.52:1), `bg` on the dark ones
+    /// (white on their light accent would read 2.6:1). The user's answer of 2026-12-19; Android puts
+    /// `bg` on every palette. The one place this pairing is decided.
+    var onAccent: UIColor { isDark ? bg : .white }
+
     static func of(_ key: ReaderThemeKey) -> ReaderPalette {
         switch key {
         case .PAPER: paper
