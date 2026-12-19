@@ -14,25 +14,39 @@ public enum SavedWordList {
 
     private static let millisPerDay: Int64 = 86_400_000
 
-    /// diff = (now - savedAt) / 86_400_000, truncated. diff <= 0 → "Today"; 1 → "Yesterday";
-    /// < 7 → "N days ago"; < 30 → "1 week ago" / "N weeks ago" (N = diff / 7); else "MMM yyyy" of
-    /// savedAt, en_US_POSIX, in `timeZone`.
+    /// days = the number of calendar days from `savedAt` to `now` in `calendar` (midnight to midnight
+    /// in its time zone). days <= 0 → "Today"; 1 → "Yesterday"; < 7 → "N days ago"; < 30 →
+    /// "1 week ago" / "N weeks ago" (N = days / 7); else "MMM yyyy" of savedAt, en_US_POSIX, in the
+    /// calendar's time zone.
     ///
-    /// Differs 4: "1 week ago" (Android: "1 weeks ago"), and a save time in the future reads "Today"
-    /// (Android: "-3 days ago"). The month label is English in the given time zone.
-    public static func relativeDate(_ savedAt: Int64, now: Int64, timeZone: TimeZone) -> String {
-        // Overflow-safe: an absurd savedAt must not trap.
+    /// Differs from Android: the days are calendar days, not whole 24-hour periods since `savedAt`
+    /// (the user's answer of 2026-12-19: a word saved at 23:00 reads "Yesterday" at 08:00 the next
+    /// morning, and a daylight-saving day counts as one day). Differs 4: "1 week ago" (Android:
+    /// "1 weeks ago"), and a save time in the future reads "Today" (Android: "-3 days ago"). The
+    /// month label is English.
+    public static func relativeDate(_ savedAt: Int64, now: Int64, calendar: Calendar) -> String {
+        guard savedAt < now else { return "Today" }
+        // Overflow-safe: an absurd savedAt must not trap. Over 40 days of milliseconds is 30 calendar
+        // days or more in any time zone (a day is 23 to 25 hours): no calendar arithmetic out there.
         let (diffMs, overflow) = now.subtractingReportingOverflow(savedAt)
-        let diffDays = overflow ? (savedAt > now ? Int64.min : Int64.max) / millisPerDay : diffMs / millisPerDay
-        switch diffDays {
+        if overflow || diffMs > 40 * millisPerDay { return monthLabel(savedAt, timeZone: calendar.timeZone) }
+        let days = calendarDays(from: savedAt, to: now, calendar)
+        switch days {
         case ...0: return "Today"
         case 1: return "Yesterday"
-        case ..<7: return "\(diffDays) days ago"
+        case ..<7: return "\(days) days ago"
         case ..<30:
-            let weeks = diffDays / 7
+            let weeks = days / 7
             return weeks == 1 ? "1 week ago" : "\(weeks) weeks ago"
-        default: return monthLabel(savedAt, timeZone: timeZone)
+        default: return monthLabel(savedAt, timeZone: calendar.timeZone)
         }
+    }
+
+    /// The days between the two instants' dates in `calendar`, each taken from its start of day.
+    private static func calendarDays(from savedAt: Int64, to now: Int64, _ calendar: Calendar) -> Int {
+        let start = calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(savedAt) / 1000))
+        let end = calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(now) / 1000))
+        return calendar.dateComponents([.day], from: start, to: end).day ?? 0
     }
 
     private static func monthLabel(_ savedAt: Int64, timeZone: TimeZone) -> String {
@@ -48,11 +62,11 @@ public enum SavedWordList {
     /// Kotlin `groupBy` of `relativeDate`, in the input's order (the list is savedAt DESC): groups by
     /// first appearance, each holding every word with its label in input order (a label that comes
     /// back later joins its first group). The view upper-cases the label.
-    public static func groups(_ words: [SavedWord], now: Int64, timeZone: TimeZone) -> [Group] {
+    public static func groups(_ words: [SavedWord], now: Int64, calendar: Calendar) -> [Group] {
         var labels: [String] = []
         var members: [String: [SavedWord]] = [:]
         for word in words {
-            let label = relativeDate(word.savedAt, now: now, timeZone: timeZone)
+            let label = relativeDate(word.savedAt, now: now, calendar: calendar)
             if members[label] == nil {
                 labels.append(label)
                 members[label] = [word]
@@ -61,6 +75,29 @@ public enum SavedWordList {
             }
         }
         return labels.map { Group(label: $0, words: members[$0] ?? []) }
+    }
+
+    /// What the list shows in place of its rows.
+    public enum Content: Equatable, Sendable {
+        /// The displayed list has words: the rows, by date.
+        case words
+        /// Words are saved, but a search or a language filter hides them all: "No words match", no hint.
+        case noMatch
+        /// No word is saved: "No saved words yet" and the long-press hint.
+        case noWords
+    }
+
+    /// Differs from Android (the user's answer of 2026-12-19): an empty displayed list while words
+    /// are saved is "no match", not "no saved words yet".
+    public static func content(displayed: Int, saved: Int) -> Content {
+        if displayed > 0 { return .words }
+        return saved > 0 ? .noMatch : .noWords
+    }
+
+    /// The count line: the displayed words' count, or every saved word's while the displayed list is
+    /// empty (a search that matches nothing reads "3 saved words", not "0 saved words").
+    public static func countLine(displayed: Int, saved: Int) -> String {
+        countText(displayed > 0 ? displayed : saved)
     }
 
     /// "1 saved word", "N saved words" (Plural.kt: "s" unless 1; "0 saved words").
