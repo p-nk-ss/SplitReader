@@ -105,6 +105,30 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the reader's view model gets the book's word saver over the container's saved words", .timeLimit(.minutes(1)))
+    func readerWordSaver() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let key = contentKey(try Data(contentsOf: fixture("cover-b.epub")))
+            await container.libraryViewModel.importBook(fixture("cover-b.epub"), displayName: "cover-b.epub").value
+            let viewModel = container.makeReaderViewModel(uri: key)
+            let saver = try #require(viewModel.wordSaver)
+            #expect(saver.uri == key)
+            let words = container.savedWordRepository.observeAll()
+            var iterator = words.makeAsyncIterator()
+            // The list before the save (an empty database); the next one is the save's.
+            _ = await iterator.next()
+
+            await saver.save(SaveWordRequest(
+                word: "Blue", contextSnippet: "The blue cover", sourceLang: .english, targetLang: .german,
+                bookUri: key, bookTitle: "The Blue Cover Book", chapterIndex: 0, paragraphIndex: 1,
+                translation: "blau"))?.value
+
+            let saved = try #require(await iterator.next())
+            #expect(saved.map { [$0.word, $0.sourceLang, $0.translation, $0.bookUri] } == [["blue", "en", "blau", key]])
+            #expect(saver.notice.text == "Saved to dictionary")
+        }
+    }
+
     @Test("a file opened from another app goes through the container to the library's view model")
     func incomingFilesHandOff() async throws {
         try await withContainer(plant: { paths in
@@ -219,7 +243,7 @@ struct AppContainerTests {
             let book = catalogBook()
             let outcome = try await container.openCatalogBook(book)
             #expect(outcome == .failed(message: "No internet connection."))
-            // The book's URL, then its mirror (the Gutenberg fallback), inside the one piece of work.
+            // The book's URL is the first download asked for, inside the one piece of work.
             #expect(transport.requested.dropFirst().first == book.epubUrl, "\(transport.requested)")
             let name = BackgroundCatalogRepository.workName
             #expect(log.all == ["begin \(name)", "threw \(name)"])

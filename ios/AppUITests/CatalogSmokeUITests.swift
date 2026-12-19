@@ -198,12 +198,6 @@ final class CatalogSmokeUITests: XCTestCase {
             format: "identifier BEGINSWITH 'catalog_read_' AND label BEGINSWITH %@", title + ", ")).firstMatch
     }
 
-    private func searchField(_ app: XCUIApplication) -> XCUIElement {
-        let field = app.searchFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 10), "the search field")
-        return field
-    }
-
     private func search(_ app: XCUIApplication, _ text: String) {
         let field = searchField(app)
         field.tap()

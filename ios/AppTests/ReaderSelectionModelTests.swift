@@ -610,5 +610,141 @@ struct ReaderSelectionModelTests {
             }
         }
     }
+
+    // MARK: - Save (Plan 4B; Review Focus 1)
+
+    /// A saver for `runBook` (uri "book") over an in-memory vocabulary; its notice never hides.
+    private static func saver() -> (ReaderWordSaver, FakeSavedWordRepository) {
+        let repository = FakeSavedWordRepository()
+        let saver = ReaderWordSaver(
+            uri: "book", save: SaveWordUseCase(repository: repository), crashReporter: .none,
+            notice: TransientNotice(clock: TestClock(), announce: { _ in }))
+        return (saver, repository)
+    }
+
+    @Test("saving uses the popup translation without a second request")
+    func saveUsesThePopupTranslation() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            let (saver, repository) = Self.saver()
+            let before = rig.transport.deeplRequests.count
+
+            let request = try #require(saver.request(from: model, book: Self.runBook))
+            // Awaited: the save has ended, so anything it asked the transport is in its log.
+            await saver.save(request)?.value
+
+            #expect(rig.transport.deeplRequests.dropFirst(before).map(\.text) == [], "requests made by the save")
+            #expect(repository.calls == [.insert(word: "run", sourceLang: "en")])
+            let row = try #require(repository.stored.first)
+            #expect([row.translation, row.sourceLang, row.targetLang] == ["[DEEPL] run", "en", "de"])
+        }
+    }
+
+    @Test("save does nothing until the translation is ready")
+    func saveWaitsForTheTranslation() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(Self.runBook)
+            let (saver, repository) = Self.saver()
+            let gate = AsyncGate()
+            rig.transport.hold("api.deepl.com", at: gate)
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            await eventually { model.selection?.translation == .translating(downloadProgress: nil) }
+
+            let request = saver.request(from: model, book: Self.runBook)
+            #expect(request == nil)
+            #expect(saver.save(request) == nil)
+
+            // The tap is not kept for later (its nil handle: nothing runs): the translation arriving
+            // saves nothing.
+            gate.open()
+            await eventually { model.selection?.translation == .ready(text: "[DEEPL] run", notice: nil) }
+            #expect(repository.calls == [], "saved before the translation was ready")
+        }
+    }
+
+    @Test("save does nothing when the translation failed")
+    func saveAfterAFailure() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.deepl)
+            let model = await rig.opened(Self.runBook)
+            let (saver, repository) = Self.saver()
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            await eventually { model.selection?.translation == .failed("DeepL API key isn't set") }
+
+            let request = saver.request(from: model, book: Self.runBook)
+            #expect(request == nil)
+            // A nil handle: nothing runs, so nothing can be stored later.
+            #expect(saver.save(request) == nil)
+            #expect(repository.calls == [], "saved a failed translation")
+        }
+    }
+
+    /// The selection the bubble showed is gone after each change, so Save has nothing to store.
+    @Test("a target, source or provider change leaves Save nothing to store", arguments: [Event.target, .source, .provider])
+    func saveAfterAChange(_ event: Event) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            let (saver, repository) = Self.saver()
+            try #require(saver.request(from: model, book: Self.runBook) != nil, "precondition: Save is ready")
+
+            switch event {
+            case .target: model.setTargetLanguage(.french)
+            case .source: model.setSourceLanguage(.french)
+            default: await model.selectProvider(.bergamot)
+            }
+            await eventually { model.selection == nil }
+
+            let request = saver.request(from: model, book: Self.runBook)
+            #expect(request == nil)
+            let save = saver.save(request)
+            #expect(save == nil)
+            await save?.value
+            #expect(repository.calls == [])
+        }
+    }
+
+    /// Kotlin `DownloadParagraphLanguageTest`'s case: a lookup made in the book's language before the
+    /// paragraph was told apart must not file its word under English.
+    @Test("a popup opened before the paragraph was found to be German is closed, never saved as English")
+    func staleEnglishPopupIsNeverSaved() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.quietDeeplModel(rig)
+            let (saver, repository) = Self.saver()
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+            await eventually { model.selection?.translation == .ready(text: "[DEEPL] walk", notice: nil) }
+            try #require(saver.request(from: model, book: Self.runBook)?.sourceLang == .english, "precondition")
+
+            model.receive(Self.notes([1: .needsModel(.german, .bergamot)]))
+
+            #expect(model.selection == nil)
+            let request = saver.request(from: model, book: Self.runBook)
+            #expect(request == nil)
+            // A nil handle: nothing runs, so nothing can be stored later.
+            #expect(saver.save(request) == nil)
+            #expect(repository.calls == [], "saved from the stale popup")
+        }
+    }
+
+    /// J-TRN-04 step 6: a word from a paragraph in another language is filed under that language.
+    @Test("a word on a paragraph translated from German is saved under German")
+    func wordFiledUnderItsParagraphsLanguage() async throws {
+        // Into French, so the paragraph's language, the book's and the target all differ.
+        try await withTranslationRig(preferences: Self.preferences(.french)) { rig in
+            let model = await Self.quietDeeplModel(rig)
+            let (saver, repository) = Self.saver()
+            model.receive(Self.notes([1: .translatedFrom(.german)]))
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+            await eventually {
+                if case .ready = model.selection?.translation { return true }
+                return false
+            }
+
+            await saver.save(try #require(saver.request(from: model, book: Self.runBook)))?.value
+
+            #expect(repository.calls == [.insert(word: "walk", sourceLang: "de")])
+            #expect(repository.stored.first?.targetLang == "fr")
+        }
+    }
 }
 #endif

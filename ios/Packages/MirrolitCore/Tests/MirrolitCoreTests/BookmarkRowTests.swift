@@ -20,59 +20,61 @@ import Testing
         Bookmark(id: id, bookUri: "uri", chapterIndex: chapter, paragraphIndex: paragraph, label: nil, createdAt: 0)
     }
 
-    private func row(_ bookmark: Bookmark, in book: Book) -> BookmarkRow {
+    private func row(
+        _ bookmark: Bookmark, in book: Book, sourceLocation: SourceLocation = #_sourceLocation
+    ) throws -> BookmarkRow {
         let rows = BookmarkRow.rows([bookmark], in: book)
-        #expect(rows.count == 1)
-        return rows[0]
+        #expect(rows.count == 1, sourceLocation: sourceLocation)
+        return try #require(rows.first, sourceLocation: sourceLocation)
     }
 
     // MARK: Caption
 
     @Test("the caption is the chapter's title, the pilcrow and the paragraph counted from 1")
-    func captionWithTitle() {
+    func captionWithTitle() throws {
         let b = book([
             ("One", ["a"]),
             ("Two", ["b"]),
             ("Chapter 3 — The Long Crossing", ["p0", "p1", "p2", "p3", "p4", "p5"]),
         ])
-        let r = row(mark(2, 4), in: b)
+        let r = try row(mark(2, 4), in: b)
         #expect(r.caption == "Chapter 3 — The Long Crossing · ¶ 5")
         #expect(r.chapterIndex == 2)
         #expect(r.paragraphIndex == 4)
     }
 
     @Test("a blank chapter title reads as \"Chapter N\"")
-    func captionBlankTitle() {
+    func captionBlankTitle() throws {
         let b = book([("  ", ["first"])])
-        #expect(row(mark(0, 0), in: b).caption == "Chapter 1 · ¶ 1")
+        #expect(try row(mark(0, 0), in: b).caption == "Chapter 1 · ¶ 1")
     }
 
     @Test("a chapter past the book's end still has a caption and has no preview")
-    func chapterPastEnd() {
+    func chapterPastEnd() throws {
         let b = book([("A", ["a"]), ("B", ["b"]), ("C", ["c"])])
-        let r = row(mark(7, 2), in: b)
+        let r = try row(mark(7, 2), in: b)
         #expect(r.caption == "Chapter 8 · ¶ 3")
         #expect(r.preview == "")
     }
 
     @Test("a paragraph past its chapter's end keeps the chapter's title and has no preview")
-    func paragraphPastEnd() {
+    func paragraphPastEnd() throws {
         let b = book([("Opening", ["a", "b"])])
-        let r = row(mark(0, 99), in: b)
+        let r = try row(mark(0, 99), in: b)
         #expect(r.caption == "Opening · ¶ 100")
         #expect(r.preview == "")
     }
 
     @Test("a negative paragraph has no preview and does not trap")
-    func negativeParagraph() {
+    func negativeParagraph() throws {
         let b = book([("Opening", ["a", "b"])])
-        #expect(row(mark(0, -1), in: b).preview == "")
+        #expect(try row(mark(0, -1), in: b).preview == "")
     }
 
     @Test("a negative chapter reads as missing and does not trap")
-    func negativeChapter() {
+    func negativeChapter() throws {
         let b = book([("Opening", ["a", "b"])])
-        let r = row(mark(-1, 0), in: b)
+        let r = try row(mark(-1, 0), in: b)
         #expect(r.caption == "Chapter 0 · ¶ 1")
         #expect(r.preview == "")
     }
@@ -80,29 +82,29 @@ import Testing
     // MARK: Preview
 
     @Test("a paragraph shorter than 80 units is shown whole, trimmed")
-    func previewShort() {
+    func previewShort() throws {
         let b = book([("C", ["  Call me Ishmael.\n"])])
-        #expect(row(mark(0, 0), in: b).preview == "Call me Ishmael.")
+        #expect(try row(mark(0, 0), in: b).preview == "Call me Ishmael.")
     }
 
     @Test("the cut comes before the trim: two spaces and 100 \"a\" give 78 \"a\"")
-    func previewCutThenTrim() {
+    func previewCutThenTrim() throws {
         let b = book([("C", ["  " + String(repeating: "a", count: 100)])])
-        #expect(row(mark(0, 0), in: b).preview == String(repeating: "a", count: 78))
+        #expect(try row(mark(0, 0), in: b).preview == String(repeating: "a", count: 78))
     }
 
     @Test("spaces at units 79-80 are trimmed off the cut")
-    func previewTrailingSpacesAtCut() {
+    func previewTrailingSpacesAtCut() throws {
         let text = String(repeating: "b", count: 78) + "  " + String(repeating: "c", count: 20)
         let b = book([("C", [text])])
-        #expect(row(mark(0, 0), in: b).preview == String(repeating: "b", count: 78))
+        #expect(try row(mark(0, 0), in: b).preview == String(repeating: "b", count: 78))
     }
 
     @Test("an emoji straddling the cut is dropped whole: 79 units")
-    func previewEmojiAtCut() {
+    func previewEmojiAtCut() throws {
         let text = String(repeating: "a", count: 79) + "😀" + "tail"
         let b = book([("C", [text])])
-        let preview = row(mark(0, 0), in: b).preview
+        let preview = try row(mark(0, 0), in: b).preview
         #expect(preview.utf16.count == 79)
         #expect(preview == String(repeating: "a", count: 79))
     }

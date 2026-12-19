@@ -39,6 +39,8 @@ final class ReaderViewModel {
     /// The book's bookmarks (nil only in tests that give none): their state and writes live there;
     /// the view model only jumps to one (`jumpToBookmark`).
     @ObservationIgnored let bookmarks: ReaderBookmarks?
+    /// The bubble's Save (nil only in tests that give none): its state and write live there.
+    @ObservationIgnored let wordSaver: ReaderWordSaver?
 
     /// The reading appearance now (the app's one `LiveAppearance`).
     var appearance: ReadingAppearance { live.value }
@@ -63,7 +65,8 @@ final class ReaderViewModel {
         uri: String, files: any BookFiles, parse: ParseBookUseCase, preferences: any ReadingPreferences,
         appearance: LiveAppearance, pictureSizes: PictureSizes,
         makeTranslation: ((String) -> ReaderTranslationModel)? = nil,
-        makeBookmarks: ((String) -> ReaderBookmarks)? = nil
+        makeBookmarks: ((String) -> ReaderBookmarks)? = nil,
+        makeWordSaver: ((String) -> ReaderWordSaver)? = nil
     ) {
         self.uri = uri
         self.files = files
@@ -73,6 +76,7 @@ final class ReaderViewModel {
         self.pictureSizes = pictureSizes
         translation = makeTranslation?(uri)
         bookmarks = makeBookmarks?(uri)
+        wordSaver = makeWordSaver?(uri)
         following = Task { [weak self, live] in
             for await value in Observations({ live.value }) {
                 guard let self else { return }

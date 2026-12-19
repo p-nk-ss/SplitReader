@@ -17,6 +17,8 @@ final class AppContainer {
     let library: any BookLibraryRepository
     /// The bookmarks on the app database: each reader's `ReaderBookmarks` writes through it.
     let bookmarkRepository: any BookmarkRepository
+    /// The saved words on the app database: each reader's `ReaderWordSaver` saves through it.
+    let savedWordRepository: any SavedWordRepository
     let files: any BookFiles
     let preferences: any ReadingPreferences
     /// The reading appearance every screen draws with (Settings, the app's scheme and tint, the reader).
@@ -87,6 +89,7 @@ final class AppContainer {
         let addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement, lock: lock)
         self.library = library
         bookmarkRepository = BookmarkRepositoryImpl(database: database, crashReporter: crashReporter)
+        savedWordRepository = SavedWordRepositoryImpl(database: database, crashReporter: crashReporter)
         self.files = files
         self.entitlement = entitlement
         self.preferences = preferences
@@ -140,6 +143,12 @@ final class AppContainer {
     private(set) lazy var catalogViewModel = CatalogViewModel(
         catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep)
 
+    /// The Words screen's view model: one for the app's life (its streams are followed only while
+    /// the screen shows).
+    private(set) lazy var wordsViewModel = WordsViewModel(
+        repository: savedWordRepository, crashReporter: crashReporter, notice: TransientNotice(),
+        now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
+
     /// The catalog rows' covers, through the catalog's transport: one cache for the app's life.
     private(set) lazy var catalogCovers = CatalogCovers(transport: catalogTransport)
 
@@ -154,6 +163,11 @@ final class AppContainer {
             },
             makeBookmarks: { [bookmarkRepository, crashReporter] uri in
                 ReaderBookmarks(uri: uri, repository: bookmarkRepository, crashReporter: crashReporter)
+            },
+            makeWordSaver: { [savedWordRepository, crashReporter] uri in
+                ReaderWordSaver(
+                    uri: uri, save: SaveWordUseCase(repository: savedWordRepository),
+                    crashReporter: crashReporter, notice: TransientNotice())
             })
     }
 

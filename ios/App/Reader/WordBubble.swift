@@ -4,9 +4,13 @@ import SwiftUI
 /// What the word bubble shows for a selection (`TranslationBubble`, `ReaderPane.kt:141-270`; reader
 /// notes §7.3): the header, the selected text and the body by the translation's state. The bubble
 /// shows the text a state carries and composes none of its own (a failure's message comes from the
-/// use case, `SelectionText.lookup` or `SelectionTranslator`). No Save and no Listen until Phase 4
-/// ("Differs" 2).
+/// use case, `SelectionText.lookup` or `SelectionTranslator`). Save for a WORD selection (Plan 4B);
+/// no Listen until 4C.
 struct WordBubbleContent: Equatable {
+    /// The Save chip: none for a SENTENCE (POP-011); enabled only when there is something to store
+    /// (a `.ready` WORD selection: Save never translates).
+    enum SaveButton: Equatable { case hidden, disabled, enabled }
+
     enum Body: Equatable {
         /// A handle is being dragged: "Release to translate".
         case pending(String)
@@ -30,11 +34,14 @@ struct WordBubbleContent: Equatable {
     let header: String
     let selected: String
     let body: Body
+    var save: SaveButton = .hidden
 
     /// The bubble for `s`. `source` and `target` are the reader's languages: the fallback line names
     /// them as the reader's fallback strip does (Kotlin passes the reader's `sourceLang` and
     /// `targetLang`); with no source (an untranslatable book, never translated) there is no line.
-    static func make(_ s: WordSelection, source: Language?, target: Language) -> WordBubbleContent {
+    /// Save is `.hidden` for a `.sentence`; else `.enabled` when `canSave` (the screen has a save
+    /// request: a `.ready` WORD selection), `.disabled` otherwise.
+    static func make(_ s: WordSelection, source: Language?, target: Language, canSave: Bool = false) -> WordBubbleContent {
         let body: Body = switch s.translation {
         case .pending:
             .pending("Release to translate")
@@ -54,7 +61,8 @@ struct WordBubbleContent: Equatable {
         case .failed(let message):
             .failed(message)
         }
-        return WordBubbleContent(header: s.type == .word ? "WORD" : "SENTENCE", selected: s.word, body: body)
+        let save: SaveButton = s.type == .sentence ? .hidden : canSave ? .enabled : .disabled
+        return WordBubbleContent(header: s.type == .word ? "WORD" : "SENTENCE", selected: s.word, body: body, save: save)
     }
 
     /// What VoiceOver says when the bubble goes from `old` to `new`: the whole bubble when it appears,
@@ -73,15 +81,18 @@ struct WordBubbleContent: Equatable {
 }
 
 /// The bubble (reader notes §7.3): `bg2`, a 1 pt `edge`, radius 14, 16 pt inside, 10 pt between
-/// the parts. Header and Close, the selected text (6 lines at most), a rule, the body. Taps on it
-/// never reach the list (it is reader chrome). At large text sizes the part under the
-/// header scrolls inside `maxHeight`. Every part has its own accessibility id; the container's
+/// the parts. Header and Close, the selected text (6 lines at most), a rule, the body, and unless
+/// Save is hidden a rule and the chip row (`ReaderPane.kt:252-268`). Taps on it
+/// never reach the list (it is reader chrome). When the bubble is taller than `maxHeight`
+/// the text between the header and the chip row scrolls; the header and the chip row stay whole. Every part has its own accessibility id; the container's
 /// (`reader_word_popup`) only contains them.
 struct WordBubble: View {
     let content: WordBubbleContent
     let palette: ReaderPalette
-    /// The bubble's height limit (half the reader).
+    /// The bubble's height limit (`ReaderBottomChrome.bubbleCap(readerHeight:)`).
     let maxHeight: CGFloat
+    /// The Save chip's action (declared before `onClose`, so a trailing closure stays Close).
+    var onSave: () -> Void = {}
     let onClose: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -93,15 +104,22 @@ struct WordBubble: View {
     static let radius: CGFloat = 14
     static let selectedLines = 6
     static let translationLines = 8
+    /// The chip row's gap between chips (4C puts Listen before Save).
+    static let chipSpacing: CGFloat = 8
 
     var body: some View {
         HeightCap(cap: maxHeight) {
             VStack(alignment: .leading, spacing: Self.spacing) {
                 header
-                // Below the header: whole when it fits, otherwise scrolling in what is left.
+                // Below the header: whole when it fits, otherwise scrolling in what is left; the
+                // chip row stays whole under it (Android always shows its chips).
                 ViewThatFits(in: .vertical) {
                     details
                     ScrollView { details }
+                }
+                if content.save != .hidden {
+                    rule
+                    chips.fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(Self.innerPadding)
@@ -161,6 +179,14 @@ struct WordBubble: View {
         }
     }
 
+    /// The chip row (`ReaderPane.kt:252-268`): Save only until 4C puts Listen before it.
+    private var chips: some View {
+        HStack(spacing: Self.chipSpacing) {
+            BubbleChip(label: "Save", enabled: content.save == .enabled, palette: palette, action: onSave)
+                .accessibilityIdentifier("word_popup_save")
+        }
+    }
+
     @ViewBuilder
     private var bodyView: some View {
         switch content.body {
@@ -209,6 +235,40 @@ struct WordBubble: View {
     }
 }
 
+/// `BubbleChip` (`ReaderPane.kt:272-297`): an italic serif 11 label in `ink2`, a 1 pt `edge` border
+/// with radius 6, 12 × 10 pt inside, an equal share of the row's width; at least 44 pt tall ("Differs"
+/// 12); at 0.4 and not enabled while disabled.
+private struct BubbleChip: View {
+    static let radius: CGFloat = 6
+    static let minHeight: CGFloat = 44
+
+    let label: String
+    let enabled: Bool
+    let palette: ReaderPalette
+    let action: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(ChromeFonts.serif(11, italic: true, dynamicType: dynamicType))
+                .foregroundStyle(Color(palette.ink2))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: Self.minHeight)
+                .overlay(RoundedRectangle(cornerRadius: Self.radius).strokeBorder(Color(palette.edge), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: Self.radius))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+        .accessibilityLabel(label)
+    }
+}
+
 /// Offers its one subview at most `cap` points of height and takes the subview's own size: a
 /// height limit that does not grow a short bubble to the limit (as `frame(maxHeight:)` would).
 private struct HeightCap: Layout {
@@ -227,10 +287,23 @@ private struct HeightCap: Layout {
 
 /// The reader's bottom chrome, laid over the list (never resizing it, never moving its text): the
 /// word bubble above the footer while the bars show, at the bottom safe-area edge while they are
-/// hidden ("Differs" 3), at most 520 pt wide, 16 pt from the edges, at most half the reader high.
+/// hidden ("Differs" 3), at most 520 pt wide, 16 pt from the edges, at most `bubbleCap` high.
 /// The bubble's identity follows "a selection is shown", so a re-press replaces its content without
 /// animating it out and in.
 struct ReaderBottomChrome<Bubble: View, Footer: View>: ViewModifier {
+    /// The least height cap: an ordinary one-word bubble with its chip row (177 pt at the default
+    /// text size) fits whole on a phone in landscape, where half the reader less 32 is about 154 pt.
+    static var bubbleCapFloor: CGFloat { 190 }
+
+    /// The bubble's height limit in a reader `height` points high (the safe area's height): half of
+    /// it less the bubble's outer padding, at least `bubbleCapFloor`, never more than the reader less
+    /// that padding (the bubble cannot leave the screen; above the footer the stack leaves it less).
+    /// The list does not move for the bubble (Plan 2D: a covered line is scrolled to by the reader).
+    static func bubbleCap(readerHeight height: CGFloat) -> CGFloat {
+        let padding = 2 * WordBubble.outerPadding
+        return max(0, min(max(height / 2 - padding, bubbleCapFloor), height - padding))
+    }
+
     let bubbleShown: Bool
     let barsVisible: Bool
     @ViewBuilder let bubble: (_ maxHeight: CGFloat) -> Bubble
@@ -242,7 +315,7 @@ struct ReaderBottomChrome<Bubble: View, Footer: View>: ViewModifier {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     if bubbleShown {
-                        bubble(max(0, proxy.size.height / 2 - 2 * WordBubble.outerPadding))
+                        bubble(Self.bubbleCap(readerHeight: proxy.size.height))
                             .readerChrome()
                             .frame(maxWidth: WordBubble.maxWidth)
                             .padding(WordBubble.outerPadding)

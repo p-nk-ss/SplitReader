@@ -2,10 +2,20 @@ import Foundation
 import SwiftSoup
 
 /// Standard Ebooks' public listing HTML (`/ebooks?query=…`; its OPDS feed is for patrons only),
-/// as Kotlin `StandardEbooksCatalogClient.parseListing`. Each `<li typeof="schema:Book">` gives an
+/// as Kotlin `StandardEbooksCatalogClient.parseListing`, except that an item is matched by one
+/// `typeof` token (see `bookItems`). Each `<li typeof="schema:Book">` gives an
 /// `author/title` slug; the EPUB and the default cover are built from it.
 public enum StandardEbooksListing {
     private static let host = "https://standardebooks.org"
+
+    /// `typeof` holds a list of types: each selector takes one whitespace-separated token of it,
+    /// ignoring case as `=` did. SwiftSoup's `~=` is a regular expression (Jsoup's), not CSS's
+    /// word match, so the token's edges are spelled out. This differs from Android on purpose:
+    /// Kotlin's `li[typeof=schema:Book]` matches only a value that is exactly that one type, so an
+    /// item listing several types (`typeof="schema:Book schema:CreativeWork"`) is found here and
+    /// skipped there (Android has no results-markup check).
+    private static let bookItems = #"li[typeof~=(?i)(^|\s)schema:Book(\s|$)]"#
+    private static let resultsMarkup = #"[typeof~=(?i)(^|\s)schema:SearchResultsPage(\s|$)]"#
 
     /// The listing, with `?query=<q>` when the query is not blank.
     public static func searchURL(_ query: String) -> URL {
@@ -22,10 +32,10 @@ public enum StandardEbooksListing {
     public static func books(fromHTML html: String) throws -> [CatalogBook] {
         guard html.range(of: "<html", options: [.caseInsensitive, .literal]) != nil,
               let doc = try? SwiftSoup.parse(html, host),
-              let items = try? doc.select("li[typeof=schema:Book]")
+              let items = try? doc.select(bookItems)
         else { throw CatalogAnswerError() }
         if items.isEmpty() {
-            guard let marker = try? doc.select("[typeof=schema:SearchResultsPage]"), !marker.isEmpty()
+            guard let marker = try? doc.select(resultsMarkup), !marker.isEmpty()
             else { throw CatalogAnswerError() }
         }
         return items.array().compactMap(book)

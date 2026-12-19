@@ -187,10 +187,20 @@ final class FakeCatalogRepository: CatalogRepository, @unchecked Sendable {
             _searches.append(Search(query: query, source: source, page: page))
             return (_searches.count - 1, _searchFailure, _holdsSearches, _listing)
         }
-        searchCalls.bump()
-        activity?.bump()
-        if let failure { throw failure }
-        guard holds else { return CatalogPage(books: listing, hasNext: false) }
+        // Counted once the search is answered or held: a test that waits for the count may release
+        // it at once.
+        func counted() {
+            searchCalls.bump()
+            activity?.bump()
+        }
+        if let failure {
+            counted()
+            throw failure
+        }
+        guard holds else {
+            counted()
+            return CatalogPage(books: listing, hasNext: false)
+        }
         let books = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<[CatalogBook], any Error>) in
                 // Cancelled before it was held: as `onCancel` says.
@@ -205,6 +215,7 @@ final class FakeCatalogRepository: CatalogRepository, @unchecked Sendable {
                     held[index] = c
                     return nil
                 }
+                counted()
                 if let early { c.resume(throwing: early) }
             }
         } onCancel: {

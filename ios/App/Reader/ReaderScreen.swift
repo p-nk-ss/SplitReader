@@ -174,13 +174,26 @@ private struct ReaderReady: View {
                         palette: palette, onSwitchTranslator: { showTranslatorPicker = true },
                         onShowBars: { bars.show() }, onChooseLanguage: { languagePicker = .source })
                 }
+                // Save's result, under the banners (at the top safe area while the bars hide); it
+                // takes no touches, so it is not chrome.
+                if let text = viewModel.wordSaver?.notice.text {
+                    TransientNoticeView(text: text, palette: palette)
+                        .padding(.top, 8)
+                        .padding(.horizontal, 16)
+                        .transition(.opacity)
+                }
             }
+            .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: viewModel.wordSaver?.notice.text)
         }
         .modifier(ReaderBottomChrome(
             bubbleShown: bubble != nil, barsVisible: bars.visible,
             bubble: { maxHeight in
                 if let bubble {
-                    WordBubble(content: bubble, palette: palette, maxHeight: maxHeight) {
+                    // Save keeps the selection (Kotlin's `onSaveWord` does not dismiss).
+                    WordBubble(
+                        content: bubble, palette: palette, maxHeight: maxHeight,
+                        onSave: { viewModel.wordSaver?.save(saveRequest) }
+                    ) {
                         translation?.clearSelection()
                     }
                 }
@@ -282,7 +295,13 @@ private struct ReaderReady: View {
     /// The bubble for the model's selection, nil while none is shown.
     private var bubble: WordBubbleContent? {
         guard let translation, let selection = translation.selection else { return nil }
-        return WordBubbleContent.make(selection, source: translation.source, target: translation.target)
+        return WordBubbleContent.make(
+            selection, source: translation.source, target: translation.target, canSave: saveRequest != nil)
+    }
+
+    /// What Save would store now: nil unless the selection is a WORD with a `.ready` translation.
+    private var saveRequest: SaveWordRequest? {
+        translation.flatMap { viewModel.wordSaver?.request(from: $0, book: content.book) }
     }
 
     /// The model's request for iOS's download sheet; the sheet's host sets it back to nil.
