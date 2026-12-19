@@ -97,7 +97,7 @@ struct ReaderWordSaverTests {
 
         #expect(task == nil)
         #expect(!saver.isSaving)
-        await settle(.milliseconds(100))
+        // No handle: nothing runs, so nothing can be called or shown later.
         #expect(repository.calls.isEmpty)
         #expect(saver.notice.text == nil)
         #expect(announced.texts.isEmpty)

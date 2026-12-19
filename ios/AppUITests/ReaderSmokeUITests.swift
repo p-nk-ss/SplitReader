@@ -1068,15 +1068,20 @@ final class ReaderSmokeUITests: XCTestCase {
         screenshot(app, "words-list")
         // The row's swipe action asks first; Cancel keeps the word. On the iPhone the swipe stops at
         // its Delete button; on the iPad's wider row the same swipe goes all the way, which performs
-        // the action at once (the alert shows without a tap).
+        // the action at once (the alert shows without a tap). The swipe's button is looked for in the
+        // list only, so it can never be the alert's Delete (seen on the iPad: after the swipe the
+        // list has no Delete button and the app's only one is the alert's).
         let alert = app.alerts["Delete word"]
-        let swipeDelete = app.buttons["Delete"].firstMatch
+        let swipeDelete = app.collectionViews.buttons["Delete"].firstMatch
         row.swipeLeft()
         XCTAssertTrue(waitUntil(timeout: 5) { alert.exists || swipeDelete.exists }, "a swipe on the row shows Delete")
         if !alert.exists { swipeDelete.tap() }
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "the swipe's Delete asks first")
         alert.buttons["Cancel"].tap()
-        XCTAssertTrue(waitForAbsence(alert, timeout: 5), "Cancel closes the alert")
+        // A precondition, not a claim about the app: the system closes an alert on any of its
+        // buttons, even with Cancel's action emptied (seen). What the app owns is that the alert
+        // stays closed, checked at the next change of the screen below.
+        XCTAssertTrue(waitForAbsence(alert, timeout: 5), "precondition: the system closes the alert on Cancel")
         XCTAssertTrue(row.exists, "… and keeps the word")
         XCTAssertEqual(count.label, "1 saved word")
 
@@ -1084,6 +1089,9 @@ final class ReaderSmokeUITests: XCTestCase {
         let field = searchField(app)
         field.tap()
         field.typeText("zz")
+        // The screen changed under the closed alert: a delete still pending would show it again. A
+        // query, not an action: an action would let XCUITest's interruption monitor close it.
+        XCTAssertFalse(alert.waitForExistence(timeout: 2), "the cancelled delete's alert does not come back")
         XCTAssertTrue(empty.waitForExistence(timeout: 5), "\"zz\" finds nothing")
         let prefix = String(word.prefix(2))
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2) + prefix)
@@ -1091,10 +1099,17 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertFalse(empty.exists, "… and the list is not empty")
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: prefix.count) + "%")
         XCTAssertTrue(empty.waitForExistence(timeout: 5), "\"%\" is literal and finds nothing")
-        // The search ends with its field emptied: no "Cancel" button showed beside the focused field
-        // on either simulator (iOS 26).
-        field.typeText(XCUIKeyboardKey.delete.rawValue)
-        XCTAssertTrue(row.waitForExistence(timeout: 5), "the search emptied lists the word again")
+        // The search ends as a user ends it. On the iPhone (iOS 26) the focused field has a "Close"
+        // button beside it in the navigation bar (the old "Cancel"), which empties the search; on the
+        // iPad there is none (only the field's own "Clear text"), so the field is emptied.
+        let close = app.navigationBars["Words"].buttons["Close"]
+        if close.exists {
+            close.tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "Close ends the search and lists the word again")
+        } else {
+            field.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "the search emptied lists the word again")
+        }
 
         // 6. The detail.
         row.tap()

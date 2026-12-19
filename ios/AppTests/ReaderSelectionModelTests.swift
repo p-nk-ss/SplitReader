@@ -630,8 +630,8 @@ struct ReaderSelectionModelTests {
             let before = rig.transport.deeplRequests.count
 
             let request = try #require(saver.request(from: model, book: Self.runBook))
+            // Awaited: the save has ended, so anything it asked the transport is in its log.
             await saver.save(request)?.value
-            await settle(.milliseconds(100))
 
             #expect(rig.transport.deeplRequests.dropFirst(before).map(\.text) == [], "requests made by the save")
             #expect(repository.calls == [.insert(word: "run", sourceLang: "en")])
@@ -655,10 +655,10 @@ struct ReaderSelectionModelTests {
             #expect(request == nil)
             #expect(saver.save(request) == nil)
 
-            // The tap is not kept for later: the translation arriving saves nothing.
+            // The tap is not kept for later (its nil handle: nothing runs): the translation arriving
+            // saves nothing.
             gate.open()
             await eventually { model.selection?.translation == .ready(text: "[DEEPL] run", notice: nil) }
-            await settle(.milliseconds(100))
             #expect(repository.calls == [], "saved before the translation was ready")
         }
     }
@@ -674,8 +674,8 @@ struct ReaderSelectionModelTests {
 
             let request = saver.request(from: model, book: Self.runBook)
             #expect(request == nil)
-            saver.save(request)
-            await settle(.milliseconds(100))
+            // A nil handle: nothing runs, so nothing can be stored later.
+            #expect(saver.save(request) == nil)
             #expect(repository.calls == [], "saved a failed translation")
         }
     }
@@ -720,8 +720,8 @@ struct ReaderSelectionModelTests {
             #expect(model.selection == nil)
             let request = saver.request(from: model, book: Self.runBook)
             #expect(request == nil)
-            saver.save(request)
-            await settle(.milliseconds(100))
+            // A nil handle: nothing runs, so nothing can be stored later.
+            #expect(saver.save(request) == nil)
             #expect(repository.calls == [], "saved from the stale popup")
         }
     }
