@@ -52,6 +52,7 @@ final class CatalogSmokeUITests: XCTestCase {
         openTab(app, "Catalog")
         XCTAssertTrue(app.staticTexts["POPULAR"].waitForExistence(timeout: 30), "1: the popular label")
         XCTAssertTrue(row(app, titled: pride).waitForExistence(timeout: 10), "1: Pride and Prejudice is listed")
+        screenshot(app, "catalog")
 
         // 2. A search shows its results; clearing the field shows the popular list again.
         search(app, "dickens")
@@ -100,6 +101,7 @@ final class CatalogSmokeUITests: XCTestCase {
         XCTAssertTrue(banner.waitForExistence(timeout: 30), "5: the error banner")
         XCTAssertTrue(banner.staticTexts["No internet connection."].exists, "5: the offline message")
         XCTAssertFalse(banner.buttons["Retry"].exists, "5: a failed download has no Retry")
+        screenshot(app, "catalog-banner")
         banner.buttons["Dismiss"].tap()
         XCTAssertTrue(waitForAbsence(banner, timeout: 5), "5: Dismiss removes the banner")
 
@@ -215,7 +217,15 @@ final class CatalogSmokeUITests: XCTestCase {
     private func pickSource(_ app: XCUIApplication, _ name: String) {
         let segment = app.segmentedControls["catalog_source_picker"].buttons[name]
         XCTAssertTrue(segment.waitForExistence(timeout: 10), "the \(name) segment")
+        let searching = (app.searchFields.firstMatch.value(forKey: "hasKeyboardFocus") as? Bool) == true
         segment.tap()
+        // On the iPad a tap outside the active search field (the always-shown drawer field) only
+        // ends the search — the title and the tab bar come back — and selects nothing (seen in the
+        // simulator, iOS 26.5). A user taps the segment again; so does the test.
+        if UIDevice.current.userInterfaceIdiom == .pad, searching, !segment.isSelected {
+            segment.tap()
+        }
+        XCTAssertTrue(segment.isSelected, "the \(name) segment is selected")
     }
 
     /// The reader shows the downloaded book (tiny.epub) from its first text.
@@ -272,5 +282,22 @@ final class CatalogSmokeUITests: XCTestCase {
         }
         XCTFail("repository root not found above \(#filePath)")
         return url
+    }
+
+    /// Attaches a screenshot named `<name>-<iphone|ipad>-light` and, when asked, writes it to the
+    /// screenshot folder (as `LibrarySmokeUITests` does).
+    private func screenshot(_ app: XCUIApplication, _ name: String) {
+        let environment = ProcessInfo.processInfo.environment
+        let device = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        let fullName = "\(name)-\(device)-\(environment["MIRROLIT_APPEARANCE"] ?? "light")"
+        let shot = app.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = fullName
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let folder = environment["MIRROLIT_SCREENSHOT_DIR"] {
+            let file = URL(fileURLWithPath: folder).appendingPathComponent("\(fullName).png")
+            XCTAssertNoThrow(try shot.pngRepresentation.write(to: file))
+        }
     }
 }
