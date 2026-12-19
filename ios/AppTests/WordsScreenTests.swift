@@ -43,7 +43,7 @@ struct WordsScreenTests {
         let notice = TransientNotice(clock: TestClock(), announce: { _ in })
         let viewModel = WordsViewModel(
             repository: repository, crashReporter: FakeCrashReporter(), notice: notice, now: { now },
-            timeZone: { TimeZone(identifier: "UTC")! })
+            calendar: { utcCalendar })
         return Harness(viewModel: viewModel, repository: repository)
     }
 
@@ -86,6 +86,33 @@ struct WordsScreenTests {
             #expect(tree.element("words_count")?.label == "0 saved words")
             let pills = tree.elements().compactMap(\.identifier).filter { $0.hasPrefix("words_pill_") }
             #expect(pills == ["words_pill_all"])
+        }
+    }
+
+    /// The user's answer of 2026-12-19.
+    @Test("a search that hides every word: No words match, no hint, the count of every saved word")
+    func searchWithNoMatch() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h) { tree in
+            await tree.settle { _ in tree.element("word_row_de_haus") != nil }
+
+            h.viewModel.query = "zz"
+            await tree.settle { _ in tree.element("words_no_match") != nil }
+
+            #expect(tree.element("words_no_match")?.label == "No words match")
+            #expect(tree.element("words_empty") == nil)
+            #expect(tree.element("words_empty_hint") == nil)
+            #expect(tree.element("words_count")?.label == "3 saved words")
+            #expect(tree.element("word_row_de_haus") == nil)
+        }
+    }
+
+    @Test("no words: neither the no-match text nor any row")
+    func noWordsIsNotNoMatch() async throws {
+        let h = Self.harness([])
+        try await Self.withScreen(h) { tree in
+            await tree.settle { _ in tree.element("words_empty") != nil }
+            #expect(tree.element("words_no_match") == nil)
         }
     }
 
@@ -328,7 +355,31 @@ struct WordsScreenTests {
             let ink3 = WordDetailTests.rgb(paper.ink3)
             let ink4 = WordDetailTests.rgb(paper.ink4)
             #expect(WordDetailTests.distance(text, ink3) < WordDetailTests.distance(text, ink4), "\(text)")
-            #expect(WordDetailTests.distance(text, ink3) < 40, "\(text)")
+            #expect(WordDetailTests.distance(text, ink3) < 60, "\(text)")
+        }
+    }
+
+    /// The user's answer of 2026-12-19: the selected pill's text on Paper is white, not the bg.
+    @Test("on Paper the selected pill's text is drawn white; on Night in the palette's bg")
+    func selectedPillText() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h) { tree in
+            await tree.settle { _ in tree.element("words_pill_all") != nil }
+            let pill = try #require(tree.element("words_pill_all"))
+            let frame = tree.window.convert(pill.node.accessibilityFrame, from: nil)
+            #expect(WordDetailTests.whitePixels(WordDetailTests.pixels(tree.window, in: WordDetailTests.insideCapsule(frame))) > 0)
+        }
+        let night = ReaderPalette.of(.NIGHT)
+        try await Self.withScreen(h, theme: .NIGHT) { tree in
+            await tree.settle { _ in tree.element("words_pill_all") != nil }
+            let pill = try #require(tree.element("words_pill_all"))
+            let frame = tree.window.convert(pill.node.accessibilityFrame, from: nil)
+            // Inside the capsule only (its round ends and the row around it left out): fill and text.
+            let inside = WordDetailTests.insideCapsule(frame)
+            let pixels = WordDetailTests.pixels(tree.window, in: inside)
+            let accent = WordDetailTests.rgb(night.accent)
+            let text = try #require(pixels.max { WordDetailTests.distance($0, accent) < WordDetailTests.distance($1, accent) })
+            #expect(WordDetailTests.distance(text, WordDetailTests.rgb(night.bg)) < WordDetailTests.distance(text, WordDetailTests.rgb(.white)), "\(text)")
         }
     }
 

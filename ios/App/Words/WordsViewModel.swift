@@ -52,7 +52,13 @@ final class WordsViewModel {
     @ObservationIgnored private let repository: any SavedWordRepository
     @ObservationIgnored private let crashReporter: any CrashReporter
     @ObservationIgnored private let now: () -> Int64
-    @ObservationIgnored private let timeZone: () -> TimeZone
+    /// The calendar the date groups count days in (the device's current one, its time zone included).
+    @ObservationIgnored private let calendar: () -> Calendar
+    /// How long `follow` waits before it observes again a stream that ended by itself.
+    nonisolated static let restartDelay: Duration = .seconds(2)
+    /// Waits before a stream that ended by itself is observed again; returns early when the calling
+    /// task is cancelled (the app's sleeps `restartDelay`; tests pass a gate).
+    @ObservationIgnored private let restartPause: () async -> Void
     /// `follow` is running.
     @ObservationIgnored private var following = false
     /// The calls of `follow` waiting for the running one to end.
@@ -68,13 +74,15 @@ final class WordsViewModel {
 
     init(
         repository: any SavedWordRepository, crashReporter: any CrashReporter, notice: TransientNotice,
-        now: @escaping () -> Int64, timeZone: @escaping () -> TimeZone = { .current }
+        now: @escaping () -> Int64, calendar: @escaping () -> Calendar = { .current },
+        restartPause: @escaping () async -> Void = { try? await Task.sleep(for: WordsViewModel.restartDelay) }
     ) {
         self.repository = repository
         self.crashReporter = crashReporter
         self.notice = notice
         self.now = now
-        self.timeZone = timeZone
+        self.calendar = calendar
+        self.restartPause = restartPause
     }
 
     /// The word of `allWords` with `selectedID`: nil once it is deleted (until the next list clears
@@ -85,32 +93,45 @@ final class WordsViewModel {
     }
 
     var languages: [String] { SavedWordList.languages(allWords) }
-    var groups: [SavedWordList.Group] { SavedWordList.groups(words, now: now(), timeZone: timeZone()) }
-    var countText: String { SavedWordList.countText(words.count) }
+    var groups: [SavedWordList.Group] { SavedWordList.groups(words, now: now(), calendar: calendar()) }
+    /// The rows, "No words match" (saved words all hidden by the search or the filter), or "No saved
+    /// words yet".
+    var content: SavedWordList.Content { SavedWordList.content(displayed: words.count, saved: allWords.count) }
+    var countText: String { SavedWordList.countLine(displayed: words.count, saved: allWords.count) }
 
-    /// Follows observeAll and the displayed stream until the calling task is cancelled (or every
-    /// word's stream ends); a change of `filter` or `query` replaces the displayed stream. Every
-    /// stream it made has ended, and every iteration with it, when it returns. A second call while
-    /// one runs waits until that one ends (or its own task is cancelled), then follows: the screen's
-    /// `.task`, cancelled when the tab is left and started anew when it is re-entered, can start the
-    /// next call before the cancelled one has left its loop. The screen must be its one caller.
+    /// Follows observeAll and the displayed stream until the calling task is cancelled; a change of
+    /// `filter` or `query` replaces the displayed stream. When every word's stream ends by itself (a
+    /// database read failure) the lists keep their last value, and after `restartPause` both streams
+    /// are made anew (the user's answer of 2026-12-19: a delete then showed "Word deleted" while the
+    /// word stayed): never at once, so a stream that ends at once is asked again once per pause, and a
+    /// cancellation during the pause ends the call. Every stream it made has ended, and every
+    /// iteration with it, when it returns. A second call while one runs (in its pause too) waits until
+    /// that one ends (or its own task is cancelled), then follows: the screen's `.task`, cancelled
+    /// when the tab is left and started anew when it is re-entered, can start the next call before
+    /// the cancelled one has left its loop. The screen must be its one caller.
     func follow() async {
         while following {
             guard !Task.isCancelled else { return }
             await followEnded()
         }
         following = true
-        let all = repository.observeAll()
-        startDisplayed()
-        for await list in all {
-            allWords = list
-            if let id = selectedID, !list.contains(where: { $0.id == id }) {
-                selectedID = nil
+        repeat {
+            let all = repository.observeAll()
+            startDisplayed()
+            for await list in all {
+                allWords = list
+                if let id = selectedID, !list.contains(where: { $0.id == id }) {
+                    selectedID = nil
+                }
+                if case let .language(code) = filter, !list.contains(where: { $0.sourceLang == code }) {
+                    filter = .all
+                }
             }
-            if case let .language(code) = filter, !list.contains(where: { $0.sourceLang == code }) {
-                filter = .all
-            }
-        }
+            // Ended by itself unless cancelled: observed again after the pause (which a cancellation
+            // ends early).
+            guard !Task.isCancelled else { break }
+            await restartPause()
+        } while !Task.isCancelled
         // Off before the waits below: a change made while they run is only stored.
         following = false
         let running = Array(iterations.values)

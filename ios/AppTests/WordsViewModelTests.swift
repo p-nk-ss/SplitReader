@@ -39,6 +39,19 @@ struct WordsViewModelTests {
         let repository: FakeSavedWordRepository
         let crashReporter: FakeCrashReporter
         let announced: Announced
+        let pauses: Pauses
+    }
+
+    /// `follow`'s restart pause: counts each pause begun, and holds it until `gate` opens (or the
+    /// waiting task is cancelled).
+    @MainActor final class Pauses {
+        private(set) var begun = 0
+        let gate = AsyncGate()
+
+        func pause() async {
+            begun += 1
+            await gate.wait()
+        }
     }
 
     private static func harness(_ words: [SavedWord] = seeded) -> Harness {
@@ -46,11 +59,14 @@ struct WordsViewModelTests {
         repository.seed(words)
         let crashReporter = FakeCrashReporter()
         let announced = Announced()
+        let pauses = Pauses()
         let notice = TransientNotice(clock: TestClock(), announce: { announced.texts.append($0) })
         let viewModel = WordsViewModel(
             repository: repository, crashReporter: crashReporter, notice: notice, now: { now },
-            timeZone: { TimeZone(identifier: "UTC")! })
-        return Harness(viewModel: viewModel, repository: repository, crashReporter: crashReporter, announced: announced)
+            calendar: { utcCalendar }, restartPause: { await pauses.pause() })
+        return Harness(
+            viewModel: viewModel, repository: repository, crashReporter: crashReporter, announced: announced,
+            pauses: pauses)
     }
 
     /// Starts `follow` and waits for both lists.
@@ -126,6 +142,51 @@ struct WordsViewModelTests {
         h.viewModel.query = "\u{1C}hau"
         #expect(h.repository.calls.last == .search("hau"))
         await eventually { h.viewModel.words == [Self.haus] }
+        await Self.stop(task)
+    }
+
+    /// The user's answer of 2026-12-19: a search that hides every saved word is "no match", and the
+    /// count line reads every saved word.
+    @Test("a search with no match: content noMatch, the count of every saved word; no words at all: noWords, 0")
+    func noMatch() async throws {
+        let h = Self.harness()
+        let task = await Self.following(h)
+        defer { task.cancel() }
+        #expect(h.viewModel.content == .words)
+
+        h.viewModel.query = "zz"
+        await eventually { h.viewModel.words.isEmpty }
+        #expect(h.viewModel.content == .noMatch)
+        #expect(h.viewModel.countText == "3 saved words")
+        await Self.stop(task)
+
+        let none = Self.harness([])
+        let again = Task { await none.viewModel.follow() }
+        defer { again.cancel() }
+        await eventually { none.repository.calls.count == 2 }
+        await settle()
+        #expect(none.viewModel.content == .noWords)
+        #expect(none.viewModel.countText == "0 saved words")
+        await Self.stop(again)
+    }
+
+    @Test("the groups count days in the injected calendar: 20:00 UTC yesterday is today in Tokyo")
+    func groupsInInjectedCalendar() async throws {
+        let repository = FakeSavedWordRepository()
+        // 2026-12-17 20:00 UTC: the 18th, 05:00 in Tokyo; now is the 18th, 21:00 there.
+        repository.seed([Self.word(1, "run", "en", savedAt: Self.now - 16 * 3_600_000)])
+        var tokyo = Calendar(identifier: .gregorian)
+        tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let viewModel = WordsViewModel(
+            repository: repository, crashReporter: FakeCrashReporter(),
+            notice: TransientNotice(clock: TestClock(), announce: { _ in }), now: { Self.now }, calendar: { tokyo })
+        let task = Task { await viewModel.follow() }
+        defer { task.cancel() }
+        await eventually { !viewModel.words.isEmpty }
+
+        #expect(viewModel.groups.map(\.label) == ["Today"])
+        tokyo.timeZone = TimeZone(identifier: "UTC")!
+        #expect(viewModel.groups.map(\.label) == ["Yesterday"])
         await Self.stop(task)
     }
 
@@ -444,5 +505,105 @@ struct WordsViewModelTests {
         let calls = h.repository.calls
         h.viewModel.query = "ru"
         #expect(h.repository.calls == calls)
+    }
+
+    // MARK: - A stream that ends by itself (the user's answer of 2026-12-19)
+
+    @Test("every word's stream ends by itself: nothing until the pause ends, then a new observation's list reaches groups and a delete leaves the list")
+    func streamEndedIsObservedAgain() async throws {
+        let h = Self.harness()
+        let task = await Self.following(h)
+        defer { task.cancel() }
+        let viewModel = h.viewModel
+        try #require(h.repository.calls == [.observeAll, .observeAll])
+
+        h.repository.endStreams()
+        await eventually { h.pauses.begun == 1 }
+        #expect(h.pauses.begun == 1)
+        // The lists keep their last value; nothing is observed again during the pause.
+        #expect(viewModel.words == Self.newestFirst)
+        #expect(h.repository.calls == [.observeAll, .observeAll])
+        let walk = Self.word(4, "walk", "en", savedAt: Self.now - 60_000)
+        h.repository.seed(Self.seeded + [walk])
+
+        h.pauses.gate.open()
+
+        await eventually { viewModel.groups.first?.words.first == walk }
+        #expect(viewModel.groups.first?.words.first == walk)
+        #expect(viewModel.allWords.first == walk)
+        #expect(h.repository.calls == [.observeAll, .observeAll, .observeAll, .observeAll])
+        // The bug the answer names: "Word deleted" while the word stayed.
+        viewModel.requestDelete(walk)
+        await viewModel.confirmDelete()?.value
+        await eventually { viewModel.words == Self.newestFirst }
+        #expect(viewModel.words == Self.newestFirst)
+        #expect(!viewModel.groups.contains { $0.words.contains(walk) })
+        await Self.stop(task)
+    }
+
+    @Test("a stream that ends at once is asked again once per pause, never in a loop")
+    func streamEndingAtOnceWaitsForThePause() async throws {
+        let h = Self.harness()
+        h.repository.endsAtOnce = true
+        let viewModel = h.viewModel
+        let task = Task { await viewModel.follow() }
+        defer { task.cancel() }
+
+        await eventually { h.pauses.begun == 1 }
+        #expect(h.pauses.begun == 1)
+        #expect(h.repository.calls == [.observeAll, .observeAll])
+
+        h.repository.endsAtOnce = false
+        h.pauses.gate.open()
+        await eventually { viewModel.words == Self.newestFirst }
+        #expect(viewModel.words == Self.newestFirst)
+        #expect(h.repository.calls == [.observeAll, .observeAll, .observeAll, .observeAll])
+        await Self.stop(task)
+    }
+
+    @Test("a cancellation during the pause ends follow without observing again")
+    func cancelledDuringThePause() async throws {
+        let h = Self.harness()
+        let task = await Self.following(h)
+        h.repository.endStreams()
+        await eventually { h.pauses.begun == 1 }
+        try #require(h.pauses.begun == 1)
+
+        task.cancel()
+        await task.value
+
+        #expect(h.repository.calls == [.observeAll, .observeAll])
+        // After follow has ended, a change is only stored.
+        h.viewModel.query = "ru"
+        #expect(h.repository.calls == [.observeAll, .observeAll])
+    }
+
+    @Test("a second follow during the pause waits for the first, which then follows on")
+    func secondFollowDuringThePauseWaits() async throws {
+        let h = Self.harness()
+        let viewModel = h.viewModel
+        let ended = Announced()
+        let task = Task { await viewModel.follow(); ended.texts.append("first ended") }
+        defer { task.cancel() }
+        await eventually { !viewModel.allWords.isEmpty && !viewModel.words.isEmpty }
+        h.repository.endStreams()
+        await eventually { h.pauses.begun == 1 }
+
+        let second = Task.immediate { await viewModel.follow(); ended.texts.append("second ended") }
+        defer { second.cancel() }
+
+        #expect(h.repository.calls == [.observeAll, .observeAll])
+        #expect(ended.texts.isEmpty)
+        h.pauses.gate.open()
+        await eventually { h.repository.calls.count == 4 }
+        #expect(h.repository.calls == [.observeAll, .observeAll, .observeAll, .observeAll])
+        // The first call observes again and still runs; the second still waits.
+        #expect(ended.texts.isEmpty)
+        second.cancel()
+        await second.value
+        #expect(ended.texts == ["second ended"])
+        #expect(h.repository.calls.count == 4)
+        await Self.stop(task)
+        #expect(ended.texts == ["second ended", "first ended"])
     }
 }

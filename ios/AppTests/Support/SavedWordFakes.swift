@@ -2,6 +2,13 @@ import Foundation
 import MirrolitCore
 @testable import Mirrolit
 
+/// A Gregorian calendar in UTC: the Words tests' injected calendar.
+let utcCalendar: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "UTC")!
+    return calendar
+}()
+
 /// An in-memory `SavedWordRepository` (after Data's `SavedWordRepositoryImpl`): `insertIfAbsent`
 /// writes unless a row with the same `word` and `sourceLang` exists, giving the row the next id;
 /// lists are ordered by savedAt DESC, id DESC; `search` is a literal prefix match on the word or the
@@ -46,6 +53,7 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
     private var gate: Gate?
     private var failure: (any Error)?
     private var deferring = false
+    private var endingAtOnce = false
 
     var calls: [Call] { lock.withLock { recorded } }
     var writeGate: Gate? {
@@ -73,6 +81,18 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
             nextId = (words.map(\.id).max() ?? 0) + 1
         }
         publish()
+    }
+
+    /// Streams made while this is on end at once, before any list (a database that cannot be read).
+    var endsAtOnce: Bool {
+        get { lock.withLock { endingAtOnce } }
+        set { lock.withLock { endingAtOnce = newValue } }
+    }
+
+    /// Ends every stream now, as a read failure ends an observation.
+    func endStreams() {
+        let continuations = lock.withLock { subscribers.values.map(\.continuation) }
+        continuations.forEach { $0.finish() }
     }
 
     /// Sends every held stream its current list; from then on it gets every change.
@@ -133,11 +153,16 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
                 terminated += 1
             }
         }
-        let current = lock.withLock { () -> [SavedWord]? in
+        let (current, endNow) = lock.withLock { () -> ([SavedWord]?, Bool) in
             recorded.append(call)
+            if endingAtOnce { return (nil, true) }
             let current = deferring ? nil : list(filter)
             subscribers[id] = Subscriber(filter: filter, continuation: continuation, held: deferring, last: current)
-            return current
+            return (current, false)
+        }
+        if endNow {
+            continuation.finish()
+            return stream
         }
         if let current { continuation.yield(current) }
         return stream

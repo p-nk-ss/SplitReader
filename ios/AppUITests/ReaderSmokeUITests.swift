@@ -1092,18 +1092,26 @@ final class ReaderSmokeUITests: XCTestCase {
         // The screen changed under the closed alert: a delete still pending would show it again. A
         // query, not an action: an action would let XCUITest's interruption monitor close it.
         XCTAssertFalse(alert.waitForExistence(timeout: 2), "the cancelled delete's alert does not come back")
-        XCTAssertTrue(empty.waitForExistence(timeout: 5), "\"zz\" finds nothing")
+        // A search that hides every saved word: "No words match", no hint, the count of every word.
+        let noMatch = element(app, "words_no_match")
+        XCTAssertTrue(noMatch.waitForExistence(timeout: 5), "\"zz\" finds nothing")
+        XCTAssertEqual(noMatch.label, "No words match")
+        XCTAssertFalse(empty.exists, "… which is not \"No saved words yet\"")
+        XCTAssertFalse(element(app, "words_empty_hint").exists, "… and has no hint")
+        XCTAssertEqual(count.label, "1 saved word")
         let prefix = String(word.prefix(2))
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2) + prefix)
         XCTAssertTrue(row.waitForExistence(timeout: 5), "\"\(prefix)\" finds the word")
-        XCTAssertFalse(empty.exists, "… and the list is not empty")
+        XCTAssertFalse(noMatch.exists, "… and the list is not empty")
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: prefix.count) + "%")
-        XCTAssertTrue(empty.waitForExistence(timeout: 5), "\"%\" is literal and finds nothing")
+        XCTAssertTrue(noMatch.waitForExistence(timeout: 5), "\"%\" is literal and finds nothing")
         // The search ends as a user ends it. On the iPhone (iOS 26) the focused field has a "Close"
-        // button beside it in the navigation bar (the old "Cancel"), which empties the search; on the
-        // iPad there is none (only the field's own "Clear text"), so the field is emptied.
-        let close = app.navigationBars["Words"].buttons["Close"]
-        if close.exists {
+        // button beside it in the navigation bar (the old "Cancel"), which empties the search: it is
+        // required there. On the iPad there is none (only the field's own "Clear text"), so the field
+        // is emptied.
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let close = app.navigationBars["Words"].buttons["Close"]
+            XCTAssertTrue(close.exists, "the focused search field's Close on the iPhone")
             close.tap()
             XCTAssertTrue(row.waitForExistence(timeout: 5), "Close ends the search and lists the word again")
         } else {
