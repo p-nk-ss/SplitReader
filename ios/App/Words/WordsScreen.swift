@@ -86,6 +86,9 @@ struct WordsScreen: View {
                 empty
             case .noMatch:
                 noMatch
+            case .pending:
+                // The two lists disagree for a moment: no message rather than a wrong one.
+                EmptyView()
             case .words:
                 ForEach(Array(viewModel.groups.enumerated()), id: \.element.label) { index, group in
                     Section {

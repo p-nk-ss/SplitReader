@@ -107,12 +107,15 @@ struct WordsScreenTests {
         }
     }
 
-    @Test("no words: neither the no-match text nor any row")
-    func noWordsIsNotNoMatch() async throws {
+    @Test("a search with no saved words at all: No saved words yet with its hint, not No words match")
+    func searchWithNoWordsIsNotNoMatch() async throws {
         let h = Self.harness([])
+        h.viewModel.query = "zz"
         try await Self.withScreen(h) { tree in
-            await tree.settle { _ in tree.element("words_empty") != nil }
+            await tree.settle { _ in tree.element("words_empty") != nil || tree.element("words_no_match") != nil }
             #expect(tree.element("words_no_match") == nil)
+            #expect(tree.element("words_empty")?.label == "No saved words yet")
+            #expect(tree.element("words_empty_hint") != nil)
         }
     }
 

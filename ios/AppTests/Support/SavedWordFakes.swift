@@ -38,6 +38,8 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
 
     private struct Subscriber {
         let filter: Filter
+        /// Its place in `calls` (0 for the first stream asked for).
+        let index: Int
         let continuation: AsyncStream<[SavedWord]>.Continuation
         var held: Bool
         /// The list it was sent last.
@@ -53,7 +55,8 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
     private var gate: Gate?
     private var failure: (any Error)?
     private var deferring = false
-    private var endingAtOnce = false
+    private var endingAtOnce: (Call) -> Bool = { _ in false }
+    private var heldIndices: Set<Int> = []
 
     var calls: [Call] { lock.withLock { recorded } }
     var writeGate: Gate? {
@@ -85,13 +88,35 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
 
     /// Streams made while this is on end at once, before any list (a database that cannot be read).
     var endsAtOnce: Bool {
+        get { false }
+        set { endsAtOnceWhen = { _ in newValue } }
+    }
+
+    /// Streams asked for with a call this returns true for end at once, before any list.
+    var endsAtOnceWhen: (Call) -> Bool {
         get { lock.withLock { endingAtOnce } }
         set { lock.withLock { endingAtOnce = newValue } }
     }
 
-    /// Ends every stream now, as a read failure ends an observation.
-    func endStreams() {
-        let continuations = lock.withLock { subscribers.values.map(\.continuation) }
+    /// The stream asked for with the call at `index` of `calls` (0 = the first) yields nothing until
+    /// `flush()`: the one made then is held from the start; one already made stops hearing of changes.
+    func hold(callAt index: Int) {
+        lock.withLock {
+            heldIndices.insert(index)
+            for (id, subscriber) in subscribers where subscriber.index == index {
+                subscribers[id]?.held = true
+            }
+        }
+    }
+
+    /// Ends every stream now, as a read failure ends an observation; with `where`, only the streams
+    /// asked for with a call it returns true for (their place in `calls` given too).
+    func endStreams(where condition: ((Call, Int) -> Bool)? = nil) {
+        let continuations = lock.withLock {
+            subscribers.values
+                .filter { condition?(recorded[$0.index], $0.index) ?? true }
+                .map(\.continuation)
+        }
         continuations.forEach { $0.finish() }
     }
 
@@ -154,10 +179,13 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
             }
         }
         let (current, endNow) = lock.withLock { () -> ([SavedWord]?, Bool) in
+            let index = recorded.count
             recorded.append(call)
-            if endingAtOnce { return (nil, true) }
-            let current = deferring ? nil : list(filter)
-            subscribers[id] = Subscriber(filter: filter, continuation: continuation, held: deferring, last: current)
+            if endingAtOnce(call) { return (nil, true) }
+            let held = deferring || heldIndices.contains(index)
+            let current = held ? nil : list(filter)
+            subscribers[id] = Subscriber(
+                filter: filter, index: index, continuation: continuation, held: held, last: current)
             return (current, false)
         }
         if endNow {
