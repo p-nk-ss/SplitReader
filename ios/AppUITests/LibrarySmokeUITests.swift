@@ -34,7 +34,11 @@ final class LibrarySmokeUITests: XCTestCase {
         let unread = app.segmentedControls.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Unread'")).firstMatch
         XCTAssertTrue(unread.waitForExistence(timeout: 5), "the Unread tab")
         unread.tap()
-        XCTAssertTrue(unread.isSelected, "one tap on Unread while the search field is focused selects it")
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: unread)
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [selected], timeout: 5), .completed,
+            "one tap on Unread while the search field is focused selects it"
+        )
 
         // They survive a relaunch.
         app = launch([])

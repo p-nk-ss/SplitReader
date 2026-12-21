@@ -276,7 +276,6 @@ struct WordsViewModelTests {
         // search) while follow still runs: every word's and the "hau" stream remain.
         await eventually { h.viewModel.words == [Self.haus] }
         await eventually { h.repository.streamsTerminated == 2 }
-        #expect(h.repository.streamsTerminated == 2)
         await Self.stop(task)
     }
 
@@ -486,7 +485,6 @@ struct WordsViewModelTests {
         h.repository.seed(Self.seeded + [walk])
 
         await eventually { viewModel.groups.first?.words.first == walk }
-        #expect(viewModel.groups.first?.words.first == walk)
         #expect(viewModel.allWords.first == walk)
         await Self.stop(again)
     }
@@ -504,11 +502,9 @@ struct WordsViewModelTests {
         second.cancel()
 
         await eventually { ended.texts == ["ended"] }
-        #expect(ended.texts == ["ended"])
         let walk = Self.word(4, "walk", "en", savedAt: Self.now - 60_000)
         h.repository.seed(Self.seeded + [walk])
         await eventually { viewModel.words.first == walk }
-        #expect(viewModel.words.first == walk)
         await Self.stop(task)
     }
 
