@@ -90,6 +90,17 @@ import Testing
             == "1 week ago")
     }
 
+    @Test("a day whose midnight does not exist (daylight saving starts at 00:00) is still one day",
+          arguments: [("Africa/Cairo", 4, 24), ("America/Santiago", 9, 6)])
+    func dayWithoutMidnight(_ zone: String, _ month: Int, _ day: Int) {
+        // Saved at 10:00 on the day that starts at 01:00; now 09:00 the next day, then three days on.
+        let savedAt = Self.at(2026, month, day, 10, 0, in: zone)
+        #expect(Self.label(savedAt, now: Self.at(2026, month, day + 1, 9, 0, in: zone), in: zone) == "Yesterday")
+        #expect(Self.label(savedAt, now: Self.at(2026, month, day + 3, 9, 0, in: zone), in: zone) == "3 days ago")
+        // Saved the day before, now on that day.
+        #expect(Self.label(Self.at(2026, month, day - 1, 22, 0, in: zone), now: savedAt, in: zone) == "Yesterday")
+    }
+
     @Test("two to six calendar days read N days ago")
     func daysAgo() {
         #expect(Self.label(ago: 2 * Self.day) == "2 days ago")
@@ -193,19 +204,33 @@ import Testing
         #expect(SavedWordList.countText(2) == "2 saved words")
     }
 
-    @Test("an empty displayed list: no match while words are saved, no words otherwise")
-    func content() {
-        #expect(SavedWordList.content(displayed: 2, saved: 3) == .words)
-        #expect(SavedWordList.content(displayed: 0, saved: 3) == .noMatch)
-        #expect(SavedWordList.content(displayed: 0, saved: 0) == .noWords)
+    @Test("a search matching none of the saved words: no match; no saved words: no words")
+    func contentSearch() {
+        #expect(SavedWordList.content(displayed: 2, saved: 3, source: .search, settled: true) == .words)
+        #expect(SavedWordList.content(displayed: 0, saved: 3, source: .search, settled: true) == .noMatch)
+        #expect(SavedWordList.content(displayed: 0, saved: 0, source: .search, settled: true) == .noWords)
     }
 
-    @Test("the count line reads every saved word while the displayed list is empty")
+    @Test("never no match before the displayed list has arrived, for every word, or for a language")
+    func contentNoFlash() {
+        #expect(SavedWordList.content(displayed: 0, saved: 3, source: .search, settled: false) == .pending)
+        #expect(SavedWordList.content(displayed: 0, saved: 3, source: .all, settled: false) == .pending)
+        // Every word's list empty while the other list still holds the deleted word.
+        #expect(SavedWordList.content(displayed: 0, saved: 1, source: .all, settled: true) == .noWords)
+        #expect(SavedWordList.content(displayed: 0, saved: 3, source: .language, settled: true) == .pending)
+        #expect(SavedWordList.content(displayed: 1, saved: 3, source: .all, settled: false) == .words)
+    }
+
+    @Test("the count line reads every saved word while a search or a language shows none, and before the list arrives")
     func countLine() {
-        #expect(SavedWordList.countLine(displayed: 2, saved: 3) == "2 saved words")
-        #expect(SavedWordList.countLine(displayed: 0, saved: 3) == "3 saved words")
-        #expect(SavedWordList.countLine(displayed: 0, saved: 1) == "1 saved word")
-        #expect(SavedWordList.countLine(displayed: 0, saved: 0) == "0 saved words")
+        #expect(SavedWordList.countLine(displayed: 2, saved: 3, source: .search, settled: true) == "2 saved words")
+        #expect(SavedWordList.countLine(displayed: 0, saved: 3, source: .search, settled: true) == "3 saved words")
+        #expect(SavedWordList.countLine(displayed: 0, saved: 1, source: .search, settled: true) == "1 saved word")
+        #expect(SavedWordList.countLine(displayed: 0, saved: 0, source: .search, settled: true) == "0 saved words")
+        #expect(SavedWordList.countLine(displayed: 0, saved: 3, source: .all, settled: false) == "3 saved words")
+        #expect(SavedWordList.countLine(displayed: 0, saved: 3, source: .language, settled: true) == "3 saved words")
+        // Every word's list empty: 0, not the deleted word the other list still holds.
+        #expect(SavedWordList.countLine(displayed: 0, saved: 1, source: .all, settled: true) == "0 saved words")
     }
 
     @Test("language pills are the distinct source languages, sorted")

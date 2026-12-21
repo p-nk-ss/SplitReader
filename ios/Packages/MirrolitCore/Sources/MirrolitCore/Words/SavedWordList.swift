@@ -42,11 +42,23 @@ public enum SavedWordList {
         }
     }
 
-    /// The days between the two instants' dates in `calendar`, each taken from its start of day.
+    /// The days between the two instants' dates in `calendar`'s time zone, without the time of day:
+    /// each date (year, month, day, Gregorian) is put at noon UTC and the whole days between counted.
+    /// Never `startOfDay`: on a day whose midnight does not exist (daylight saving starting at 00:00,
+    /// Cairo, Santiago, Beirut, Havana) it is 01:00 and a difference from it came out a day short.
     private static func calendarDays(from savedAt: Int64, to now: Int64, _ calendar: Calendar) -> Int {
-        let start = calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(savedAt) / 1000))
-        let end = calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(now) / 1000))
-        return calendar.dateComponents([.day], from: start, to: end).day ?? 0
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = calendar.timeZone
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        func noon(_ millis: Int64) -> Date? {
+            var date = local.dateComponents(
+                [.era, .year, .month, .day], from: Date(timeIntervalSince1970: TimeInterval(millis) / 1000))
+            date.hour = 12
+            return utc.date(from: date)
+        }
+        guard let start = noon(savedAt), let end = noon(now) else { return 0 }
+        return utc.dateComponents([.day], from: start, to: end).day ?? 0
     }
 
     private static func monthLabel(_ savedAt: Int64, timeZone: TimeZone) -> String {
@@ -77,27 +89,54 @@ public enum SavedWordList {
         return labels.map { Group(label: $0, words: members[$0] ?? []) }
     }
 
+    /// What the displayed list follows.
+    public enum Source: Equatable, Sendable {
+        /// Every word.
+        case all
+        /// One language's words (the pills).
+        case language
+        /// A search.
+        case search
+    }
+
     /// What the list shows in place of its rows.
     public enum Content: Equatable, Sendable {
         /// The displayed list has words: the rows, by date.
         case words
-        /// Words are saved, but a search or a language filter hides them all: "No words match", no hint.
+        /// Words are saved, but the search matches none: "No words match", no hint.
         case noMatch
         /// No word is saved: "No saved words yet" and the long-press hint.
         case noWords
+        /// Nothing yet: the displayed list for the current source has not arrived, or it disagrees
+        /// with every word for a moment (the two lists arrive independently).
+        case pending
     }
 
-    /// Differs from Android (the user's answer of 2026-12-19): an empty displayed list while words
-    /// are saved is "no match", not "no saved words yet".
-    public static func content(displayed: Int, saved: Int) -> Content {
+    /// Differs from Android (the user's answer of 2026-12-19): a search that matches none of the saved
+    /// words is "no match", not "no saved words yet". Decided only from a consistent pair, so that no
+    /// message flashes while the two lists arrive one after the other:
+    /// - `settled`: the displayed observation for the current source has delivered a list; before
+    ///   that an empty list is `.pending`;
+    /// - every word (`.all`): an empty list really is no words (`saved` may still hold a deleted word);
+    /// - a language: its pill comes from every word, so an empty list is a moment between the two lists
+    ///   (the filter then goes back to All): `.pending`;
+    /// - a search: `.noMatch` while words are saved.
+    public static func content(displayed: Int, saved: Int, source: Source, settled: Bool) -> Content {
         if displayed > 0 { return .words }
-        return saved > 0 ? .noMatch : .noWords
+        if !settled { return .pending }
+        switch source {
+        case .all: return .noWords
+        case .language: return .pending
+        case .search: return saved > 0 ? .noMatch : .noWords
+        }
     }
 
-    /// The count line: the displayed words' count, or every saved word's while the displayed list is
-    /// empty (a search that matches nothing reads "3 saved words", not "0 saved words").
-    public static func countLine(displayed: Int, saved: Int) -> String {
-        countText(displayed > 0 ? displayed : saved)
+    /// The count line: the displayed words' count; while the displayed list is empty for a search, a
+    /// language, or before it arrives, every saved word's ("3 saved words" for a search that matches
+    /// nothing, not "0 saved words"). Every word's list empty reads "0 saved words".
+    public static func countLine(displayed: Int, saved: Int, source: Source, settled: Bool) -> String {
+        if displayed > 0 { return countText(displayed) }
+        return countText(source == .all && settled ? 0 : saved)
     }
 
     /// "1 saved word", "N saved words" (Plural.kt: "s" unless 1; "0 saved words").
