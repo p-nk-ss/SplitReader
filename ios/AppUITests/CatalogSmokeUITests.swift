@@ -217,14 +217,8 @@ final class CatalogSmokeUITests: XCTestCase {
     private func pickSource(_ app: XCUIApplication, _ name: String) {
         let segment = app.segmentedControls["catalog_source_picker"].buttons[name]
         XCTAssertTrue(segment.waitForExistence(timeout: 10), "the \(name) segment")
-        let searching = (app.searchFields.firstMatch.value(forKey: "hasKeyboardFocus") as? Bool) == true
+        // One tap, on both devices, also while the search field is focused.
         segment.tap()
-        // On the iPad a tap outside the active search field (the always-shown drawer field) only
-        // ends the search — the title and the tab bar come back — and selects nothing (seen in the
-        // simulator, iOS 26.5). A user taps the segment again; so does the test.
-        if UIDevice.current.userInterfaceIdiom == .pad, searching, !segment.isSelected {
-            segment.tap()
-        }
         XCTAssertTrue(segment.isSelected, "the \(name) segment is selected")
     }
 

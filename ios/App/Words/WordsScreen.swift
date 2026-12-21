@@ -42,6 +42,8 @@ struct WordsScreen: View {
                 .searchable(
                     text: $viewModel.query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: "Search words…")
+                // As in Catalog and Library: the title and the tab bar stay while the field is focused.
+                .searchPresentationToolbarBehavior(.avoidHidingContent)
         } detail: {
             WordsDetailColumn(viewModel: viewModel, palette: palette) { noteWord = $0 }
         }

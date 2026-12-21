@@ -65,6 +65,10 @@ struct CatalogScreen: View {
             .searchable(
                 text: query, placement: .navigationBarDrawer(displayMode: .always),
                 prompt: "Search by title or author…")
+            // The title and the tab bar stay while the field is focused. On the iPad hiding them
+            // moved the source tabs up, and the first tap on a tab only ended the search (fix round
+            // 1, item 5; CatalogSmokeUITests.pickSource taps once).
+            .searchPresentationToolbarBehavior(.avoidHidingContent)
             .navigationDestination(item: $viewModel.openedBook) { uri in
                 ReaderScreen(uri: uri, makeViewModel: makeReader, appearance: appearance) {
                     onReaderClosed()
