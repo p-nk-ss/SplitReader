@@ -433,12 +433,14 @@ headers (`words_group_<n>`: "TODAY", "YESTERDAY", "N DAYS AGO", "1 WEEK AGO", "N
 "MMM YYYY"; the days are calendar days in the device's calendar and time zone). A row
 (`word_row_<lang>_<word>`) is one button read as "<word>, <translation>" with the language as its
 value; its swipe action (and VoiceOver action) "Delete" asks first. No words: "No saved words yet"
-(`words_empty`) and its hint (`words_empty_hint`). Words saved but all hidden by the search or a
-language filter: "No words match" (`words_no_match`), no hint, and the count line counts every saved
-word. The search field ("Search words…", always shown, as in Catalog and Library) matches the start
-of the word or of the translation; while it holds text the language filter is ignored. Should the
-database's observation of every word end (a read failure), the tab observes again after 2 s while
-it shows. Nothing selected on regular width: "Select a word"
+(`words_empty`) and its hint (`words_empty_hint`). Words saved but none matching the search: "No
+words match" (`words_no_match`), no hint, and the count line counts every saved word; it is decided
+only once the search's own list has arrived, and while the two lists disagree for a moment nothing
+is shown. The search field ("Search words…", always shown, as in Catalog and Library) matches the
+start of the word or of the translation; while it holds text the language filter is ignored. Should
+either of the tab's database observations end (a read failure), it is observed again after a pause
+of 2 s, doubled for each restart that brought no list, at most 60 s, while the tab shows. Nothing
+selected on regular width: "Select a word"
 (`words_select_prompt`). The detail (`word_detail_*`): the language chip, the word, the translation
 under its language, the quoted context (4 lines), the book and chapter ("<title> · ch. N"; no tap
 action, and the title stays after the book is removed or deleted), "Add note" and "Delete", and the
@@ -453,7 +455,7 @@ neutrals, as the list.
 1. One feedback for all five Toasts: the 2 s `TransientNotice` plus a VoiceOver announcement.
 2. The duplicate check and the insert are one statement, and a Save tapped while one runs is dropped (Android can store two rows).
 3. `normalizeWord` keeps a trailing combining mark with its letter ("café" stays "café"; Kotlin trims per UTF-16 unit).
-4. "1 week ago" (Android "1 weeks ago"); a future save time reads "Today"; month labels in English. The date groups count calendar days in the device's calendar and time zone (Android: whole 24-hour periods since the save) — a word saved at 23:00 reads "Yesterday" at 08:00 the next morning (the user's answer of 2026-12-19).
+4. "1 week ago" (Android "1 weeks ago"); a future save time reads "Today"; month labels in English. The date groups count calendar days in the device's calendar and time zone (Android: whole 24-hour periods since the save) — a word saved at 23:00 reads "Yesterday" at 08:00 the next morning (the user's answer of 2026-12-19); a day whose midnight does not exist (daylight saving starting at 00:00, Cairo or Santiago) is one day too.
 5. The language pills come from every word; a picked language whose last word goes puts the filter back on All.
 6. The search escapes `%`, `_` and `\` and trims the query.
 7. Words saved at the same time are ordered by id, newest first.
@@ -463,10 +465,10 @@ neutrals, as the list.
 11. Language badges are `Language.badge` ("UA", Android "UK").
 12. The Save chip is at least 44 pt tall; a SENTENCE shows no chip row until Listen (4C).
 13. The tabs read Library, Catalog, Words, Settings; Almanac goes before Words in Plan 4D.
-14. A search or filter that hides every saved word shows "No words match" without the hint, and the count line reads every saved word (Android: "No saved words yet", the hint and "0 saved words"). The user's answer of 2026-12-19.
-15. The search field is always shown in Words, Catalog and Library (`.navigationBarDrawer(displayMode: .always)`; the user's answer of 2026-12-19): a row under the large title, which moves the content below it down (the Library's filter tabs and grid, the Catalog's eyebrow, source tabs, banner and list); on the iPad it replaces the toolbar's magnifier button. While the field is focused the system hides the large title (and on the iPad the tab bar); on the iPad the first tap outside the focused field, on the Catalog's source tabs for example, only ends the search.
+14. A search that matches none of the saved words shows "No words match" without the hint, and the count line reads every saved word (Android: "No saved words yet", the hint and "0 saved words"). The user's answer of 2026-12-19. (A language filter cannot hide every word: its pill comes from every word, and it goes back to All when its last word goes.)
+15. The search field is always shown in Words, Catalog and Library (`.navigationBarDrawer(displayMode: .always)`; the user's answer of 2026-12-19): a row under the large title, which moves the content below it down (the Library's filter tabs and grid, the Catalog's eyebrow, source tabs, banner and list); on the iPad it replaces the toolbar's magnifier button. The title and the tab bar stay while the field is focused (`.searchPresentationToolbarBehavior(.avoidHidingContent)`): without it the iPad hid them, the content moved up, and the first tap on the Catalog's source tabs only ended the search.
 16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper). The user's answer of 2026-12-19.
-17. When the observation of every word ends by itself (a database read failure), Words observes again after a 2 s pause while the tab shows (Android's flow would stay ended). The user's answer of 2026-12-19.
+17. When one of the Words tab's observations (every word, or the displayed list) ends by itself (a database read failure), it is observed again after a pause while the tab shows: 2 s, doubled for each restart that brought no list, at most 60 s, back to 2 s after a list (Android's flow would stay ended). The user's answer of 2026-12-19.
 
 **Smoke test.** `ReaderSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
 pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`): the four tabs in order and the empty Words
