@@ -5,8 +5,8 @@ import SwiftUI
 /// the source language chip, the word, the translation under its language, the context, the book,
 /// the actions and the note. In the system's look (the plan's "Differs from Android" 10) with the
 /// reader palette's neutrals, as the list column and Android's pane: ink / ink2 / ink3 text on `bg3`
-/// cards, the language chip `bg` on `accent` (`chipColors`; white on accent is about 2.6:1 on Night
-/// and AMOLED). The faces and the copy are Android's. `partOfSpeech` is never shown (no writer sets
+/// cards, the language chip `ReaderPalette.onAccent` on `accent` (`chipColors`: white on Paper and
+/// Sepia, `bg` on Night and AMOLED). The faces and the copy are Android's. `partOfSpeech` is never shown (no writer sets
 /// it); "Pronounce" joins the action row in Plan 4C.
 struct WordDetailView: View {
     let word: SavedWord

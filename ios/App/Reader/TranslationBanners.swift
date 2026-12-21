@@ -567,7 +567,7 @@ enum BannerButtonStyle: Equatable {
     case filled, outlined
 }
 
-/// A banner button, radius 8, padding 16 × 7: filled (Mono Medium 12 in `bg` on `accent`) or
+/// A banner button, radius 8, padding 16 × 7: filled (Mono Medium 12 in `onAccent` on `accent`) or
 /// outlined (Mono 12 in `ink2`, a 1 pt `edge` line). Its label is never cut: it wraps between words
 /// when a large text size leaves no room ("Choose language" on a narrow phone).
 private struct BannerButton: View {
