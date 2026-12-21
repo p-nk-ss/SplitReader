@@ -26,9 +26,10 @@ struct LibraryScreen: View {
                 .searchable(
                     text: $viewModel.query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: "Search by title or author")
-                // The title and the tab bar stay while the field is focused: on the iPad hiding
-                // them made the first tap on the filter tabs only end the search.
-                .searchPresentationToolbarBehavior(.avoidHidingContent)
+                // iPad only (`SearchLook`): seen in the iPad simulator without it, a first tap on the
+                // shelf tabs while the field was focused did not select the tab
+                // (LibrarySmokeUITests, "one tap on Unread …").
+                .searchPresentationToolbarBehavior(SearchLook.toolbarBehavior)
                 .navigationDestination(item: $viewModel.openedBook) { uri in
                     ReaderScreen(uri: uri, makeViewModel: makeReader, appearance: appearance) {
                         viewModel.refreshReadingData()

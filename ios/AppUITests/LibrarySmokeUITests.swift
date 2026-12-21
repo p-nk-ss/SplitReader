@@ -29,6 +29,13 @@ final class LibrarySmokeUITests: XCTestCase {
         XCTAssertEqual(card(app, coverBook).label, "\(coverBook), by Test Author")
         screenshot(app, "library")
 
+        // With the search field focused, one tap on a shelf tab selects it (on both devices).
+        searchField(app).tap()
+        let unread = app.segmentedControls.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Unread'")).firstMatch
+        XCTAssertTrue(unread.waitForExistence(timeout: 5), "the Unread tab")
+        unread.tap()
+        XCTAssertTrue(unread.isSelected, "one tap on Unread while the search field is focused selects it")
+
         // They survive a relaunch.
         app = launch([])
         assertCards(app, [coverBook, fb2Book, mobiBook])
