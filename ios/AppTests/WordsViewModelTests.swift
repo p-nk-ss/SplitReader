@@ -548,14 +548,12 @@ struct WordsViewModelTests {
         h.pauses.open()
 
         await eventually { viewModel.groups.first?.words.first == walk }
-        #expect(viewModel.groups.first?.words.first == walk)
         #expect(viewModel.allWords.first == walk)
         #expect(h.repository.calls == [.observeAll, .observeAll, .observeAll, .observeAll])
         // The bug the answer names: "Word deleted" while the word stayed.
         viewModel.requestDelete(walk)
         await viewModel.confirmDelete()?.value
         await eventually { viewModel.words == Self.newestFirst }
-        #expect(viewModel.words == Self.newestFirst)
         #expect(!viewModel.groups.contains { $0.words.contains(walk) })
         await Self.stop(task)
     }
@@ -574,7 +572,6 @@ struct WordsViewModelTests {
         h.repository.endsAtOnceWhen = { _ in false }
         h.pauses.open()
         await eventually { viewModel.words == Self.newestFirst }
-        #expect(viewModel.words == Self.newestFirst)
         #expect(h.repository.calls == [.observeAll, .observeAll, .observeAll, .observeAll])
         await Self.stop(task)
     }
