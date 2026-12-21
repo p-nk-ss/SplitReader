@@ -407,7 +407,7 @@ struct ReaderSelectionModelTests {
             model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
 
             await eventually {
-                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
             await settle(.milliseconds(100))
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup started a download")
@@ -456,7 +456,7 @@ struct ReaderSelectionModelTests {
             gate.open()
 
             await eventually {
-                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
             await eventually { if case .failed = model.banner { true } else { false } }
             await settle(.milliseconds(200))
@@ -535,7 +535,7 @@ struct ReaderSelectionModelTests {
             model.selectionDragEnded()
 
             await eventually {
-                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
             await settle(.milliseconds(100))
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the release started a download")
@@ -552,7 +552,7 @@ struct ReaderSelectionModelTests {
             await eventually { if case .failed = model.banner { true } else { false } }
             model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
             await eventually {
-                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
             rig.fetcher.offline = false
             try await Self.install(rig)
@@ -579,7 +579,7 @@ struct ReaderSelectionModelTests {
             model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
 
             await eventually {
-                model.selection?.translation == .failed("Offline HQ's English → Hindi language pack isn't downloaded yet")
+                model.selection?.translation == .failed("Offline HQ's English → Hindi language pack isn't downloaded yet — download it from the banner above")
             }
             await settle(.milliseconds(100))
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup started a download")

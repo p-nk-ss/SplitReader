@@ -26,10 +26,11 @@ import Foundation
     }
 
     /// What the bubble says when the engine that would answer needs a pack that is not installed
-    /// and the reader is not downloading it (an iOS state: Android's lookups download).
+    /// and the reader is not downloading it (an iOS state: Android's lookups download). The download
+    /// is the reader banner's (its Retry prepares the pack), never the bubble's.
     nonisolated static func packMissingText(_ provider: TranslationProvider, _ source: Language, _ target: Language) -> String {
         "\(provider.displayName)'s \(LanguageName.english(source.code)) → \(LanguageName.english(target.code)) "
-            + "language pack isn't downloaded yet"
+            + "language pack isn't downloaded yet — download it from the banner above"
     }
 
     private let translateText: TranslateTextUseCase

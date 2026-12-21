@@ -411,7 +411,7 @@ private struct RussianDetector: LanguageDetector {
         feed.finish()
         await settle(t)
 
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
         #expect(repo.prepared.isEmpty, "the lookup fetched the pack after the reader's attempt failed")
         #expect(repo.calls.isEmpty)
     }
@@ -446,7 +446,7 @@ private struct RussianDetector: LanguageDetector {
         pick(t, "run", provider: ON_DEVICE)
         await settle(t)
 
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
         #expect(repo.prepared.isEmpty, "a download was started: \(repo.prepared)")
     }
 
@@ -460,7 +460,7 @@ private struct RussianDetector: LanguageDetector {
         pick(t, "run", provider: .deepl)
         await settle(t)
 
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
         #expect(repo.prepared.isEmpty)
     }
 
@@ -478,7 +478,7 @@ private struct RussianDetector: LanguageDetector {
 
         pick(t, "run", provider: ON_DEVICE)
         await settle(t)
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
 
         t.dragTo(text: "run fast", start: 0, end: 8, type: .sentence)
         t.dragEnd()
@@ -499,7 +499,7 @@ private struct RussianDetector: LanguageDetector {
 
         pick(t, "run", provider: ON_DEVICE)
         await settle(t)
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
         installed.value = true
 
         t.dragTo(text: "run fast", start: 0, end: 8, type: .sentence)
