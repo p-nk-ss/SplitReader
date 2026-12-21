@@ -27,8 +27,9 @@ struct WordsScreen: View {
 
     static let emptyText = "No saved words yet"
     static let emptyHint = "Long-press any word in the reader\nto save it to your words."
-    /// Words are saved, but the search or the language filter hides them all (the user's answer of
-    /// 2026-12-19; Android shows "No saved words yet" there).
+    /// Words are saved, but the search matches none of them (the user's answer of 2026-12-19; Android
+    /// shows "No saved words yet" there). A language filter never hides every word: its pill comes
+    /// from every word, and it goes back to All when its last word goes.
     static let noMatchText = "No words match"
 
     var body: some View {
@@ -42,8 +43,6 @@ struct WordsScreen: View {
                 .searchable(
                     text: $viewModel.query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: "Search words…")
-                // As in Catalog and Library: the title and the tab bar stay while the field is focused.
-                .searchPresentationToolbarBehavior(.avoidHidingContent)
         } detail: {
             WordsDetailColumn(viewModel: viewModel, palette: palette) { noteWord = $0 }
         }

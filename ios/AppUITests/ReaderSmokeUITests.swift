@@ -1106,12 +1106,16 @@ final class ReaderSmokeUITests: XCTestCase {
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: prefix.count) + "%")
         XCTAssertTrue(noMatch.waitForExistence(timeout: 5), "\"%\" is literal and finds nothing")
         // The search ends as a user ends it. On the iPhone (iOS 26) the focused field has a "Close"
-        // button beside it in the navigation bar (the old "Cancel"), which empties the search: it is
-        // required there. On the iPad there is none (only the field's own "Clear text"), so the field
-        // is emptied.
+        // button beside it in the navigation bar (the old "Cancel"), which empties the search. It is
+        // the system's button, not the app's: its absence is a precondition failure, not an app
+        // failure. On the iPad there is none (only the field's own "Clear text"), so the field is
+        // emptied.
         if UIDevice.current.userInterfaceIdiom == .phone {
             let close = app.navigationBars["Words"].buttons["Close"]
-            XCTAssertTrue(close.exists, "the focused search field's Close on the iPhone")
+            guard close.waitForExistence(timeout: 5) else {
+                XCTFail("precondition: the system's Close button beside the focused search field is missing (iOS changed it?)")
+                return
+            }
             close.tap()
             XCTAssertTrue(row.waitForExistence(timeout: 5), "Close ends the search and lists the word again")
         } else {

@@ -86,13 +86,8 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
         publish()
     }
 
-    /// Streams made while this is on end at once, before any list (a database that cannot be read).
-    var endsAtOnce: Bool {
-        get { false }
-        set { endsAtOnceWhen = { _ in newValue } }
-    }
-
-    /// Streams asked for with a call this returns true for end at once, before any list.
+    /// Streams asked for with a call this returns true for end at once, before any list (a database
+    /// that cannot be read); `{ _ in true }` for every stream.
     var endsAtOnceWhen: (Call) -> Bool {
         get { lock.withLock { endingAtOnce } }
         set { lock.withLock { endingAtOnce = newValue } }

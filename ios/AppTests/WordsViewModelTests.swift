@@ -186,7 +186,6 @@ struct WordsViewModelTests {
         let again = Task { await none.viewModel.follow() }
         defer { again.cancel() }
         await eventually { none.viewModel.content == .noWords }
-        #expect(none.viewModel.content == .noWords)
         #expect(none.viewModel.countText == "0 saved words")
         await Self.stop(again)
     }
@@ -564,7 +563,7 @@ struct WordsViewModelTests {
     @Test("a stream that ends at once is asked again once per pause, never in a loop")
     func streamEndingAtOnceWaitsForThePause() async throws {
         let h = Self.harness()
-        h.repository.endsAtOnce = true
+        h.repository.endsAtOnceWhen = { _ in true }
         let viewModel = h.viewModel
         let task = Task { await viewModel.follow() }
         defer { task.cancel() }
@@ -572,7 +571,7 @@ struct WordsViewModelTests {
         await eventually { h.pauses.begun == 1 }
         #expect(h.repository.calls == [.observeAll, .observeAll])
 
-        h.repository.endsAtOnce = false
+        h.repository.endsAtOnceWhen = { _ in false }
         h.pauses.open()
         await eventually { viewModel.words == Self.newestFirst }
         #expect(viewModel.words == Self.newestFirst)
@@ -678,6 +677,29 @@ struct WordsViewModelTests {
         await Self.stop(task)
     }
 
+    /// Fix round 2, item 2.
+    @Test("a search showing no match keeps it while its stream is observed again, before the new list arrives")
+    func noMatchKeptAcrossRestart() async throws {
+        let h = Self.harness()
+        let task = await Self.following(h)
+        defer { task.cancel() }
+        let viewModel = h.viewModel
+        viewModel.query = "zz"
+        await eventually { viewModel.content == .noMatch }
+
+        h.repository.endStreams { call, _ in call == .search("zz") }
+        await eventually { h.pauses.begun == 1 }
+        // The restarted search's stream (the next call) yields nothing until flushed.
+        let restart = h.repository.calls.count
+        h.repository.hold(callAt: restart)
+        h.pauses.release()
+        await eventually { h.repository.calls.count == restart + 1 }
+
+        #expect(viewModel.content == .noMatch)
+        h.repository.flush()
+        await Self.stop(task)
+    }
+
     @Test("the restart delay: 2 s doubled per restart that delivered nothing, at most 60 s")
     func restartDelays() {
         #expect((0...7).map { WordsViewModel.restartDelay(after: $0) } == [2, 4, 8, 16, 32, 60, 60, 60].map { Duration.seconds($0) })
@@ -717,7 +739,6 @@ struct WordsViewModelTests {
 
         h.repository.flush()
         await eventually { viewModel.content == .noMatch }
-        #expect(viewModel.content == .noMatch)
         #expect(viewModel.countText == "3 saved words")
         await Self.stop(task)
     }

@@ -85,7 +85,8 @@ final class WordsViewModel {
     /// Counts displayed iterations: a list from any but the latest is dropped.
     @ObservationIgnored private var generation = 0
     /// The displayed iteration for the current source has delivered a list (`content` decides
-    /// "No words match" only then).
+    /// "No words match" only then). Cleared when the source changes, kept across a restart of the
+    /// same source.
     private var settled = false
     /// Every word's iteration, and its generation (a list from an older one is dropped).
     @ObservationIgnored private var allIteration: Task<Void, Never>?
@@ -135,9 +136,10 @@ final class WordsViewModel {
     /// `filter` or `query` replaces the displayed stream. When either stream ends by itself (a
     /// database read failure) the lists keep their last value, and after `restartPause` the streams
     /// that ended are made anew (the user's answer of 2026-12-19: a delete then showed "Word deleted"
-    /// while the word stayed): never at once — one pause per round, however many streams ended, so a
-    /// stream that ends at once is asked again once per pause — and the pause grows with the restarts
-    /// that delivered nothing (`restartDelay`). A cancellation, in the pause too, ends the call. Every
+    /// while the word stayed): one pause per round, however many streams ended — a stream that ends
+    /// while a pause runs is restarted with the others when that pause ends, after only its rest — so
+    /// a stream that ends at once is asked again at most once per pause; and the pause grows with the
+    /// restarts that delivered nothing (`restartDelay`). A cancellation, in the pause too, ends the call. Every
     /// stream it made has ended, and every iteration with it, when it returns. A second call while one
     /// runs (in its pause too) waits until that one ends (or its own task is cancelled), then follows:
     /// the screen's `.task`, cancelled when the tab is left and started anew when it is re-entered, can
@@ -323,10 +325,12 @@ final class WordsViewModel {
     private func startDisplayed() {
         displayed?.cancel()
         displayedEnded = false
-        settled = false
+        let source = source
+        // A new source has no list yet; a restart of the same one keeps the last list's decision, so
+        // an empty list does not turn blank at each restart.
+        if source != followed { settled = false }
         generation += 1
         let current = generation
-        let source = source
         followed = source
         let stream = switch source {
         case .all: repository.observeAll()
