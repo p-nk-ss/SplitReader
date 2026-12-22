@@ -27,10 +27,11 @@ extension TranslationComposition: SettingsTranslation {
 }
 
 /// Settings' translation sections (`SettingsViewModel.kt`'s translator, language-pack, storage and
-/// default-language parts) and its Read aloud section (`setTtsRate`, `setTtsPitch`, `testVoice`): the settings' config, the installed packs and the cache count, each
-/// followed while the screen shows; the translator commands go to `TranslatorSettings` (the only
-/// writer of the provider), a pack is deleted only through the composition, the default target is
-/// the reader's own global preference.
+/// default-language parts) and its Read aloud section (`setTtsRate`, `setTtsPitch`, `testVoice`).
+/// The settings' config, the installed packs and the cache count are each followed while the screen
+/// shows; the translator commands go to `TranslatorSettings` (the only writer of the provider), a
+/// pack is deleted only through the composition, the default target is the reader's own global
+/// preference.
 ///
 /// The streams are followed inside the task that calls `appeared()` and end with it. A stream that
 /// ends by itself (the cache count after a read error) leaves its last value and is followed again
