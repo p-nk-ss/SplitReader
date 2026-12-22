@@ -536,8 +536,10 @@ background) and when the scene becomes active again; it ends when the app enters
 Centre, a system alert, the app switcher's first moment), sheets, the word bubble and rotation leave
 it running; a kill while the app is only inactive — swiped away from the app switcher without
 will-terminate being delivered — can lose the running session. The end time is taken at the event
-and the write through `EndReadingSessionUseCase` (under 15 s nothing is stored) starts at once, while
-background work ("Reading session") holds the app up until it is done; a failed write is reported
+and the write through `EndReadingSessionUseCase` (under 15 s nothing is stored) starts at once, off
+the main actor; background work ("Reading session") is begun beside it and ends when the write does
+(its begin waits for the main actor, the write does not); will-terminate waits up to 2 s for every
+write still running; a failed write is reported
 ("Reading session write failed"), never shown.
 
 A session stores the book's content key and title, the language at its end (the translation's

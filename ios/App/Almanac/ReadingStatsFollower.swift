@@ -15,6 +15,11 @@ import MirrolitCore
 final class ReadingStatsFollower {
     private(set) var sessions: [ReadingSession] = []
     private(set) var words: [SavedWord] = []
+    /// Both streams have delivered a list at least once (in this or an earlier follow): until then the
+    /// lists are not known, not empty.
+    var hasLoaded: Bool { sessionsArrived && wordsArrived }
+    private var sessionsArrived = false
+    private var wordsArrived = false
 
     private let sessionRepository: any ReadingSessionRepository
     private let wordRepository: any SavedWordRepository
@@ -65,6 +70,7 @@ final class ReadingStatsFollower {
             for await list in sessionRepository.observeSessions(since: since) {
                 guard !Task.isCancelled else { return }
                 sessions = list
+                sessionsArrived = true
                 onChange()
             }
             guard !Task.isCancelled else { return }
@@ -77,6 +83,7 @@ final class ReadingStatsFollower {
             for await list in wordRepository.observeAll() {
                 guard !Task.isCancelled else { return }
                 words = list
+                wordsArrived = true
                 onChange()
             }
             guard !Task.isCancelled else { return }

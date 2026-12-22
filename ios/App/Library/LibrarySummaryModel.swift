@@ -20,6 +20,9 @@ final class LibrarySummaryModel {
     static let horizonDays = ReadingStats.streakDays
 
     private(set) var summary: LibrarySummary = .empty
+    /// Both streams have delivered once: until then `summary` is a placeholder the screen does not show (no
+    /// empty state flashes before the first lists of a reader with data).
+    private(set) var hasLoaded = false
 
     @ObservationIgnored private let now: () -> Int64
     /// The calendar days are counted in (the device's current one, its time zone included).
@@ -50,6 +53,7 @@ final class LibrarySummaryModel {
 
     /// `summary` = LibrarySummary.make(sessions, words, now(), calendar()) from the last values.
     func refresh() {
+        hasLoaded = streams.hasLoaded
         summary = LibrarySummary.make(sessions: streams.sessions, words: streams.words, now: now(), calendar: calendar())
     }
 }

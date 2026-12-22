@@ -156,6 +156,34 @@ struct AlmanacScreenTests {
         }
     }
 
+    @Test("before both streams have delivered: neither the empty card nor any card; then the cards")
+    func nothingBeforeTheFirstLists() async throws {
+        let sessionRepository = FakeReadingSessionRepository()
+        sessionRepository.seed(Self.sessions)
+        sessionRepository.deferStreams = true
+        let wordRepository = FakeSavedWordRepository()
+        wordRepository.deferStreams = true
+        let viewModel = AlmanacViewModel(
+            sessions: sessionRepository, words: wordRepository, now: { Self.now }, calendar: { utcCalendar },
+            restartPause: {})
+        try await Self.withScreen(viewModel) { tree in
+            await tree.settle { _ in tree.element("almanac_range") != nil }
+            await tree.settle(passes: 20)
+            try #require(sessionRepository.calls.count == 1 && wordRepository.calls.count == 1, "precondition: following")
+            #expect(Self.node(tree, "almanac_empty") == nil, "the empty card before the first lists")
+            #expect(tree.element("almanac_empty_title") == nil)
+
+            sessionRepository.flush()
+            await tree.settle(passes: 20)
+            #expect(tree.element("almanac_streak") == nil, "the cards with the words' list still out")
+
+            wordRepository.flush()
+            await tree.settle { _ in tree.element("almanac_streak") != nil }
+            #expect(tree.element("almanac_streak") != nil)
+            #expect(tree.element("almanac_empty_title") == nil)
+        }
+    }
+
     // MARK: - The Task 3 data
 
     @Test("Week: the streak, the three stat blocks, the heatmap, the first book and language")
@@ -387,6 +415,25 @@ struct AlmanacScreenTests {
             // The minutes stay in the bars' accessibility.
             let monday = try #require(tree.elements().first { $0.label == "Monday" })
             #expect(monday.value == "70 minutes")
+        }
+    }
+
+    @Test("at the largest non-accessibility size the captions are drawn in a room scaled with the text, nothing beside the title or outside the card")
+    func weekCaptionsAtXXXLarge() async throws {
+        #expect(AlmanacWeekCard.captionRoom(.xxxLarge) > AlmanacWeekCard.captionRoom(.large), "the room is not scaled")
+        try await Self.withWeekCard(width: 393, dynamicType: .xxxLarge) { tree, palette in
+            let monday = try #require(tree.elements().first { $0.label == "Monday" }).node.accessibilityFrame
+            let font = ChromeFonts.monoUIFont(
+                11, weight: .regular, traits: UITraitCollection(preferredContentSizeCategory: .extraExtraExtraLarge))
+            let caption = CGRect(
+                x: monday.minX, y: monday.minY - AlmanacWeekCard.captionSpacing - font.lineHeight,
+                width: monday.width, height: font.lineHeight)
+            #expect(Self.farthest(WordDetailTests.pixels(tree.window, in: caption), from: palette.bg2) > 80, "no caption in \(caption)")
+            let title = try #require(tree.elements().first { $0.label == "THIS WEEK" }).node.accessibilityFrame
+            let card = try Self.frame(tree, "almanac_week_chart")
+            let beside = CGRect(x: title.maxX + 2, y: title.minY, width: card.maxX - 15 - title.maxX - 2, height: title.height)
+            try #require(beside.width > 20, "\(title) in \(card)")
+            #expect(Self.farthest(WordDetailTests.pixels(tree.window, in: beside), from: palette.bg2) < 40, "\(beside)")
         }
     }
 

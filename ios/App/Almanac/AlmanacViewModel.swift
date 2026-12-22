@@ -24,6 +24,9 @@ final class AlmanacViewModel {
         didSet { refresh() }
     }
     private(set) var figures: AlmanacFigures = .empty(.week)
+    /// Both streams have delivered once: until then `figures` is a placeholder the screen does not show (no
+    /// empty state flashes before the first lists of a reader with data).
+    private(set) var hasLoaded = false
 
     @ObservationIgnored private let now: () -> Int64
     /// The calendar days are counted in (the device's current one, its time zone included).
@@ -57,6 +60,7 @@ final class AlmanacViewModel {
 
     /// `figures` = AlmanacFigures.make(sessions, words, range, now(), calendar()) from the last values.
     func refresh() {
+        hasLoaded = streams.hasLoaded
         figures = AlmanacFigures.make(
             sessions: streams.sessions, words: streams.words, range: range, now: now(), calendar: calendar())
     }

@@ -213,8 +213,9 @@ struct ReaderSessionTrackerTests {
         #expect(rig.crashes.calls.count == 1)
     }
 
-    @Test("a write cut by the background expiry is not reported")
-    func expiryNotReported() async throws {
+    /// The write started beside background work may still store the row; only the report is pinned.
+    @Test("background work's expiry is not reported")
+    func backgroundExpiryNotReported() async throws {
         let rig = Rig(background: ExpiringBackgroundWork())
         rig.show()
         rig.at(20)
@@ -293,6 +294,23 @@ struct ReaderSessionTrackerTests {
         post(UIApplication.willTerminateNotification, rig)
         #expect(rig.spans == [[Self.t0, 45]])
         #expect(rig.tracker.startedAt == nil)
+    }
+
+    @Test("will-terminate right after did-enter-background waits for that write, still held by the database")
+    func willTerminateWaitsForAWriteInFlight() async throws {
+        let rig = Rig()
+        let gate = Gate()
+        rig.repository.recordGate = gate
+        rig.show()
+        rig.at(30)
+        post(UIApplication.didEnterBackgroundNotification, rig)
+        await eventually { gate.reached }
+        try #require(rig.repository.recorded.isEmpty, "precondition: the write waits at the gate")
+        // Let the write through 300 ms from now, from another thread: will-terminate is waiting by then
+        // (its bound is 2 s), and returns only after the row is stored.
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(300)) { gate.open() }
+        post(UIApplication.willTerminateNotification, rig)
+        #expect(rig.spans == [[Self.t0, 30]], "will-terminate returned before the write in flight was stored")
     }
 
     @Test("will-resign-active alone ends nothing")

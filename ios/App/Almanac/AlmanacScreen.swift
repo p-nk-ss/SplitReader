@@ -55,8 +55,11 @@ struct AlmanacScreen: View {
 
     @ViewBuilder
     private var content: some View {
-        // The cards only for real figures: `AlmanacFigures.empty` has no bars and no cells.
-        if !figures.hasData {
+        // Nothing until both streams have delivered (no empty card flashing over a reader's data); the
+        // cards only for real figures: `AlmanacFigures.empty` has no bars and no cells.
+        if !viewModel.hasLoaded {
+            EmptyView()
+        } else if !figures.hasData {
             AlmanacEmptyCard(palette: palette)
         } else if sizeClass == .regular {
             WeightedRow(weights: [1.4, 1, 1, 1], spacing: Self.spacing) {

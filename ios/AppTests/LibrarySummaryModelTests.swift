@@ -111,6 +111,26 @@ struct LibrarySummaryModelTests {
 
     private static var horizon: Int64 { now - 365 * day }
 
+    @Test("not loaded until both streams have delivered once; loaded stays after follow ends")
+    func loadedAfterBothStreams() async throws {
+        let h = Self.harness()
+        h.sessions.deferStreams = true
+        h.words.deferStreams = true
+        let model = h.model
+        let task = Task { await model.follow() }
+        await eventually { h.sessions.calls.count == 1 && h.words.calls.count == 1 }
+        #expect(!model.hasLoaded, "loaded before any list")
+        h.sessions.flush()
+        await eventually { model.summary.weeklyMinutes == 40 }
+        #expect(!model.hasLoaded, "loaded with the sessions only")
+        h.words.flush()
+        await eventually { model.hasLoaded }
+        #expect(model.hasLoaded)
+        await Self.stop(task)
+        model.refresh()
+        #expect(model.hasLoaded, "a refresh after follow ended forgot the lists")
+    }
+
     @Test("follow observes the sessions of the last 365 days and every word; the summary from them")
     func followsBothStreams() async throws {
         let h = Self.harness()

@@ -127,6 +127,26 @@ struct AlmanacViewModelTests {
 
     // MARK: - The streams and the figures
 
+    @Test("not loaded until both streams have delivered once; loaded stays after follow ends")
+    func loadedAfterBothStreams() async throws {
+        let h = Self.harness()
+        h.sessions.deferStreams = true
+        h.words.deferStreams = true
+        let viewModel = h.viewModel
+        let task = Task { await viewModel.follow() }
+        await eventually { h.sessions.calls.count == 1 && h.words.calls.count == 1 }
+        #expect(!viewModel.hasLoaded, "loaded before any list")
+        h.words.flush()
+        await eventually { viewModel.figures.rangeWords > 0 }
+        #expect(!viewModel.hasLoaded, "loaded with the words only")
+        h.sessions.flush()
+        await eventually { viewModel.hasLoaded }
+        #expect(viewModel.hasLoaded)
+        await Self.stop(task)
+        viewModel.refresh()
+        #expect(viewModel.hasLoaded, "a refresh after follow ended forgot the lists")
+    }
+
     @Test("follow observes the sessions of the last 3650 days and every word; the Week figures from them")
     func followsBothStreams() async throws {
         let h = Self.harness()

@@ -88,8 +88,13 @@ struct LibraryScreen: View {
         }
     }
 
+    /// The summary once both its streams have delivered (no "Start your streak" flashing over a reader's
+    /// data).
+    @ViewBuilder
     private var summaryRows: some View {
-        LibrarySummaryRows(summary: summary.summary, palette: appearance.palette)
+        if summary.hasLoaded {
+            LibrarySummaryRows(summary: summary.summary, palette: appearance.palette)
+        }
     }
 
     private var errorShown: Binding<Bool> {
@@ -117,7 +122,7 @@ struct LibraryScreen: View {
                     // Shown while a search runs too, as Android's ribbon.
                     summaryRows
                     if !searching, let book = viewModel.continueReading {
-                        ContinueReadingCard(book: book, todayLine: summary.summary.todayLine) {
+                        ContinueReadingCard(book: book, todayLine: summary.hasLoaded ? summary.summary.todayLine : nil) {
                             viewModel.openBookFromLibrary(book.uri)
                         }
                     }

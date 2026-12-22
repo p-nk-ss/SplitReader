@@ -82,6 +82,89 @@ struct LibrarySummaryViewTests {
         try #require(element).node.accessibilityFrame
     }
 
+    @MainActor @Observable final class Phase {
+        var value: ScenePhase = .active
+    }
+
+    /// The Library under a scene phase the test sets.
+    private struct PhaseHost: View {
+        let phase: Phase
+        let screen: LibraryScreen
+
+        var body: some View { screen.environment(\.scenePhase, phase.value) }
+    }
+
+    /// A started one-book Library over `sessions` (and the test's words) with the summary's clock and
+    /// repositories given, hosted under `phase` on a phone.
+    private static func withSummary(
+        sessions: FakeReadingSessionRepository, words: FakeSavedWordRepository, clock: ManualMillis, phase: Phase,
+        _ body: (HostedTree) async throws -> Void
+    ) async throws {
+        let library = FakeBookLibraryRepository()
+        library.put(key(1), title: "Book 1", chapterCount: 10)
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        h.preferences.saveProgress(key(1), 0.3)
+        await eventually { h.viewModel.hasLoaded && h.viewModel.books.count == 1 }
+        let summary = LibrarySummaryModel(
+            sessions: sessions, words: words, now: { clock.now }, calendar: { utcCalendar }, restartPause: {})
+        let screen = LibraryScreen(
+            viewModel: h.viewModel, summary: summary, appearance: LiveAppearance(preferences: FakeReadingPreferences()),
+            makeReader: { _ in fatalError("no reader in these tests") })
+        try await HostedTree.host(UIHostingController(rootView: PhaseHost(phase: phase, screen: screen)), size: phone) { tree in
+            try await body(tree)
+        }
+    }
+
+    @Test("before both streams have delivered: no line, no ribbon, no +N MIN TODAY; then all three")
+    func nothingBeforeTheFirstLists() async throws {
+        let sessions = FakeReadingSessionRepository()
+        sessions.seed(Self.sessions)
+        sessions.deferStreams = true
+        let words = FakeSavedWordRepository()
+        words.seed(Self.words)
+        words.deferStreams = true
+        try await Self.withSummary(sessions: sessions, words: words, clock: ManualMillis(Self.now), phase: Phase()) { tree in
+            await tree.settle { _ in tree.element("continue_reading_card") != nil }
+            await tree.settle(passes: 20)
+            try #require(sessions.calls.count == 1 && words.calls.count == 1, "precondition: following")
+            #expect(tree.element("library_streak") == nil, "the ribbon before the first lists")
+
+            sessions.flush()
+            await tree.settle(passes: 20)
+            #expect(tree.element("library_streak") == nil, "the ribbon with the words' list still out")
+            #expect(tree.element("continue_minutes_today") == nil, "+N MIN TODAY with the words' list still out")
+
+            words.flush()
+            await tree.settle { _ in tree.element("continue_minutes_today") != nil }
+            #expect(tree.element("library_streak")?.value == "42/180m")
+            #expect(tree.element("library_stats_line") != nil)
+            #expect(tree.element("continue_minutes_today")?.label == "+12 MIN TODAY")
+        }
+    }
+
+    @Test("the scene becoming active refreshes the summary from the clock")
+    func activeSceneRefreshes() async throws {
+        let sessions = FakeReadingSessionRepository()
+        sessions.seed(Self.sessions)
+        let words = FakeSavedWordRepository()
+        let clock = ManualMillis(Self.now)
+        let phase = Phase()
+        try await Self.withSummary(sessions: sessions, words: words, clock: clock, phase: phase) { tree in
+            await tree.settle { _ in tree.element("continue_minutes_today") != nil }
+            try #require(tree.element("continue_minutes_today")?.label == "+12 MIN TODAY")
+
+            phase.value = .background
+            await tree.settle(passes: 20)
+            clock.now = Self.now + 2 * Self.day
+            phase.value = .active
+
+            await tree.settle { _ in tree.element("continue_minutes_today") == nil }
+            #expect(tree.element("continue_minutes_today") == nil, "today's minutes two days later")
+            #expect(tree.element("library_streak")?.label == "Start your streak")
+        }
+    }
+
     @Test("no sessions and no words: no line; the ribbon reads Start your streak, 0/180m")
     func nothingYet() async throws {
         try await Self.withLibrary { tree, _ in

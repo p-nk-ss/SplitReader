@@ -16,12 +16,14 @@ import UIKit
 /// work ("Reading session") holds the app up until it is done and cancels it on the system's expiry.
 /// Background work begins its task on the main actor, which is busy for about 260 ms after
 /// did-enter-background (measured in the simulator), so the write does not wait for that begin. On
-/// termination the event waits for the write (at most `terminationWait`), outside background work: the
-/// process ends when the notification returns, and a background task would need the main actor that
-/// is waiting.
+/// termination the event waits for every write still in flight (did-enter-background's, which the
+/// app-switcher swipe follows at once) and for its own, at most `terminationWait` in all, outside
+/// background work: the process ends when the notification returns, and a background task would need
+/// the main actor that is waiting.
 ///
-/// Differs 5: a failed write is reported ("Reading session write failed"), never shown; a write cut by
-/// the background expiry (a `CancellationError`) is not reported. Sessions under 15 s are dropped by
+/// Differs 5: a failed write is reported ("Reading session write failed"), never shown. Background
+/// work's expiry (a `CancellationError`) is not reported; it cancels the write, which may still have
+/// stored the row (the write started beside background work, not inside it). Sessions under 15 s are dropped by
 /// `EndReadingSessionUseCase`, the only writer.
 @MainActor
 @Observable
@@ -42,6 +44,8 @@ final class ReaderSessionTracker {
     @ObservationIgnored private let crashReporter: any CrashReporter
     @ObservationIgnored private let notifications: NotificationCenter
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
+    /// Every write still running: entered when a write starts, left when it ends; will-terminate waits on it.
+    @ObservationIgnored private let writes = DispatchGroup()
     /// The shown book; nil while it is not on screen.
     @ObservationIgnored private var book: Book?
     @ObservationIgnored private var position: (() -> ReadingPosition)?
@@ -123,17 +127,19 @@ final class ReaderSessionTracker {
         return endSession()
     }
 
-    /// Will-terminate: the running session ends and this waits for its write, at most `terminationWait`.
+    /// Will-terminate: the running session ends, and this waits for its write and for every write already
+    /// in flight, at most `terminationWait`.
     private func appTerminating() {
         appActive = false
-        guard let ending = ending() else { return }
-        let done = DispatchSemaphore(value: 0)
-        let crashReporter = crashReporter
-        Task.detached {
-            await Self.write(ending, crashReporter: crashReporter)
-            done.signal()
+        if let ending = ending() {
+            let (crashReporter, writes) = (crashReporter, writes)
+            writes.enter()
+            Task.detached {
+                defer { writes.leave() }
+                await Self.write(ending, crashReporter: crashReporter)
+            }
         }
-        _ = done.wait(timeout: .now() + .milliseconds(Int(Self.terminationWait.components.seconds * 1000)))
+        _ = writes.wait(timeout: .now() + .milliseconds(Int(Self.terminationWait.components.seconds * 1000)))
     }
 
     /// Starts a session when the book is shown, the app is active and none runs.
@@ -169,7 +175,12 @@ final class ReaderSessionTracker {
     private func endSession() -> Task<Void, Never>? {
         guard let ending = ending() else { return nil }
         let (background, crashReporter) = (background, crashReporter)
-        let write = Task.detached { try await Self.store(ending) }
+        let writes = writes
+        writes.enter()
+        let write = Task.detached {
+            defer { writes.leave() }
+            try await Self.store(ending)
+        }
         return Task {
             do {
                 try await background.run(Self.backgroundTaskName) {
