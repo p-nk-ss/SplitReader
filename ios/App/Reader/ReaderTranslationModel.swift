@@ -196,6 +196,9 @@ final class ReaderTranslationModel {
     /// per handle release); its state is mirrored into `selection`. Used only by the selection
     /// extension.
     @ObservationIgnored let selectionTranslator: SelectionTranslator
+    /// Finds the pressed word in a Chinese or Japanese paragraph (the list's `wordTokenizer` does the
+    /// same); tests put a scripted one here.
+    @ObservationIgnored var wordTokenizer: any WordTokenizer = SystemWordTokenizer()
     /// The subscription to the engine's snapshots the model follows (its generation and task); an
     /// older one is cancelled when a new one starts, and the current one at `close`.
     @ObservationIgnored private var following = 0

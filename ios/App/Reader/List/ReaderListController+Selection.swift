@@ -115,8 +115,9 @@ extension ReaderListController: UIGestureRecognizerDelegate {
     /// The paragraph and UTF-16 offset of the original's character under `point` (the collection
     /// view's coordinates); nil off a paragraph's original text — the translation column with its
     /// note and button, a masthead, a picture, the end padding, the margins, the paragraph spacing,
-    /// the divider's strip — on a character that selects no word (`SelectionText.word`, the model's
-    /// own rule: a lone dash, "…", "*"), or with the word highlight off.
+    /// the divider's strip — on a character that selects no word (`SelectionText.word` in the
+    /// paragraph's `pressLanguage`, the model's own rule: a lone dash, "…", "*", in Chinese or
+    /// Japanese a punctuation mark), or with the word highlight off.
     func word(at point: CGPoint) -> (chapter: Int, paragraph: Int, offset: Int)? {
         guard wordHighlightEnabled, isViewLoaded else { return nil }
         // A second defence: the strip lies between the columns' gaps, but a glyph's box may reach past
@@ -127,7 +128,10 @@ extension ReaderListController: UIGestureRecognizerDelegate {
               case let .paragraph(chapter, paragraph) = rows[path.item],
               let cell = collectionView.cellForItem(at: path) as? ParagraphCell,
               let offset = cell.originalIndex(at: cell.convert(point, from: collectionView)),
-              SelectionText.word(in: cell.textBlock.text, at: offset) != nil else { return nil }
+              SelectionText.word(
+                  in: cell.textBlock.text, at: offset,
+                  language: SelectionText.pressLanguage(note: translation.note(chapter, paragraph), bookCode: sourceLanguage),
+                  tokenizer: wordTokenizer) != nil else { return nil }
         return (chapter, paragraph, offset)
     }
 

@@ -44,6 +44,9 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     var onWordPressed: ((_ chapter: Int, _ paragraph: Int, _ utf16Offset: Int) -> Void)?
     /// A long press on a word reports it; false: a long press does nothing.
     var wordHighlightEnabled = true
+    /// Finds the pressed word in a Chinese or Japanese paragraph (`SelectionText.word(in:at:language:tokenizer:)`,
+    /// as the model's `wordTokenizer` does); tests put a scripted one here.
+    var wordTokenizer: any WordTokenizer = SystemWordTokenizer()
     /// The selection drawn; written by `setSelection` (`+Selection`), and dropped with the old book
     /// when another one is shown (`update(content:appearance:)`).
     var selected: ListSelection?

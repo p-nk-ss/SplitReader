@@ -587,6 +587,84 @@ struct ReaderSelectionModelTests {
         }
     }
 
+    // MARK: - Chinese and Japanese: a press selects one word (batch 2, A5)
+
+    /// A scripted tokenizer: every call recorded; answers `range`.
+    final class FakeTokenizer: WordTokenizer, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _languages: [String] = []
+        let range: Range<Int>?
+
+        init(_ range: Range<Int>?) { self.range = range }
+
+        var languages: [String] { lock.withLock { _languages } }
+
+        func word(in text: String, at utf16Offset: Int, language: String) -> Range<Int>? {
+            lock.withLock { _languages.append(language) }
+            return range
+        }
+    }
+
+    private static let chineseBook = Book(
+        title: "T", author: "A",
+        chapters: [Chapter(index: 0, title: "C0", paragraphs: ["我今天去北京大学看朋友。", "run fast now"])],
+        filePath: "book")
+
+    @Test("in a book read as Chinese a press selects the tokenizer's word, asked in Chinese; the selection is a WORD")
+    func chineseBookPress() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await rig.opened(Self.chineseBook)
+            model.setSourceLanguage(.chinese)
+            let tokenizer = FakeTokenizer(9..<11)
+            model.wordTokenizer = tokenizer
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 10)
+
+            #expect(model.selection.map { [$0.word, "\($0.start)", "\($0.end)"] } == ["朋友", "9", "11"])
+            #expect(model.selection?.type == .word)
+            #expect(tokenizer.languages == ["zh"])
+        }
+    }
+
+    @Test("a press the tokenizer finds no word for selects nothing; an English book's press never asks it")
+    func tokenizerMissAndLatin() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await rig.opened(Self.chineseBook)
+            let english = FakeTokenizer(0..<1)
+            model.wordTokenizer = english
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 1)
+            #expect(model.selection?.word == "run")
+            #expect(english.languages.isEmpty, "a Latin paragraph went through the tokenizer: \(english.languages)")
+
+            model.setSourceLanguage(.chinese)
+            let miss = FakeTokenizer(nil)
+            model.wordTokenizer = miss
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 11)
+            #expect(model.selection == nil)
+            #expect(miss.languages == ["zh"])
+        }
+    }
+
+    @Test("a paragraph noted as Japanese in an English book is segmented as Japanese")
+    func japaneseParagraphNote() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(Self.chineseBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 1))
+            await eventually { (0...1).allSatisfy { !model.snapshot.text(0, $0).isEmpty } }
+            await settle(.milliseconds(100))
+            model.receive(Self.notes([0: .translatedFrom(.japanese)]))
+            #expect(model.snapshot.note(0, 0) == .translatedFrom(.japanese), "precondition")
+            let tokenizer = FakeTokenizer(4..<6)
+            model.wordTokenizer = tokenizer
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 5)
+
+            #expect(model.selection?.word == "北京")
+            #expect(tokenizer.languages == ["ja"])
+        }
+    }
+
     // MARK: - Retry and the reader's recovery (batch 2, A3 and A4)
 
     private static let enDeMissing = SelectionTranslation.failed(

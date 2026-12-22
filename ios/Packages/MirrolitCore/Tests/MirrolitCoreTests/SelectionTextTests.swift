@@ -84,7 +84,7 @@ struct SelectionTextTests {
         #expect(SelectionText.word(in: "नमस्ते दुनिया", at: 0) == 0..<6)
     }
 
-    @Test("Chinese and Japanese with no spaces: a press selects the whole run, inner \"，\" \"。\" \"、\" included, and the run reads as a word, as on Android")
+    @Test("without a Chinese or Japanese language, text with no spaces: a press selects the whole run, inner \"，\" \"。\" \"、\" included, and the run reads as a word, as on Android")
     func chineseRun() throws {
         #expect(SelectionText.word(in: "我爱北京天安门。", at: 3) == 0..<7)
         // 我爱北京，天安门。东京です。: the inner comma and full stop are not whitespace; only the last
@@ -110,6 +110,85 @@ struct SelectionTextTests {
     func kotlinWhitespace() {
         #expect(SelectionText.word(in: "a\u{00A0}word", at: 3) == 2..<6)
         #expect(SelectionText.word(in: "a\u{200B}word", at: 3) == 0..<6)
+    }
+
+    // MARK: word(in:at:language:tokenizer:) — Chinese and Japanese (batch 2, A5)
+
+    /// A tokenizer the test scripts: every call recorded, `answer` decides the token.
+    final class FakeTokenizer: WordTokenizer, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _calls: [(offset: Int, language: String)] = []
+        let answer: @Sendable (Int) -> Range<Int>?
+
+        init(_ answer: @escaping @Sendable (Int) -> Range<Int>?) { self.answer = answer }
+
+        var calls: [(offset: Int, language: String)] { lock.withLock { _calls } }
+
+        func word(in text: String, at utf16Offset: Int, language: String) -> Range<Int>? {
+            lock.withLock { _calls.append((utf16Offset, language)) }
+            return answer(utf16Offset)
+        }
+    }
+
+    @Test("in a Chinese or Japanese paragraph a press selects the tokenizer's token holding the pressed character, asked with that language")
+    func cjkUsesTheTokenizer() {
+        let text = "我今天去北京大学看朋友。"
+        let tokenizer = FakeTokenizer { _ in 4..<8 }
+        #expect(SelectionText.word(in: text, at: 5, language: "zh", tokenizer: tokenizer) == 4..<8)
+        #expect(SelectionText.word(in: text, at: 5, language: "ja", tokenizer: tokenizer) == 4..<8)
+        #expect(SelectionText.word(in: text, at: 5, language: "zh-Hant", tokenizer: tokenizer) == 4..<8)
+        #expect(tokenizer.calls.map(\.language) == ["zh", "ja", "zh-Hant"])
+        #expect(tokenizer.calls.map(\.offset) == [5, 5, 5])
+    }
+
+    @Test("in a Chinese paragraph a press on punctuation, a miss, or a token that is not a word selects nothing")
+    func cjkPunctuationOrMiss() {
+        let text = "我今天去北京大学看朋友。"
+        #expect(SelectionText.word(in: text, at: 11, language: "zh", tokenizer: FakeTokenizer { _ in nil }) == nil)
+        // A token of punctuation only, or one that does not hold the pressed character.
+        #expect(SelectionText.word(in: text, at: 11, language: "zh", tokenizer: FakeTokenizer { _ in 11..<12 }) == nil)
+        #expect(SelectionText.word(in: text, at: 5, language: "zh", tokenizer: FakeTokenizer { _ in 0..<1 }) == nil)
+        #expect(SelectionText.word(in: text, at: 5, language: "zh", tokenizer: FakeTokenizer { _ in 4..<40 }) == nil)
+    }
+
+    @Test("an offset past the end is clamped to the last character before the tokenizer is asked")
+    func cjkClamped() {
+        let tokenizer = FakeTokenizer { $0 == 10 ? 9..<11 : nil }
+        #expect(SelectionText.word(in: "我今天去北京大学看朋友", at: 40, language: "zh", tokenizer: tokenizer) == 9..<11)
+        #expect(tokenizer.calls.map(\.offset) == [10])
+    }
+
+    @Test("a Latin paragraph, romanised Chinese and no language never ask the tokenizer and select as before")
+    func latinSkipsTheTokenizer() {
+        let tokenizer = FakeTokenizer { _ in 0..<1 }
+        let text = "The quick brown fox"
+        #expect(SelectionText.word(in: text, at: 6, language: "en", tokenizer: tokenizer) == 4..<9)
+        #expect(SelectionText.word(in: text, at: 6, language: "zh-Latn", tokenizer: tokenizer) == 4..<9)
+        #expect(SelectionText.word(in: text, at: 6, language: nil, tokenizer: tokenizer) == 4..<9)
+        #expect(SelectionText.word(in: "我爱北京天安门。", at: 3, language: "ko", tokenizer: tokenizer) == 0..<7)
+        #expect(tokenizer.calls.isEmpty, "\(tokenizer.calls)")
+    }
+
+    @Test("the system tokenizer: 朋友 in a Chinese sentence and 首都 / 東京 in a Japanese one; the full stop is no word")
+    func systemTokenizer() {
+        let chinese = "我今天去北京大学看朋友。"
+        #expect(SelectionText.word(in: chinese, at: 9, language: "zh") == 9..<11)
+        #expect(SelectionText.word(in: chinese, at: 10, language: "zh") == 9..<11)
+        #expect(SelectionText.word(in: chinese, at: 11, language: "zh") == nil)
+        let japanese = "東京は日本の首都です。"
+        #expect(SelectionText.word(in: japanese, at: 7, language: "ja") == 6..<8)
+        #expect(SelectionText.word(in: japanese, at: 1, language: "ja") == 0..<2)
+        #expect(SelectionText.word(in: japanese, at: 10, language: "ja") == nil)
+    }
+
+    @Test("the language a press uses: the paragraph's own when its note names one, else the book's; none without either")
+    func pressLanguage() {
+        #expect(SelectionText.pressLanguage(note: nil, bookCode: "zh") == "zh")
+        #expect(SelectionText.pressLanguage(note: .translatedFrom(.japanese), bookCode: "en") == "ja")
+        #expect(SelectionText.pressLanguage(note: .needsModel(.chinese, .bergamot), bookCode: "en") == "zh")
+        #expect(SelectionText.pressLanguage(note: .original("ja"), bookCode: "en") == "ja")
+        #expect(SelectionText.pressLanguage(note: .translatedFrom(.japanese), bookCode: nil) == "ja")
+        #expect(SelectionText.pressLanguage(note: nil, bookCode: nil) == nil)
     }
 
     // MARK: snapping
