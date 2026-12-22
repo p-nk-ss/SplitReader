@@ -30,7 +30,7 @@ public enum ReadingFont: String, CaseIterable, Sendable {
 }
 
 /// The single source of reader defaults and clamp ranges. A port of the part of
-/// `ReadingDefaults.kt` the reader uses (no vertical split ratio, TTS or tablet width), plus
+/// `ReadingDefaults.kt` the reader and read-aloud use (no vertical split ratio or tablet width), plus
 /// `HYPHENATE`, which Android does not have.
 public enum ReadingDefaults {
     public static let LINE_HEIGHT: Float = 1.5
@@ -48,6 +48,10 @@ public enum ReadingDefaults {
     public static let SHOW_TRANSLATION = true
     /// Android: `SPLIT_RATIO` (the share of the width the original column takes).
     public static let SPLIT_RATIO: Float = 0.5
+    /// The read-aloud speech rate (×1 = the system's normal speed, see `SpeechTuning`).
+    public static let TTS_RATE: Float = 1.0
+    /// The read-aloud pitch multiplier.
+    public static let TTS_PITCH: Float = 1.0
 
     public static let TEXT_SIZE_RANGE: ClosedRange<Float> = 14...30
     public static let HORIZONTAL_MARGIN_RANGE: ClosedRange<Float> = 4...48
@@ -56,6 +60,8 @@ public enum ReadingDefaults {
     public static let TEXT_INDENT_RANGE: ClosedRange<Float> = 0...48
     public static let PARAGRAPH_SPACING_RANGE: ClosedRange<Float> = 4...48
     public static let SPLIT_RATIO_RANGE: ClosedRange<Float> = 0.3...0.7
+    public static let TTS_RATE_RANGE: ClosedRange<Float> = 0.5...2.0
+    public static let TTS_PITCH_RANGE: ClosedRange<Float> = 0.5...2.0
 }
 
 /// Everything that controls how the reading pane looks. A port of `ReadingAppearance.kt` without
