@@ -605,9 +605,8 @@ foreground (`RootTabs` tells `CatalogViewModel.scenePhaseChanged`), that downloa
 itself, once, whichever tab shows, and its row shows the downloading state; a cut arriving after the
 app is already back starts it at once. The restart's own cut ends the same way, with no third run; a
 real failure (a server error, offline) shows its banner and never restarts, nor does a download its
-caller cancelled. A Read tap in between drops the pending restart (the reader chose again), and with
-another download running the restart is dropped, never queued; a book that is in the library by then
-opens without a download.
+caller cancelled. A Read tap in between drops the pending restart (the reader chose again), so it
+never runs beside another download; a book that is in the library by then opens without a download.
 
 **What differs from Android, on purpose:**
 
