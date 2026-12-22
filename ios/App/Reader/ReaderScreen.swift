@@ -47,13 +47,18 @@ struct ReaderScreen: View {
         .toolbar(.hidden, for: .tabBar)
         .navigationBarBackButtonHidden(true)
         .preferredColorScheme(palette.isDark ? .dark : .light)
-        // Leaving from any state (a book, its loading, its failure) ends the book's translation;
-        // `close` is idempotent, so the shown book's own `didLeave` may come first.
-        .onDisappear { viewModel?.translation?.close() }
+        // Leaving from any state (a book, its loading, its failure) ends the book's translation
+        // and cuts its speech; `close` is idempotent, so the shown book's own `didLeave` may come
+        // first.
+        .onDisappear {
+            viewModel?.translation?.close()
+            viewModel?.speech?.stop()
+        }
         .task(id: uri) {
             if viewModel?.uri != uri {
-                // Another book: nothing of the old one's translation runs on.
+                // Another book: nothing of the old one's translation or speech runs on.
                 viewModel?.translation?.close()
+                viewModel?.speech?.stop()
                 let model = makeViewModel(uri)
                 model.onLeft = onLeave
                 viewModel = model
@@ -174,24 +179,29 @@ private struct ReaderReady: View {
                         palette: palette, onSwitchTranslator: { showTranslatorPicker = true },
                         onShowBars: { bars.show() }, onChooseLanguage: { languagePicker = .source })
                 }
-                // Save's result, under the banners (at the top safe area while the bars hide); it
-                // takes no touches, so it is not chrome.
-                if let text = viewModel.wordSaver?.notice.text {
+                // Save's and Listen's notice (one per reader, a newer text replacing the older),
+                // under the banners (at the top safe area while the bars hide); it takes no touches,
+                // so it is not chrome.
+                if let text = noticeText {
                     TransientNoticeView(text: text, palette: palette)
                         .padding(.top, 8)
                         .padding(.horizontal, 16)
                         .transition(.opacity)
                 }
             }
-            .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: viewModel.wordSaver?.notice.text)
+            .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: noticeText)
         }
         .modifier(ReaderBottomChrome(
             bubbleShown: bubble != nil, barsVisible: bars.visible,
             bubble: { maxHeight in
                 if let bubble {
-                    // Save keeps the selection (Kotlin's `onSaveWord` does not dismiss).
+                    // Listen and Save keep the selection (Kotlin's `speak` and `onSaveWord` do not
+                    // dismiss).
                     WordBubble(
                         content: bubble, palette: palette, maxHeight: maxHeight,
+                        onListen: {
+                            if let translation { viewModel.speech?.listen(from: translation) }
+                        },
                         onSave: { viewModel.wordSaver?.save(saveRequest) },
                         onRetry: { translation?.retrySelection() }
                     ) {
@@ -291,6 +301,12 @@ private struct ReaderReady: View {
             flushToken += 1
             viewModel.didLeave()
         }
+    }
+
+    /// The reader's one notice's text (the word saver's and the speech's are the same object in
+    /// the app).
+    private var noticeText: String? {
+        (viewModel.wordSaver?.notice ?? viewModel.speech?.notice)?.text
     }
 
     /// The bubble for the model's selection, nil while none is shown.

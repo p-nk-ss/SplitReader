@@ -129,6 +129,25 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the container's one synthesizer is the one it was given; each reader's speech speaks through it on its word saver's notice, one notice per reader")
+    func readerSpeech() async throws {
+        let speech = FakeSpeechSynthesizer()
+        try await withContainer(plant: { _ in () }, speech: speech) { container, _ in
+            #expect(container.speechSynthesizer === speech)
+            let first = container.makeReaderViewModel(uri: "book-a")
+            let second = container.makeReaderViewModel(uri: "book-b")
+            let firstSpeech = try #require(first.speech)
+            let secondSpeech = try #require(second.speech)
+            #expect(firstSpeech.notice === first.wordSaver?.notice)
+            #expect(secondSpeech.notice === second.wordSaver?.notice)
+            #expect(firstSpeech.notice !== secondSpeech.notice)
+
+            firstSpeech.stop()
+
+            #expect(speech.calls == [.stop], "the reader's speech goes through the container's synthesizer")
+        }
+    }
+
     @Test("a file opened from another app goes through the container to the library's view model")
     func incomingFilesHandOff() async throws {
         try await withContainer(plant: { paths in
@@ -295,6 +314,7 @@ struct AppContainerTests {
         suites: SuiteStores = SuiteStores(), translators: TranslatorBackends = AppContainerTests.fakeTranslators(),
         catalogTransport: any CatalogTransport = FakeCatalogTransport(),
         background: any BackgroundWork = ApplicationBackgroundWork(),
+        speech: any SpeechSynthesizer = FakeSpeechSynthesizer(),
         _ body: (AppContainer, P) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory
@@ -309,7 +329,7 @@ struct AppContainerTests {
         let container = try AppContainer(
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
             stores: { suites.store($0) }, translators: translators, now: now, catalogTransport: catalogTransport,
-            background: background)
+            background: background, speech: speech)
         try await body(container, planted)
     }
 

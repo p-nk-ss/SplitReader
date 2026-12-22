@@ -995,5 +995,169 @@ struct ReaderSelectionModelTests {
             #expect(repository.stored.first?.targetLang == "fr")
         }
     }
+
+    // MARK: - Listen (Plan 4C; Review Focus 2)
+
+    /// A reader's speech over a fake synthesizer (`noVoice`: the codes it has no voice for); its
+    /// notice never hides.
+    private static func speech(noVoice: Set<String> = []) -> (ReaderSpeech, FakeSpeechSynthesizer) {
+        let synthesizer = FakeSpeechSynthesizer(noVoice: noVoice)
+        let speech = ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in }))
+        return (speech, synthesizer)
+    }
+
+    /// Kotlin `ParagraphNoteUiTest`'s.
+    @Test("Listen on a word from a German paragraph speaks German")
+    func listenOnAGermanParagraphSpeaksGerman() async throws {
+        // Into French, so the paragraph's language, the book's and the target all differ.
+        try await withTranslationRig(preferences: Self.preferences(.french)) { rig in
+            let model = await Self.quietDeeplModel(rig)
+            let (speech, synthesizer) = Self.speech()
+            model.receive(Self.notes([1: .translatedFrom(.german)]))
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+            try #require(model.selection?.word == "walk", "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.spokenCodes == ["de"])
+        }
+    }
+
+    @Test("Listen speaks the original, never the translation, and asks the translator nothing")
+    func listenSpeaksTheOriginal() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            let (speech, synthesizer) = Self.speech()
+            let before = rig.transport.deeplRequests.count
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [.speak(text: "run", code: "en")])
+            await settle(.milliseconds(50))
+            #expect(rig.transport.deeplRequests.dropFirst(before).map(\.text) == [], "requests made by Listen")
+        }
+    }
+
+    @Test("Listen is there in every translation state: while translating and after a failure")
+    func listenInEveryState() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(Self.runBook)
+            let (speech, synthesizer) = Self.speech()
+            let gate = AsyncGate()
+            rig.transport.hold("api.deepl.com", at: gate)
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            await eventually { model.selection?.translation == .translating(downloadProgress: nil) }
+            try #require(model.selection?.translation == .translating(downloadProgress: nil), "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [.speak(text: "run", code: "en")])
+            gate.open()
+        }
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.deepl)
+            let model = await rig.opened(Self.runBook)
+            let (speech, synthesizer) = Self.speech()
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            await eventually { model.selection?.translation == .failed("DeepL API key isn't set") }
+            try #require(model.selection?.translation == .failed("DeepL API key isn't set"), "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [.speak(text: "run", code: "en")])
+        }
+    }
+
+    @Test("Listen on a sentence a handle drag widened speaks the whole sentence")
+    func listenOnASentence() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            let (speech, synthesizer) = Self.speech()
+            model.dragSelection(start: 0, end: 8)
+            try #require(model.selection?.type == .sentence, "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [.speak(text: "run fast", code: "en")])
+        }
+    }
+
+    @Test("Listen leaves the selection and the translation as they were")
+    func listenLeavesTheSelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            let (speech, synthesizer) = Self.speech()
+            let selected = model.selection
+            let snapshot = model.snapshot
+
+            speech.listen(from: model)
+
+            try #require(synthesizer.calls.count == 1, "precondition: Listen spoke")
+            #expect(model.selection == selected)
+            #expect(model.snapshot == snapshot)
+        }
+    }
+
+    @Test("Listen in a book the translators lack speaks the language it was detected as")
+    func listenInAnUntranslatableBook() async throws {
+        try await withTranslationRig { rig in
+            let model = await rig.opened(TranslationBooks.marked(Array(repeating: [("fin_", 30)], count: 6)))
+            let (speech, synthesizer) = Self.speech()
+            try #require(model.detection == .unsupported("fi") && !model.translatable, "precondition")
+            model.selectWord(chapter: 1, paragraph: 0, utf16Offset: 6)
+            try #require(model.selection?.word == "paragraph", "precondition: \(String(describing: model.selection))")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.spokenCodes == ["fi"])
+        }
+    }
+
+    @Test("Listen in a book whose language was not detected speaks nothing and says there is no voice")
+    func listenInAnUndetectedBook() async throws {
+        try await withTranslationRig(detector: MarkerDetector(fallback: nil), preferences: Self.preferences()) { rig in
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            let (speech, synthesizer) = Self.speech()
+            try #require(model.detection == .unknown, "precondition")
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            try #require(model.selection != nil, "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.spokenCodes == [])
+            #expect(synthesizer.calls == [.stop])
+            #expect(speech.notice.text == "No voice for this language")
+        }
+    }
+
+    @Test("Listen in a language without a voice says so and keeps the selection")
+    func listenWithoutAVoice() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            let (speech, _) = Self.speech(noVoice: ["en"])
+            let selected = model.selection
+
+            speech.listen(from: model)
+
+            #expect(speech.notice.text == "No voice for this language")
+            #expect(model.selection == selected)
+            #expect(model.selection != nil)
+        }
+    }
+
+    @Test("Listen with no selection does nothing")
+    func listenWithoutASelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await rig.opened(Self.runBook)
+            let (speech, synthesizer) = Self.speech()
+            try #require(model.selection == nil, "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [])
+            #expect(speech.notice.text == nil)
+        }
+    }
 }
 #endif

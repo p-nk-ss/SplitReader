@@ -38,19 +38,23 @@ final class AppContainer {
     let catalogTransport: any CatalogTransport
     /// Turns a catalog book into a library book (through `importBook`).
     let openCatalogBook: OpenCatalogBookUseCase
+    /// The app's one synthesizer: every Listen, Pronounce and Test voice speaks through it, so a new
+    /// one cuts the one before.
+    let speechSynthesizer: any SpeechSynthesizer
     private let catalog: any CatalogRepository
 
     /// The app's own container, with the `UserDefaults` suites of the reading data, entitlement and
     /// translation. `fetcher`: where packs come from (nil: the network; Debug: `-debugPacks`).
     /// `translators`: nil is production (the network, the Keychain, Apple's translation); Debug:
-    /// `-debugTranslators`. `catalogTransport`: nil is the network.
+    /// `-debugTranslators`. `catalogTransport`: nil is the network. `speech`: nil is the system's.
     static func live(
         fetcher: (any PackFetcher)? = nil, translators: TranslatorBackends? = nil,
-        catalogTransport: (any CatalogTransport)? = nil
+        catalogTransport: (any CatalogTransport)? = nil, speech: (any SpeechSynthesizer)? = nil
     ) throws -> AppContainer {
         try AppContainer(
             paths: AppPaths.container(), inbox: AppPaths.inbox(), stores: { UserDefaultsStore(suiteName: $0) },
-            translators: translators ?? .production(), fetcher: fetcher, catalogTransport: catalogTransport)
+            translators: translators ?? .production(), fetcher: fetcher, catalogTransport: catalogTransport,
+            speech: speech)
     }
 
     /// `stores` gives the key-value store for a suite name (`ReadingProgressManager.suiteName`,
@@ -62,14 +66,16 @@ final class AppContainer {
     /// `fetcher`: nil is the network. `catalogTransport`: the catalog's requests (nil: the network,
     /// `URLSessionCatalogTransport`); nothing is asked until the Catalog's first search.
     /// `background`: where pack downloads and catalog book downloads run (the system's background
-    /// tasks by default; tests record it).
+    /// tasks by default; tests record it). `speech`: the app's one synthesizer
+    /// (`SystemSpeechSynthesizer` over the preferences when nil; tests give a fake, so none speaks).
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         translators: TranslatorBackends,
         now: @escaping @Sendable () -> Date = { Date() },
         resources: Bundle = .main, fetcher: (any PackFetcher)? = nil,
         catalogTransport: (any CatalogTransport)? = nil,
-        background: any BackgroundWork = ApplicationBackgroundWork()
+        background: any BackgroundWork = ApplicationBackgroundWork(),
+        speech: (any SpeechSynthesizer)? = nil
     ) throws {
         let assets = try TranslationAssets.bundled(resources)
         self.paths = paths
@@ -94,6 +100,7 @@ final class AppContainer {
         self.entitlement = entitlement
         self.preferences = preferences
         appearance = LiveAppearance(preferences: preferences)
+        speechSynthesizer = speech ?? SystemSpeechSynthesizer(preferences: preferences)
         self.parse = parse
         self.addBook = addBook
         deleteBook = DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock)
@@ -152,9 +159,11 @@ final class AppContainer {
     /// The catalog rows' covers, through the catalog's transport: one cache for the app's life.
     private(set) lazy var catalogCovers = CatalogCovers(transport: catalogTransport)
 
-    /// The reader's view model for the book `uri`: one per opened reader.
+    /// The reader's view model for the book `uri`: one per opened reader, with one notice that its
+    /// Save and its Listen share (one notice under the top bar, a newer text replacing the older).
     func makeReaderViewModel(uri: String) -> ReaderViewModel {
-        ReaderViewModel(
+        let notice = TransientNotice()
+        return ReaderViewModel(
             uri: uri, files: files, parse: parse, preferences: preferences, appearance: appearance,
             pictureSizes: pictureSizes,
             makeTranslation: { [translation, preferences, appearance] uri in
@@ -167,8 +176,9 @@ final class AppContainer {
             makeWordSaver: { [savedWordRepository, crashReporter] uri in
                 ReaderWordSaver(
                     uri: uri, save: SaveWordUseCase(repository: savedWordRepository),
-                    crashReporter: crashReporter, notice: TransientNotice())
-            })
+                    crashReporter: crashReporter, notice: notice)
+            },
+            makeSpeech: { [speechSynthesizer] in ReaderSpeech(synthesizer: speechSynthesizer, notice: notice) })
     }
 
     /// "Open in Mirrolit": imports through the Library's view model, then removes the Inbox copy.

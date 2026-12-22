@@ -45,6 +45,8 @@ struct RootTabs: View {
         .onChange(of: scenePhase) { _, phase in
             // A catalog download the system cut in the background starts again on the return.
             container.catalogViewModel.scenePhaseChanged(active: phase == .active)
+            // Speech stops when the app goes to the background (Android never stops).
+            if SpeechLifecycle.stops(at: phase) { container.speechSynthesizer.stop() }
         }
         .onOpenURL { url in
             selection = .library

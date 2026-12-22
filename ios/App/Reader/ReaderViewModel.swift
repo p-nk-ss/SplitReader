@@ -41,6 +41,8 @@ final class ReaderViewModel {
     @ObservationIgnored let bookmarks: ReaderBookmarks?
     /// The bubble's Save (nil only in tests that give none): its state and write live there.
     @ObservationIgnored let wordSaver: ReaderWordSaver?
+    /// The bubble's Listen (nil only in tests that give none): the speech lives there.
+    @ObservationIgnored let speech: ReaderSpeech?
 
     /// The reading appearance now (the app's one `LiveAppearance`).
     var appearance: ReadingAppearance { live.value }
@@ -66,7 +68,8 @@ final class ReaderViewModel {
         appearance: LiveAppearance, pictureSizes: PictureSizes,
         makeTranslation: ((String) -> ReaderTranslationModel)? = nil,
         makeBookmarks: ((String) -> ReaderBookmarks)? = nil,
-        makeWordSaver: ((String) -> ReaderWordSaver)? = nil
+        makeWordSaver: ((String) -> ReaderWordSaver)? = nil,
+        makeSpeech: (() -> ReaderSpeech)? = nil
     ) {
         self.uri = uri
         self.files = files
@@ -77,6 +80,7 @@ final class ReaderViewModel {
         translation = makeTranslation?(uri)
         bookmarks = makeBookmarks?(uri)
         wordSaver = makeWordSaver?(uri)
+        speech = makeSpeech?()
         following = Task { [weak self, live] in
             for await value in Observations({ live.value }) {
                 guard let self else { return }

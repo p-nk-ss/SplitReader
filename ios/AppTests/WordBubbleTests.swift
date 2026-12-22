@@ -50,9 +50,7 @@ struct WordBubbleTests {
     func retryOnlyWhenFailed() {
         #expect(Self.make(.failed("DeepL API key isn't set")).retry)
         #expect(Self.make(.failed("Translation was interrupted — tap Retry"), type: .sentence).retry)
-        #expect(Self.make(.failed("Translation was interrupted — tap Retry"), type: .sentence).showsChips)
         #expect(!Self.make(.unavailable("Already in German")).retry)
-        #expect(!Self.make(.unavailable("Already in German"), type: .sentence).showsChips)
         #expect(!Self.make(.pending).retry)
         #expect(!Self.make(.translating(downloadProgress: nil)).retry)
         #expect(!Self.make(.translating(downloadProgress: 0.5)).retry)
@@ -114,10 +112,10 @@ struct WordBubbleTests {
         UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
     }
 
-    @Test("at 320 pt and the largest text size nothing is cut: each part adds its whole height (the selected text, the answer, the fallback line, the chip row)", arguments: [
+    @Test("at 320 pt and the largest text size nothing is cut: each part adds its whole height (the selected text, the answer, the fallback line, the chip row); a WORD with Listen and Save, a SENTENCE with its Listen row", arguments: [
         DynamicTypeSize.large, .accessibility5,
-    ])
-    func nothingClipped(size: DynamicTypeSize) {
+    ], [SelectionType.word, .sentence])
+    func nothingClipped(size: DynamicTypeSize, type: SelectionType) {
         // Each fewer than the line limits at AX5 (several lines there, one or two at the default size).
         let selected = "run fast now and then"
         let answer = "schnell laufen und dann"
@@ -125,24 +123,31 @@ struct WordBubbleTests {
         let width: CGFloat = 320 - 2 * WordBubble.outerPadding
         let inner = width - 2 * WordBubble.innerPadding
         let t = Self.traits(size)
-        func bubble(_ selected: String, _ answer: String, _ notice: String?, save: WordBubbleContent.SaveButton = .enabled) -> CGSize {
+        func bubble(_ selected: String, _ answer: String, _ notice: String?) -> CGSize {
             Hosted.size(
                 WordBubble(
                     content: WordBubbleContent(
-                        header: "WORD", selected: selected, body: .ready(text: answer, notice: notice), save: save),
+                        header: type == .word ? "WORD" : "SENTENCE", selected: selected,
+                        body: .ready(text: answer, notice: notice), save: type == .word ? .enabled : .hidden),
                     palette: Self.palette, maxHeight: 10_000, onClose: {}),
                 width: width, dynamicType: size)
         }
-        // The chip row: a rule and the chip (its label and 10 pt above and below, at least 44 pt),
-        // each after the 10 pt spacing.
-        let chipFont = ChromeFonts.serifUIFont(11, weight: .regular, italic: true, traits: t)
-        let chipRow = 2 * WordBubble.spacing + 1 + max(44, Hosted.textHeight("Save", chipFont, width: inner) + 20)
-        #expect(bubble(selected, answer, notice).height - bubble(selected, answer, notice, save: .hidden).height >= chipRow - 1, "\(size)")
         let full = bubble(selected, answer, notice)
         #expect(full.width <= width)
         let selectedFont = ChromeFonts.serifUIFont(15, weight: .medium, italic: true, traits: t)
         let answerFont = ChromeFonts.serifUIFont(14, weight: .regular, italic: true, traits: t)
         let noticeFont = ChromeFonts.serifUIFont(11, weight: .regular, italic: false, traits: t)
+        // The chip row is always there (Listen), so it is checked against the sum of every part: the
+        // padding, the header (its Close reaches 12 pt into the padding: 20 pt at least), the selected
+        // text, a rule, the answer and its line (4 pt apart), then the chip row: a rule and the chip
+        // (its label and 10 pt above and below, at least 44 pt), each after the 10 pt spacing.
+        let chipFont = ChromeFonts.serifUIFont(11, weight: .regular, italic: true, traits: t)
+        let chipRow = 2 * WordBubble.spacing + 1 + max(44, Hosted.textHeight("Listen", chipFont, width: inner) + 20)
+        let header = max(ChromeFonts.monoUIFont(11, weight: .regular, traits: t).lineHeight, 20)
+        let parts = 2 * WordBubble.innerPadding + header + 2 * WordBubble.spacing + 1
+            + Hosted.textHeight(selected, selectedFont, width: inner)
+            + Hosted.textHeight(answer, answerFont, width: inner) + 4 + Hosted.textHeight(notice, noticeFont, width: inner)
+        #expect(full.height >= parts + chipRow - 1, "\(size) \(type): \(full.height) of \(parts) + \(chipRow)")
         // Against the same bubble with one word in that part: the difference is the rest of its lines.
         let selectedGrows = Hosted.textHeight(selected, selectedFont, width: inner) - Hosted.textHeight("run", selectedFont, width: inner)
         let answerGrows = Hosted.textHeight(answer, answerFont, width: inner) - Hosted.textHeight("laufen", answerFont, width: inner)
@@ -163,7 +168,8 @@ struct WordBubbleTests {
             Hosted.size(WordBubble(content: content, palette: Self.palette, maxHeight: 10_000, onClose: {}), width: width, dynamicType: .large)
                 .height
         }
-        let frame = 2 * WordBubble.innerPadding + header + 3 * WordBubble.spacing + 1
+        // The padding, the header, the spacing and rules around the text, and the chip row (Listen).
+        let frame = 2 * WordBubble.innerPadding + header + 3 * WordBubble.spacing + 1 + 2 * WordBubble.spacing + 1 + 44
 
         let selected = height(WordBubbleContent(header: "SENTENCE", selected: long, body: .failed("x")))
         #expect(selected <= frame + 6.5 * selectedLine + 2 * answerLine)
@@ -236,21 +242,69 @@ struct WordBubbleTests {
         }
     }
 
-    @Test("with Save hidden there is no chip, and the bubble is shorter than with it")
-    func saveHidden() async throws {
-        try await withBubble(.hidden) { tree in
+    @Test("a SENTENCE's row holds only Listen: no Save, and the bubble is as tall as a WORD's with Save")
+    func sentenceRowHoldsOnlyListen() async throws {
+        let sentence = WordBubbleContent(
+            header: "SENTENCE", selected: "run", body: .ready(text: "laufen", notice: nil), save: .hidden)
+        try await HostedTree.host(
+            UIHostingController(rootView: WordBubble(content: sentence, palette: Self.palette, maxHeight: 400, onClose: {})),
+            size: Self.hostSize
+        ) { tree in
             await tree.settle { _ in tree.element("word_popup_close") != nil }
             // Precondition: the bubble is there.
             _ = try #require(tree.element("word_popup_close"))
             #expect(tree.element("word_popup_save") == nil)
+            #expect(tree.element("word_popup_listen") != nil)
         }
-        func height(_ save: WordBubbleContent.SaveButton) -> CGFloat {
+        func height(_ content: WordBubbleContent) -> CGFloat {
             Hosted.size(
-                WordBubble(content: Self.content(save), palette: Self.palette, maxHeight: 10_000, onClose: {}),
+                WordBubble(content: content, palette: Self.palette, maxHeight: 10_000, onClose: {}),
                 width: Self.hostSize.width - 2 * WordBubble.outerPadding, dynamicType: .large).height
         }
-        #expect(height(.hidden) < height(.enabled))
-        #expect(height(.disabled) == height(.enabled))
+        // One row of equal chips either way.
+        #expect(abs(height(sentence) - height(Self.content(.enabled))) <= 0.5, "\(height(sentence)) vs \(height(Self.content(.enabled)))")
+        #expect(height(Self.content(.disabled)) == height(Self.content(.enabled)))
+    }
+
+    // MARK: Listen
+
+    /// The states a selection's bubble shows, with Listen in each.
+    private static let listenStates: [SelectionTranslation] = [
+        .pending, .translating(downloadProgress: nil), .ready(text: "laufen", notice: nil),
+        .failed("Translation was interrupted — tap Retry"),
+    ]
+
+    @Test("Listen is the row's first chip, labelled Listen, enabled, at least 44 pt tall, in every state; activating it calls onListen once and not onClose or onSave", arguments: [SelectionType.word, .sentence])
+    func listenChip(type: SelectionType) async throws {
+        for state in Self.listenStates {
+            let calls = Calls()
+            let ready = if case .ready = state { true } else { false }
+            let content = WordBubbleContent.make(
+                Self.selection(state, type: type), source: .english, target: .german, canSave: ready)
+            let bubble = WordBubble(
+                content: content, palette: Self.palette, maxHeight: 400,
+                onListen: { calls.all.append("listen") }, onSave: { calls.all.append("save") },
+                onRetry: { calls.all.append("retry") }, onClose: { calls.all.append("close") })
+            try await HostedTree.host(UIHostingController(rootView: bubble), size: Self.hostSize) { tree in
+                await tree.settle { _ in tree.element("word_popup_listen") != nil }
+                let listen = try #require(tree.element("word_popup_listen"), "\(type) \(state)")
+                #expect(listen.label == "Listen", "\(type) \(state)")
+                #expect(listen.enabled, "\(type) \(state)")
+                #expect(listen.traits.contains(.button), "\(type) \(state)")
+                let frame = listen.node.accessibilityFrame
+                #expect(frame.height >= 44, "\(type) \(state): \(frame)")
+                // Before every other chip of the row.
+                let others = ["word_bubble_retry", "word_popup_save"].compactMap { tree.element($0) }
+                #expect(others.count == (type == .word ? 1 : 0) + (content.retry ? 1 : 0), "\(type) \(state): \(others)")
+                for other in others {
+                    #expect(frame.minX < other.node.accessibilityFrame.minX, "\(type) \(state): \(frame) before \(other)")
+                }
+
+                _ = listen.node.accessibilityActivate()
+                await tree.settle()
+                #expect(calls.all == ["listen"], "\(type) \(state)")
+            }
+        }
     }
 
     private func withFailedBubble(
@@ -335,7 +389,7 @@ struct WordBubbleTests {
         #expect(Bottom.bubbleCap(readerHeight: 10) == 0)
     }
 
-    @Test("on a phone in landscape a one-word bubble with Save shows the word, the translation and the whole chip without scrolling")
+    @Test("on a phone in landscape a one-word bubble with Save shows the word, the translation and the whole chip row (Listen beside Save) without scrolling")
     func oneWordFitsInLandscape() async throws {
         let chrome = Chrome()
         chrome.content = Self.content(.enabled)
@@ -349,7 +403,7 @@ struct WordBubbleTests {
             #expect(bubble.height >= natural.height - 0.5, "the whole bubble, not its scrolling form: \(bubble) of \(natural)")
             let inside = bubble.insetBy(dx: -0.5, dy: -0.5)
             var frames: [CGRect] = []
-            for id in ["word_popup_text", "word_popup_body", "word_popup_save"] {
+            for id in ["word_popup_text", "word_popup_body", "word_popup_save", "word_popup_listen"] {
                 let frame = try #require(tree.element(id)).node.accessibilityFrame
                 #expect(inside.contains(frame), "\(id) \(frame) in \(bubble)")
                 frames.append(frame)
