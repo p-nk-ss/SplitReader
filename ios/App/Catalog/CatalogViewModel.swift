@@ -12,8 +12,8 @@ import Observation
 /// A download the system cut in the background (`.cut`) starts again by itself, once, when the app
 /// returns to the foreground (`scenePhaseChanged(active: true)`, from `RootTabs`; the user's answer
 /// of 2026-12-19): the only download the app starts without a tap — the user asked for this one.
-/// The restart's own cut, a failure, the caller's cancel, or any Read tap in between ends it; one
-/// download at a time still holds, so it never duplicates one running.
+/// The restart's own cut, a failure, the caller's cancel, or any Read tap in between ends it (a
+/// tap drops it, so it never runs beside the tapped download).
 ///
 /// One search at a time: a newer one (typing, Retry, another source) cancels the one running, and
 /// a superseded search writes nothing — neither its list nor its error (Kotlin's `ensureActive()`)
@@ -184,12 +184,12 @@ final class CatalogViewModel {
         return restartCutDownload()
     }
 
-    /// Starts the cut download again, once: only in the foreground and when no download runs (a
-    /// running one keeps the single slot; the cut one is dropped, never queued).
+    /// Starts the cut download again, once, in the foreground. No download runs then: `cutDownload`
+    /// is set only after the cut one's `downloadingKey` is cleared, and every Read tap (the only
+    /// other way a download starts) clears it.
     private func restartCutDownload() -> Task<Void, Never>? {
         guard appActive, let book = cutDownload else { return nil }
         cutDownload = nil
-        guard downloadingKey == nil else { return nil }
         return download(book, restartsWhenCut: false)
     }
 

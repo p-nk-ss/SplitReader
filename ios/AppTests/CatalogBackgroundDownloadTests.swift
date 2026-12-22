@@ -94,6 +94,29 @@ struct CatalogBackgroundDownloadTests {
         #expect(files(h).isEmpty, "\(files(h))")
     }
 
+    /// The use case rethrows any error of a cancelled caller as a cancel, so this is pinned here,
+    /// on the decorator itself.
+    @Test("the decorator: a download its caller cancels throws CancellationError, never a cut")
+    func decoratorCallerCancelIsNoCut() async throws {
+        let host = FakeHost()
+        let fake = FakeCatalogRepository()
+        let repository = BackgroundCatalogRepository(inner: fake, background: ApplicationBackgroundWork(host: { host }))
+        let gate = Gate()
+        fake.downloadGate = gate
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mirrolit-decorator-\(UUID().uuidString).epub")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let book = catalogBook()
+        let download = Task { try await repository.downloadEpub(book, to: file) }
+        await fake.downloadCalls.wait(1)
+
+        download.cancel()
+        gate.open()
+        let result = await download.result
+
+        #expect(throws: CancellationError.self) { try result.get() }
+    }
+
     @Test("the system's expiry cuts the download: .cut, no temp file, no row, the task ended once")
     func expiryIsACut() async throws {
         let host = FakeHost()
@@ -188,14 +211,21 @@ struct CatalogBackgroundDownloadTests {
         second.open()
         await restart.value
 
+        #expect(h.viewModel.downloadingKey == nil, "a cut restart ends as a cut: the row idle")
         #expect(h.viewModel.errorMessage == nil, "a cut restart ends as a cut: no message")
         #expect(h.viewModel.cutDownload == nil)
-        #expect(h.viewModel.scenePhaseChanged(active: true) == nil, "no third run")
+        let third = h.viewModel.scenePhaseChanged(active: true)
+        await third?.value
+        #expect(third == nil, "no third run")
+        #expect(h.catalog.downloads == [book, book], "two download requests, no third")
     }
 
     @Test("a download that fails while away (server error, offline) shows its error and never restarts",
-          arguments: [CatalogUnavailableError(source: .gutenberg) as any Error, URLError(.notConnectedToInternet)])
-    func failureNeverRestarts(_ failure: any Error) async throws {
+          arguments: [
+              (CatalogUnavailableError(source: .gutenberg) as any Error, "This catalog is temporarily unavailable. Try again later."),
+              (URLError(.notConnectedToInternet) as any Error, "No internet connection."),
+          ])
+    func failureNeverRestarts(_ failure: any Error, _ shown: String) async throws {
         let host = FakeHost()
         let h = try expiring(host)
         defer { h.close() }
@@ -208,6 +238,7 @@ struct CatalogBackgroundDownloadTests {
         h.viewModel.scenePhaseChanged(active: false)
         gate.open()
         await first.value
+        #expect(h.viewModel.errorMessage == shown, "the failure's banner, as before")
 
         let restart = h.viewModel.scenePhaseChanged(active: true)
         await restart?.value
@@ -269,14 +300,12 @@ struct CatalogBackgroundDownloadTests {
         h.catalog.downloadGate = held
         let tap = try #require(h.viewModel.downloadAndOpen(other))
         await h.catalog.downloadCalls.wait(2)
+        // The tap dropped the cut download: the return starts nothing beside the tapped one.
         let during = h.viewModel.scenePhaseChanged(active: true)
-        #expect(during == nil, "one download at a time; the cut one is dropped")
+        #expect(during == nil, "the tap dropped the cut download")
         held.open()
         await tap.value
         await during?.value
-        let after = h.viewModel.scenePhaseChanged(active: true)
-        await after?.value
-        #expect(after == nil)
 
         #expect(h.catalog.downloads == [book, other])
     }
