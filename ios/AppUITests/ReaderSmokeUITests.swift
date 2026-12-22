@@ -1444,33 +1444,27 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 3) { (minutes.value as? String) == "all time" },
                       "All time: \(minutes.value ?? "-")")
 
-        // 5. A third session ended by going away, then the process killed (Review Focus 1). The kill
-        // comes `killGrace` after the app is reported in the background — about the earliest a person
-        // can swipe it away in the switcher. A kill at the very moment XCUITest reports the background
-        // (`sendToBackgroundAndTerminate`) comes before SwiftUI's `.background` phase has run the write:
-        // the session was seen lost that way in the simulator (and found at 1 s).
+        // 5. A third session ended by going away, then the process killed the moment XCUITest reports
+        // the app in the background (Review Focus 1). The tracker ends the session on UIKit's
+        // did-enter-background and writes it at once: measured about 0.63 s after Home, before the
+        // background is reported (about 1.0 s). Before that fix the write's task waited about 256 ms for
+        // the main actor after SwiftUI's `.background` phase, and this kill lost the session.
         app.buttons["Library"].firstMatch.tap()
         open(app, novel)
         XCUIDevice.shared.press(.home)
         elapsed = Date().timeIntervalSince(started)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended,
-                      "precondition: the app went to the background")
-        Thread.sleep(forTimeInterval: Self.killGrace)
-        app.terminate()
+        sendToBackgroundAndTerminate(app, homePressed: true)
         XCTAssertLessThan(elapsed, 240, "too slow to tell a lost or doubled session")
         app = launch([])
         openAlmanacTab(app)
+        // The minutes block's label after the relaunch (absent: the bound fails with m = -1).
         let relaunched = element(app, "almanac_stat_minutes")
-        XCTAssertTrue(relaunched.waitForExistence(timeout: 10), "the minutes block after the relaunch")
         var m = -1
-        XCTAssertTrue(waitUntil(timeout: 5) {
-            m = Int(relaunched.label.split(separator: " ").first ?? "") ?? -1
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            m = relaunched.exists ? Int(relaunched.label.split(separator: " ").first ?? "") ?? -1 : -1
             return self.minutesInBound(m, sessions: 3, elapsed: elapsed)
-        }, "\(relaunched.label) for 3 sessions in \(Int(elapsed)) s")
+        }, "\(m) minutes (-1: no minutes block) for 3 sessions in \(Int(elapsed)) s after the relaunch")
     }
-
-    /// `testAlmanac`'s pause between the app reported in the background and its kill.
-    private static let killGrace: TimeInterval = 2
 
     private func openAlmanacTab(_ app: XCUIApplication) {
         let tab = app.buttons["Almanac"].firstMatch

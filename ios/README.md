@@ -530,11 +530,15 @@ deleted", the empty list and "0 saved words").
 Plan 4D: the reader times how long a book is read. `ReaderSessionTracker` (`App/Reader`, on
 `viewModel.sessions`) runs a session exactly while the book is on screen and the app is not in the
 background: it starts when the book shows (`ReaderReady.onAppear`, unless the app is in the
-background) and when the scene becomes active again; it ends when the scene goes to the background
-and when the book's screen goes (Back, another book). `.inactive` (Control Centre, a system alert,
-the app switcher's first moment), sheets, the word bubble and rotation leave it running. The end
-writes through `EndReadingSessionUseCase` (under 15 s nothing is stored) inside background work
-("Reading session"); a failed write is reported ("Reading session write failed"), never shown.
+background) and when the scene becomes active again; it ends when the app enters the background
+(UIKit's did-enter-background, heard before SwiftUI's `.background` phase), when the app terminates
+(will-terminate) and when the book's screen goes (Back, another book). `.inactive` alone (Control
+Centre, a system alert, the app switcher's first moment), sheets, the word bubble and rotation leave
+it running; a kill while the app is only inactive — swiped away from the app switcher without
+will-terminate being delivered — can lose the running session. The end time is taken at the event
+and the write through `EndReadingSessionUseCase` (under 15 s nothing is stored) starts at once, while
+background work ("Reading session") holds the app up until it is done; a failed write is reported
+("Reading session write failed"), never shown.
 
 A session stores the book's content key and title, the language at its end (the translation's
 source when the book is translatable, else the unsupported code it was detected as, else "und") and
@@ -584,14 +588,16 @@ its own time E from the first open to the last leave and checks that k sessions 
 E ≥ 240 s, "too slow to tell a lost or doubled session"). The journey: the five tabs and the empty
 Almanac in every range, the Library with nothing read; two sessions (one ended by Home, one by Back);
 the Library's line, ratio and "+N MIN TODAY"; the Almanac's minutes, pages, heatmap, book and
-language, and "all time"; a third session ended by Home, the process killed 2 s after the app is reported in the
-background (a kill at that very moment came before SwiftUI's `.background` phase had run the write),
-the relaunched Almanac counting it. No assertion depends on the date.
+language, and "all time"; a third session ended by Home, the process killed the moment XCUITest reports the app in the
+background, the relaunched Almanac counting it. (Measured in the simulator: the write is done about
+0.63 s after Home, before the background is reported at about 1.0 s. Before the tracker ended on
+did-enter-background, the write's task waited about 256 ms for the main actor after SwiftUI's
+`.background` phase, and that kill lost the session.) No assertion depends on the date.
 
 **Differs from Android.**
 1. One observed query of the rows, the maths in Core with an injected calendar (Android: three SQL aggregates with `'localtime'`).
 2. Ties ordered: books with equal minutes by title, languages by code (scalars ascending).
-3. The lifecycle: a session runs while the book is shown and the app is not in the background; `.inactive` changes nothing, rotation keeps one session, a book loaded in the background starts none, the write runs inside background work.
+3. The lifecycle: a session runs while the book is shown and the app is not in the background; `.inactive` changes nothing, rotation keeps one session, a book loaded in the background starts none; it ends on did-enter-background and will-terminate, written at once while background work holds the app.
 4. A session for a book whose row is gone is kept with no book (Android's insert fails its foreign key).
 5. A failed write is reported as a non-fatal, never a crash; a cancellation is not reported.
 6. The week chart takes today − 6 … today from every followed session and is scaled by those seven days.
