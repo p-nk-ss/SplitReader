@@ -74,9 +74,13 @@ struct BookmarksSheet: View {
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color(palette.bg))
                             .swipeActions(edge: .trailing) {
-                                Button("Delete", role: .destructive) {
+                                // Not the destructive role: it animates the row away before the
+                                // write, and a failed remove would leave it hidden. The row goes
+                                // when the bookmark does.
+                                Button("Delete") {
                                     onRemove(row.chapterIndex, row.paragraphIndex)
                                 }
+                                .tint(.red)
                             }
                     }
                 }

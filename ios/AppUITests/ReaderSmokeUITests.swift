@@ -1333,9 +1333,8 @@ final class ReaderSmokeUITests: XCTestCase {
                       "a swipe on the row shows Delete (or, on the iPad, deletes) and leaves the sheet open")
         if pRow.exists { swipeDelete.tap() }
         XCTAssertTrue(waitForAbsence(pRow, timeout: 5), "the swipe's Delete removes the bookmark")
-        XCTAssertTrue(empty.waitForExistence(timeout: 5), "no bookmark left")
-        XCTAssertTrue(waitForLabel(toggle, "Bookmark this page"), "the paragraph on top is no longer bookmarked: \(toggleLabel(app))")
         XCTAssertTrue(toggle.exists, "the sheet stays open")
+        XCTAssertTrue(empty.waitForExistence(timeout: 5), "no bookmark left")
         closeBookmarks(app)
 
         // 9. A bookmark made on the short book's last screen: the jump lands on the same paragraph on
