@@ -245,9 +245,13 @@ The online engines live in `MirrolitData/Translation/Online/` and send through o
 except that Quick Translate reports one as its rate limit (its 429: the same text and backoff).
 Quick Translate puts the text in its URL (at most 16,000 bytes): a longer paragraph goes in pieces of
 whole sentences (Core's `Sentences.split`; a sentence too long alone is cut at whitespace, or after a
-full-width comma in Chinese or Japanese), one request after another, the answers joined with single
-spaces (none into Chinese or Japanese); a failed piece fails the paragraph, and only a run with no
-place to cut that cannot fit is refused ("Quick Translate can't take a paragraph this long").
+full-width comma in Chinese or Japanese), one request after another with a 300 ms pause between
+them, the answers joined with single spaces (none into Chinese or Japanese). A piece the endpoint
+rate-limits (429, or a 3xx) is sent again alone after the waits a paragraph's 429 gets (1 s, then
+3 s; the pieces already translated are kept, and the paragraph is not sent again on top); a piece
+that still fails fails the paragraph, and only a run with no place to cut that cannot fit is
+refused ("Quick Translate can't take a paragraph this long"). A cancel during any pause ends the
+work at once.
 System is `SystemTranslationProvider` over `AppleTranslationBackend` (`MirrolitData/Translation/System/`), which gets a paragraph whole. Keys
 live only in the Keychain (`KeychainKeyStore` over `SecItemKeychain`: this device only, not
 synchronised, not in backups); the first launch of a fresh install removes keys an earlier install

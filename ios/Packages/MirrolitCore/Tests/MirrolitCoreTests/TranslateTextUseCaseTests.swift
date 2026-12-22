@@ -137,6 +137,19 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         #expect(states.filter(\.isError).count == 1)
     }
 
+    /// The user's answer of 2026-12-19: Quick Translate repeats a rate-limited piece itself.
+    @Test("a rate limit the engine already retried reads as its 429 and is not retried again")
+    func retriesSpent() async {
+        let repo = ScriptedTranslationRepository(
+            failOn: ["a"], error: { _ in RateLimitRetriesSpentError(cause: http(429, "Too Many Requests")) })
+        let e = singleError(await run(repo, ["a"], .quickTranslate, 0, 0))
+
+        #expect(e?.message == "Quick Translate (free, online) is temporarily rate-limited — wait a minute or switch to Offline HQ")
+        #expect(e?.persistent == false)
+        #expect(repo.calls == ["a"])
+        #expect(clock.waits.isEmpty, "no second backoff on top of the engine's")
+    }
+
     @Test("plain network failures are not retried with backoff")
     func networkNotRetried() async {
         let repo = ScriptedTranslationRepository(failOn: ["a"])

@@ -306,6 +306,8 @@ public struct TranslateTextUseCase: Sendable {
     /// bursts, shared carrier IPs, or VPNs), so the request is retried after a short wait before the
     /// paragraph counts as failed. Other errors are not retried: quota and key problems won't
     /// self-heal, and a dead network is better surfaced fast than serially timed out per retry.
+    /// `RateLimitRetriesSpentError` (a long Quick Translate paragraph whose piece was already
+    /// retried by the engine with this same backoff) is not retried again.
     private func translateWithRateLimitRetry(
         _ text: String, _ source: Language, _ target: Language, _ provider: TranslationProvider
     ) async throws -> String {
@@ -330,6 +332,8 @@ public struct TranslateTextUseCase: Sendable {
     /// Android's order; the Core error types share no supertype, so each is matched by name before
     /// the network row (on Android they are `IOException`s).
     static func friendlyError(_ error: any Error, _ provider: TranslationProvider) -> TranslationState {
+        // A rate limit already retried by the engine (Quick Translate's pieces) reads as the 429.
+        if let spent = error as? RateLimitRetriesSpentError { return friendlyError(spent.cause, provider) }
         let name = provider.displayName
         // A bad or expired key won't self-heal on retry or on scrolling past it: persistent, and the
         // popup's short text names no button (the popup has none). A keyless provider has no key to
@@ -406,6 +410,7 @@ public struct TranslateTextUseCase: Sendable {
         case let e as SystemLanguagesNotInstalledError: e.description
         case let e as SystemTranslationUnavailableError: e.description
         case let e as TranslationHTTPError: e.description
+        case let e as RateLimitRetriesSpentError: e.description
         default: (error as? any LocalizedError)?.errorDescription ?? "Translation failed"
         }
     }

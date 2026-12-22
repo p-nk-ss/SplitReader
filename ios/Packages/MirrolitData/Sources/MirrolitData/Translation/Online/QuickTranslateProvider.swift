@@ -10,6 +10,7 @@ import MirrolitCore
 /// (`pieces`: whole sentences, one request each, one after another, the answers joined); a
 /// redirect (never followed: the transport refuses them all) is the endpoint rate-limiting this
 /// address, so it is reported as its 429 (`rateLimited`: the same message and the same backoff).
+/// Pieces are sent `piecePause` apart, and a rate-limited piece is repeated alone (`sendPiece`).
 public struct QuickTranslateProvider: TranslationProviderApi {
     /// The longest URL sent, in bytes; a longer paragraph goes in pieces.
     static let maxURLLength = 16_000
@@ -18,19 +19,32 @@ public struct QuickTranslateProvider: TranslationProviderApi {
     static let tooLong = OnlineAnswerError("Quick Translate can't take a paragraph this long")
     /// What a 3xx answer is reported as: the endpoint's own 429.
     static let rateLimited = TranslationHTTPError(status: 429, reason: "Too Many Requests")
+    /// The wait before each piece after the first (the user's answer of 2026-12-19): a burst of
+    /// requests is what trips the endpoint's rate limit.
+    public static let piecePause: Duration = .milliseconds(300)
 
     public let id: TranslationProvider = .quickTranslate
     private let transport: any HTTPTransport
+    /// The only clock (the pause between pieces, a piece's rate-limit backoff), injected so tests
+    /// never wait; a cancelled sleep throws, which ends the paragraph at once.
+    private let sleep: @Sendable (Duration) async throws -> Void
 
-    public init(transport: any HTTPTransport) {
+    public init(
+        transport: any HTTPTransport,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.transport = transport
+        self.sleep = sleep
     }
 
     public func isConfigured() -> Bool { true }
 
-    /// A paragraph that fits one URL is one request. A longer one is translated in `pieces`, one
-    /// request after another (cancellation checked before each), the answers joined by
-    /// `Sentences.join`; any piece's failure fails the whole paragraph (nothing partial is returned).
+    /// A paragraph that fits one URL is one request (a 429 is thrown as it is: the use case repeats
+    /// the paragraph). A longer one is translated in `pieces`, one request after another,
+    /// `piecePause` apart (cancellation checked before each), the answers joined by
+    /// `Sentences.join`. A rate-limited piece is repeated alone (`sendPiece`), the pieces already
+    /// translated kept; any piece's final failure fails the whole paragraph (nothing partial is
+    /// returned).
     public func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {
         if let request = Self.request(text, source, target) {
             return try Self.parseTranslation(try await send(request))
@@ -41,11 +55,31 @@ public struct QuickTranslateProvider: TranslationProviderApi {
         if pieces.isEmpty { return text }
         var answers: [String] = []
         for piece in pieces {
+            if !answers.isEmpty { try await sleep(Self.piecePause) }
             try Task.checkCancellation()
             guard let request = Self.request(piece, source, target) else { throw Self.tooLong }
-            answers.append(try Self.parseTranslation(try await send(request)))
+            answers.append(try await sendPiece(request))
         }
         return Sentences.join(answers, target)
+    }
+
+    /// One piece's translation. A 429 (or a 3xx, read as one) repeats this piece alone after the
+    /// use case's own backoff (`TranslateTextUseCase.RATE_LIMIT_BACKOFF`: as many repeats, the same
+    /// waits); still limited after that it is `RateLimitRetriesSpentError`, which the use case
+    /// reports as the 429 without repeating the paragraph. Any other error is thrown at once.
+    private func sendPiece(_ request: URLRequest) async throws -> String {
+        let backoff = TranslateTextUseCase.RATE_LIMIT_BACKOFF
+        var attempt = 0
+        while true {
+            do {
+                return try Self.parseTranslation(try await send(request))
+            } catch let error as TranslationHTTPError where error.status == 429 {
+                guard attempt < backoff.count else { throw RateLimitRetriesSpentError(cause: error) }
+                try await sleep(backoff[attempt])
+                attempt += 1
+                try Task.checkCancellation()
+            }
+        }
     }
 
     /// The GET for `text`, nil when its URL would pass `maxURLLength` bytes.
