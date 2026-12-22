@@ -174,6 +174,12 @@ final class AppContainer {
         repository: savedWordRepository, crashReporter: crashReporter, notice: TransientNotice(),
         synthesizer: speechSynthesizer, now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
 
+    /// The Almanac screen's view model: one for the app's life (its streams are followed only while
+    /// the screen shows).
+    private(set) lazy var almanacViewModel = AlmanacViewModel(
+        sessions: readingSessionRepository, words: savedWordRepository,
+        now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
+
     /// The catalog rows' covers, through the catalog's transport: one cache for the app's life.
     private(set) lazy var catalogCovers = CatalogCovers(transport: catalogTransport)
 
