@@ -52,10 +52,12 @@ public protocol ReadingPreferences: Sendable {
 
     /// Stores `rate` as given (callers clamp through `SpeechTuning`, as Android's Settings does).
     func saveTtsRate(_ rate: Float)
-    /// The stored rate, unclamped; `ReadingDefaults.TTS_RATE` when absent or not a number.
+    /// The stored rate, unclamped (a stored NaN is returned as it is: `SpeechTuning` turns it into
+    /// the default); `ReadingDefaults.TTS_RATE` when absent or not a number.
     func getTtsRate() -> Float
     /// Stores `pitch` as given (callers clamp through `SpeechTuning`).
     func saveTtsPitch(_ pitch: Float)
-    /// The stored pitch, unclamped; `ReadingDefaults.TTS_PITCH` when absent or not a number.
+    /// The stored pitch, unclamped (a stored NaN is returned as it is: `SpeechTuning` turns it into
+    /// the default); `ReadingDefaults.TTS_PITCH` when absent or not a number.
     func getTtsPitch() -> Float
 }
