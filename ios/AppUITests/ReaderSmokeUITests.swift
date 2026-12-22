@@ -1323,6 +1323,19 @@ final class ReaderSmokeUITests: XCTestCase {
         let listed = snapshotElements(app) { $0.hasPrefix("bookmark_row_") }.keys.sorted()
         XCTAssertEqual(listed, ["bookmark_row_2_\(p.paragraph)"], "exactly the one bookmark left")
         XCTAssertEqual(toggle.label, "Remove bookmark here")
+        // A swipe on the row offers Delete, which does what its × does: on the iPhone the swipe stops
+        // at the button, on the iPad it goes all the way and deletes by itself (as in Words). The
+        // button is looked for in the list only.
+        let swipeDelete = app.collectionViews.buttons["Delete"].firstMatch
+        pRow.swipeLeft()
+        // The sheet stays open: a swipe taken for a tap on the row would jump and close it.
+        XCTAssertTrue(waitUntil(timeout: 5) { swipeDelete.exists || (!pRow.exists && toggle.exists) },
+                      "a swipe on the row shows Delete (or, on the iPad, deletes) and leaves the sheet open")
+        if pRow.exists { swipeDelete.tap() }
+        XCTAssertTrue(waitForAbsence(pRow, timeout: 5), "the swipe's Delete removes the bookmark")
+        XCTAssertTrue(empty.waitForExistence(timeout: 5), "no bookmark left")
+        XCTAssertTrue(waitForLabel(toggle, "Bookmark this page"), "the paragraph on top is no longer bookmarked: \(toggleLabel(app))")
+        XCTAssertTrue(toggle.exists, "the sheet stays open")
         closeBookmarks(app)
 
         // 9. A bookmark made on the short book's last screen: the jump lands on the same paragraph on
