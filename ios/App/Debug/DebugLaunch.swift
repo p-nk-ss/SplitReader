@@ -23,9 +23,17 @@ import MirrolitData
 ///   framework. The keys are kept in memory (`DebugKeychainItems`), never in the Keychain.
 /// - `-debugCatalog <folder>` answers every catalog request from `<folder>/catalog.json`
 ///   (`DebugCatalogTransport`): the catalog never reaches the network.
+/// - `-debugSpeech` speaks nothing: the real `SystemSpeechSynthesizer` over `DebugSpeechOutput` (a
+///   voice "debug.<code>" for every language) and `DebugSilentAudioSession`; RootTabs shows the last
+///   utterance in its `debug_speech` probe.
+/// - `-debugSpeechNoVoice <code>[,<code>…]` gives those codes no voice under `-debugSpeech`.
 struct DebugLaunch {
     let freshData: Bool
     let translators: Bool
+    /// `-debugSpeech`.
+    let speech: Bool
+    /// `-debugSpeechNoVoice <code,…>`; empty without.
+    let speechNoVoice: Set<String>
     let imports: [URL]
     /// `-debugPacks`: an absolute folder, or nil (no flag, no value, a relative path).
     let packs: URL?
@@ -40,6 +48,10 @@ struct DebugLaunch {
     init(arguments: [String]) {
         freshData = arguments.contains("-debugFreshData")
         translators = arguments.contains("-debugTranslators")
+        speech = arguments.contains("-debugSpeech")
+        speechNoVoice = Set(
+            (Self.value(of: "-debugSpeechNoVoice", in: arguments) ?? "").split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
         if let flag = arguments.firstIndex(of: "-debugImport"), flag + 1 < arguments.count {
             imports = arguments[flag + 1].split(separator: ",").map { URL(fileURLWithPath: String($0)) }
         } else {
@@ -142,6 +154,17 @@ struct DebugLaunch {
     func catalogTransport() -> (any CatalogTransport)? {
         guard catalogAsked else { return nil }
         return catalog.map { DebugCatalogTransport(folder: $0) } ?? DebugCatalogTransport.offline
+    }
+
+    /// -debugSpeech: SystemSpeechSynthesizer(preferences:, output: DebugSpeechOutput(noVoice:),
+    /// session: DebugSilentAudioSession()) and that output for the probe; nil without the flag.
+    @MainActor
+    func speechSynthesizer(preferences: any ReadingPreferences) -> (any SpeechSynthesizer, DebugSpeechOutput)? {
+        guard speech else { return nil }
+        let output = DebugSpeechOutput(noVoice: speechNoVoice)
+        let synthesizer = SystemSpeechSynthesizer(
+            preferences: preferences, output: output, session: DebugSilentAudioSession())
+        return (synthesizer, output)
     }
 
     /// `-debugTarget`: stores the target language (before any screen reads it).

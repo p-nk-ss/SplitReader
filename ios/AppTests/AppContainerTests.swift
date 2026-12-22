@@ -329,7 +329,7 @@ struct AppContainerTests {
         let container = try AppContainer(
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
             stores: { suites.store($0) }, translators: translators, now: now, catalogTransport: catalogTransport,
-            background: background, speech: speech)
+            background: background, speech: { _ in speech })
         try await body(container, planted)
     }
 

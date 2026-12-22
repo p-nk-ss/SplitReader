@@ -6,6 +6,10 @@ import SwiftUI
 /// screen in the palette; iOS keeps the system's own controls), never the system's dark mode.
 struct RootTabs: View {
     let container: AppContainer
+    #if DEBUG
+    /// `-debugSpeech`'s silent output: its last utterance is the `debug_speech` probe's value.
+    var speechProbe: DebugSpeechOutput?
+    #endif
 
     enum Destination: Hashable {
         case library
@@ -40,6 +44,7 @@ struct RootTabs: View {
                     viewModel: container.settingsViewModel)
             }
         }
+        .overlay(alignment: .topLeading) { speechProbeView }
         .tint(Color(container.appearance.palette.accent))
         .preferredColorScheme(container.appearance.palette.isDark ? .dark : .light)
         .onChange(of: scenePhase) { _, phase in
@@ -52,5 +57,22 @@ struct RootTabs: View {
             selection = .library
             container.incomingFiles.handle(url)
         }
+    }
+
+    /// Debug, only with `-debugSpeech`: a 1 × 1 element whose value is the last utterance (as the
+    /// reader's `reader_position` probe), for `ReaderSmokeUITests.testReadAloud`.
+    @ViewBuilder
+    private var speechProbeView: some View {
+        #if DEBUG
+        if let speechProbe {
+            Color.clear
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityElement()
+                .accessibilityLabel("Last speech")
+                .accessibilityValue(speechProbe.probeValue)
+                .accessibilityIdentifier("debug_speech")
+        }
+        #endif
     }
 }

@@ -1159,6 +1159,155 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertEqual(count.label, "0 saved words")
     }
 
+    /// Read aloud (Plan 4C) on `en-novel.epub`, translated en→de by the real Offline HQ pack
+    /// (`TEST_RUNNER_BERGAMOT_PACKS`, as `testSavedWords`; skipped without it), under `-debugSpeech`:
+    /// the real synthesizer over a silent output, whose last utterance is the Debug-only `debug_speech`
+    /// element's value ("<voice>|<rate>|<pitch>|<text>|speaking" or "…|stopped"). German has no voice
+    /// (`-debugSpeechNoVoice de`). Settings' section order and sliders, Test voice's no-voice notice,
+    /// Listen in the bubble at the rate set, the stops on leaving the reader and going to the
+    /// background, Pronounce in Words. Existence, labels and values only: no frames, no sizes.
+    func testReadAloud() throws {
+        guard let packs = ProcessInfo.processInfo.environment["BERGAMOT_PACKS"], !packs.isEmpty else {
+            throw XCTSkip("testReadAloud needs the en→de pack: TEST_RUNNER_BERGAMOT_PACKS=<repo>/ios/tools/bergamot/packs")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(packs)/ende/model.bin"), "no en→de pack in \(packs)")
+        XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let app = launch(
+            ["-debugFreshData", "-debugImport", books("en-novel.epub"), "-debugTarget", "de", "-debugTranslators",
+             "-debugSpeech", "-debugSpeechNoVoice", "de"],
+            packs: packs)
+        waitForCards(app, [novel])
+        let probe = element(app, "debug_speech")
+        XCTAssertTrue(probe.waitForExistence(timeout: 10), "-debugSpeech's probe")
+        XCTAssertEqual(speechNow(app), "", "nothing spoken yet")
+
+        // 1. Settings: the section after Storage and before About, the two values, the rate moved,
+        // Test voice in the target's language (German: no voice).
+        openSettings(app)
+        let testVoice = element(app, "settings_test_voice")
+        scrollSettings(app, to: testVoice)
+        XCTAssertTrue(testVoice.exists, "Test voice")
+        let rateValue = element(app, "settings_tts_rate_value")
+        XCTAssertEqual(rateValue.label, "×1.00", "the default rate")
+        XCTAssertEqual(element(app, "settings_tts_pitch_value").label, "×1.00", "the default pitch")
+        // The tree holds the rows on screen only: Read aloud and About here, then Storage and Read
+        // aloud after short drags back up.
+        XCTAssertEqual(settingsHeaders(app).filter { $0 != "storage" }, ["read aloud", "about"], "Read aloud above About")
+        let form = app.collectionViews.firstMatch
+        for _ in 0..<6 where !settingsHeaders(app).starts(with: ["storage", "read aloud"]) {
+            form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+                .press(forDuration: 0.2, thenDragTo: form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
+        }
+        XCTAssertEqual(Array(settingsHeaders(app).prefix(2)), ["storage", "read aloud"], "Read aloud below Storage")
+        scrollSettings(app, to: testVoice)
+        app.sliders["settings_tts_rate"].adjust(toNormalizedSliderPosition: 1.0)
+        XCTAssertTrue(waitUntil(timeout: 3) { rateValue.label != "×1.00" }, "the rate slider moves the value: \(rateValue.label)")
+        let r = rateValue.label
+        let rate = Double(r.dropFirst()) ?? -1
+        print("ReaderSmokeUITests.readAloud: rate \(r)")
+        testVoice.tap()
+        XCTAssertTrue(noticeReads(app, "No voice for this language"), "Test voice speaks the target, German: no voice")
+        XCTAssertEqual(speechNow(app), "", "… and nothing is spoken")
+
+        // 2. Listen: the selected original, in English, at the rate set; the bubble stays.
+        app.buttons["Library"].firstMatch.tap()
+        openTranslated(app)
+        let popup = element(app, "reader_word_popup")
+        let listen = element(app, "word_popup_listen")
+        let w = pressWord(app, wordTarget(app))
+        print("ReaderSmokeUITests.readAloud: \"\(w)\"")
+        XCTAssertTrue(listen.exists, "the bubble has Listen")
+        listen.tap()
+        let expectedRate = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), min(0.5 * rate, 1.0))
+        XCTAssertTrue(speechReads(app, "debug.en|\(expectedRate)|1.00|\(w)|speaking"),
+                      "Listen speaks the word in English at half of \(r): \(speechNow(app))")
+        XCTAssertTrue(popup.exists, "the bubble stays after Listen")
+
+        // 3. The stops: leaving the reader, then the app going to the background.
+        closeBubble(app)
+        showBars(app)
+        back(app).tap()
+        XCTAssertTrue(speechEnds(app, "|stopped"), "leaving the reader stops the speech: \(speechNow(app))")
+        openTranslated(app)
+        pressWord(app, wordTarget(app))
+        listen.tap()
+        XCTAssertTrue(speechEnds(app, "|speaking"), "Listen again: \(speechNow(app))")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended,
+                      "the app went to the background")
+        app.activate()
+        XCTAssertTrue(speechEnds(app, "|stopped"), "going to the background stops the speech: \(speechNow(app))")
+
+        // 4. Pronounce: the saved word, in its own language (English), never the target's.
+        closeBubble(app)
+        let target = wordTarget(app)
+        let saved = pressWord(app, target)
+        _ = bubbleTranslation(app)
+        element(app, "word_popup_save").tap()
+        XCTAssertTrue(noticeReads(app, "Saved to dictionary"), "the word saved")
+        let word = saved.lowercased()
+        closeBubble(app)
+        showBars(app)
+        back(app).tap()
+        openWordsTab(app)
+        let row = element(app, "word_row_en_\(word)")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the saved word's row")
+        row.tap()
+        let pronounce = element(app, "word_detail_pronounce")
+        XCTAssertTrue(pronounce.waitForExistence(timeout: 5), "the detail has Pronounce")
+        pronounce.tap()
+        XCTAssertTrue(waitUntil(timeout: 3) {
+            let now = self.speechNow(app)
+            return now.hasPrefix("debug.en|") && now.hasSuffix("|1.00|\(word)|speaking")
+        }, "Pronounce speaks \"\(word)\" in English: \(speechNow(app))")
+    }
+
+    /// The `debug_speech` probe's value now ("" before the first utterance).
+    private func speechNow(_ app: XCUIApplication) -> String {
+        snapshotElements(app) { $0 == "debug_speech" }["debug_speech"]?.value ?? "-"
+    }
+
+    /// Whether the probe reads `value` within 3 s.
+    private func speechReads(_ app: XCUIApplication, _ value: String) -> Bool {
+        waitUntil(timeout: 3) { self.speechNow(app) == value }
+    }
+
+    /// Whether the probe's value ends with `suffix` within 3 s.
+    private func speechEnds(_ app: XCUIApplication, _ suffix: String) -> Bool {
+        waitUntil(timeout: 3) { self.speechNow(app).hasSuffix(suffix) }
+    }
+
+    /// Opens the novel and waits for the translations on screen (as `testSavedWords`).
+    private func openTranslated(_ app: XCUIApplication) {
+        open(app, novel)
+        _ = waitUntil(timeout: 240) { self.awaitedOnScreen(app).isEmpty && !self.rowsOnScreen(app, "translation_").isEmpty }
+        _ = waitForAbsence(back(app), timeout: 6)
+    }
+
+    /// Closes the word bubble when one shows.
+    private func closeBubble(_ app: XCUIApplication) {
+        let popup = element(app, "reader_word_popup")
+        guard popup.exists else { return }
+        element(app, "word_popup_close").tap()
+        XCTAssertTrue(waitForAbsence(popup, timeout: 3), "the bubble closes")
+    }
+
+    /// Settings' section headers Storage, Read aloud and About in the accessibility tree's order
+    /// (lower-cased: the header's case is the system's), each once.
+    private func settingsHeaders(_ app: XCUIApplication) -> [String] {
+        guard let root = try? app.snapshot() else { return [] }
+        let wanted: Set = ["storage", "read aloud", "about"]
+        var found: [String] = []
+        func visit(_ node: any XCUIElementSnapshot) {
+            let label = node.label.lowercased()
+            if node.elementType == .staticText, wanted.contains(label), !found.contains(label) { found.append(label) }
+            for child in node.children { visit(child) }
+        }
+        visit(root)
+        return found
+    }
+
     /// The tab bar's buttons, left to right (a bar at the bottom on the iPhone, at the top on the iPad).
     private func tabNames(_ app: XCUIApplication) -> [String] {
         let names: Set = ["Library", "Catalog", "Words", "Settings"]

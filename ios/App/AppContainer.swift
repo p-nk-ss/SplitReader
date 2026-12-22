@@ -46,10 +46,12 @@ final class AppContainer {
     /// The app's own container, with the `UserDefaults` suites of the reading data, entitlement and
     /// translation. `fetcher`: where packs come from (nil: the network; Debug: `-debugPacks`).
     /// `translators`: nil is production (the network, the Keychain, Apple's translation); Debug:
-    /// `-debugTranslators`. `catalogTransport`: nil is the network. `speech`: nil is the system's.
+    /// `-debugTranslators`. `catalogTransport`: nil is the network. `speech`: the synthesizer made over the
+    /// container's preferences; nil is the system's (Debug: `-debugSpeech`).
     static func live(
         fetcher: (any PackFetcher)? = nil, translators: TranslatorBackends? = nil,
-        catalogTransport: (any CatalogTransport)? = nil, speech: (any SpeechSynthesizer)? = nil
+        catalogTransport: (any CatalogTransport)? = nil,
+        speech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil
     ) throws -> AppContainer {
         try AppContainer(
             paths: AppPaths.container(), inbox: AppPaths.inbox(), stores: { UserDefaultsStore(suiteName: $0) },
@@ -66,8 +68,9 @@ final class AppContainer {
     /// `fetcher`: nil is the network. `catalogTransport`: the catalog's requests (nil: the network,
     /// `URLSessionCatalogTransport`); nothing is asked until the Catalog's first search.
     /// `background`: where pack downloads and catalog book downloads run (the system's background
-    /// tasks by default; tests record it). `speech`: the app's one synthesizer
-    /// (`SystemSpeechSynthesizer` over the preferences when nil; tests give a fake, so none speaks).
+    /// tasks by default; tests record it). `speech`: makes the app's one synthesizer
+    /// over the container's preferences (`SystemSpeechSynthesizer` when nil; tests give a fake, so none
+    /// speaks).
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         translators: TranslatorBackends,
@@ -75,7 +78,7 @@ final class AppContainer {
         resources: Bundle = .main, fetcher: (any PackFetcher)? = nil,
         catalogTransport: (any CatalogTransport)? = nil,
         background: any BackgroundWork = ApplicationBackgroundWork(),
-        speech: (any SpeechSynthesizer)? = nil
+        speech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil
     ) throws {
         let assets = try TranslationAssets.bundled(resources)
         self.paths = paths
@@ -100,7 +103,7 @@ final class AppContainer {
         self.entitlement = entitlement
         self.preferences = preferences
         appearance = LiveAppearance(preferences: preferences)
-        speechSynthesizer = speech ?? SystemSpeechSynthesizer(preferences: preferences)
+        speechSynthesizer = speech?(preferences) ?? SystemSpeechSynthesizer(preferences: preferences)
         self.parse = parse
         self.addBook = addBook
         deleteBook = DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock)

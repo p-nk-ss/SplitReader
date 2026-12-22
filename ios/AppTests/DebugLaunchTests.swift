@@ -77,6 +77,27 @@ struct DebugLaunchTests {
             TranslationComposition.keysCheckSuiteName, CatalogDownloadsStore.suiteName,
         ])
     }
+
+    @Test("-debugSpeech stands alone: speech, no code without a voice")
+    func speech() {
+        let launch = DebugLaunch(arguments: ["/path/Mirrolit", "-debugSpeech"])
+        #expect(launch.speech)
+        #expect(launch.speechNoVoice.isEmpty)
+    }
+
+    @Test("-debugSpeechNoVoice takes comma-separated codes")
+    func speechNoVoice() {
+        let launch = DebugLaunch(arguments: ["/path/Mirrolit", "-debugSpeech", "-debugSpeechNoVoice", "de,la"])
+        #expect(launch.speechNoVoice == ["de", "la"])
+    }
+
+    @Test("without -debugSpeech: no debug synthesizer (the system's)")
+    @MainActor
+    func noSpeech() {
+        let launch = DebugLaunch(arguments: ["/path/Mirrolit", "-debugSpeechNoVoice", "de"])
+        #expect(!launch.speech)
+        #expect(launch.speechSynthesizer(preferences: ReadingProgressManager(store: InMemoryKeyValueStore())) == nil)
+    }
 }
 
 /// `-debugTranslators`' doubles, driven through the real engines (their parsing runs).
