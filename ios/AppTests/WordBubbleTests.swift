@@ -156,6 +156,34 @@ struct WordBubbleTests {
         #expect(full.height - bubble(selected, answer, nil).height >= Hosted.textHeight(notice, noticeFont, width: inner) - 1, "\(size)")
     }
 
+    @Test("at 320 pt and the largest text size a failed word's chip row (Listen, Retry, Save) cuts no label: the row is as tall as its tallest label needs in its share of the row")
+    func failedWordChipsNotClipped() throws {
+        let size = DynamicTypeSize.accessibility5
+        let message = "Translation was interrupted — tap Retry"
+        let content = WordBubbleContent.make(Self.selection(.failed(message)), source: .english, target: .german)
+        try #require(content.retry && content.save == .disabled, "precondition: Listen, Retry and Save")
+        let width: CGFloat = 320 - 2 * WordBubble.outerPadding
+        let inner = width - 2 * WordBubble.innerPadding
+        let t = Self.traits(size)
+        let full = Hosted.size(
+            WordBubble(content: content, palette: Self.palette, maxHeight: 10_000, onClose: {}),
+            width: width, dynamicType: size)
+        #expect(full.width <= width)
+        // Each chip has an equal share of the row, less its 12 pt each side; its label wraps in that.
+        let chipFont = ChromeFonts.serifUIFont(11, weight: .regular, italic: true, traits: t)
+        let labelWidth = (inner - 2 * WordBubble.chipSpacing) / 3 - 24
+        let chip = ["Listen", "Retry", "Save"]
+            .map { max(44, Hosted.textHeight($0, chipFont, width: labelWidth) + 20) }
+            .max() ?? 44
+        let selectedFont = ChromeFonts.serifUIFont(15, weight: .medium, italic: true, traits: t)
+        let failedFont = ChromeFonts.serifUIFont(14, weight: .regular, italic: false, traits: t)
+        let header = max(ChromeFonts.monoUIFont(11, weight: .regular, traits: t).lineHeight, 20)
+        let parts = 2 * WordBubble.innerPadding + header + 2 * WordBubble.spacing + 1
+            + Hosted.textHeight("run", selectedFont, width: inner) + Hosted.textHeight(message, failedFont, width: inner)
+        let chipRow = 2 * WordBubble.spacing + 1 + chip
+        #expect(full.height >= parts + chipRow - 1, "\(full.height) of \(parts) + \(chipRow)")
+    }
+
     @Test("the selected text stops at 6 lines and the answer at 8")
     func lineLimits() {
         let long = Array(repeating: "word", count: 400).joined(separator: " ")
@@ -172,10 +200,12 @@ struct WordBubbleTests {
         let frame = 2 * WordBubble.innerPadding + header + 3 * WordBubble.spacing + 1 + 2 * WordBubble.spacing + 1 + 44
 
         let selected = height(WordBubbleContent(header: "SENTENCE", selected: long, body: .failed("x")))
-        #expect(selected <= frame + 6.5 * selectedLine + 2 * answerLine)
+        // The failed body's one line ("x") below the six.
+        #expect(selected <= frame + 6.5 * selectedLine + answerLine)
         #expect(selected >= frame + 5.5 * selectedLine)
         let answered = height(WordBubbleContent(header: "WORD", selected: "x", body: .ready(text: long, notice: nil)))
-        #expect(answered <= frame + 2 * selectedLine + 8.5 * answerLine)
+        // The selected text's one line ("x") above the eight.
+        #expect(answered <= frame + selectedLine + 8.5 * answerLine)
         #expect(answered >= frame + 7.5 * answerLine)
     }
 
