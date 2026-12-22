@@ -65,8 +65,7 @@ struct HostedTree {
         var seen = Set<ObjectIdentifier>()
         func visit(_ node: NSObject, _ containers: [String]) {
             guard seen.insert(ObjectIdentifier(node)).inserted else { return }
-            let identifier = node.responds(to: NSSelectorFromString("accessibilityIdentifier"))
-                ? node.value(forKey: "accessibilityIdentifier") as? String : nil
+            let identifier = Self.identifier(of: node)
             if node.isAccessibilityElement {
                 found.append(Element(
                     identifier: identifier, label: node.accessibilityLabel, value: node.accessibilityValue,
@@ -91,6 +90,17 @@ struct HostedTree {
         }
         visit(window, [])
         return found
+    }
+
+    /// A node's accessibility identifier: a view's or an element's own property, else through
+    /// key-value coding (SwiftUI's accessibility nodes). Seen on the iPad: the hosted Catalog's
+    /// `UISegmentedControl` read nil through key-value coding while its `accessibilityIdentifier`
+    /// held "catalog_source_picker", so its segments were found outside the picker.
+    static func identifier(of node: NSObject) -> String? {
+        if let view = node as? UIView { return view.accessibilityIdentifier }
+        if let element = node as? UIAccessibilityElement { return element.accessibilityIdentifier }
+        return node.responds(to: NSSelectorFromString("accessibilityIdentifier"))
+            ? node.value(forKey: "accessibilityIdentifier") as? String : nil
     }
 
     /// The element whose identifier is `identifier`.
