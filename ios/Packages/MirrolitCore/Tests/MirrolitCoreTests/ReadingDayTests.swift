@@ -13,6 +13,10 @@ import Testing
         #expect(ReadingDay(epochMillis: instant, calendar: F.calendar("UTC")) == F.d(2026, 12, 20))
         #expect(ReadingDay(epochMillis: instant, calendar: F.calendar("Asia/Tokyo")) == F.d(2026, 12, 21))
         #expect(ReadingDay(epochMillis: instant, calendar: F.calendar("America/Los_Angeles")) == F.d(2026, 12, 20))
+        // Four hours later: still the 20th in Los Angeles (19:30), already the 21st in UTC.
+        let later = F.utc(2026, 12, 21, 3, 30, 0)
+        #expect(ReadingDay(epochMillis: later, calendar: F.calendar("UTC")) == F.d(2026, 12, 21))
+        #expect(ReadingDay(epochMillis: later, calendar: F.calendar("America/Los_Angeles")) == F.d(2026, 12, 20))
     }
 
     /// ReadingSessionMapperTest.kt `statsRow_mapsToDomainFields`: the day text and the minutes.

@@ -17,8 +17,19 @@ public struct ReadingDay: Hashable, Comparable, Sendable, CustomStringConvertibl
 
     /// The date of `epochMillis` in `calendar.timeZone` (a Gregorian calendar in that zone reads the components).
     public init(epochMillis: Int64, calendar: Calendar) {
+        self.init(epochMillis: epochMillis, gregorian: Self.gregorian(in: calendar.timeZone))
+    }
+
+    /// The Gregorian calendar in `timeZone` that reads an instant's components (built once per batch
+    /// by `ReadingStats.dailyMinutes`).
+    static func gregorian(in timeZone: TimeZone) -> Calendar {
         var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = calendar.timeZone
+        gregorian.timeZone = timeZone
+        return gregorian
+    }
+
+    /// The date of `epochMillis` read by `gregorian` (from `gregorian(in:)`).
+    init(epochMillis: Int64, gregorian: Calendar) {
         let date = Date(timeIntervalSince1970: TimeInterval(epochMillis) / 1000)
         let c = gregorian.dateComponents([.era, .year, .month, .day], from: date)
         let year = c.year ?? 1970

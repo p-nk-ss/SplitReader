@@ -60,8 +60,9 @@ public enum ReadingStats {
     /// minutes = (sum of durationSeconds) / 60 per day; ordered by day.
     public static func dailyMinutes(_ sessions: [ReadingSession], since: Int64, calendar: Calendar) -> [DailyMinutes] {
         var seconds: [ReadingDay: Int] = [:]
+        let gregorian = ReadingDay.gregorian(in: calendar.timeZone)
         for session in sessions where session.startedAt >= since {
-            seconds[ReadingDay(epochMillis: session.startedAt, calendar: calendar), default: 0] &+=
+            seconds[ReadingDay(epochMillis: session.startedAt, gregorian: gregorian), default: 0] &+=
                 session.durationSeconds
         }
         return seconds.map { DailyMinutes(day: $0.key, minutes: $0.value / 60) }.sorted { $0.day < $1.day }

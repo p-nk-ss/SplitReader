@@ -67,6 +67,12 @@ public struct LibrarySummary: Equatable, Sendable {
         public let daysAgo: Int
         public let lit: Bool
         public let isToday: Bool
+
+        public init(daysAgo: Int, lit: Bool, isToday: Bool) {
+            self.daysAgo = daysAgo
+            self.lit = lit
+            self.isToday = isToday
+        }
     }
 
     /// StreakBar: 6 … 0 days ago; lit = daysAgo < streakDays || daysAgo == 0.

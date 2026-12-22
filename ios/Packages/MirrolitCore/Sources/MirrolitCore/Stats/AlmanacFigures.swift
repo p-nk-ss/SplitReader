@@ -60,6 +60,22 @@ public struct AlmanacFigures: Equatable, Sendable {
     /// From every session (Differs 7).
     public let heatmap: Heatmap
 
+    public init(
+        range: TimeRange, streak: StreakResult, daily: [DailyMinutes], rangeMinutes: Int, rangePages: Int,
+        rangeWords: Int, timeByBook: [BookMinutes], timeByLang: [LangMinutes], week: WeekChart, heatmap: Heatmap
+    ) {
+        self.range = range
+        self.streak = streak
+        self.daily = daily
+        self.rangeMinutes = rangeMinutes
+        self.rangePages = rangePages
+        self.rangeWords = rangeWords
+        self.timeByBook = timeByBook
+        self.timeByLang = timeByLang
+        self.week = week
+        self.heatmap = heatmap
+    }
+
     /// streak.current > 0 || rangeMinutes > 0 (AlmanacScreen.kt).
     public var hasData: Bool { streak.current > 0 || rangeMinutes > 0 }
 
@@ -122,12 +138,23 @@ public struct WeekChart: Equatable, Sendable {
         public let tone: Tone
         /// "\(minutes)m"; nil at 0.
         public var caption: String? { minutes > 0 ? "\(minutes)m" : nil }
+
+        public init(day: ReadingDay, label: String, minutes: Int, isToday: Bool, height: Double, tone: Tone) {
+            self.day = day
+            self.label = label
+            self.minutes = minutes
+            self.isToday = isToday
+            self.height = height
+            self.tone = tone
+        }
     }
 
     public static let maxBarHeight = 100.0, minBarHeight = 3.0
 
-    /// today − 6 … today.
+    /// today − 6 … today; empty in `AlmanacFigures.empty`.
     public let bars: [Bar]
+
+    public init(bars: [Bar]) { self.bars = bars }
 
     private static let narrowWeekdays = ["S", "M", "T", "W", "T", "F", "S"]
 
@@ -157,14 +184,27 @@ public struct Heatmap: Equatable, Sendable {
         public let day: ReadingDay
         public let minutes: Int
         public let level: Int
+
+        public init(day: ReadingDay, minutes: Int, level: Int) {
+            self.day = day
+            self.minutes = minutes
+            self.level = level
+        }
     }
 
-    /// columns[col][row], 26 × 7; day = today − 181 + col × 7 + row (the last cell is today).
+    /// columns[col][row], 26 × 7; day = today − 181 + col × 7 + row (the last cell is today);
+    /// empty in `AlmanacFigures.empty`.
     public let columns: [[Cell]]
     /// Cells with minutes > 0.
     public let activeDays: Int
     /// The cells' minutes.
     public let totalMinutes: Int
+
+    public init(columns: [[Cell]], activeDays: Int, totalMinutes: Int) {
+        self.columns = columns
+        self.activeDays = activeDays
+        self.totalMinutes = totalMinutes
+    }
 
     /// R.string.almanac_heatmap_summary: "%1$d ACTIVE DAYS · %2$d MIN" (open question 13).
     public var summary: String { "\(activeDays) ACTIVE DAYS · \(totalMinutes) MIN" }
