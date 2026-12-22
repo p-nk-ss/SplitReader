@@ -346,7 +346,7 @@ public struct TranslateTextUseCase: Sendable {
         // (Android shows "DeepL error (456): ").
         if provider == .deepl, let http = error as? TranslationHTTPError, http.status == 456 {
             return .error(
-                message: "\(name) quota is used up — try a different provider",
+                message: "\(name) quota is used up — tap Switch translator to pick another",
                 persistent: true,
                 short: "\(name) quota is used up"
             )

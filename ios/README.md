@@ -262,7 +262,7 @@ key: one typed, or one already stored (then only Azure's region is saved); a reg
 key cannot be saved (Android saves Azure keyless then). Clear forgets
 the key at once; when that provider was the current one no choice is left and Offline HQ serves. A
 bad key is a persistent failure ("Invalid DeepL API key — tap Switch translator to update it"), and
-so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — try a different provider", the pill
+so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — tap Switch translator to pick another", the pill
 "DeepL quota is used up"; iOS only, Android shows "DeepL error (456): "): the card's Switch translator (or the compact pill, with a chevron, while the bars are hidden) opens the
 picker. System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting

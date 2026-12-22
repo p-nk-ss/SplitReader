@@ -237,7 +237,7 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         let repo = ScriptedTranslationRepository(failOn: ["a"], error: { _ in http(456, "") })
         let e = singleError(await run(repo, ["a"], .deepl, 0, 0))
         #expect(e?.persistent == true)
-        #expect(e?.message == "DeepL quota is used up — try a different provider")
+        #expect(e?.message == "DeepL quota is used up — tap Switch translator to pick another")
         #expect(e?.short == "DeepL quota is used up")
         #expect(repo.calls == ["a"])
         #expect(clock.waits.isEmpty, "no backoff for a used-up quota")
