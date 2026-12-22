@@ -221,6 +221,7 @@ struct WordsDetailColumn: View {
             WordDetailView(
                 word: word, palette: palette,
                 onAddNote: { onAddNote(word) },
+                onPronounce: { viewModel.pronounce(word) },
                 onDelete: { viewModel.requestDelete(word) })
         } else {
             VStack(spacing: 12) {

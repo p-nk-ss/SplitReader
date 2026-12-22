@@ -2,7 +2,7 @@ import Foundation
 import MirrolitCore
 import Observation
 
-/// The Words tab's state and writes (WordsViewModel.kt, without `speak`: Plan 4C). One for the app's
+/// The Words tab's state and writes (WordsViewModel.kt, `speak` as `pronounce`). One for the app's
 /// life; it follows its streams only while the screen shows (`follow`).
 ///
 /// The displayed list is a search when the trimmed query is not empty (the filter is then ignored),
@@ -59,6 +59,8 @@ final class WordsViewModel {
 
     @ObservationIgnored private let repository: any SavedWordRepository
     @ObservationIgnored private let crashReporter: any CrashReporter
+    /// Pronounce's speech, on `notice` (no voice → "No voice for this language").
+    @ObservationIgnored private let speaker: WordSpeaker
     @ObservationIgnored private let now: () -> Int64
     /// The calendar the date groups count days in (the device's current one, its time zone included).
     @ObservationIgnored private let calendar: () -> Calendar
@@ -103,12 +105,13 @@ final class WordsViewModel {
 
     init(
         repository: any SavedWordRepository, crashReporter: any CrashReporter, notice: TransientNotice,
-        now: @escaping () -> Int64, calendar: @escaping () -> Calendar = { .current },
+        synthesizer: any SpeechSynthesizer, now: @escaping () -> Int64, calendar: @escaping () -> Calendar = { .current },
         restartPause: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.repository = repository
         self.crashReporter = crashReporter
         self.notice = notice
+        speaker = WordSpeaker(synthesizer: synthesizer, notice: notice)
         self.now = now
         self.calendar = calendar
         self.restartPause = restartPause
@@ -256,6 +259,13 @@ final class WordsViewModel {
         } onCancel: {
             Task { @MainActor [weak self] in self?.followWaiters.removeValue(forKey: id)?.resume() }
         }
+    }
+
+    /// Speaks `word.word` in the language it was saved under (`sourceLang`, WordsDetailPane.kt's
+    /// `onSpeak(word.word, word.sourceLang)`), never its `targetLang`; a code no `Language` has is passed
+    /// as it is. With no voice for it nothing is spoken and `notice` says so. Changes nothing else.
+    func pronounce(_ word: SavedWord) {
+        speaker.speak(SpeechRequest(text: word.word, languageCode: word.sourceLang))
     }
 
     func requestDelete(_ word: SavedWord) {

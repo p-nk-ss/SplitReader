@@ -35,16 +35,18 @@ struct WordsScreenTests {
     private struct Harness {
         let viewModel: WordsViewModel
         let repository: FakeSavedWordRepository
+        let speech: FakeSpeechSynthesizer
     }
 
     private static func harness(_ words: [SavedWord]) -> Harness {
         let repository = FakeSavedWordRepository()
         repository.seed(words)
         let notice = TransientNotice(clock: TestClock(), announce: { _ in })
+        let speech = FakeSpeechSynthesizer()
         let viewModel = WordsViewModel(
-            repository: repository, crashReporter: FakeCrashReporter(), notice: notice, now: { now },
-            calendar: { utcCalendar })
-        return Harness(viewModel: viewModel, repository: repository)
+            repository: repository, crashReporter: FakeCrashReporter(), notice: notice, synthesizer: speech,
+            now: { now }, calendar: { utcCalendar })
+        return Harness(viewModel: viewModel, repository: repository, speech: speech)
     }
 
     /// Hosts the screen at `size`; `regular` sets the environment's horizontal size class to regular.
@@ -188,6 +190,20 @@ struct WordsScreenTests {
 
             #expect(tree.element("words_select_prompt")?.label == "Select a word")
             #expect(tree.element("word_row_en_run") != nil)
+        }
+    }
+
+    @Test("regular width: Pronounce in the detail speaks the selected word in its sourceLang")
+    func pronounceOnRegular() async throws {
+        let h = Self.harness(Self.three)
+        try await Self.withScreen(h, size: Self.tablet, regular: true) { tree in
+            await tree.settle { _ in tree.element("word_row_de_haus") != nil }
+            h.viewModel.selectedID = 1
+            await tree.settle { _ in tree.element("word_detail_pronounce") != nil }
+
+            _ = try #require(tree.element("word_detail_pronounce")).node.accessibilityActivate()
+
+            #expect(h.speech.calls == [.speak(text: "haus", code: "de")])
         }
     }
 

@@ -32,7 +32,8 @@ struct WordDetailTests {
         _ body: (HostedTree) async throws -> Void
     ) async throws {
         let view = WordDetailView(
-            word: word, palette: palette, onAddNote: { calls.all.append("note") }, onDelete: { calls.all.append("delete") })
+            word: word, palette: palette, onAddNote: { calls.all.append("note") },
+            onPronounce: { calls.all.append("pronounce") }, onDelete: { calls.all.append("delete") })
         try await HostedTree.host(UIHostingController(rootView: view), size: size) { tree in
             await tree.settle { $0.contains { $0.identifier == "word_detail_delete" } }
             try await body(tree)
@@ -172,6 +173,29 @@ struct WordDetailTests {
             #expect(add.node.accessibilityFrame.height >= 44)
             #expect(delete.node.accessibilityFrame.height >= 44)
             #expect(add.node.accessibilityFrame.maxX <= delete.node.accessibilityFrame.minX)
+        }
+    }
+
+    @Test("Pronounce: labelled Pronounce, at least 44 pt tall, between Add note and Delete")
+    func pronounceChip() async throws {
+        try await Self.withDetail(Self.word()) { tree in
+            let pronounce = try #require(tree.element("word_detail_pronounce"))
+            #expect(pronounce.label == "Pronounce")
+            #expect(pronounce.node.accessibilityFrame.height >= 44)
+            let row = ["word_detail_add_note", "word_detail_pronounce", "word_detail_delete"]
+            let byX = tree.elements().filter { row.contains($0.identifier ?? "") }
+                .sorted { $0.node.accessibilityFrame.minX < $1.node.accessibilityFrame.minX }
+                .compactMap(\.identifier)
+            #expect(byX == row)
+        }
+    }
+
+    @Test("Pronounce calls onPronounce once, and neither onAddNote nor onDelete")
+    func pronounceActivation() async throws {
+        let calls = Calls()
+        try await Self.withDetail(Self.word(), calls: calls) { tree in
+            _ = try #require(tree.element("word_detail_pronounce")).node.accessibilityActivate()
+            #expect(calls.all == ["pronounce"])
         }
     }
 

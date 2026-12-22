@@ -40,6 +40,7 @@ struct WordsViewModelTests {
         let crashReporter: FakeCrashReporter
         let announced: Announced
         let pauses: Pauses
+        let speech: FakeSpeechSynthesizer
     }
 
     /// `follow`'s restart pause: records each pause's duration as it begins and holds it until
@@ -83,12 +84,13 @@ struct WordsViewModelTests {
         let announced = Announced()
         let pauses = Pauses()
         let notice = TransientNotice(clock: TestClock(), announce: { announced.texts.append($0) })
+        let speech = FakeSpeechSynthesizer()
         let viewModel = WordsViewModel(
-            repository: repository, crashReporter: crashReporter, notice: notice, now: { now },
+            repository: repository, crashReporter: crashReporter, notice: notice, synthesizer: speech, now: { now },
             calendar: { utcCalendar }, restartPause: { await pauses.pause($0) })
         return Harness(
             viewModel: viewModel, repository: repository, crashReporter: crashReporter, announced: announced,
-            pauses: pauses)
+            pauses: pauses, speech: speech)
     }
 
     /// Starts `follow` and waits for both lists.
@@ -199,7 +201,8 @@ struct WordsViewModelTests {
         tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
         let viewModel = WordsViewModel(
             repository: repository, crashReporter: FakeCrashReporter(),
-            notice: TransientNotice(clock: TestClock(), announce: { _ in }), now: { Self.now }, calendar: { tokyo })
+            notice: TransientNotice(clock: TestClock(), announce: { _ in }), synthesizer: FakeSpeechSynthesizer(),
+            now: { Self.now }, calendar: { tokyo })
         let task = Task { await viewModel.follow() }
         defer { task.cancel() }
         await eventually { !viewModel.words.isEmpty }
@@ -413,6 +416,55 @@ struct WordsViewModelTests {
 
         #expect(h.repository.calls.last == .delete(Self.rufen.id))
         #expect(h.viewModel.selectedID == Self.haus.id)
+        await Self.stop(task)
+    }
+
+    // MARK: - Pronounce (Plan 4C)
+
+    @Test("pronounce speaks the word in its sourceLang, never its targetLang")
+    func pronounceSpeaksSourceLang() {
+        let h = Self.harness([])
+        let brief = SavedWord(
+            id: 9, word: "Brief", sourceLang: "de", targetLang: "en", translation: "letter", bookUri: "book",
+            bookTitle: "T", chapterIndex: 0, paragraphIndex: 0, contextSnippet: "c", note: nil, savedAt: Self.now)
+        h.viewModel.pronounce(brief)
+        #expect(h.speech.calls == [.speak(text: "Brief", code: "de")])
+        #expect(h.viewModel.notice.text == nil)
+    }
+
+    @Test("a word saved under la (no Language): spoken as la; with no voice for it, No voice for this language")
+    func pronounceUnknownCode() {
+        let h = Self.harness([])
+        let word = Self.word(9, "lupus", "la", savedAt: Self.now)
+        h.viewModel.pronounce(word)
+        #expect(h.speech.calls == [.speak(text: "lupus", code: "la")])
+        #expect(h.viewModel.notice.text == nil)
+
+        h.speech.noVoice = ["la"]
+        h.viewModel.pronounce(word)
+        #expect(h.speech.calls == [.speak(text: "lupus", code: "la"), .speak(text: "lupus", code: "la")])
+        #expect(h.viewModel.notice.text == "No voice for this language")
+    }
+
+    @Test("pronounce changes no selection, filter, query or pending delete, and calls no repository method")
+    func pronounceChangesNothingElse() async {
+        let h = Self.harness()
+        let task = await Self.following(h)
+        h.viewModel.filter = .language("de")
+        h.viewModel.query = "ruf"
+        h.viewModel.selectedID = Self.rufen.id
+        h.viewModel.requestDelete(Self.haus)
+        await eventually { h.viewModel.words == [Self.rufen] }
+        let calls = h.repository.calls
+
+        h.viewModel.pronounce(Self.rufen)
+
+        #expect(h.speech.calls == [.speak(text: "rufen", code: "de")])
+        #expect(h.viewModel.filter == .language("de"))
+        #expect(h.viewModel.query == "ruf")
+        #expect(h.viewModel.selectedID == Self.rufen.id)
+        #expect(h.viewModel.pendingDelete == Self.haus)
+        #expect(h.repository.calls == calls)
         await Self.stop(task)
     }
 
