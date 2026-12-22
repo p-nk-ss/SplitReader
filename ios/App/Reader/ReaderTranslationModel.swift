@@ -314,6 +314,12 @@ final class ReaderTranslationModel {
         selectionTranslator.readerDownload = { [weak self] source, target in
             self?.readerDownloadProgress(source, target)
         }
+        // The engine runs an online translator only while the translation is shown: hidden, the
+        // reader shows no banner for the pair, so the pack-missing text names none.
+        selectionTranslator.readerShowsBanner = { [weak self] _, _ in
+            guard let self else { return true }
+            return !provider.requiresNetwork || paneVisible
+        }
     }
 
     isolated deinit {
@@ -761,10 +767,30 @@ final class ReaderTranslationModel {
         }
         publish()
         // After `publish`: a selection the new notes make stale is gone before it could be asked again.
-        if readerFailing, !awaitingReset, let source, Self.translatedCount(next) > Self.translatedCount(before) {
-            readerFailing = false
+        let rule = Self.recovery(
+            failing: readerFailing, banner: banner, awaitingReset: awaitingReset,
+            translatedBefore: Self.translatedCount(before), translatedAfter: Self.translatedCount(next))
+        readerFailing = rule.failing
+        if rule.recovered, let source {
             selectionTranslator.readerRecovered(source: source, target: target)
         }
+    }
+
+    /// The recovery rule (a failed word lookup asked again by itself): a snapshot is a recovery when
+    /// the reader had failed or waited for its model (`failing`), no such banner shows any more, no
+    /// reset is awaited (the translations may still be the old language's), and it holds more
+    /// translations than the one before. A failure, "Preparing translation…" or the needs-download
+    /// banner still showing keeps (or makes) the reader failing, so a translation that arrives under
+    /// it — a cached segment, a paragraph in another language — does not spend the recovery.
+    static func recovery(
+        failing: Bool, banner: Banner, awaitingReset: Bool, translatedBefore: Int, translatedAfter: Int
+    ) -> (recovered: Bool, failing: Bool) {
+        switch banner {
+        case .preparing, .failed, .needsDownload: return (false, true)
+        case .none, .translating: break
+        }
+        guard failing, !awaitingReset, translatedAfter > translatedBefore else { return (false, failing) }
+        return (true, false)
     }
 
     private func stateChanged(_ state: TranslationState) {

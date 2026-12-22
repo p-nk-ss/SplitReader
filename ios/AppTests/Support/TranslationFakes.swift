@@ -560,8 +560,15 @@ final class FakeKeychainItems: KeychainItems {
 final class RecordingTransport: HTTPTransport {
     private let requests = Mutex<[URLRequest]>([])
     private let holds = Mutex<[String: AsyncGate]>([:])
+    private let deeplFailures = Mutex<(all: Bool, texts: Set<String>)>((false, []))
 
     var sent: [URLRequest] { requests.withLock { $0 } }
+
+    /// DeepL requests fail as without network (after they are recorded): every one (`all`), or those
+    /// whose text is in `texts`. `failDeepL()` lets them through again.
+    func failDeepL(all: Bool = false, texts: Set<String> = []) {
+        deeplFailures.withLock { $0 = (all, texts) }
+    }
 
     /// Every request to `host` waits at `gate` after it was recorded, before it is answered; nil
     /// lets them through again.
@@ -573,7 +580,20 @@ final class RecordingTransport: HTTPTransport {
         requests.withLock { $0.append(request) }
         if let host = request.url?.host(), let gate = holds.withLock({ $0[host] }) { await gate.wait() }
         try Task.checkCancellation()
+        if request.url?.host()?.hasSuffix("deepl.com") == true {
+            let failures = deeplFailures.withLock { $0 }
+            if failures.all || failures.texts.contains(Self.deeplText(request) ?? "") { throw URLError(.notConnectedToInternet) }
+        }
         return try await DebugTranslationTransport().send(request)
+    }
+
+    private static func deeplText(_ request: URLRequest) -> String? {
+        let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        for field in body.split(separator: "&") {
+            let parts = field.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            if parts.count == 2, parts[0] == "text" { return parts[1].removingPercentEncoding }
+        }
+        return nil
     }
 
     /// The texts sent to DeepL (its form's `text` field) with the key each went with, in order.

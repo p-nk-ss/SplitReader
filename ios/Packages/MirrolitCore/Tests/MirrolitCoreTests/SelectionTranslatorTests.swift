@@ -450,6 +450,28 @@ private struct RussianDetector: LanguageDetector {
         #expect(repo.prepared.isEmpty, "a download was started: \(repo.prepared)")
     }
 
+    @Test("when the reader can show no banner for the pair, the pack text names none; it is asked with the lookup's pair")
+    func missingPackWithoutABanner() async {
+        let repo = repo(ready: { _ in false })
+        let t = translator(repo)
+        var asked: [String] = []
+        var shows = false
+        t.readerShowsBanner = { s, tgt in
+            asked.append("\(s.code)>\(tgt.code)")
+            return shows
+        }
+
+        pick(t, "run", provider: ON_DEVICE)
+        await settle(t)
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        shows = true
+        t.retry()
+        await settle(t)
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
+        #expect(asked == ["en>ru", "en>ru"])
+        #expect(repo.prepared.isEmpty)
+    }
+
     @Test("the pack text names the engine that would have answered, not the one chosen")
     func missingPackAfterFallback() async {
         let repo = repo(

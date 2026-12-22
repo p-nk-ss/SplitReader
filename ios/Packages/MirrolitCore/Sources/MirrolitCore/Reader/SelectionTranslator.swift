@@ -32,10 +32,14 @@ import Foundation
 
     /// What the bubble says when the engine that would answer needs a pack that is not installed
     /// and the reader is not downloading it (an iOS state: Android's lookups download). The download
-    /// is the reader banner's (its Retry prepares the pack), never the bubble's.
-    nonisolated static func packMissingText(_ provider: TranslationProvider, _ source: Language, _ target: Language) -> String {
+    /// is the reader banner's (its Retry prepares the pack), never the bubble's. Without
+    /// `fromBanner` (the reader can show no banner for the pair now: `readerShowsBanner`) the text
+    /// names no banner.
+    nonisolated static func packMissingText(
+        _ provider: TranslationProvider, _ source: Language, _ target: Language, fromBanner: Bool = true
+    ) -> String {
         "\(provider.displayName)'s \(LanguageName.english(source.code)) → \(LanguageName.english(target.code)) "
-            + "language pack isn't downloaded yet — download it from the banner above"
+            + "language pack isn't downloaded yet" + (fromBanner ? " — download it from the banner above" : "")
     }
 
     private let translateText: TranslateTextUseCase
@@ -45,6 +49,11 @@ import Foundation
     /// download ends, however it ends; nil when none runs. Iterated only if the request finds the
     /// pack missing; it must not start anything before it is iterated. Nil closure: never.
     public var readerDownload: ((_ source: Language, _ target: Language) -> AsyncStream<Float?>?)?
+
+    /// Asked when a request finds the pack of `source` → `target` missing: whether the reader can
+    /// show a banner for that pair now (its engine translates it). False: the pack-missing text names
+    /// no banner. Nil closure: it can.
+    public var readerShowsBanner: ((_ source: Language, _ target: Language) -> Bool)?
 
     /// The selection, nil when there is none. Every change (and only a change) calls `onChange`.
     public private(set) var state: WordSelection? {
@@ -183,7 +192,8 @@ import Foundation
                         waitsForReader = true
                     } else {
                         self.apply(mine, selection, .failed(provider.usesModelPacks
-                            ? Self.packMissingText(provider, source, target)
+                            ? Self.packMissingText(
+                                provider, source, target, fromBanner: self.readerShowsBanner?(source, target) ?? true)
                             : Self.needsDownloadText(provider, source, target)))
                     }
                 // Never a pack state: under `preparesMissingPacks: false` the use case does not prepare.

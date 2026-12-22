@@ -580,7 +580,7 @@ struct ReaderSelectionModelTests {
             model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
 
             await eventually {
-                model.selection?.translation == .failed("Offline HQ's English → Hindi language pack isn't downloaded yet — download it from the banner above")
+                model.selection?.translation == .failed("Offline HQ's English → Hindi language pack isn't downloaded yet")
             }
             await settle(.milliseconds(100))
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup started a download")
@@ -706,6 +706,11 @@ struct ReaderSelectionModelTests {
             model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
             await eventually { model.selection?.translation == Self.enDeMissing }
             rig.fetcher.offline = false
+            // Every state the bubble shows from here: one ask is one "Translating…" (a second one, its
+            // answer from the cache, would not reach the library).
+            var seen: [SelectionTranslation?] = []
+            let mirror = model.selectionTranslator.onChange
+            model.selectionTranslator.onChange = { seen.append($0?.translation); mirror?($0) }
 
             model.retry()
 
@@ -713,6 +718,99 @@ struct ReaderSelectionModelTests {
             await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
             await settle(.milliseconds(200))
             #expect(rig.bridge.texts.filter { $0 == "run" }.count == 1, "the lookup was asked more than once: \(rig.bridge.texts)")
+            #expect(seen.filter { if case .translating? = $0 { true } else { false } }.count == 1,
+                    "asked again more than once: \(seen)")
+        }
+    }
+
+    @Test("the recovery rule: only after a failure, never under a trouble banner or an awaited reset, only with more translations")
+    func recoveryRule() {
+        typealias M = ReaderTranslationModel
+        let failed = M.Banner.failed(message: "m", short: "s", persistent: false)
+        func rule(_ failing: Bool, _ banner: M.Banner, reset: Bool = false, _ before: Int, _ after: Int) -> [Bool] {
+            let r = M.recovery(failing: failing, banner: banner, awaitingReset: reset, translatedBefore: before, translatedAfter: after)
+            return [r.recovered, r.failing]
+        }
+        #expect(rule(true, .none, 1, 2) == [true, false], "a recovery")
+        #expect(rule(true, .translating(40), 1, 2) == [true, false])
+        #expect(rule(false, .none, 1, 2) == [false, false], "never failed")
+        #expect(rule(true, .none, reset: true, 1, 2) == [false, true], "a reset awaited")
+        #expect(rule(true, .none, 2, 2) == [false, true], "no new translation")
+        #expect(rule(true, failed, 1, 2) == [false, true], "under the failure banner")
+        #expect(rule(false, failed, 1, 1) == [false, true], "the banner makes the reader failing")
+        #expect(rule(false, .preparing(nil), 1, 2) == [false, true])
+        #expect(rule(false, .needsDownload(message: "m"), 1, 2) == [false, true])
+    }
+
+    /// Fix round 1: a reader that never failed has nothing to recover from — a new segment arriving
+    /// does not ask a lookup again that failed for its own reason.
+    @Test("a healthy reader translating a new segment does not ask again a lookup that failed for its own reason")
+    func noRecoveryWithoutAFailure() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(Self.alphaBook(200))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { (0...2).allSatisfy { !model.snapshot.text(0, $0).isEmpty } }
+            await settle(.milliseconds(100))
+            rig.transport.failDeepL(texts: ["alpha"])
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+            await eventually { if case .failed = model.selection?.translation { true } else { false } }
+            #expect(model.banner == .none, "precondition: the reader is healthy")
+
+            model.visibleRange(Self.at(0, 150), Self.at(0, 152))
+            await eventually { (150...152).allSatisfy { !model.snapshot.text(0, $0).isEmpty } }
+            await settle(.milliseconds(200))
+
+            #expect(rig.transport.deeplRequests.filter { $0.text == "alpha" }.count == 1,
+                    "the lookup was asked again: \(rig.transport.deeplRequests.map(\.text))")
+        }
+    }
+
+    /// Fix round 1: a translation arriving while the failure banner still shows (a cached segment,
+    /// a paragraph in another language) must not spend the recovery; the banner's Retry that then
+    /// makes the reader translate again asks the lookup once more.
+    @Test("a translation arriving under the failure banner does not spend the recovery; the banner's Retry then asks the lookup again")
+    func recoveryNotSpentUnderTheBanner() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            rig.transport.failDeepL(all: true)
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { if case .failed = model.selection?.translation { true } else { false } }
+            await settle(.milliseconds(100))
+            guard case let .failed(message, short, persistent) = model.banner else {
+                Issue.record("precondition: the failure banner")
+                return
+            }
+
+            // An unrelated translation under the same failure.
+            model.receive(TranslationUpdate(
+                translations: [0: ["", "", "[cached] sit down here"]],
+                state: .error(message: message, persistent: persistent, short: short)))
+            await settle(.milliseconds(100))
+            rig.transport.failDeepL()
+            model.retry()
+
+            await eventually { model.selection?.translation == .ready(text: "[DEEPL] run", notice: nil) }
+        }
+    }
+
+    /// Fix round 1, ruling 4: an online translator with the translation hidden runs no engine, so no
+    /// banner can offer the download (see `hiddenOnlineProviderWithoutThePair`).
+    @Test("the pack-missing text names the banner when the reader can show one: Offline HQ with the translation hidden")
+    func packMissingNamesTheBannerWhenOneCanShow() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.fetcher.offline = true
+            rig.live.update { var a = $0; a.showTranslation = false; return a }
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+
+            await eventually { model.selection?.translation == Self.enDeMissing }
         }
     }
 
