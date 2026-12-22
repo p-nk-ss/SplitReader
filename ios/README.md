@@ -319,7 +319,10 @@ from there is the system's.
 A lookup never starts a pack download: with Offline HQ it uses the book's pack when installed, shows
 that pack's progress while the reader's own translation downloads it, and otherwise says "<provider>'s
 <Source> → <Target> language pack isn't downloaded yet — download it from the banner above"; only the
-reader's translation (its banner's Retry, or a tap on "Download and translate") fetches a pack.
+reader's translation (its banner's Retry, or a tap on "Download and translate") fetches a pack. When
+the reader can show no banner for the pair — an online translator is chosen and the translation is
+hidden, so the reader's engine does not run (the lookup fell back to Offline HQ) — the text stops
+after "isn't downloaded yet".
 
 **Retry.** A lookup that failed or was refused — an error, "Translation was interrupted — tap
 Retry", the pack-missing text, System's needs-download text — shows a Retry chip
@@ -332,7 +335,9 @@ would say the same). A failed lookup is also asked once more by itself when the 
 translation of the same pair recovers — the reader translates again after it had failed, or after
 "Preparing translation…" or System's needs-download banner: after the banner's Retry, a pack
 download, the return from the background. One re-ask per recovery: a second failure waits for the
-next recovery or for Retry. A change of translator, key or language closes the selection, so those
+next recovery or for Retry. A translation that arrives while the failure banner (or "Preparing
+translation…", or the needs-download banner) still shows — a cached segment, a paragraph in another
+language — is not a recovery. A change of translator, key or language closes the selection, so those
 never re-ask.
 
 **Chinese and Japanese.** In a paragraph whose language is Chinese or Japanese (its own when the
@@ -341,7 +346,10 @@ word segmentation (`CFStringTokenizer` in that language) gives the word holding 
 character; a press on punctuation selects nothing. Every other language keeps the rule above (the
 whitespace-bounded run, trimmed). The handles already snap to dictionary words in such text (the
 same segmentation, without a locale), so dragging widens the selection word by word; a dragged
-range holds no space and so stays a WORD.
+range holds no space and so stays a WORD. In such a paragraph Latin words go through the same
+segmentation (a hyphenated word may select one of its pieces). Chinese or Japanese text in a book of
+another language, in a paragraph the reader has no note for, follows the book's language and still
+selects the whole run between spaces.
 
 Display's "Word highlight on tap" (`word_highlight_switch`, in the reader's Display sheet only, not
 in Settings) turns the long press off; it is on again every time the reader opens (not stored, as on
@@ -497,7 +505,7 @@ neutrals, as the list.
 9. A failed write is reported as a non-fatal and shows nothing (Android would crash).
 10. The system look: a split view, `.navigationTitle("Words")`, `.searchable`, swipe-to-delete for the row's trash icon, a sheet for the note, an alert for the delete; Android's copy and states.
 11. Language badges are `Language.badge` ("UA", Android "UK").
-12. The Save chip is at least 44 pt tall; a SENTENCE shows no chip row until Listen (4C).
+12. The Save chip is at least 44 pt tall; a SENTENCE has no Save, so its chip row shows only for Retry after a failed lookup (Listen comes in 4C).
 13. The tabs read Library, Catalog, Words, Settings; Almanac goes before Words in Plan 4D.
 14. A search that matches none of the saved words shows "No words match" without the hint, and the count line reads every saved word (Android: "No saved words yet", the hint and "0 saved words"). The user's answer of 2026-12-19. (A language filter cannot hide every word: its pill comes from every word, and it goes back to All when its last word goes.)
 15. The search field is always shown in Words, Catalog and Library (`.navigationBarDrawer(displayMode: .always)`; the user's answer of 2026-12-19): a row under the large title, which moves the content below it down (the Library's filter tabs and grid, the Catalog's eyebrow, source tabs, banner and list); on the iPad it replaces the toolbar's magnifier button. On the iPad, Catalog and Library keep the title and the tab bar while the field is focused (`.searchPresentationToolbarBehavior`, `.avoidHidingContent` on the iPad idiom only, `SearchLook`): without it a first tap on the Catalog's source tabs only ended the search, and a first tap on the Library's shelf tabs did not select the tab. The iPhone keeps the system's look, and Words does not need it (a first tap on a pill or a row worked on the iPad without it).
