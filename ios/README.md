@@ -571,7 +571,7 @@ control at the top:
 Only page 1 is asked for. The first listing is fetched when the tab is first shown, never before;
 a book is fetched only by a tap on its row. Every catalog request goes through one transport
 (`URLSessionCatalogTransport`: ephemeral, no cookies, no cache) with the User-Agent
-`Mirrolit/1.0 (+https://github.com/p-nk-ss/SplitReader)` and a fixed `Accept-Language: en`; an
+`Mirrolit/1.0` and a fixed `Accept-Language: en`; an
 answer over 8 MB (a listing, a cover) or 200 MB (a book) is refused. Request URLs are never logged,
 and no message shown names a URL or a source.
 
@@ -599,6 +599,8 @@ source named) with Retry.
 5. The system look: a navigation title, the search field in the navigation bar, a segmented
    picker; the copy and the states are Android's. No Google Drive source.
 6. Redirects are followed (the translators' transport refuses them).
+7. The User-Agent is `Mirrolit/1.0`, with no link (the user's answer of 2026-12-19; Android sends
+   `SplitReader/1.0` and the repository's address).
 
 **Without the network:** `-debugCatalog <folder>` (below) answers every catalog request from a
 manifest; the smoke test `CatalogSmokeUITests` runs the whole journey on it (popular list,

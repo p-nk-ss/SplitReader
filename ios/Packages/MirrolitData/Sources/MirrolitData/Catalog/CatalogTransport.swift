@@ -26,7 +26,7 @@ public struct CatalogTooLargeError: Error, Equatable, Sendable {
 /// status only, never the body.
 public struct URLSessionCatalogTransport: CatalogTransport {
     /// Set on every catalog request.
-    public static let userAgent = "Mirrolit/1.0 (+https://github.com/p-nk-ss/SplitReader)"
+    public static let userAgent = "Mirrolit/1.0"
     /// Pinned on every catalog request: when a request does not set it, URLSession's loader sends the
     /// device's preferred languages, which would tell the catalog something about the reader. The
     /// listings are not localised, so a fixed "en" changes no answer. The loader's generic `Accept`
