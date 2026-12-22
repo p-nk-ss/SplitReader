@@ -112,13 +112,13 @@ final class FakeReadingSessionRepository: ReadingSessionRepository, @unchecked S
                 terminated += 1
             }
         }
-        let current = lock.withLock { () -> [ReadingSession]? in
+        lock.withLock {
             made.append(.observe(since: since))
             let current = deferring ? nil : list(since: since)
             subscribers[id] = Subscriber(since: since, continuation: continuation, held: deferring, last: current)
-            return current
+            // Under the lock: a record on another thread cannot publish a newer list before this one.
+            if let current { continuation.yield(current) }
         }
-        if let current { continuation.yield(current) }
         return stream
     }
 
