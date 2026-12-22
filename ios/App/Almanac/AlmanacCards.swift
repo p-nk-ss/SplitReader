@@ -1,6 +1,7 @@
 import Charts
 import MirrolitCore
 import SwiftUI
+import UIKit
 
 /// Children side by side with widths in proportion to their weights (Android's Modifier.weight),
 /// `spacing` between. The row is as tall as its tallest child at its width, and every child is offered
@@ -114,7 +115,7 @@ private struct CardTitle: View {
 /// EmptyAlmanac: BEGIN and the two lines, centred.
 struct AlmanacEmptyCard: View {
     static let title = "Open a book to start tracking your reading."
-    static let body = "Your streak, minutes, and word counts will appear here."
+    static let bodyText = "Your streak, minutes, and word counts will appear here."
 
     let palette: ReaderPalette
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -128,7 +129,7 @@ struct AlmanacEmptyCard: View {
                 .font(ChromeFonts.serif(17, weight: .medium, dynamicType: dynamicType))
                 .foregroundStyle(Color(palette.ink))
                 .accessibilityIdentifier("almanac_empty_title")
-            Text(Self.body)
+            Text(Self.bodyText)
                 .font(ChromeFonts.serif(14, italic: true, dynamicType: dynamicType))
                 .foregroundStyle(Color(palette.ink3))
                 .accessibilityIdentifier("almanac_empty_body")
@@ -225,10 +226,27 @@ struct AlmanacStatBlock: View {
 }
 
 /// WeeklyBarChartCard: seven bars (Differs 6) in Swift Charts, the narrow weekdays under them.
+/// Each bar's "Nm" stands above it, in room that grows with the caption's font; at the accessibility
+/// text sizes a column is too narrow for it and the captions are not drawn (the minutes stay in each
+/// bar's accessibility value).
 struct AlmanacWeekCard: View {
     let week: WeekChart
     let palette: ReaderPalette
     @Environment(\.dynamicTypeSize) private var dynamicType
+
+    /// The space between a caption and its bar.
+    static let captionSpacing: CGFloat = 2
+
+    /// Whether the bars carry their "Nm" at `dynamicType`.
+    static func showsCaptions(_ dynamicType: DynamicTypeSize) -> Bool { !dynamicType.isAccessibilitySize }
+
+    /// The room above the plot for the tallest bar's caption: the caption font's line height plus the
+    /// spacing at `dynamicType`; none when the captions are not drawn.
+    static func captionRoom(_ dynamicType: DynamicTypeSize) -> CGFloat {
+        guard showsCaptions(dynamicType) else { return 0 }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicType))
+        return ChromeFonts.monoUIFont(11, weight: .regular, traits: traits).lineHeight + captionSpacing
+    }
 
     var body: some View {
         AlmanacCard(palette: palette) {
@@ -238,8 +256,8 @@ struct AlmanacWeekCard: View {
                     BarMark(x: .value("Day", "\(index)"), y: .value("Height", bar.height))
                         .cornerRadius(3)
                         .foregroundStyle(AlmanacCards.barColor(bar.tone, palette))
-                        .annotation(position: .top, spacing: 2) {
-                            if let caption = bar.caption {
+                        .annotation(position: .top, spacing: Self.captionSpacing) {
+                            if Self.showsCaptions(dynamicType), let caption = bar.caption {
                                 Text(verbatim: caption)
                                     .font(ChromeFonts.mono(11, dynamicType: dynamicType))
                                     .foregroundStyle(Color(palette.ink3))
@@ -254,7 +272,7 @@ struct AlmanacWeekCard: View {
             .chartYScale(domain: 0...WeekChart.maxBarHeight)
             .chartLegend(.hidden)
             // Room above the tallest bar for its "Nm" (an annotation is drawn outside the plot).
-            .chartPlotStyle { $0.padding(.top, 18) }
+            .chartPlotStyle { $0.padding(.top, Self.captionRoom(dynamicType)) }
             .frame(height: 130)
             .padding(.top, 8)
             HStack(spacing: 4) {
@@ -336,7 +354,6 @@ struct AlmanacHeatmapCard: View {
         Text(verbatim: heatmap.summary)
             .font(ChromeFonts.mono(11, dynamicType: dynamicType))
             .foregroundStyle(Color(palette.ink3))
-            .accessibilityIdentifier("almanac_heatmap_summary")
     }
 
     private func legendText(_ text: String) -> some View {

@@ -284,7 +284,9 @@ struct AlmanacScreenTests {
         }
     }
 
-    @Test("320 pt at the largest text size: every card within the width, the minutes' label whole")
+    /// Pins the frames and the label's figure; the label does not change when the drawn value shrinks
+    /// or truncates (the visible fit is in the screenshots).
+    @Test("320 pt at the largest text size: every card within the width, the minutes' label carries the figure")
     func narrowLargestText() async throws {
         try await Self.withScreen(
             Self.viewModel(Self.sessions, Self.words), size: Self.small, dynamicType: .accessibility5
@@ -298,7 +300,8 @@ struct AlmanacScreenTests {
         }
     }
 
-    @Test("4-digit figures: 1234 minutes and 2468 pages, within the screen")
+    /// Pins the labels' figures (no grouping separator) and the blocks' frames, not the drawn value's fit.
+    @Test("4-digit figures: the labels read 1234 minutes and 2468 pages; the blocks within the screen")
     func fourDigits() async throws {
         // Six days of 200 minutes and 34 minutes today.
         let sessions = (1...6).map { Self.session(Int64($0), at: Self.now - Int64($0) * Self.day, seconds: 200 * 60) }
@@ -323,8 +326,121 @@ struct AlmanacScreenTests {
             let card = try Self.frame(tree, "almanac_books")
             let row = try Self.frame(tree, "almanac_book_0")
             #expect(tree.element("almanac_book_0")?.label == String(title))
-            #expect(row.minX >= card.minX && row.maxX <= card.maxX, "\(row) in \(card)")
+            // Fixed bounds: the screen's 16 pt side padding and the card's 14 pt.
+            #expect(row.minX >= 30 - 1 && row.maxX <= Self.phone.width - 30 + 1, "\(row)")
             #expect(card.maxX <= Self.phone.width)
         }
+    }
+
+    // MARK: - The week chart's captions (fix round 1)
+
+    /// Today (Monday 2026-12-21) the tallest of the seven bars, in the rightmost column.
+    private static var weekChart: WeekChart {
+        let today = ReadingDay(year: 2026, month: 12, day: 21)
+        let minutes = [10, 20, 5, 0, 15, 30, 70]
+        let daily = minutes.enumerated().map { DailyMinutes(day: today.adding(days: $0.offset - 6), minutes: $0.element) }
+        return WeekChart.make(daily: daily, today: today)
+    }
+
+    /// Hosts the week card alone, 20 pt inside a `bg` frame `width` wide.
+    private static func withWeekCard(
+        width: CGFloat, dynamicType: DynamicTypeSize, _ body: (HostedTree, ReaderPalette) async throws -> Void
+    ) async throws {
+        let palette = ReaderPalette.of(.PAPER)
+        let view = VStack(spacing: 0) {
+            AlmanacWeekCard(week: weekChart, palette: palette)
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .frame(width: width, height: 900)
+        .background(Color(palette.bg))
+        .dynamicTypeSize(dynamicType)
+        try await HostedTree.host(UIHostingController(rootView: view), size: CGSize(width: width, height: 900)) { tree in
+            await tree.settle { _ in tree.labels().contains("THIS WEEK") && tree.labels().contains("Monday") }
+            try await body(tree, palette)
+        }
+    }
+
+    private static func farthest(_ pixels: [WordDetailTests.RGB], from color: UIColor) -> Double {
+        let ground = WordDetailTests.rgb(color)
+        return pixels.map { WordDetailTests.distance($0, ground) }.max() ?? 0
+    }
+
+    @Test("320 pt at the largest text size: nothing drawn beside the title or outside the week card")
+    func weekCaptionsAtLargestText() async throws {
+        try await Self.withWeekCard(width: 320, dynamicType: .accessibility5) { tree, palette in
+            let title = try #require(tree.elements().first { $0.label == "THIS WEEK" }).node.accessibilityFrame
+            let card = try Self.frame(tree, "almanac_week_chart")
+            // The title's band, right of the title, to the card's inner edge: the card's fill only.
+            let beside = CGRect(x: title.maxX + 2, y: title.minY, width: card.maxX - 15 - title.maxX - 2, height: title.height)
+            try #require(beside.width > 20, "\(title) in \(card)")
+            #expect(Self.farthest(WordDetailTests.pixels(tree.window, in: beside), from: palette.bg2) < 40, "\(beside)")
+            // The card's 20 pt margin above and beside it (fixed bounds: the card's own frame grows with
+            // anything drawn outside it): the ground only.
+            let above = CGRect(x: 0, y: 0, width: 320, height: 19)
+            let left = CGRect(x: 0, y: 0, width: 19, height: 900)
+            let right = CGRect(x: 301, y: 0, width: 19, height: 900)
+            for strip in [above, left, right] {
+                #expect(Self.farthest(WordDetailTests.pixels(tree.window, in: strip), from: palette.bg) < 40, "\(strip)")
+            }
+            #expect(abs(card.minX - 20) <= 1 && abs(card.maxX - 300) <= 1, "\(card)")
+            // The minutes stay in the bars' accessibility.
+            let monday = try #require(tree.elements().first { $0.label == "Monday" })
+            #expect(monday.value == "70 minutes")
+        }
+    }
+
+    @Test("at the default text size each bar with minutes has its caption above it")
+    func weekCaptionsAtDefaultSize() async throws {
+        try await Self.withWeekCard(width: 393, dynamicType: .large) { tree, palette in
+            let monday = try #require(tree.elements().first { $0.label == "Monday" }).node.accessibilityFrame
+            let font = ChromeFonts.monoUIFont(11, weight: .regular, traits: UITraitCollection(preferredContentSizeCategory: .large))
+            let caption = CGRect(
+                x: monday.minX, y: monday.minY - AlmanacWeekCard.captionSpacing - font.lineHeight,
+                width: monday.width, height: font.lineHeight)
+            #expect(Self.farthest(WordDetailTests.pixels(tree.window, in: caption), from: palette.bg2) > 80, "\(caption)")
+        }
+    }
+
+    // MARK: - Differs 10
+
+    @MainActor @Observable final class Phase {
+        var value: ScenePhase = .active
+    }
+
+    @Test("the scene becoming active refreshes the figures from the clock")
+    func activeSceneRefreshes() async throws {
+        let sessionRepository = FakeReadingSessionRepository()
+        sessionRepository.seed(Self.sessions)
+        let clock = ManualMillis(Self.now)
+        let viewModel = AlmanacViewModel(
+            sessions: sessionRepository, words: FakeSavedWordRepository(), now: { clock.now },
+            calendar: { utcCalendar }, restartPause: {})
+        let phase = Phase()
+        let preferences = FakeReadingPreferences()
+        let screen = AlmanacScreen(viewModel: viewModel, appearance: LiveAppearance(preferences: preferences))
+        let host = UIHostingController(rootView: PhaseHost(phase: phase, screen: screen))
+        try await HostedTree.host(host, size: Self.phone) { tree in
+            await tree.settle { _ in tree.element("almanac_streak")?.label == "1 day streak" }
+            try #require(tree.element("almanac_streak")?.label == "1 day streak")
+
+            phase.value = .background
+            await tree.settle(passes: 20)
+            clock.now = Self.now + Self.day
+            phase.value = .active
+
+            await tree.settle { _ in tree.element("almanac_streak")?.label == "0 day streak" }
+            #expect(tree.element("almanac_streak")?.label == "0 day streak")
+        }
+    }
+}
+
+/// The Almanac under a scene phase the test sets.
+private struct PhaseHost: View {
+    let phase: AlmanacScreenTests.Phase
+    let screen: AlmanacScreen
+
+    var body: some View {
+        screen.environment(\.scenePhase, phase.value)
     }
 }

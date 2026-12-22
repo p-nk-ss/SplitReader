@@ -562,10 +562,11 @@ Otherwise the cards, one per row on compact width and Android's three weighted r
 width: the streak (`almanac_streak`, "N day streak", "Longest: …"); minutes, pages (minutes × 2)
 and saved words (`almanac_stat_minutes` / `_pages` / `_words`, label "N minutes", value the caption:
 "of 180 this week" on Week, else "this month", "this year", "all time"); the week's bars
-(`almanac_week_chart`, Swift Charts, today − 6 … today); the 26-week heatmap (`almanac_heatmap`,
-one accessibility element valued "N ACTIVE DAYS · M MIN"; its summary text `almanac_heatmap_summary`
-is not a separate element); time by book (`almanac_books`, rows `almanac_book_<i>` labelled with the
-title and valued "NM", top 8, or `almanac_books_empty`); languages (`almanac_languages`, rows
+(`almanac_week_chart`, Swift Charts, today − 6 … today; each bar's "Nm" above it, not drawn at the
+accessibility text sizes, where each bar's accessibility value still carries its minutes); the
+26-week heatmap (`almanac_heatmap`, one accessibility element valued "N ACTIVE DAYS · M MIN", its
+summary text); time by book (`almanac_books`, rows `almanac_book_<i>` labelled with the title and
+valued "NM", top 8, or `almanac_books_empty`); languages (`almanac_languages`, rows
 `almanac_lang_<i>` labelled with the badge and valued "N MIN", or `almanac_langs_empty`).
 
 **The Library's summary** (`LibrarySummaryModel`, the sessions of the last 365 days and every word,
