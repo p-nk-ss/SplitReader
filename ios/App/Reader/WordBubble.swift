@@ -97,9 +97,10 @@ struct WordBubble: View {
     let palette: ReaderPalette
     /// The bubble's height limit (`ReaderBottomChrome.bubbleCap(readerHeight:)`).
     let maxHeight: CGFloat
-    /// The Listen chip's action (declared before `onClose`, so a trailing closure stays Close).
+    // The chips' actions are declared before `onClose`, so a trailing closure stays Close.
+    /// The Listen chip's action.
     var onListen: () -> Void = {}
-    /// The Save chip's action (declared before `onClose`, so a trailing closure stays Close).
+    /// The Save chip's action.
     var onSave: () -> Void = {}
     /// The Retry chip's action.
     var onRetry: () -> Void = {}
