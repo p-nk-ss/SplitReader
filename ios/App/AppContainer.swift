@@ -142,7 +142,8 @@ final class AppContainer {
 
     /// The Settings screen's view model: one for the app's life (its streams are followed only
     /// while the screen shows).
-    private(set) lazy var settingsViewModel = SettingsViewModel(translation: translation, preferences: preferences)
+    private(set) lazy var settingsViewModel = SettingsViewModel(
+        translation: translation, preferences: preferences, synthesizer: speechSynthesizer)
 
     /// The Catalog screen's view model: one for the app's life (it is never torn down, so its
     /// search and download are never cancelled by leaving the tab). Its first search runs when the

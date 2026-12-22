@@ -9,6 +9,10 @@ struct SettingsContent: Equatable {
     static let packsSection = "Language packs"
     static let storageSection = "Storage"
     static let aboutSection = "About"
+    static let readAloudSection = "Read aloud"
+    static let speechRate = "Speech rate"
+    static let pitch = "Pitch"
+    static let testVoice = "Test voice"
     static let change = "Change"
     static let delete = "Delete"
     /// A pack's action while its delete runs (iOS: the delete waits for a running download).
@@ -79,8 +83,9 @@ struct SettingsContent: Equatable {
 
 /// Settings: the reading appearance (`SettingsScreen.kt:156-211` with "Split ratio" and "Show
 /// translation"), the default translation language, the translator, the Offline HQ language packs,
-/// the translation cache, About, the library tier and, in debug builds, the premium switch for
-/// testing. It is a tab of its own (never over the reader); its pickers are sheets.
+/// the translation cache, Read aloud (after Storage, before About: the plan's "Differs from Android"
+/// 10), About, the library tier and, in debug builds, the premium switch for testing. It is a tab of
+/// its own (never over the reader); its pickers are sheets.
 struct SettingsScreen: View {
     let entitlement: any EntitlementRepository
     let appearance: LiveAppearance
@@ -128,6 +133,7 @@ struct SettingsScreen: View {
                 } footer: {
                     Text(SettingsContent.storageCaption)
                 }
+                ReadAloudSection(viewModel: viewModel)
                 Section(SettingsContent.aboutSection) {
                     LabeledContent(SettingsContent.aboutTranslationLabel, value: SettingsContent.aboutTranslation)
                 }
@@ -149,6 +155,12 @@ struct SettingsScreen: View {
                 #endif
             }
             .navigationTitle("Settings")
+        }
+        .overlay(alignment: .bottom) {
+            if let text = viewModel.notice.text {
+                TransientNoticeView(text: text, palette: appearance.palette)
+                    .padding(.bottom, 16)
+            }
         }
         .task {
             for await premium in entitlement.premiumUpdates() { isPremium = premium }
@@ -191,6 +203,61 @@ struct SettingsScreen: View {
         } footer: {
             if let footer = content.packsFooter {
                 Text(footer).accessibilityIdentifier("settings_packs_footer")
+            }
+        }
+    }
+}
+
+/// Read aloud (`SettingsScreen.kt:324-347`): "Speech rate" and "Pitch", each its label with the value
+/// ("×1.00") trailing and a continuous slider over `ReadingDefaults.TTS_*_RANGE` under them, then
+/// "Test voice". A slider writes on every change, as Android's.
+struct ReadAloudSection: View {
+    let viewModel: SettingsViewModel
+
+    init(viewModel: SettingsViewModel) {
+        self.viewModel = viewModel
+    }
+
+    var body: some View {
+        Section(SettingsContent.readAloudSection) {
+            SliderRow(
+                label: SettingsContent.speechRate, value: viewModel.ttsRate, range: ReadingDefaults.TTS_RATE_RANGE,
+                id: "settings_tts_rate"
+            ) { viewModel.setTtsRate($0) }
+            SliderRow(
+                label: SettingsContent.pitch, value: viewModel.ttsPitch, range: ReadingDefaults.TTS_PITCH_RANGE,
+                id: "settings_tts_pitch"
+            ) { viewModel.setTtsPitch($0) }
+            Button(SettingsContent.testVoice) { viewModel.testVoice() }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("settings_test_voice")
+        }
+    }
+
+    private struct SliderRow: View {
+        let label: String
+        let value: Float
+        let range: ClosedRange<Float>
+        let id: String
+        let onChange: (Float) -> Void
+
+        var body: some View {
+            let valueText = SettingsViewModel.valueLabel(value)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(label)
+                    Spacer()
+                    Text(valueText)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("\(id)_value")
+                }
+                // The slider's label is its accessibility label (the visible one is the row's text).
+                Slider(value: Binding(get: { value }, set: { onChange($0) }), in: range) {
+                    Text(label)
+                }
+                .accessibilityValue(valueText)
+                .accessibilityIdentifier(id)
             }
         }
     }

@@ -111,4 +111,71 @@ struct SettingsContentTests {
             #expect(size.height >= least + body.lineHeight - 1, "\(label) at \(screen) pt: \(size.height) < \(least) + a line for the button")
         }
     }
+
+    // MARK: Read aloud (Plan 4C)
+
+    @Test("Read aloud's texts verbatim")
+    func readAloudTexts() {
+        #expect(SettingsContent.readAloudSection == "Read aloud")
+        #expect(SettingsContent.speechRate == "Speech rate")
+        #expect(SettingsContent.pitch == "Pitch")
+        #expect(SettingsContent.testVoice == "Test voice")
+    }
+
+    private static func withReadAloud(
+        _ body: (HostedTree, SettingsViewModel, FakeReadingPreferences, FakeSpeechSynthesizer) async throws -> Void
+    ) async throws {
+        let prefs = FakeReadingPreferences()
+        let speech = FakeSpeechSynthesizer()
+        let vm = SettingsViewModel(
+            translation: FakeSettingsTranslation(), preferences: prefs, synthesizer: speech,
+            notice: TransientNotice(clock: TestClock(), announce: { _ in }))
+        let form = Form { ReadAloudSection(viewModel: vm) }
+        try await HostedTree.host(UIHostingController(rootView: form), size: CGSize(width: 393, height: 852)) { tree in
+            let ids: Set = ["settings_test_voice", "settings_tts_rate", "settings_tts_pitch"]
+            await tree.settle { ids.isSubset(of: $0.compactMap(\.identifier)) }
+            try await body(tree, vm, prefs, speech)
+        }
+    }
+
+    @Test("the sliders: labelled Speech rate and Pitch, valued ×1.00, the value labels ×1.00")
+    func readAloudSliders() async throws {
+        try await Self.withReadAloud { tree, _, _, _ in
+            #expect(tree.element("settings_tts_rate_value")?.label == "×1.00")
+            #expect(tree.element("settings_tts_pitch_value")?.label == "×1.00")
+            let rate = try #require(tree.element("settings_tts_rate"))
+            let pitch = try #require(tree.element("settings_tts_pitch"))
+            #expect(rate.label == "Speech rate")
+            #expect(rate.value == "×1.00")
+            #expect(pitch.label == "Pitch")
+            #expect(pitch.value == "×1.00")
+        }
+    }
+
+    @Test("Test voice: labelled Test voice; activating it speaks once")
+    func readAloudTestVoice() async throws {
+        try await Self.withReadAloud { tree, _, _, speech in
+            let button = try #require(tree.element("settings_test_voice"))
+            #expect(button.label == "Test voice")
+            _ = button.node.accessibilityActivate()
+            #expect(speech.spokenCodes == ["en"])
+        }
+    }
+
+    /// The hosted slider is a `UISlider`, whose `accessibilityIncrement` changes nothing in a hosted
+    /// test (measured: the value stayed ×1.00), so the slider is moved as a drag moves it: a new value
+    /// and `.valueChanged`. VoiceOver's own adjustment is a device check (Task 7).
+    @Test("moving the rate slider moves ttsRate above 1 and stores the same value; the pitch stays")
+    func readAloudMoveRate() async throws {
+        try await Self.withReadAloud { tree, vm, prefs, _ in
+            let slider = try #require(tree.element("settings_tts_rate")?.node as? UISlider)
+            slider.value = slider.minimumValue + (slider.maximumValue - slider.minimumValue) * 0.6
+            slider.sendActions(for: .valueChanged)
+            await tree.settle { _ in vm.ttsRate > 1 }
+            #expect(vm.ttsRate > 1)
+            #expect(prefs.getTtsRate() == vm.ttsRate)
+            #expect(vm.ttsPitch == 1)
+            #expect(tree.element("settings_tts_rate_value")?.label == SettingsViewModel.valueLabel(vm.ttsRate))
+        }
+    }
 }

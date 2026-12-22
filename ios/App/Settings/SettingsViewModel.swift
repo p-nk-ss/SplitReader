@@ -1,3 +1,4 @@
+import Foundation
 import MirrolitCore
 import Observation
 import Synchronization
@@ -26,7 +27,7 @@ extension TranslationComposition: SettingsTranslation {
 }
 
 /// Settings' translation sections (`SettingsViewModel.kt`'s translator, language-pack, storage and
-/// default-language parts): the settings' config, the installed packs and the cache count, each
+/// default-language parts) and its Read aloud section (`setTtsRate`, `setTtsPitch`, `testVoice`): the settings' config, the installed packs and the cache count, each
 /// followed while the screen shows; the translator commands go to `TranslatorSettings` (the only
 /// writer of the provider), a pack is deleted only through the composition, the default target is
 /// the reader's own global preference.
@@ -47,6 +48,12 @@ final class SettingsViewModel {
     private(set) var deleting: Set<ModelPair> = []
     /// The picker lists System (Apple): the system can translate some pair ("Differs" 1).
     private(set) var systemListed = false
+    /// The speech rate and pitch, clamped (`SpeechTuning`; a stored value out of range or not a
+    /// number reads as the clamp: the plan's "Differs from Android" 7).
+    private(set) var ttsRate: Float
+    private(set) var ttsPitch: Float
+    /// Test voice's "No voice for this language".
+    let notice: TransientNotice
 
     /// The streams `appeared()` follows.
     enum Feed: CaseIterable, Sendable {
@@ -55,13 +62,21 @@ final class SettingsViewModel {
 
     @ObservationIgnored private let translation: any SettingsTranslation
     @ObservationIgnored private let preferences: any ReadingPreferences
+    @ObservationIgnored private let speaker: WordSpeaker
     /// Who follows each stream now: the `appeared()` call that started it.
     @ObservationIgnored private var followers: [Feed: Lease] = [:]
 
-    init(translation: any SettingsTranslation, preferences: any ReadingPreferences) {
+    init(
+        translation: any SettingsTranslation, preferences: any ReadingPreferences,
+        synthesizer: any SpeechSynthesizer, notice: TransientNotice = TransientNotice()
+    ) {
         self.translation = translation
         self.preferences = preferences
+        self.notice = notice
+        speaker = WordSpeaker(synthesizer: synthesizer, notice: notice)
         target = preferences.getTargetLanguage()
+        ttsRate = SpeechTuning.rate(preferences.getTtsRate())
+        ttsPitch = SpeechTuning.pitch(preferences.getTtsPitch())
     }
 
     /// The streams followed now by an `appeared()` that has not been cancelled.
@@ -152,6 +167,42 @@ final class SettingsViewModel {
     func setTarget(_ language: Language) {
         preferences.setTargetLanguage(language)
         target = language
+    }
+
+    // MARK: Read aloud
+
+    /// Clamped (`SpeechTuning`), stored, then shown. Every call writes, as Android on every drag step.
+    func setTtsRate(_ value: Float) {
+        let clamped = SpeechTuning.rate(value)
+        preferences.saveTtsRate(clamped)
+        ttsRate = clamped
+    }
+
+    func setTtsPitch(_ value: Float) {
+        let clamped = SpeechTuning.pitch(value)
+        preferences.saveTtsPitch(clamped)
+        ttsPitch = clamped
+    }
+
+    /// Speaks the target's sample in the target's language; no voice for it → nothing is spoken and
+    /// `notice` says so.
+    func testVoice() {
+        speaker.speak(SpeechRequest(text: Self.voiceSample(for: target), languageCode: target.code))
+    }
+
+    /// Android's `VOICE_SAMPLE`: English and Russian; any other target gets the English sentence.
+    nonisolated static func voiceSample(for target: Language) -> String {
+        switch target {
+        case .russian: "Съешь же ещё этих мягких французских булочек."
+        default: "The quick brown fox jumps over the lazy dog."
+        }
+    }
+
+    /// "×" + the value with two decimals, always with a full stop ("×1.00": the plan's "Differs from
+    /// Android" 8).
+    nonisolated static func valueLabel(_ value: Float) -> String {
+        "×" + Double(value).formatted(
+            .number.precision(.fractionLength(2)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
     }
 
     // MARK: Texts
