@@ -1,0 +1,330 @@
+import MirrolitCore
+import SwiftUI
+import Testing
+import UIKit
+@testable import Mirrolit
+
+/// The Almanac screen (AlmanacScreen.kt with Differs 6–11) hosted over a real `AlmanacViewModel` and
+/// fake repositories: what it shows, the empty state in every range, and the arrangement by size class
+/// and at the extremes (Review Focus 3 and 5).
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct AlmanacScreenTests {
+    private static let phone = CGSize(width: 393, height: 852)
+    private static let tablet = CGSize(width: 1194, height: 834)
+    private static let small = CGSize(width: 320, height: 568)
+    private static let day: Int64 = 86_400_000
+    private static let hour: Int64 = 3_600_000
+
+    private static func utc(_ year: Int, _ month: Int, _ day: Int, _ hour: Int) -> Int64 {
+        let date = utcCalendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
+        return Int64((date.timeIntervalSince1970 * 1000).rounded())
+    }
+
+    /// 2026-12-21 12:00 UTC, a Monday (the Task 3 instant).
+    private static let now = utc(2026, 12, 21, 12)
+
+    private static func session(
+        _ id: Int64, at startedAt: Int64, seconds: Int, title: String = "T", lang: String = "en"
+    ) -> ReadingSession {
+        ReadingSession(
+            id: id, bookUri: "k", bookTitle: title, sourceLang: lang, startedAt: startedAt,
+            endedAt: startedAt + Int64(seconds) * 1000, durationSeconds: seconds, paragraphsRead: 0)
+    }
+
+    private static func word(_ id: Int64, savedAt: Int64) -> SavedWord {
+        SavedWord(
+            id: id, word: "w\(id)", sourceLang: "en", targetLang: "de", translation: "t", bookUri: "k",
+            bookTitle: "T", chapterIndex: 0, paragraphIndex: 0, contextSnippet: "", savedAt: savedAt)
+    }
+
+    /// The Task 3 data: today 10 min, the 18th 20 min, 2026-11-30 30 min, 2025-06-01 2 min; words an
+    /// hour, 8 days and 40 days ago.
+    private static let sessions = [
+        session(1, at: utc(2026, 12, 21, 9), seconds: 600),
+        session(2, at: utc(2026, 12, 18, 10), seconds: 1200),
+        session(3, at: utc(2026, 11, 30, 10), seconds: 1800),
+        session(4, at: utc(2025, 6, 1, 10), seconds: 120),
+    ]
+    private static let words = [
+        word(1, savedAt: now - hour), word(2, savedAt: now - 8 * day), word(3, savedAt: now - 40 * day),
+    ]
+
+    private static func viewModel(_ sessions: [ReadingSession], _ words: [SavedWord] = []) -> AlmanacViewModel {
+        let sessionRepository = FakeReadingSessionRepository()
+        sessionRepository.seed(sessions)
+        let wordRepository = FakeSavedWordRepository()
+        wordRepository.seed(words)
+        return AlmanacViewModel(
+            sessions: sessionRepository, words: wordRepository, now: { now }, calendar: { utcCalendar },
+            restartPause: {})
+    }
+
+    /// Hosts the screen at `size`; `regular` sets the horizontal size class to regular.
+    private static func withScreen(
+        _ viewModel: AlmanacViewModel, size: CGSize = phone, regular: Bool = false,
+        dynamicType: DynamicTypeSize? = nil, theme: ReaderThemeKey = .PAPER,
+        _ body: (HostedTree) async throws -> Void
+    ) async throws {
+        let preferences = FakeReadingPreferences()
+        preferences.updateAppearance { var appearance = $0; appearance.theme = theme; return appearance }
+        let appearance = LiveAppearance(preferences: preferences)
+        var view = AnyView(AlmanacScreen(viewModel: viewModel, appearance: appearance))
+        if regular { view = AnyView(view.environment(\.horizontalSizeClass, .regular)) }
+        if let dynamicType { view = AnyView(view.dynamicTypeSize(dynamicType)) }
+        try await HostedTree.host(UIHostingController(rootView: view), size: size, body)
+    }
+
+    /// The accessibility node (an element or a container) with `identifier`.
+    private static func node(_ tree: HostedTree, _ identifier: String) -> NSObject? {
+        var seen = Set<ObjectIdentifier>()
+        func visit(_ node: NSObject) -> NSObject? {
+            guard seen.insert(ObjectIdentifier(node)).inserted else { return nil }
+            if node.responds(to: NSSelectorFromString("accessibilityIdentifier")),
+               node.value(forKey: "accessibilityIdentifier") as? String == identifier {
+                return node
+            }
+            if node.isAccessibilityElement { return nil }
+            var children: [NSObject] = []
+            if let elements = node.accessibilityElements as? [NSObject] {
+                children = elements
+            } else {
+                let count = node.accessibilityElementCount()
+                if count != NSNotFound, count > 0 {
+                    children = (0..<count).compactMap { node.accessibilityElement(at: $0) as? NSObject }
+                }
+            }
+            if let view = node as? UIView, !view.isHidden { children += view.subviews }
+            for child in children {
+                if let found = visit(child) { return found }
+            }
+            return nil
+        }
+        return visit(tree.window)
+    }
+
+    private static func frame(_ tree: HostedTree, _ identifier: String) throws -> CGRect {
+        let found = try #require(Self.node(tree, identifier), "no \(identifier)")
+        return found.accessibilityFrame
+    }
+
+    /// Selects the segment labelled `label` of the range picker (what a tap on it does).
+    private static func select(_ label: String, _ tree: HostedTree) throws {
+        func find(_ view: UIView) -> UISegmentedControl? {
+            if let control = view as? UISegmentedControl { return control }
+            for subview in view.subviews { if let found = find(subview) { return found } }
+            return nil
+        }
+        let control = try #require(find(tree.window), "no segmented control")
+        let index = try #require(
+            (0..<control.numberOfSegments).first { control.titleForSegment(at: $0) == label }, "no segment \(label)")
+        control.selectedSegmentIndex = index
+        control.sendActions(for: .valueChanged)
+    }
+
+    private static let cardIdentifiers = [
+        "almanac_streak", "almanac_stat_minutes", "almanac_stat_pages", "almanac_stat_words",
+        "almanac_week_chart", "almanac_heatmap", "almanac_books", "almanac_languages",
+    ]
+
+    private static func loaded(_ tree: HostedTree) async {
+        await tree.settle { _ in tree.element("almanac_heatmap") != nil && tree.element("almanac_book_0") != nil }
+    }
+
+    // MARK: - Empty
+
+    /// Review Focus 5: the empty state in every range.
+    @Test("no data: the empty card's texts and no cards, in every range; a segment sets the range")
+    func emptyInEveryRange() async throws {
+        let viewModel = Self.viewModel([])
+        try await Self.withScreen(viewModel) { tree in
+            await tree.settle { _ in tree.element("almanac_empty_title") != nil }
+            for label in ["Month", "Year", "All time", "Week"] {
+                try Self.select(label, tree)
+                await tree.settle { _ in viewModel.figures.range.label == label }
+                if label == "Month" { #expect(viewModel.range == .month) }
+                #expect(viewModel.range.label == label)
+                #expect(tree.element("almanac_empty_title")?.label == "Open a book to start tracking your reading.", "\(label)")
+                #expect(
+                    tree.element("almanac_empty_body")?.label == "Your streak, minutes, and word counts will appear here.",
+                    "\(label)")
+                #expect(tree.labels().contains("BEGIN"), "\(label)")
+                #expect(tree.element("almanac_streak") == nil, "\(label)")
+                #expect(Self.node(tree, "almanac_week_chart") == nil, "\(label)")
+                #expect(tree.element("almanac_heatmap") == nil, "\(label)")
+            }
+        }
+    }
+
+    // MARK: - The Task 3 data
+
+    @Test("Week: the streak, the three stat blocks, the heatmap, the first book and language")
+    func weekFigures() async throws {
+        let viewModel = Self.viewModel(Self.sessions, Self.words)
+        try await Self.withScreen(viewModel) { tree in
+            await Self.loaded(tree)
+
+            #expect(tree.element("almanac_empty") == nil)
+            #expect(tree.element("almanac_empty_title") == nil)
+            let streak = try #require(tree.element("almanac_streak"))
+            #expect(streak.label == "1 day streak")
+            #expect(streak.value == "Longest: 1 day · keep going to beat it.")
+            #expect(tree.element("almanac_stat_minutes")?.label == "30 minutes")
+            #expect(tree.element("almanac_stat_minutes")?.value == "of 180 this week")
+            #expect(tree.element("almanac_stat_pages")?.label == "60 pages")
+            #expect(tree.element("almanac_stat_pages")?.value == "this week")
+            #expect(tree.element("almanac_stat_words")?.label == "1 word")
+            #expect(tree.element("almanac_stat_words")?.value == "saved this week")
+            // 2026-11-30, the 18th and today; 2025-06-01 is outside the 26 weeks (Differs 7).
+            #expect(tree.element("almanac_heatmap")?.label == "LAST 26 WEEKS")
+            #expect(tree.element("almanac_heatmap")?.value == "3 ACTIVE DAYS · 60 MIN")
+            #expect(tree.element("almanac_book_0")?.label == "T")
+            #expect(tree.element("almanac_book_0")?.value == "30M")
+            #expect(tree.element("almanac_lang_0")?.label == "EN")
+            #expect(tree.element("almanac_lang_0")?.value == "30 MIN")
+            #expect(Self.node(tree, "almanac_week_chart") != nil)
+        }
+    }
+
+    @Test("All time: the captions say all time")
+    func allTimeCaptions() async throws {
+        let viewModel = Self.viewModel(Self.sessions, Self.words)
+        try await Self.withScreen(viewModel) { tree in
+            await Self.loaded(tree)
+            try Self.select("All time", tree)
+            await tree.settle { _ in tree.element("almanac_stat_minutes")?.value == "all time" }
+
+            #expect(viewModel.range == .all)
+            #expect(tree.element("almanac_stat_minutes")?.value == "all time")
+            #expect(tree.element("almanac_stat_minutes")?.label == "62 minutes")
+            #expect(tree.element("almanac_stat_words")?.value == "saved all time")
+            // The heatmap ignores the range.
+            #expect(tree.element("almanac_heatmap")?.value == "3 ACTIVE DAYS · 60 MIN")
+        }
+    }
+
+    // MARK: - Review Focus 3
+
+    @Test("books under a minute are listed with 0M; two 30 s books alone are no data")
+    func booksUnderAMinute() async throws {
+        let a = Self.session(1, at: Self.now - Self.hour, seconds: 30, title: "A")
+        let b = Self.session(2, at: Self.now - Self.day, seconds: 30, title: "B")
+        let c = Self.session(3, at: Self.now - 2 * Self.hour, seconds: 1200, title: "C")
+        try await Self.withScreen(Self.viewModel([a, b, c])) { tree in
+            await tree.settle { _ in tree.element("almanac_book_2") != nil }
+            #expect(tree.element("almanac_book_0")?.label == "C")
+            #expect(tree.element("almanac_book_0")?.value == "20M")
+            #expect(tree.element("almanac_book_1")?.value == "0M")
+            #expect(tree.element("almanac_book_2")?.value == "0M")
+        }
+        try await Self.withScreen(Self.viewModel([a, b])) { tree in
+            await tree.settle { _ in tree.element("almanac_empty_title") != nil }
+            #expect(tree.element("almanac_empty_title") != nil)
+            #expect(tree.element("almanac_book_0") == nil)
+        }
+    }
+
+    @Test("the language und is UNKNOWN")
+    func unknownLanguage() async throws {
+        let viewModel = Self.viewModel([Self.session(1, at: Self.now - Self.hour, seconds: 600, lang: "und")])
+        try await Self.withScreen(viewModel) { tree in
+            await tree.settle { _ in tree.element("almanac_lang_0") != nil }
+            #expect(tree.element("almanac_lang_0")?.label == "UNKNOWN")
+            #expect(tree.element("almanac_lang_0")?.value == "10 MIN")
+        }
+    }
+
+    // MARK: - The arrangement (Review Focus 5)
+
+    @Test("compact: one card per row in Android's order, each from the same left edge")
+    func compactArrangement() async throws {
+        try await Self.withScreen(Self.viewModel(Self.sessions, Self.words)) { tree in
+            await Self.loaded(tree)
+            let order = [
+                "almanac_streak", "almanac_stat_minutes", "almanac_week_chart", "almanac_heatmap", "almanac_books",
+                "almanac_languages",
+            ]
+            let frames = try order.map { try Self.frame(tree, $0) }
+            for (above, below) in zip(frames, frames.dropFirst()) {
+                #expect(above.maxY <= below.minY, "\(above) above \(below)")
+            }
+            for (identifier, frame) in zip(order, frames) {
+                #expect(abs(frame.minX - frames[0].minX) <= 1, "\(identifier) \(frame)")
+            }
+            // The three stat blocks share a row, in order.
+            let minutes = try Self.frame(tree, "almanac_stat_minutes")
+            let pages = try Self.frame(tree, "almanac_stat_pages")
+            let words = try Self.frame(tree, "almanac_stat_words")
+            #expect(abs(minutes.midY - pages.midY) <= 1 && abs(pages.midY - words.midY) <= 1)
+            #expect(minutes.maxX <= pages.minX && pages.maxX <= words.minX)
+            #expect(abs(frames[0].minX - 16) <= 1)
+        }
+    }
+
+    @Test("regular: the streak beside the stat blocks at 1.4 : 1; the chart beside the heatmap at 1 : 1.6")
+    func regularArrangement() async throws {
+        try await Self.withScreen(Self.viewModel(Self.sessions, Self.words), size: Self.tablet, regular: true) { tree in
+            await Self.loaded(tree)
+            let streak = try Self.frame(tree, "almanac_streak")
+            let minutes = try Self.frame(tree, "almanac_stat_minutes")
+            let words = try Self.frame(tree, "almanac_stat_words")
+            #expect(abs(streak.midY - minutes.midY) <= 1, "\(streak) \(minutes)")
+            #expect(abs(words.midY - minutes.midY) <= 1)
+            #expect(abs(streak.width / minutes.width - 1.4) <= 0.05, "\(streak.width) / \(minutes.width)")
+            let week = try Self.frame(tree, "almanac_week_chart")
+            let heatmap = try Self.frame(tree, "almanac_heatmap")
+            #expect(abs(week.midY - heatmap.midY) <= 1, "\(week) \(heatmap)")
+            #expect(week.minY >= streak.maxY)
+            #expect(abs(heatmap.width / week.width - 1.6) <= 0.05, "\(heatmap.width) / \(week.width)")
+            let books = try Self.frame(tree, "almanac_books")
+            let languages = try Self.frame(tree, "almanac_languages")
+            #expect(abs(books.midY - languages.midY) <= 1)
+            #expect(books.minY >= week.maxY)
+            #expect(abs(books.width / languages.width - 1.5) <= 0.05)
+        }
+    }
+
+    @Test("320 pt at the largest text size: every card within the width, the minutes' label whole")
+    func narrowLargestText() async throws {
+        try await Self.withScreen(
+            Self.viewModel(Self.sessions, Self.words), size: Self.small, dynamicType: .accessibility5
+        ) { tree in
+            await Self.loaded(tree)
+            for identifier in Self.cardIdentifiers + ["almanac_book_0", "almanac_lang_0"] {
+                let frame = try Self.frame(tree, identifier)
+                #expect(frame.minX >= 0 && frame.maxX <= 320, "\(identifier) \(frame)")
+            }
+            #expect(tree.element("almanac_stat_minutes")?.label == "30 minutes")
+        }
+    }
+
+    @Test("4-digit figures: 1234 minutes and 2468 pages, within the screen")
+    func fourDigits() async throws {
+        // Six days of 200 minutes and 34 minutes today.
+        let sessions = (1...6).map { Self.session(Int64($0), at: Self.now - Int64($0) * Self.day, seconds: 200 * 60) }
+            + [Self.session(7, at: Self.now - Self.hour, seconds: 34 * 60)]
+        try await Self.withScreen(Self.viewModel(sessions)) { tree in
+            await Self.loaded(tree)
+            #expect(tree.element("almanac_stat_minutes")?.label == "1234 minutes")
+            #expect(tree.element("almanac_stat_pages")?.label == "2468 pages")
+            for identifier in ["almanac_stat_minutes", "almanac_stat_pages", "almanac_stat_words"] {
+                let frame = try Self.frame(tree, identifier)
+                #expect(frame.minX >= 0 && frame.maxX <= Self.phone.width, "\(identifier) \(frame)")
+            }
+        }
+    }
+
+    @Test("a 200-character title stays within its card")
+    func longTitle() async throws {
+        let title = String(repeating: "Long title ", count: 20).prefix(200)
+        let viewModel = Self.viewModel([Self.session(1, at: Self.now - Self.hour, seconds: 600, title: String(title))])
+        try await Self.withScreen(viewModel) { tree in
+            await Self.loaded(tree)
+            let card = try Self.frame(tree, "almanac_books")
+            let row = try Self.frame(tree, "almanac_book_0")
+            #expect(tree.element("almanac_book_0")?.label == String(title))
+            #expect(row.minX >= card.minX && row.maxX <= card.maxX, "\(row) in \(card)")
+            #expect(card.maxX <= Self.phone.width)
+        }
+    }
+}
