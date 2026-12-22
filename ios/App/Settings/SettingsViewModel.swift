@@ -200,10 +200,11 @@ final class SettingsViewModel {
     }
 
     /// "×" + the value with two decimals, always with a full stop ("×1.00": the plan's "Differs from
-    /// Android" 8).
+    /// Android" 8), an exact half rounded up as Android's `"%.2f"` (1.125 → "×1.13").
     nonisolated static func valueLabel(_ value: Float) -> String {
         "×" + Double(value).formatted(
-            .number.precision(.fractionLength(2)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
+            .number.precision(.fractionLength(2)).rounded(rule: .toNearestOrAwayFromZero).grouping(.never)
+                .locale(Locale(identifier: "en_US_POSIX")))
     }
 
     // MARK: Texts

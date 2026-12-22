@@ -486,4 +486,11 @@ struct SettingsViewModelTests {
         #expect(SettingsViewModel.valueLabel(1.234) == "×1.23")
         #expect(SettingsViewModel.valueLabel(1.236) == "×1.24")
     }
+
+    @Test("valueLabel rounds an exact half up, as Android's \"%.2f\"")
+    func valueLabelHalves() {
+        #expect(SettingsViewModel.valueLabel(1.125) == "×1.13")
+        #expect(SettingsViewModel.valueLabel(0.625) == "×0.63")
+        #expect(SettingsViewModel.valueLabel(1.625) == "×1.63")
+    }
 }
