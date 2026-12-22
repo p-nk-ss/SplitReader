@@ -313,8 +313,31 @@ did. On the iPad the footer lies in the Dock's swipe-up area at the screen's bot
 from there is the system's.
 
 A lookup never starts a pack download: with Offline HQ it uses the book's pack when installed, shows
-that pack's progress while the reader's own translation downloads it, and otherwise says the pack is
-missing; only the reader's translation (or a tap on "Download and translate") fetches a pack.
+that pack's progress while the reader's own translation downloads it, and otherwise says "<provider>'s
+<Source> → <Target> language pack isn't downloaded yet — download it from the banner above"; only the
+reader's translation (its banner's Retry, or a tap on "Download and translate") fetches a pack.
+
+**Retry.** A lookup that failed or was refused — an error, "Translation was interrupted — tap
+Retry", the pack-missing text, System's needs-download text — shows a Retry chip
+(`word_bubble_retry`) in the bubble's chip row, before Save (a SENTENCE gets the row with Retry
+alone). A tap asks once more for the same selection exactly as a press does (the same translator,
+nothing prepared or downloaded) and shows "Translating…" meanwhile. No Retry while loading, with a
+translation, or for a selection that is not looked up at all (a book or paragraph shown as it is:
+"Already in German", "German paragraph — tap Download and translate beside it", …: asking again
+would say the same). A failed lookup is also asked once more by itself when the reader's own
+translation of the same pair recovers — the reader translates again after it had failed, or after
+"Preparing translation…" or System's needs-download banner: after the banner's Retry, a pack
+download, the return from the background. One re-ask per recovery: a second failure waits for the
+next recovery or for Retry. A change of translator, key or language closes the selection, so those
+never re-ask.
+
+**Chinese and Japanese.** In a paragraph whose language is Chinese or Japanese (its own when the
+reader noted another language for it, else the book's) a long press selects one word: the system's
+word segmentation (`CFStringTokenizer` in that language) gives the word holding the pressed
+character; a press on punctuation selects nothing. Every other language keeps the rule above (the
+whitespace-bounded run, trimmed). The handles already snap to dictionary words in such text (the
+same segmentation, without a locale), so dragging widens the selection word by word; a dragged
+range holds no space and so stays a WORD.
 
 Display's "Word highlight on tap" (`word_highlight_switch`, in the reader's Display sheet only, not
 in Settings) turns the long press off; it is on again every time the reader opens (not stored, as on
@@ -338,7 +361,9 @@ the device's locale (Android uses it: under Swedish "k:a" is one word there, thr
 so the same text snaps the same way on every device. The underlined edge letters cover a whole
 character — an emoji, a letter with its marks — where Android underlines one UTF-16 unit. Turning
 "Show translation" off closes the selection and its bubble (Android keeps it); a press while the
-translation is hidden still selects a word and looks it up.
+translation is hidden still selects a word and looks it up. The bubble's Retry and the re-ask on
+the reader's recovery are iOS's (the user's answers of 2026-12-19). In Chinese and Japanese a press
+selects one word (Android selects the whole run between spaces, punctuation included).
 
 **Smoke test.** `ReaderSmokeUITests.testWordPopup` (on the iPhone and the iPad; the real en→de pack,
 `-debugTranslators`; skipped without `TEST_RUNNER_BERGAMOT_PACKS`): a 0.8 s press opens the bubble
@@ -373,7 +398,8 @@ sheet first opens. It opens the "Bookmarks" sheet: the book's title in small cap
 (`bookmark_row_<chapter>_<paragraph>`) shows a caption — the chapter's title and "¶ N" — over the
 paragraph's first 80 characters (two lines); VoiceOver reads the caption as its label and the
 preview as its value. A tap on it jumps there and closes the sheet; its × (`bookmark_remove_<chapter>_<paragraph>`,
-"Remove") removes it and leaves the sheet open. Only the bookmarks scroll; the header and the
+"Remove") removes it and leaves the sheet open; a swipe to the left on a row offers "Delete", which
+does exactly what the × does (on the iPad a full swipe deletes at once). Only the bookmarks scroll; the header and the
 toggle stay. The sheet closes by a drag, a tap outside on the iPad, or a tap on a bookmark; while it
 is open the bars do not hide by themselves, and opening it closes a word selection.
 
@@ -393,8 +419,12 @@ removes (Android's × calls the same toggle, so on a stale list it adds the book
 write (the book's row gone) is reported as a non-fatal and changes nothing, where Android would
 crash. A toggle right after a jump acts on the jump's target (Android's BMK-011 cannot happen). The
 list is a system sheet at the medium and large detents with no close button, and the icons are
-the SF Symbols `bookmark` / `bookmark.fill`; the copy and the states are Android's. No labels, no
-swipe-to-delete, no bookmark list outside the reader (Android has none).
+the SF Symbols `bookmark` / `bookmark.fill`; the copy and the states are Android's. A row's swipe
+offers "Delete" beside its × (the user's answer of 2026-12-19; Android has no swipe): the rows are a
+plain `List` for it, drawn as the sheet was. VoiceOver keeps the × as "Remove"; the app adds no
+"Delete" action of its own, so the only "Delete" is the one the system offers for the swipe (what
+the Actions rotor shows is a device check). No labels, no
+bookmark list outside the reader (Android has none).
 
 **Smoke test.** `ReaderSmokeUITests.testBookmarks` (on the iPhone and the iPad, no packs):
 a book never read is not bookmarked and its sheet is empty; the toggle adds (0,0) and the row's
@@ -402,7 +432,7 @@ caption and preview; the sheet open for 5 s and closed with the bars still shown
 in chapter 3 listed below; a rotation with the sheet open keeps the rows and the toggle; a jump from
 chapter 2 to it (the paragraph on top, the button filled); a word bubble closed by opening the
 sheet, the × removing one bookmark; after a relaunch the button filled before the sheet opens and
-exactly one bookmark listed; a bookmark on the short book's last screen jumped to from its start
+exactly one bookmark listed, then swiped away with Delete (the sheet stays, empty); a bookmark on the short book's last screen jumped to from its start
 (the same paragraph on top, the book's last paragraph on screen and its start not, filled); its ×
 leaves the sheet empty.
 
