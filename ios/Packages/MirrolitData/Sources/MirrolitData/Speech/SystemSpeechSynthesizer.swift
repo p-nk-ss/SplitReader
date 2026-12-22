@@ -35,7 +35,9 @@ public final class SystemSpeechSynthesizer: SpeechSynthesizer {
         output.stop()
 
         let system = output.systemVoice(for: languageCode)
-        let installed = system == nil ? output.installedVoices() : []
+        // Listing the voices is not free: only when the system voice is missing or not taken.
+        let takesSystem = system.map { VoiceChoice.takes(system: $0, for: languageCode) } ?? false
+        let installed = takesSystem ? [] : output.installedVoices()
         guard let voice = VoiceChoice.choose(
             code: languageCode, system: system, installed: installed, deviceLanguage: deviceLanguage()
         ) else { return .noVoice }

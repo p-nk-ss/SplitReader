@@ -68,6 +68,21 @@ struct SystemSpeechSynthesizerTests {
         #expect(!output.calls.contains(.installedVoices))
     }
 
+    @Test("a personal system voice is not taken: the installed voices are asked and one of them speaks")
+    func personalSystemVoiceFallsToInstalled() {
+        output.system["en"] = VoiceInfo(identifier: "v.me", language: "en-US", isPersonal: true)
+        #expect(synthesizer.speak("Brief", languageCode: "en") == .speaking)
+        #expect(output.calls.contains(.installedVoices))
+        #expect(output.spoken.last?.voiceIdentifier == "v.en")
+    }
+
+    @Test("a system voice of another language is not taken: an installed voice of the language speaks")
+    func otherLanguageSystemVoiceFallsToInstalled() {
+        output.system["en"] = VoiceInfo(identifier: "v.fr", language: "fr-FR")
+        #expect(synthesizer.speak("Brief", languageCode: "en") == .speaking)
+        #expect(output.spoken.last?.voiceIdentifier == "v.en")
+    }
+
     @Test("a language without a voice cuts the speech, speaks nothing and leaves the session alone")
     func noVoice() {
         #expect(synthesizer.speak("Brief", languageCode: "la") == .noVoice)
@@ -140,6 +155,14 @@ struct SystemSpeechSynthesizerTests {
         session.activationError = FakeSpeechAudioSession.Scripted()
         #expect(synthesizer.speak("Brief", languageCode: "de") == .speaking)
         #expect(output.spoken.count == 1)
+    }
+
+    @Test("after a failed activation the utterance's end deactivates nothing")
+    func failedActivationIsNotDeactivated() {
+        session.activationError = FakeSpeechAudioSession.Scripted()
+        _ = synthesizer.speak("Brief", languageCode: "de")
+        output.end(0)
+        #expect(session.calls == [.activate])
     }
 
     // MARK: AVSpeechOutput

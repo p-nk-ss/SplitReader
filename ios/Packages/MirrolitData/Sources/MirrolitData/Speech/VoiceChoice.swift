@@ -34,7 +34,7 @@ public enum VoiceChoice {
         let tag = normalized(code)
         let primary = primarySubtag(tag)
         guard !primary.isEmpty else { return nil }
-        if let system, usable(system), primarySubtag(normalized(system.language)) == primary {
+        if let system, takes(system: system, for: code) {
             return system.identifier
         }
         let sameLanguage = installed.filter { usable($0) && primarySubtag(normalized($0.language)) == primary }
@@ -49,6 +49,14 @@ public enum VoiceChoice {
             if !likelyGroup.isEmpty { return best(likelyGroup) }
         }
         return best(sameLanguage)
+    }
+
+    /// Whether `choose` takes `system` for `code`: neither a novelty nor a personal voice, and of
+    /// `code`'s language (its primary subtag); false for an empty code. When it does not, the
+    /// installed voices decide (the synthesizer lists them only then).
+    public static func takes(system: VoiceInfo, for code: String) -> Bool {
+        let primary = primarySubtag(normalized(code))
+        return !primary.isEmpty && usable(system) && primarySubtag(normalized(system.language)) == primary
     }
 
     private static func usable(_ voice: VoiceInfo) -> Bool { !voice.isNovelty && !voice.isPersonal }
