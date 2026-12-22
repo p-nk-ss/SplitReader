@@ -1,11 +1,24 @@
 import Foundation
 import MirrolitCore
 import Observation
+import UIKit
 
 /// The reader's reading-time sessions (ReaderViewModel.kt's session part + ReaderScreen.kt's lifecycle
 /// observer, as its own unit). A session runs exactly while the book is shown and the app is not in the
 /// background (Differs 3). Ending clears the start before the write, so every end after the first does
 /// nothing; the write runs inside `background` and is never cancelled by the tracker.
+///
+/// The app leaving is heard as early as it can be: `UIApplication.didEnterBackgroundNotification`
+/// (measured about 40 ms before SwiftUI's `.background` reaches the reader; both arriving end the
+/// session once) and `willTerminateNotification` (the app switcher's swipe while the app still runs).
+/// `willResignActive` / `.inactive` alone end nothing (Control Centre, a banner pulled down). The end
+/// time is taken at the event and the repository write starts at once, off the main actor; background
+/// work ("Reading session") holds the app up until it is done and cancels it on the system's expiry.
+/// Background work begins its task on the main actor, which is busy for about 260 ms after
+/// did-enter-background (measured in the simulator), so the write does not wait for that begin. On
+/// termination the event waits for the write (at most `terminationWait`), outside background work: the
+/// process ends when the notification returns, and a background task would need the main actor that
+/// is waiting.
 ///
 /// Differs 5: a failed write is reported ("Reading session write failed"), never shown; a write cut by
 /// the background expiry (a `CancellationError`) is not reported. Sessions under 15 s are dropped by
@@ -13,17 +26,22 @@ import Observation
 @MainActor
 @Observable
 final class ReaderSessionTracker {
-    static let writeFailedMessage = "Reading session write failed"
+    nonisolated static let writeFailedMessage = "Reading session write failed"
     static let backgroundTaskName = "Reading session"
+    /// How long `willTerminateNotification` waits for the session's write (the system gives about 5 s).
+    static let terminationWait = Duration.seconds(2)
 
     let uri: String
-    /// The running session's start (epoch ms from `now`); nil while none runs.
+    /// The running session's start (epoch ms from `now`, less the head start); nil while none runs.
     private(set) var startedAt: Int64?
 
-    @ObservationIgnored private let end: EndReadingSessionUseCase
-    @ObservationIgnored private let now: () -> Int64
+    @ObservationIgnored private let repository: any ReadingSessionRepository
+    @ObservationIgnored private let now: @Sendable () -> Int64
+    @ObservationIgnored private let headStart: Int64
     @ObservationIgnored private let background: any BackgroundWork
     @ObservationIgnored private let crashReporter: any CrashReporter
+    @ObservationIgnored private let notifications: NotificationCenter
+    @ObservationIgnored private var observers: [any NSObjectProtocol] = []
     /// The shown book; nil while it is not on screen.
     @ObservationIgnored private var book: Book?
     @ObservationIgnored private var position: (() -> ReadingPosition)?
@@ -33,15 +51,38 @@ final class ReaderSessionTracker {
     /// Where the running session started.
     @ObservationIgnored private var startPosition = ReadingPosition.START
 
+    /// `now`: the wall clock in epoch ms (a session's start and end). `headStart` (ms): every session
+    /// starts that much earlier (Debug: `-debugSessionHeadStart`). `notifications`: where UIKit's
+    /// did-enter-background and will-terminate are heard (tests give their own center).
     init(
-        uri: String, end: EndReadingSessionUseCase, now: @escaping () -> Int64,
-        background: any BackgroundWork, crashReporter: any CrashReporter
+        uri: String, repository: any ReadingSessionRepository, now: @escaping @Sendable () -> Int64, headStart: Int64 = 0,
+        background: any BackgroundWork, crashReporter: any CrashReporter,
+        notifications: NotificationCenter = .default
     ) {
         self.uri = uri
-        self.end = end
+        self.repository = repository
         self.now = now
+        self.headStart = headStart
         self.background = background
         self.crashReporter = crashReporter
+        self.notifications = notifications
+        // Delivered synchronously on the posting thread: UIKit posts both on the main thread.
+        observers = [
+            notifications.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { _ = self?.appActiveChanged(false) }
+            },
+            notifications.addObserver(
+                forName: UIApplication.willTerminateNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.appTerminating() }
+            },
+        ]
+    }
+
+    isolated deinit {
+        observers.forEach { notifications.removeObserver($0) }
     }
 
     /// The book is on screen (`ReaderReady.onAppear`). `position` and `language` are read when a session
@@ -70,8 +111,8 @@ final class ReaderSessionTracker {
         return write
     }
 
-    /// `.background` (false) or `.active` (true); `.inactive` is never reported. Returns the write when a
-    /// session ended, else nil.
+    /// `.background` or did-enter-background (false), `.active` (true); `.inactive` is never reported.
+    /// Returns the write when a session ended, else nil.
     @discardableResult
     func appActiveChanged(_ active: Bool) -> Task<Void, Never>? {
         appActive = active
@@ -82,31 +123,79 @@ final class ReaderSessionTracker {
         return endSession()
     }
 
+    /// Will-terminate: the running session ends and this waits for its write, at most `terminationWait`.
+    private func appTerminating() {
+        appActive = false
+        guard let ending = ending() else { return }
+        let done = DispatchSemaphore(value: 0)
+        let crashReporter = crashReporter
+        Task.detached {
+            await Self.write(ending, crashReporter: crashReporter)
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + .milliseconds(Int(Self.terminationWait.components.seconds * 1000)))
+    }
+
     /// Starts a session when the book is shown, the app is active and none runs.
     private func startIfDue() {
         guard startedAt == nil, appActive, book != nil, let position else { return }
         startPosition = position()
-        startedAt = now()
+        startedAt = now() - headStart
     }
 
-    /// Ends the running session: the start is cleared first, then the write runs inside background work.
-    private func endSession() -> Task<Void, Never>? {
+    /// A session ended now: what its write stores.
+    private struct Ending: Sendable {
+        let end: EndReadingSessionUseCase
+        let startedAt: Int64
+        let uri: String
+        let title: String
+        let sourceLang: String
+        let paragraphsRead: Int
+    }
+
+    /// Ends the running session (the start cleared, the end time taken now); nil when none runs.
+    private func ending() -> Ending? {
         guard let startedAt, let book, let position, let language else { return nil }
         self.startedAt = nil
-        let paragraphsRead = book.paragraphsAdvanced(from: startPosition, to: position())
-        let sourceLang = language()
-        let (end, background, crashReporter, uri, title) = (end, background, crashReporter, uri, book.title)
+        let endedAt = now()
+        return Ending(
+            end: EndReadingSessionUseCase(repository: repository, now: { endedAt }), startedAt: startedAt,
+            uri: uri, title: book.title, sourceLang: language(),
+            paragraphsRead: book.paragraphsAdvanced(from: startPosition, to: position()))
+    }
+
+    /// Ends the running session and starts its write at once, inside background work. The returned task
+    /// ends when background work does.
+    private func endSession() -> Task<Void, Never>? {
+        guard let ending = ending() else { return nil }
+        let (background, crashReporter) = (background, crashReporter)
+        let write = Task.detached { try await Self.store(ending) }
         return Task {
             do {
                 try await background.run(Self.backgroundTaskName) {
-                    _ = try await end(
-                        startedAt: startedAt, bookUri: uri, bookTitle: title, sourceLang: sourceLang,
-                        paragraphsRead: paragraphsRead)
+                    try await withTaskCancellationHandler { try await write.value } onCancel: { write.cancel() }
                 }
             } catch is CancellationError {
+                write.cancel()
             } catch {
                 crashReporter.recordNonFatal(error, message: Self.writeFailedMessage)
             }
+        }
+    }
+
+    private nonisolated static func store(_ ending: Ending) async throws {
+        _ = try await ending.end(
+            startedAt: ending.startedAt, bookUri: ending.uri, bookTitle: ending.title,
+            sourceLang: ending.sourceLang, paragraphsRead: ending.paragraphsRead)
+    }
+
+    /// The write outside background work (termination); a failure is reported as any other.
+    private nonisolated static func write(_ ending: Ending, crashReporter: any CrashReporter) async {
+        do {
+            try await store(ending)
+        } catch is CancellationError {
+        } catch {
+            crashReporter.recordNonFatal(error, message: writeFailedMessage)
         }
     }
 }

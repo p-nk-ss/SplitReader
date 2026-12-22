@@ -1,6 +1,7 @@
 import Foundation
 import MirrolitCore
 import Testing
+import UIKit
 @testable import Mirrolit
 
 /// `ReaderSessionTracker` over the real `EndReadingSessionUseCase`, `FakeReadingSessionRepository` and
@@ -22,6 +23,8 @@ struct ReaderSessionTrackerTests {
         let clock = ManualMillis(ReaderSessionTrackerTests.t0)
         let log = EventLog()
         let crashes = FakeCrashReporter()
+        /// Where the test posts UIKit's did-enter-background and will-terminate.
+        let notifications = NotificationCenter()
         var position = ReadingPosition(chapter: 0, paragraph: 2)
         var language = "en"
         let tracker: ReaderSessionTracker
@@ -29,9 +32,9 @@ struct ReaderSessionTrackerTests {
         init(background: (any BackgroundWork)? = nil) {
             let clock = clock
             tracker = ReaderSessionTracker(
-                uri: "k", end: EndReadingSessionUseCase(repository: repository, now: { clock.now }),
-                now: { clock.now }, background: background ?? RecordingBackgroundWork(log: log),
-                crashReporter: crashes)
+                uri: "k", repository: repository, now: { clock.now },
+                background: background ?? RecordingBackgroundWork(log: log), crashReporter: crashes,
+                notifications: notifications)
         }
 
         func show(active: Bool = true) {
@@ -219,7 +222,6 @@ struct ReaderSessionTrackerTests {
         #expect(write != nil)
         await write?.value
         #expect(rig.crashes.calls.isEmpty)
-        try #require(rig.repository.recorded.isEmpty, "precondition: the cut write stored nothing")
     }
 
     @Test("a write held by the database does not stop the next session's write")
@@ -243,5 +245,116 @@ struct ReaderSessionTrackerTests {
         await second?.value
         #expect(rig.spans.sorted { $0[0] < $1[0] } == [[Self.t0, 30], [Self.t0 + 40_000, 30]])
         #expect(ReaderSessionTracker.backgroundTaskName == "Reading session")
+    }
+
+    // MARK: - The app leaving (fix round 1)
+
+    private func post(_ name: Notification.Name, _ rig: Rig) {
+        rig.notifications.post(name: name, object: nil)
+    }
+
+    @Test("did-enter-background ends the session and writes it once; the background phase after it writes nothing more")
+    func didEnterBackgroundThenPhase() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(30)
+        post(UIApplication.didEnterBackgroundNotification, rig)
+        #expect(rig.tracker.startedAt == nil)
+        rig.at(31)
+        #expect(rig.tracker.appActiveChanged(false) == nil)
+        await eventually { !rig.repository.recorded.isEmpty }
+        #expect(rig.spans == [[Self.t0, 30]])
+        #expect(rig.repository.calls.count == 1)
+        // Background work ends after the write (its task runs on the main actor after the post).
+        await eventually { rig.log.all == ["begin Reading session", "end Reading session"] }
+    }
+
+    @Test("did-enter-background alone ends and writes the session; active starts the next as before")
+    func didEnterBackgroundAlone() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(30)
+        post(UIApplication.didEnterBackgroundNotification, rig)
+        await eventually { !rig.repository.recorded.isEmpty }
+        #expect(rig.spans == [[Self.t0, 30]])
+        rig.at(100)
+        rig.tracker.appActiveChanged(true)
+        #expect(rig.tracker.startedAt == Self.t0 + 100_000)
+        rig.at(130)
+        await rig.tracker.bookHidden()?.value
+        #expect(rig.spans == [[Self.t0, 30], [Self.t0 + 100_000, 30]])
+    }
+
+    @Test("will-terminate ends the session and has written it when the notification returns")
+    func willTerminateWrites() {
+        let rig = Rig()
+        rig.show()
+        rig.at(45)
+        post(UIApplication.willTerminateNotification, rig)
+        #expect(rig.spans == [[Self.t0, 45]])
+        #expect(rig.tracker.startedAt == nil)
+    }
+
+    @Test("will-resign-active alone ends nothing")
+    func willResignActiveEndsNothing() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(30)
+        post(UIApplication.willResignActiveNotification, rig)
+        await settle()
+        #expect(rig.tracker.startedAt == Self.t0)
+        #expect(rig.repository.calls.isEmpty)
+    }
+
+    @Test("the session's end is the moment the app left, not the moment its write ran")
+    func endTimeIsTheEvent() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(30)
+        // From here every read of the clock is 20 s later than the one before: a time read by the write
+        // rather than at the event would be t0 + 50 s.
+        rig.clock.stepPerRead = 20_000
+        post(UIApplication.didEnterBackgroundNotification, rig)
+        await eventually { !rig.repository.recorded.isEmpty }
+        #expect(rig.repository.recorded.map(\.endedAt) == [Self.t0 + 30_000])
+        #expect(rig.spans == [[Self.t0, 30]])
+    }
+
+    @Test("the write does not wait for background work to begin, and background work ends after it")
+    func writeDoesNotWaitForBackgroundWork() async {
+        let gate = Gate()
+        let log = EventLog()
+        let rig = Rig(background: GatedBackgroundWork(gate: gate, log: log))
+        rig.show()
+        rig.at(30)
+        post(UIApplication.didEnterBackgroundNotification, rig)
+        await eventually { !rig.repository.recorded.isEmpty }
+        #expect(rig.spans == [[Self.t0, 30]])
+        await eventually { log.all == ["begin Reading session"] }
+        let write = rig.tracker.bookHidden()
+        #expect(write == nil)
+        gate.open()
+        await eventually { log.all.count == 2 }
+        #expect(log.all == ["begin Reading session", "end Reading session"])
+    }
+
+    @Test("a head start makes the session start that much earlier and end at the wall clock")
+    func headStart() async {
+        let repository = FakeReadingSessionRepository()
+        let clock = ManualMillis(Self.t0)
+        let tracker = ReaderSessionTracker(
+            uri: "k", repository: repository, now: { clock.now }, headStart: 300_000,
+            background: RecordingBackgroundWork(log: EventLog()), crashReporter: .none,
+            notifications: NotificationCenter())
+        tracker.bookShown(Self.book, appActive: true, position: { .START }, language: { "en" })
+        clock.now = Self.t0 + 1_000
+        await tracker.bookHidden()?.value
+        #expect(repository.recorded.map { [$0.startedAt, $0.endedAt, Int64($0.durationSeconds)] }
+            == [[Self.t0 - 300_000, Self.t0 + 1_000, 301]])
+    }
+
+    /// Lets queued work run (a write a notification might have started); no clock involved.
+    private func settle() async {
+        for _ in 0..<100 { await Task.yield() }
     }
 }

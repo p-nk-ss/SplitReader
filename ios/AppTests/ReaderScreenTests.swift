@@ -478,7 +478,9 @@ extension ReaderScreenTests {
     }
 
     /// The reader under `model`: the harness's view model, taken by `ReaderScreen` when it first appears
-    /// (the host holds the harness weakly, so the view model goes with the screen).
+    /// (the host holds the harness weakly and the view model weakly, so the view model goes with the
+    /// screen). With the harness gone nothing is shown; a view model asked for after its own went is a
+    /// placeholder that loads nothing, and the test records it.
     struct SessionHost: View {
         let model: SessionModel
         weak var harness: ReaderHarness?
@@ -491,12 +493,28 @@ extension ReaderScreenTests {
         }
 
         var body: some View {
-            if model.shown {
-                ReaderScreen(uri: ReaderHarness.uri, makeViewModel: { [weak harness] _ in harness!.viewModel }, appearance: live) {
+            if model.shown, let viewModel = harness?.viewModel {
+                ReaderScreen(
+                    uri: ReaderHarness.uri, makeViewModel: { [weak viewModel] _ in viewModel ?? Self.gone() },
+                    appearance: live
+                ) {
                     model.left += 1
                 }
                 .environment(\.scenePhase, model.phase)
             }
+        }
+
+        /// A view model for a harness that has gone: no book file, nothing parsed.
+        private static func gone() -> ReaderViewModel {
+            Issue.record("the host asked for the harness's view model after it had gone")
+            let preferences = FakeReadingPreferences()
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("mirrolit-gone-\(UUID().uuidString)")
+            return ReaderViewModel(
+                uri: ReaderHarness.uri, files: FakeBookFiles(root: root),
+                parse: ParseBookUseCase(
+                    parsers: [], environment: ParserEnvironment(filesDir: root, cacheDir: root), crashReporter: .none),
+                preferences: preferences, appearance: LiveAppearance(preferences: preferences),
+                pictureSizes: PictureSizes())
         }
     }
 
@@ -510,8 +528,9 @@ extension ReaderScreenTests {
         func make(_ uri: String) -> ReaderSessionTracker {
             let clock = clock
             return ReaderSessionTracker(
-                uri: uri, end: EndReadingSessionUseCase(repository: repository, now: { clock.now }),
-                now: { clock.now }, background: RecordingBackgroundWork(log: EventLog()), crashReporter: .none)
+                uri: uri, repository: repository, now: { clock.now },
+                background: RecordingBackgroundWork(log: EventLog()), crashReporter: .none,
+                notifications: NotificationCenter())
         }
 
         /// (startedAt, durationSeconds) of every stored session.
@@ -541,7 +560,7 @@ extension ReaderScreenTests {
 
             rig.clock.now = Self.t0 + 20_000
             model.phase = .inactive
-            await tree.settle()
+            await tree.settle(passes: 40)
             #expect(tracker.startedAt == Self.t0)
             #expect(rig.repository.calls.isEmpty)
 

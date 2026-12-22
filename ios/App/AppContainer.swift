@@ -78,9 +78,9 @@ final class AppContainer {
     /// `background`: where pack downloads, catalog book downloads and reading-session writes run (the
     /// system's background tasks by default; tests record it). `speech`: makes the app's one synthesizer
     /// over the container's preferences (`SystemSpeechSynthesizer` when nil; tests give a fake, so none
-    /// speaks). `sessionHeadStart`: the readers' session clock reads this much early, so every session
-    /// lasts that much longer than it really did (the smoke test's minutes without waiting); the end's
-    /// clock stays the wall clock.
+    /// speaks). `sessionHeadStart`: every reading session starts this much earlier than it really
+    /// began, so it lasts that much longer (the smoke test's minutes without waiting); its end is the
+    /// wall clock.
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         translators: TranslatorBackends,
@@ -211,11 +211,11 @@ final class AppContainer {
             },
             makeSpeech: { [speechSynthesizer] in ReaderSpeech(synthesizer: speechSynthesizer, notice: notice) },
             makeSessions: { [readingSessionRepository, background, crashReporter, sessionHeadStart] uri in
-                let headStart = Self.milliseconds(sessionHeadStart)
-                return ReaderSessionTracker(
-                    uri: uri, end: EndReadingSessionUseCase(repository: readingSessionRepository),
-                    now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) - headStart },
-                    background: background, crashReporter: crashReporter)
+                ReaderSessionTracker(
+                    uri: uri, repository: readingSessionRepository,
+                    now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) },
+                    headStart: Self.milliseconds(sessionHeadStart), background: background,
+                    crashReporter: crashReporter)
             })
     }
 
