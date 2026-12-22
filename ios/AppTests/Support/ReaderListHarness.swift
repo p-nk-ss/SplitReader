@@ -118,10 +118,14 @@ final class ReaderListHarness {
         layout()
     }
 
-    /// Scrolls (test only) so row `row` is laid out, and returns its cell.
+    /// Scrolls (test only) so row `row` is shown, and returns its cell. "Shown" is
+    /// `indexPathsForVisibleItems`, not `cellForItem`: UIKit also hands out a cell it prepared ahead
+    /// for a row below the screen (hidden, at the estimated height), and a re-configure of that row
+    /// reaches such a cell only when it is shown — read before, it still has its old content (the
+    /// iPad flake of `TwoColumnRowTests`' download button).
     func cell(_ row: Int) -> UICollectionViewCell? {
         let path = IndexPath(item: row, section: 0)
-        if list.cellForItem(at: path) == nil {
+        if !list.indexPathsForVisibleItems.contains(path) {
             list.scrollToItem(at: path, at: .top, animated: false)
             layout()
         }
