@@ -151,6 +151,12 @@ struct SelectionTextTests {
         #expect(SelectionText.word(in: text, at: 5, language: "zh", tokenizer: FakeTokenizer { _ in 4..<40 }) == nil)
     }
 
+    @Test("a token of supplementary-plane Han alone (𠮷, two UTF-16 units) is a word")
+    func supplementaryHanToken() {
+        let text = "𠮷。"
+        #expect(SelectionText.word(in: text, at: 1, language: "ja", tokenizer: FakeTokenizer { _ in 0..<2 }) == 0..<2)
+    }
+
     @Test("an offset past the end is clamped to the last character before the tokenizer is asked")
     func cjkClamped() {
         let tokenizer = FakeTokenizer { $0 == 10 ? 9..<11 : nil }

@@ -81,7 +81,8 @@ public enum SelectionText {
         let offset = min(max(utf16Offset, 0), units.count - 1)
         guard let token = tokenizer.word(in: text, at: offset, language: language),
               token.lowerBound >= 0, token.upperBound <= units.count, token.contains(offset),
-              units[token].contains(where: isLetterOrDigit) else { return nil }
+              String(decoding: units[token], as: UTF16.self).unicodeScalars.contains(where: isLetterOrDigit)
+        else { return nil }
         let ns = text as NSString
         let start = ns.rangeOfComposedCharacterSequence(at: token.lowerBound).location
         let end = NSMaxRange(ns.rangeOfComposedCharacterSequence(at: token.upperBound - 1))
@@ -200,6 +201,15 @@ public enum SelectionText {
     /// Kotlin `Char.isWhitespace()` on one UTF-16 unit (a surrogate half never is).
     private static func isWhitespace(_ unit: UTF16.CodeUnit) -> Bool {
         Unicode.Scalar(unit)?.isKotlinWhitespace ?? false
+    }
+
+    /// A letter or a decimal digit, by the whole scalar: a token of supplementary-plane Han (𠮷) is a
+    /// word, where the per-unit test sees two surrogate halves.
+    private static func isLetterOrDigit(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber: true
+        default: false
+        }
     }
 
     /// Kotlin `Char.isLetterOrDigit()` on one UTF-16 unit (a surrogate half never is).
