@@ -111,7 +111,7 @@ struct CatalogScreenTests {
             #expect(tree.element(Self.prideRow)?.actions == ["Read"])
             #expect(tree.labels().contains("POPULAR"))
             #expect(tree.labels().contains("FREE PUBLIC-DOMAIN BOOKS"))
-            #expect(tree.inside("catalog_source_picker").compactMap(\.label) == ["Open Library", "Standard Ebooks"])
+            #expect(tree.inside("catalog_source_picker").compactMap(\.label) == ["Classics", "Standard Ebooks"])
             #expect(tree.inside(Self.banner).isEmpty)
         }
     }

@@ -71,8 +71,8 @@ final class CatalogSmokeUITests: XCTestCase {
         clearSearch(app, "dickens")
         XCTAssertTrue(app.staticTexts["POPULAR"].waitForExistence(timeout: 30), "3: the field is empty again")
 
-        // 4. Back on Open Library, "Read" downloads the book (tiny.epub) and opens it at its first text.
-        pickSource(app, "Open Library")
+        // 4. Back on Classics, "Read" downloads the book (tiny.epub) and opens it at its first text.
+        pickSource(app, "Classics")
         let prideButton = app.buttons[prideRow]
         XCTAssertTrue(prideButton.waitForExistence(timeout: 30), "4: Pride and Prejudice is listed")
         prideButton.tap()

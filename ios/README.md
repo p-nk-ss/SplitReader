@@ -561,7 +561,7 @@ else), verifies it and translates one sentence.
 The Catalog tab lists free public-domain books from two sources, picked with the segmented
 control at the top:
 
-- **Open Library** is Project Gutenberg (the label keeps that name out of the app): its OPDS feed
+- **Classics** is Project Gutenberg (the label keeps that name out of the app): its OPDS feed
   at gutenberg.org, the most-downloaded list for an empty query, the search feed otherwise; a book
   is the feed's `…/ebooks/<id>.epub.images` EPUB (gutenberg.org answers it with a 302, which the
   catalog's transport follows).
@@ -576,10 +576,10 @@ answer over 8 MB (a listing, a cover) or 200 MB (a book) is refused. Request URL
 and no message shown names a URL or a source.
 
 **Fallback and breaker.** When gutenberg.org fails as unavailable (HTTP 5xx), offline (no route,
-no DNS) or unreachable (a timeout, a reset, TLS), the Open Library tab asks Gutendex
+no DNS) or unreachable (a timeout, a reset, TLS), the Classics tab asks Gutendex
 (`gutendex.com/books/`) and downloads from the `gutenberg.pglaf.org` mirror, once. Unless both
 failed as offline (the device has no network), a fallback opens a breaker: for 10 minutes every
-Open Library search and download goes straight to the fallback. The breaker lives in memory; a
+Classics search and download goes straight to the fallback. The breaker lives in memory; a
 relaunch closes it. Both down: "This catalog is temporarily unavailable. Try again later." (no
 source named) with Retry.
 
@@ -601,6 +601,8 @@ source named) with Retry.
 6. Redirects are followed (the translators' transport refuses them).
 7. The User-Agent is `Mirrolit/1.0`, with no link (the user's answer of 2026-12-19; Android sends
    `SplitReader/1.0` and the repository's address).
+8. The Project Gutenberg tab is "Classics" (the user's answer of 2026-12-19; Android's
+   "Open Library" is the name of a real, separate service).
 
 **Without the network:** `-debugCatalog <folder>` (below) answers every catalog request from a
 manifest; the smoke test `CatalogSmokeUITests` runs the whole journey on it (popular list,

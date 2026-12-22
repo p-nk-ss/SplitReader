@@ -9,7 +9,7 @@ public enum CatalogSource: String, CaseIterable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .gutenberg: "Open Library"
+        case .gutenberg: "Classics"
         case .standardEbooks: "Standard Ebooks"
         }
     }
