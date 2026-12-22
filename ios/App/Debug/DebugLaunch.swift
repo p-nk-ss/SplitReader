@@ -27,6 +27,9 @@ import MirrolitData
 ///   voice "debug.<code>" for every language) and `DebugSilentAudioSession`; RootTabs shows the last
 ///   utterance in its `debug_speech` probe.
 /// - `-debugSpeechNoVoice <code>[,<code>…]` gives those codes no voice under `-debugSpeech`.
+/// - `-debugSessionHeadStart <seconds>` makes every reading session start that long before it really
+///   began (the readers' session clock reads early; the end's is the wall clock), so the smoke test
+///   counts minutes without waiting; absent, not a number, not finite or negative: none.
 struct DebugLaunch {
     let freshData: Bool
     let translators: Bool
@@ -40,6 +43,8 @@ struct DebugLaunch {
     let target: Language?
     /// `-debugPackDelay`: the wait before a pack's model file is served; nil without a valid value.
     let packDelay: Duration?
+    /// `-debugSessionHeadStart`: how much earlier every reading session starts; nil without a valid value.
+    let sessionHeadStart: Duration?
     /// `-debugCatalog` was given (with or without a usable folder).
     let catalogAsked: Bool
     /// `-debugCatalog`: an absolute folder, or nil (no flag, no value, a relative path).
@@ -61,9 +66,8 @@ struct DebugLaunch {
         catalogAsked = arguments.contains("-debugCatalog")
         (catalog, catalogProblem) = Self.catalog(arguments)
         target = Self.value(of: "-debugTarget", in: arguments).flatMap { Language.fromCodeOrNull($0) }
-        packDelay = Self.value(of: "-debugPackDelay", in: arguments).flatMap(Double.init).flatMap { seconds in
-            seconds.isFinite && seconds >= 0 ? .milliseconds(Int((seconds * 1000).rounded())) : nil
-        }
+        packDelay = Self.seconds(of: "-debugPackDelay", in: arguments)
+        sessionHeadStart = Self.seconds(of: "-debugSessionHeadStart", in: arguments)
     }
 
     /// Why `-debugPacks` will not do what was asked, logged at launch: no folder given or a relative
@@ -106,6 +110,14 @@ struct DebugLaunch {
             return (folder, "-debugCatalog folder \(path) has no \(DebugCatalogTransport.manifestName); every catalog request fails as offline until it is written")
         }
         return (folder, nil)
+    }
+
+    /// The argument after `flag` as a duration in seconds (to the millisecond): nil when absent, not a
+    /// number, not finite or negative.
+    private static func seconds(of flag: String, in arguments: [String]) -> Duration? {
+        value(of: flag, in: arguments).flatMap(Double.init).flatMap { seconds in
+            seconds.isFinite && seconds >= 0 ? .milliseconds(Int((seconds * 1000).rounded())) : nil
+        }
     }
 
     /// The non-empty argument after `flag`.

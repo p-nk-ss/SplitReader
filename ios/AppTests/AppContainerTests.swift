@@ -129,6 +129,36 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the reader's view model gets the book's session tracker")
+    func readerSessions() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let viewModel = container.makeReaderViewModel(uri: "book-a")
+            let sessions = try #require(viewModel.sessions)
+            #expect(sessions.uri == "book-a")
+        }
+    }
+
+    @Test("with a session head start of 300 s a session shown and hidden at once is stored on the container's database with at least 300 s", .timeLimit(.minutes(1)))
+    func sessionHeadStart() async throws {
+        let log = EventLog()
+        try await withContainer(
+            plant: { _ in () }, background: RecordingBackgroundWork(log: log), sessionHeadStart: .seconds(300)
+        ) { container, _ in
+            let sessions = try #require(container.makeReaderViewModel(uri: "book-a").sessions)
+            sessions.bookShown(
+                Book(title: "T", author: "A", chapters: [Chapter(index: 0, title: "C", paragraphs: ["p"])], filePath: "book-a"),
+                appActive: true, position: { .START }, language: { "en" })
+
+            await sessions.bookHidden()?.value
+
+            var stored = container.readingSessionRepository.observeSessions(since: 0).makeAsyncIterator()
+            let list = try #require(await stored.next())
+            #expect(list.count == 1)
+            #expect((list.first?.durationSeconds ?? 0) >= 300, "\(list)")
+            #expect(log.all == ["begin Reading session", "end Reading session"])
+        }
+    }
+
     @Test("the container's one synthesizer is the one it was given; each reader's speech speaks through it on its word saver's notice, one notice per reader")
     func readerSpeech() async throws {
         let speech = FakeSpeechSynthesizer()
@@ -332,7 +362,7 @@ struct AppContainerTests {
         suites: SuiteStores = SuiteStores(), translators: TranslatorBackends = AppContainerTests.fakeTranslators(),
         catalogTransport: any CatalogTransport = FakeCatalogTransport(),
         background: any BackgroundWork = ApplicationBackgroundWork(),
-        speech: any SpeechSynthesizer = FakeSpeechSynthesizer(),
+        speech: any SpeechSynthesizer = FakeSpeechSynthesizer(), sessionHeadStart: Duration = .zero,
         _ body: (AppContainer, P) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory
@@ -347,7 +377,7 @@ struct AppContainerTests {
         let container = try AppContainer(
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
             stores: { suites.store($0) }, translators: translators, now: now, catalogTransport: catalogTransport,
-            background: background, speech: { _ in speech })
+            background: background, speech: { _ in speech }, sessionHeadStart: sessionHeadStart)
         try await body(container, planted)
     }
 

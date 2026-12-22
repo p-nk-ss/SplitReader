@@ -1,0 +1,247 @@
+import Foundation
+import MirrolitCore
+import Testing
+@testable import Mirrolit
+
+/// `ReaderSessionTracker` over the real `EndReadingSessionUseCase`, `FakeReadingSessionRepository` and
+/// one `ManualMillis` for both clocks: the plan's Differs 3 and 5 and Review Focus 1.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct ReaderSessionTrackerTests {
+    private static let t0: Int64 = 1_700_000_000_000
+
+    private static let book = Book(
+        title: "T", author: "A",
+        chapters: (0..<3).map { c in Chapter(index: c, title: "C\(c)", paragraphs: (0..<4).map { "c\(c)p\($0)" }) },
+        filePath: "k")
+
+    /// The tracker, its repository, its clock, the background log and the crash reporter.
+    @MainActor
+    final class Rig {
+        let repository = FakeReadingSessionRepository()
+        let clock = ManualMillis(ReaderSessionTrackerTests.t0)
+        let log = EventLog()
+        let crashes = FakeCrashReporter()
+        var position = ReadingPosition(chapter: 0, paragraph: 2)
+        var language = "en"
+        let tracker: ReaderSessionTracker
+
+        init(background: (any BackgroundWork)? = nil) {
+            let clock = clock
+            tracker = ReaderSessionTracker(
+                uri: "k", end: EndReadingSessionUseCase(repository: repository, now: { clock.now }),
+                now: { clock.now }, background: background ?? RecordingBackgroundWork(log: log),
+                crashReporter: crashes)
+        }
+
+        func show(active: Bool = true) {
+            tracker.bookShown(
+                ReaderSessionTrackerTests.book, appActive: active, position: { [unowned self] in position },
+                language: { [unowned self] in language })
+        }
+
+        func at(_ seconds: Int64, plusMillis: Int64 = 0) {
+            clock.now = ReaderSessionTrackerTests.t0 + seconds * 1000 + plusMillis
+        }
+
+        /// (startedAt, durationSeconds) of every stored session.
+        var spans: [[Int64]] { repository.recorded.map { [$0.startedAt, Int64($0.durationSeconds)] } }
+    }
+
+    @Test("shown while active, then hidden after 60 s: one session with the book, the end's language and the paragraphs advanced, written in background work")
+    func oneSession() async throws {
+        let rig = Rig()
+        rig.show()
+        #expect(rig.tracker.uri == "k")
+        #expect(rig.tracker.startedAt == Self.t0)
+        rig.position = ReadingPosition(chapter: 1, paragraph: 1)
+        rig.at(60)
+
+        await rig.tracker.bookHidden()?.value
+
+        let session = try #require(rig.repository.recorded.first)
+        #expect(rig.repository.recorded.count == 1)
+        #expect(session.startedAt == Self.t0)
+        #expect(session.endedAt == Self.t0 + 60_000)
+        #expect(session.durationSeconds == 60)
+        #expect(session.bookUri == "k")
+        #expect(session.bookTitle == "T")
+        #expect(session.sourceLang == "en")
+        // Ordinal (1, 1) = 5, ordinal (0, 2) = 2.
+        #expect(session.paragraphsRead == 3)
+        #expect(rig.log.all == ["begin Reading session", "end Reading session"])
+        #expect(rig.tracker.startedAt == nil)
+    }
+
+    @Test("a session under 15 s is not stored")
+    func shortSessionDropped() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(14, plusMillis: 999)
+        await rig.tracker.bookHidden()?.value
+        #expect(rig.repository.recorded.isEmpty)
+    }
+
+    @Test("background, active, hidden: two sessions, none covering the time away")
+    func backgroundAndBack() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(30)
+        await rig.tracker.appActiveChanged(false)?.value
+        rig.at(100)
+        #expect(rig.tracker.appActiveChanged(true) == nil)
+        #expect(rig.tracker.startedAt == Self.t0 + 100_000)
+        rig.at(160)
+        await rig.tracker.bookHidden()?.value
+        #expect(rig.spans == [[Self.t0, 30], [Self.t0 + 100_000, 60]])
+    }
+
+    @Test("two backgrounds in a row: one session; the second returns nil")
+    func twoBackgrounds() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(30)
+        await rig.tracker.appActiveChanged(false)?.value
+        rig.at(40)
+        #expect(rig.tracker.appActiveChanged(false) == nil)
+        #expect(rig.spans == [[Self.t0, 30]])
+    }
+
+    @Test("active while a session runs changes nothing")
+    func activeWhileRunning() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(20)
+        let write = rig.tracker.appActiveChanged(true)
+        #expect(write == nil)
+        await write?.value
+        #expect(rig.tracker.startedAt == Self.t0)
+        #expect(rig.repository.calls.isEmpty)
+    }
+
+    @Test("a book shown while the app is in the background starts no session until active")
+    func shownInBackground() {
+        let rig = Rig()
+        rig.show(active: false)
+        #expect(rig.tracker.startedAt == nil)
+        rig.at(10)
+        rig.tracker.appActiveChanged(true)
+        #expect(rig.tracker.startedAt == Self.t0 + 10_000)
+    }
+
+    @Test("hidden while in the background: the session ended at the background; bookHidden returns nil")
+    func hiddenInBackground() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(30)
+        await rig.tracker.appActiveChanged(false)?.value
+        rig.at(50)
+        #expect(rig.tracker.bookHidden() == nil)
+        #expect(rig.spans == [[Self.t0, 30]])
+    }
+
+    @Test("hidden twice: one session; after hidden, active starts nothing")
+    func hiddenTwice() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(30)
+        await rig.tracker.bookHidden()?.value
+        #expect(rig.tracker.bookHidden() == nil)
+        rig.tracker.appActiveChanged(false)
+        rig.tracker.appActiveChanged(true)
+        #expect(rig.tracker.startedAt == nil)
+        rig.at(90)
+        #expect(rig.tracker.bookHidden() == nil)
+        #expect(rig.spans == [[Self.t0, 30]])
+    }
+
+    @Test("a second bookShown while shown only replaces the closures: the session runs on and reads the new ones")
+    func secondShownReplacesClosures() async {
+        let rig = Rig()
+        rig.show()
+        rig.at(10)
+        rig.tracker.bookShown(Self.book, appActive: false, position: { ReadingPosition(chapter: 2, paragraph: 0) }, language: { "fr" })
+        #expect(rig.tracker.startedAt == Self.t0)
+        rig.at(40)
+        await rig.tracker.bookHidden()?.value
+        #expect(rig.repository.recorded.map(\.sourceLang) == ["fr"])
+        #expect(rig.repository.recorded.map(\.paragraphsRead) == [6])
+        #expect(rig.spans == [[Self.t0, 40]])
+    }
+
+    @Test("the language is read when the session ends")
+    func languageAtTheEnd() async {
+        let rig = Rig()
+        rig.show()
+        rig.language = "de"
+        rig.at(20)
+        await rig.tracker.bookHidden()?.value
+        #expect(rig.repository.recorded.map(\.sourceLang) == ["de"])
+    }
+
+    @Test("going back in the book reads 0 paragraphs")
+    func goingBack() async {
+        let rig = Rig()
+        rig.position = ReadingPosition(chapter: 1, paragraph: 1)
+        rig.show()
+        rig.position = .START
+        rig.at(20)
+        await rig.tracker.bookHidden()?.value
+        #expect(rig.repository.recorded.map(\.paragraphsRead) == [0])
+    }
+
+    @Test("a failed write is reported once and the next session records")
+    func writeFailure() async throws {
+        let rig = Rig()
+        rig.repository.recordFailure = FakeFailure("disk full")
+        rig.show()
+        rig.at(20)
+        await rig.tracker.bookHidden()?.value
+        #expect(rig.crashes.calls.map(\.message) == [ReaderSessionTracker.writeFailedMessage])
+        #expect(ReaderSessionTracker.writeFailedMessage == "Reading session write failed")
+        try #require(rig.repository.recorded.isEmpty, "precondition: the failed write stored nothing")
+
+        rig.repository.recordFailure = nil
+        rig.at(100)
+        rig.show()
+        rig.at(130)
+        await rig.tracker.bookHidden()?.value
+        #expect(rig.spans == [[Self.t0 + 100_000, 30]])
+        #expect(rig.crashes.calls.count == 1)
+    }
+
+    @Test("a write cut by the background expiry is not reported")
+    func expiryNotReported() async throws {
+        let rig = Rig(background: ExpiringBackgroundWork())
+        rig.show()
+        rig.at(20)
+        let write = rig.tracker.bookHidden()
+        #expect(write != nil)
+        await write?.value
+        #expect(rig.crashes.calls.isEmpty)
+        try #require(rig.repository.recorded.isEmpty, "precondition: the cut write stored nothing")
+    }
+
+    @Test("a write held by the database does not stop the next session's write")
+    func heldWrite() async throws {
+        let rig = Rig()
+        let gate = Gate()
+        rig.repository.recordGate = gate
+        rig.show()
+        rig.at(30)
+        let first = rig.tracker.appActiveChanged(false)
+        await eventually { gate.reached }
+        rig.at(40)
+        rig.tracker.appActiveChanged(true)
+        rig.at(70)
+        let second = rig.tracker.appActiveChanged(false)
+        await eventually { rig.repository.calls.count == 2 }
+        try #require(rig.repository.recorded.isEmpty, "precondition: both writes wait at the gate")
+
+        gate.open()
+        await first?.value
+        await second?.value
+        #expect(rig.spans.sorted { $0[0] < $1[0] } == [[Self.t0, 30], [Self.t0 + 40_000, 30]])
+        #expect(ReaderSessionTracker.backgroundTaskName == "Reading session")
+    }
+}

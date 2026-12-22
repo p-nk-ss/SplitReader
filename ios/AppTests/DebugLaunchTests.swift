@@ -91,6 +91,17 @@ struct DebugLaunchTests {
         #expect(launch.speechNoVoice == ["de", "la"])
     }
 
+    @Test("-debugSessionHeadStart takes seconds; not a number, negative, NaN, no value or absent is none")
+    func sessionHeadStart() {
+        func launch(_ arguments: [String]) -> DebugLaunch { DebugLaunch(arguments: ["/path/Mirrolit"] + arguments) }
+        #expect(launch(["-debugSessionHeadStart", "300"]).sessionHeadStart == .seconds(300))
+        for bad in [["-debugSessionHeadStart", "abc"], ["-debugSessionHeadStart", "-1"], ["-debugSessionHeadStart", "nan"],
+                    ["-debugSessionHeadStart"], ["-debugSessionHeadStart", ""]] {
+            #expect(launch(bad).sessionHeadStart == nil, "\(bad)")
+        }
+        #expect(launch([]).sessionHeadStart == nil)
+    }
+
     @Test("without -debugSpeech: no debug synthesizer (the system's)")
     @MainActor
     func noSpeech() {
