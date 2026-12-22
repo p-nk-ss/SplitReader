@@ -288,17 +288,36 @@ private struct ReaderReady: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushToken += 1 }
             switch phase {
-            case .background: translation?.backgrounded()
-            case .active: translation?.foregrounded()
-            default: break
+            case .background:
+                translation?.backgrounded()
+                viewModel.sessions?.appActiveChanged(false)
+            case .active:
+                translation?.foregrounded()
+                viewModel.sessions?.appActiveChanged(true)
+            default: break  // `.inactive` leaves the session running (Plan 4D Differs 3)
             }
         }
-        .onAppear { bars.start() }
+        .onAppear {
+            bars.start()
+            // The reading session runs while the book shows and the app is not in the background. The
+            // tracker keeps these closures until the book's screen goes (`bookHidden`), so they hold
+            // the view model weakly.
+            viewModel.sessions?.bookShown(
+                content.book, appActive: scenePhase != .background,
+                position: { [weak viewModel] in viewModel?.position ?? .START },
+                language: { [weak viewModel] in
+                    let translation = viewModel?.translation
+                    return ReadingSession.languageCode(
+                        translatable: translation?.translatable ?? false, source: translation?.source,
+                        detection: translation?.detection ?? .unknown)
+                })
+        }
         // The book's bookmarks from the moment it shows: the top bar's button is right before the
         // sheet first opens. Ends when the book's screen goes.
         .task { await bookmarks?.follow() }
         .onDisappear {
             flushToken += 1
+            viewModel.sessions?.bookHidden()
             viewModel.didLeave()
         }
     }

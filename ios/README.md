@@ -703,6 +703,23 @@ opened in place: the system copies the file into `Documents/Inbox`, the app impo
 file (switching to the Library) and then deletes that copy, whatever the outcome. On the simulator,
 `xcrun simctl openurl <device> file:///<host path>/book.epub` hands a host file to the app this way.
 
+## Reading sessions
+
+Plan 4D: the reader times how long a book is read. `ReaderSessionTracker` (`App/Reader`, on
+`viewModel.sessions`) runs a session exactly while the book is on screen and the app is not in the
+background: it starts when the book shows (`ReaderReady.onAppear`, unless the app is in the
+background) and when the scene becomes active again; it ends when the scene goes to the background
+and when the book's screen goes (Back, another book). `.inactive` (Control Centre, a system alert,
+the app switcher's first moment), sheets, the word bubble and rotation leave it running. The end
+writes through `EndReadingSessionUseCase` (under 15 s nothing is stored) inside background work
+("Reading session"); a failed write is reported ("Reading session write failed"), never shown.
+
+A session stores the book's content key and title, the language at its end (the translation's
+source when the book is translatable, else the unsupported code it was detected as, else "und") and
+`paragraphsRead`, the advance from where it started (never shown). The end reads
+`viewModel.position`, the last place the list reported: a scroll in the last 300 ms before leaving
+may be missed, which changes only `paragraphsRead`.
+
 ## Debug launch arguments
 
 Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
@@ -718,6 +735,7 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 | `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
 | `-debugSpeech` | Nothing is heard (`App/Debug/DebugSpeech.swift`): the app's real `SystemSpeechSynthesizer` (the trim, the voice choice, the rate mapping, the stops) runs over `DebugSpeechOutput`, which has a voice `debug.<code>` for every language and records each utterance without sound, and over an audio session that does nothing. A Debug-only 1 × 1 element `debug_speech` over the tabs (label "Last speech") reads the last utterance: `<voice>\|<rate>\|<pitch>\|<text>\|speaking`, or `…\|stopped` once it was cut (rate and pitch with two decimals; empty before the first). |
 | `-debugSpeechNoVoice <code>[,<code>…]` | With `-debugSpeech`, those language codes have no voice (`testReadAloud` passes `de`: Test voice and a German word say "No voice for this language"). |
+| `-debugSessionHeadStart <seconds>` | Every reading session starts that long before it really began (the readers' session clock reads early; the end's is the wall clock), so a session lasts that much more than the time really spent and the smoke test can count minutes without waiting. Absent, empty, not a number, not finite or negative: none. |
 
 Pass them in Xcode (scheme → Run → Arguments) or with
 `xcrun simctl launch <device> io.mirrolit.app.dev -debugFreshData -debugImport /path/a.epub,/path/b.fb2`.
