@@ -141,6 +141,13 @@ struct SystemSpeechSynthesizerTests {
         #expect(session.calls == [.activate, .deactivate])
     }
 
+    @Test("a stop before any speech cuts the output and touches no session")
+    func stopWithoutSpeech() {
+        synthesizer.stop()
+        #expect(output.calls == [.stop])
+        #expect(session.calls == [])
+    }
+
     @Test("a request without a voice cuts the speech; its end deactivates and nothing reactivates")
     func noVoiceAfterSpeech() {
         _ = synthesizer.speak("A", languageCode: "de")
