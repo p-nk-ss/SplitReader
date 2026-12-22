@@ -1,14 +1,18 @@
 import MirrolitCore
 import SwiftUI
 
-/// The Library (Android's Home without the greeting, streak and minutes): "Open book", search, the
-/// "Continue reading" card, the shelf filter and the grid of book cards. A tapped card opens the
-/// reader; when the reader closes, the cards re-read their reading data (progress, excerpt).
+/// The Library (Android's Home without the greeting, Differs 12): "Open book", search, the reading
+/// summary (the week's line and the streak ribbon), the "Continue reading" card with "+N MIN TODAY",
+/// the shelf filter and the grid of book cards. A tapped card opens the reader; when the reader closes,
+/// the cards re-read their reading data (progress, excerpt). The screen is the summary's one `follow`
+/// caller (its `.task`) and refreshes it when the scene becomes active (Differs 10).
 struct LibraryScreen: View {
     @Bindable var viewModel: LibraryViewModel
+    let summary: LibrarySummaryModel
     let appearance: LiveAppearance
     let makeReader: (String) -> ReaderViewModel
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showImporter = false
     @State private var deleteSheet = DeleteBookSheetState()
 
@@ -78,6 +82,14 @@ struct LibraryScreen: View {
                 },
                 onCancel: { deleteSheet.cancel() })
         }
+        .task { await summary.follow() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { summary.refresh() }
+        }
+    }
+
+    private var summaryRows: some View {
+        LibrarySummaryRows(summary: summary.summary, palette: appearance.palette)
     }
 
     private var errorShown: Binding<Bool> {
@@ -90,21 +102,24 @@ struct LibraryScreen: View {
             // Until the first list arrives: neither "Your library is empty" nor the grid.
             Color.clear
         } else if viewModel.books.isEmpty {
-            // Hidden under the loading overlay while an import runs.
-            ContentUnavailableView {
-                Label("Your library is empty", systemImage: "books.vertical")
-            } description: {
-                Text("Tap “Open book” to add an EPUB, FB2 or MOBI.")
-            } actions: {
-                Button("Open book") { showImporter = true }
-                    .buttonStyle(.borderedProminent)
+            // Hidden under the loading overlay while an import runs. The summary sits above it (Android
+            // shows the ribbon over an empty library too).
+            VStack(spacing: 0) {
+                summaryRows
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                emptyLibrary
             }
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     let searching = !viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    // Shown while a search runs too, as Android's ribbon.
+                    summaryRows
                     if !searching, let book = viewModel.continueReading {
-                        ContinueReadingCard(book: book) { viewModel.openBookFromLibrary(book.uri) }
+                        ContinueReadingCard(book: book, todayLine: summary.summary.todayLine) {
+                            viewModel.openBookFromLibrary(book.uri)
+                        }
                     }
                     Picker("Shelf", selection: $viewModel.shelf) {
                         ForEach(ShelfFilter.allCases, id: \.self) { shelf in
@@ -117,6 +132,17 @@ struct LibraryScreen: View {
                 .padding(.horizontal)
                 .padding(.bottom)
             }
+        }
+    }
+
+    private var emptyLibrary: some View {
+        ContentUnavailableView {
+            Label("Your library is empty", systemImage: "books.vertical")
+        } description: {
+            Text("Tap “Open book” to add an EPUB, FB2 or MOBI.")
+        } actions: {
+            Button("Open book") { showImporter = true }
+                .buttonStyle(.borderedProminent)
         }
     }
 
@@ -148,9 +174,11 @@ struct LibraryScreen: View {
 }
 
 /// The "Continue reading" card: the first started book that is not finished, where the reader
-/// stopped (excerpt, else the synopsis), its progress and a button. A tap anywhere opens it.
+/// stopped (excerpt, else the synopsis), its progress, "+N MIN TODAY" when the last 24 hours have
+/// minutes (HeroLastOpenedCard), and a button. A tap anywhere opens it.
 struct ContinueReadingCard: View {
     let book: BookItem
+    let todayLine: String?
     let onContinue: () -> Void
 
     var body: some View {
@@ -182,6 +210,12 @@ struct ContinueReadingCard: View {
                 }
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
+                if let todayLine {
+                    Text(verbatim: todayLine)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("continue_minutes_today")
+                }
                 Button("Continue reading", action: onContinue)
                     .buttonStyle(.borderedProminent)
                     .padding(.top, 4)

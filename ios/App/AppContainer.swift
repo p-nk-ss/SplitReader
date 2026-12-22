@@ -180,6 +180,12 @@ final class AppContainer {
         sessions: readingSessionRepository, words: savedWordRepository,
         now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
 
+    /// The Library's reading summary: one for the app's life (its streams are followed only while the
+    /// Library shows).
+    private(set) lazy var librarySummary = LibrarySummaryModel(
+        sessions: readingSessionRepository, words: savedWordRepository,
+        now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
+
     /// The catalog rows' covers, through the catalog's transport: one cache for the app's life.
     private(set) lazy var catalogCovers = CatalogCovers(transport: catalogTransport)
 

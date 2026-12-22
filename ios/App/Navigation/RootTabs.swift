@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The app's tabs: Library, Catalog, Words, Settings (Almanac arrives with its phase, before Words).
+/// The app's tabs: Library, Catalog, Almanac, Words, Settings (Android's order; five at most: a sixth
+/// puts "More" on the iPhone).
 /// A book file opened from another app ("Open in Mirrolit") switches to the Library and is imported there. The whole app
 /// takes the reading palette's light or dark scheme and its accent as tint (Android repaints every
 /// screen in the palette; iOS keeps the system's own controls), never the system's dark mode.
@@ -14,6 +15,7 @@ struct RootTabs: View {
     enum Destination: Hashable {
         case library
         case catalog
+        case almanac
         case words
         case settings
     }
@@ -25,7 +27,8 @@ struct RootTabs: View {
         TabView(selection: $selection) {
             Tab("Library", systemImage: "books.vertical", value: Destination.library) {
                 LibraryScreen(
-                    viewModel: container.libraryViewModel, appearance: container.appearance,
+                    viewModel: container.libraryViewModel, summary: container.librarySummary,
+                    appearance: container.appearance,
                     makeReader: { container.makeReaderViewModel(uri: $0) })
             }
             Tab("Catalog", systemImage: "building.columns", value: Destination.catalog) {
@@ -34,6 +37,9 @@ struct RootTabs: View {
                     appearance: container.appearance,
                     makeReader: { container.makeReaderViewModel(uri: $0) },
                     onReaderClosed: { container.libraryViewModel.refreshReadingData() })
+            }
+            Tab("Almanac", systemImage: "chart.bar", value: Destination.almanac) {
+                AlmanacScreen(viewModel: container.almanacViewModel, appearance: container.appearance)
             }
             Tab("Words", systemImage: "character.book.closed", value: Destination.words) {
                 WordsScreen(viewModel: container.wordsViewModel, appearance: container.appearance)
