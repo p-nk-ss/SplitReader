@@ -105,10 +105,11 @@ macOS (`#if canImport(BergamotKit)`).
 | Translation smoke test (`ReaderSmokeUITests.testTranslation`: the real en→de model from the local packs, no network; needs `fetch-pack.sh en de`; repeat on the iPad. It does not prove the cache after a restart: that is `OfflineHQEndToEndTests` above and the repository unit tests) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslation` |
 | Translators smoke test (`ReaderSmokeUITests.testTranslators`: every engine but Offline HQ canned by `-debugTranslators`, the real en→de pack for Offline HQ, no network, no Keychain; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslators` |
 | Bookmarks smoke test (`ReaderSmokeUITests.testBookmarks`, a few minutes, no packs; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testBookmarks` |
+| Almanac smoke test (`ReaderSmokeUITests.testAlmanac`, about two minutes, no packs, `-debugSessionHeadStart 300`; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testAlmanac` |
 | Catalog smoke test (`CatalogSmokeUITests`, about two minutes, no network: `-debugCatalog` over the committed fixtures; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/CatalogSmokeUITests` |
 | Saved words smoke test (`ReaderSmokeUITests.testSavedWords`, about a minute; the real en→de pack, skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testSavedWords` |
 | Read-aloud smoke test (`ReaderSmokeUITests.testReadAloud`, about a minute and a half; the real en→de pack and `-debugSpeech`, silent; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testReadAloud` |
-| Every UI smoke test with translation (the whole UI target, 9 tests, the packs given; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
+| Every UI smoke test with translation (the whole UI target, 10 tests, the packs given; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters, Display and Bookmarks sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
@@ -468,7 +469,7 @@ restarts the 2 s — and posted as a VoiceOver announcement. In the reader it si
 and the banners (at the top safe area while the bars hide); in Words 16 pt above the bottom. It
 takes no touches.
 
-**The Words tab** (`character.book.closed`, between Catalog and Settings) is a split view: the list
+**The Words tab** (`character.book.closed`, between Almanac and Settings) is a split view: the list
 beside the selected word on regular width; on compact width the word pushes over the list. The
 list: the count line (`words_count`, "1 saved word" / "N saved words"), the language pills
 (`words_pill_all`, `words_pill_<code>`; "UA" for Ukrainian), then the words newest first under date
@@ -507,14 +508,14 @@ neutrals, as the list.
 10. The system look: a split view, `.navigationTitle("Words")`, `.searchable`, swipe-to-delete for the row's trash icon, a sheet for the note, an alert for the delete; Android's copy and states.
 11. Language badges are `Language.badge` ("UA", Android "UK").
 12. The Save chip is at least 44 pt tall; a SENTENCE has no Save.
-13. The tabs read Library, Catalog, Words, Settings; Almanac goes before Words in Plan 4D.
+13. The tabs read Library, Catalog, Almanac, Words, Settings (Android's order since Plan 4D).
 14. A search that matches none of the saved words shows "No words match" without the hint, and the count line reads every saved word (Android: "No saved words yet", the hint and "0 saved words"). The user's answer of 2026-12-19. (A language filter cannot hide every word: its pill comes from every word, and it goes back to All when its last word goes.)
 15. The search field is always shown in Words, Catalog and Library (`.navigationBarDrawer(displayMode: .always)`; the user's answer of 2026-12-19): a row under the large title, which moves the content below it down (the Library's filter tabs and grid, the Catalog's eyebrow, source tabs, banner and list); on the iPad it replaces the toolbar's magnifier button. On the iPad, Catalog and Library keep the title and the tab bar while the field is focused (`.searchPresentationToolbarBehavior`, `.avoidHidingContent` on the iPad idiom only, `SearchLook`): without it a first tap on the Catalog's source tabs only ended the search, and a first tap on the Library's shelf tabs did not select the tab. The iPhone keeps the system's look, and Words does not need it (a first tap on a pill or a row worked on the iPad without it).
 16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper). The user's answer of 2026-12-19.
 17. When one of the Words tab's observations (every word, or the displayed list) ends by itself (a database read failure), it is observed again after a pause while the tab shows: 2 s, doubled for each restart that brought no list, at most 60 s, back to 2 s after a list (Android's flow would stay ended). The user's answer of 2026-12-19.
 
 **Smoke test.** `ReaderSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
-pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`): the four tabs in order and the empty Words
+pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`): the five tabs in order and the empty Words
 tab; Save in a word's bubble ("Saved to dictionary", the bubble stays), Save again ("Already in
 your dictionary"); the list ("1 saved word", "TODAY", the row's label and value, the EN pill); a
 swipe's Delete cancelled in the alert keeps the word; the search ("zz" and "%" show "No words
@@ -523,6 +524,83 @@ cancelled delete's alert does not come back; the search ends with the iPhone's "
 there) or, on the iPad, by emptying the field; the detail (word, translation, "<title> · ch. N",
 the quoted context); a note ("Note saved", shown in the detail); Delete through the alert ("Word
 deleted", the empty list and "0 saved words").
+
+## Reading sessions and the Almanac
+
+Plan 4D: the reader times how long a book is read. `ReaderSessionTracker` (`App/Reader`, on
+`viewModel.sessions`) runs a session exactly while the book is on screen and the app is not in the
+background: it starts when the book shows (`ReaderReady.onAppear`, unless the app is in the
+background) and when the scene becomes active again; it ends when the scene goes to the background
+and when the book's screen goes (Back, another book). `.inactive` (Control Centre, a system alert,
+the app switcher's first moment), sheets, the word bubble and rotation leave it running. The end
+writes through `EndReadingSessionUseCase` (under 15 s nothing is stored) inside background work
+("Reading session"); a failed write is reported ("Reading session write failed"), never shown.
+
+A session stores the book's content key and title, the language at its end (the translation's
+source when the book is translatable, else the unsupported code it was detected as, else "und") and
+`paragraphsRead`, the advance from where it started (never shown). The end reads
+`viewModel.position`, the last place the list reported: a scroll in the last 300 ms before leaving
+may be missed, which changes only `paragraphsRead`.
+
+**The maths is Core's.** Data observes the rows only (`observeSessions(since:)`, `startedAt >= since`
+ordered by `startedAt`, then id, on `index_reading_sessions_startedAt`); every figure is computed in
+MirrolitCore (`ReadingStats`, `AlmanacFigures`, `LibrarySummary`) with an injected `now` and
+`Calendar` (the app passes the clock and `.current`). A session counts wholly on the local day it
+started (a `ReadingDay` key in the calendar's time zone, never `startOfDay`); seconds are summed per
+day, book or language, then divided by 60. The windows are Android's rolling 24-hour periods, all
+computed in `ReadingStats.since`: Week, Month, Year and All time are the last 7, 30, 365 and 3650 ×
+24 h; the Library's "this week" the last 7 × 24 h and "+N MIN TODAY" the last 24 h (the plan's open
+question 1 asks whether to count calendar days instead). The figures are recomputed from the clock on
+every list, on a range change, when the screen appears and when the scene becomes active.
+
+**The Almanac tab** (`chart.bar`, between Catalog and Words) follows the sessions of the last 3650
+days and every saved word while it shows (a stream that ends by itself is observed again after 2 s;
+one caller, the screen's `.task`). Under the title, the range (`almanac_range`: Week, Month, Year,
+All time). Nothing read in the range and no streak: the empty card (`almanac_empty`,
+`almanac_empty_title` "Open a book to start tracking your reading.", `almanac_empty_body`).
+Otherwise the cards, one per row on compact width and Android's three weighted rows on regular
+width: the streak (`almanac_streak`, "N day streak", "Longest: …"); minutes, pages (minutes × 2)
+and saved words (`almanac_stat_minutes` / `_pages` / `_words`, label "N minutes", value the caption:
+"of 180 this week" on Week, else "this month", "this year", "all time"); the week's bars
+(`almanac_week_chart`, Swift Charts, today − 6 … today); the 26-week heatmap (`almanac_heatmap`,
+one accessibility element valued "N ACTIVE DAYS · M MIN"; its summary text `almanac_heatmap_summary`
+is not a separate element); time by book (`almanac_books`, rows `almanac_book_<i>` labelled with the
+title and valued "NM", top 8, or `almanac_books_empty`); languages (`almanac_languages`, rows
+`almanac_lang_<i>` labelled with the badge and valued "N MIN", or `almanac_langs_empty`).
+
+**The Library's summary** (`LibrarySummaryModel`, the sessions of the last 365 days and every word,
+followed while the Library shows): the line "N minutes of reading this week · M words saved."
+(`library_stats_line`, only when either is above 0), the streak ribbon (`library_streak`, one
+element: label "N-day streak · keep it warm" or "Start your streak", value "N/180m"; seven decorative
+bars; two rows on compact width, one on regular) as the first rows of the Library's scroll — above an
+empty library too, and while a search runs — and "+N MIN TODAY" (`continue_minutes_today`) on the
+Continue card.
+
+**The smoke test** `ReaderSmokeUITests.testAlmanac` (no pack; on the iPhone and the iPad) launches
+with `-debugSessionHeadStart 300`, so each session is 300 s plus the real time it lasted. It measures
+its own time E from the first open to the last leave and checks that k sessions show N minutes with
+5k ≤ N ≤ 5k + ⌊E / 60⌋ (a lost session falls below, a doubled one above while E < 300 s; it fails at
+E ≥ 240 s, "too slow to tell a lost or doubled session"). The journey: the five tabs and the empty
+Almanac in every range, the Library with nothing read; two sessions (one ended by Home, one by Back);
+the Library's line, ratio and "+N MIN TODAY"; the Almanac's minutes, pages, heatmap, book and
+language, and "all time"; a third session ended by Home, the process killed 2 s after the app is reported in the
+background (a kill at that very moment came before SwiftUI's `.background` phase had run the write),
+the relaunched Almanac counting it. No assertion depends on the date.
+
+**Differs from Android.**
+1. One observed query of the rows, the maths in Core with an injected calendar (Android: three SQL aggregates with `'localtime'`).
+2. Ties ordered: books with equal minutes by title, languages by code (scalars ascending).
+3. The lifecycle: a session runs while the book is shown and the app is not in the background; `.inactive` changes nothing, rotation keeps one session, a book loaded in the background starts none, the write runs inside background work.
+4. A session for a book whose row is gone is kept with no book (Android's insert fails its foreign key).
+5. A failed write is reported as a non-fatal, never a crash; a cancellation is not reported.
+6. The week chart takes today − 6 … today from every followed session and is scaled by those seven days.
+7. The heatmap shows the last 26 weeks whatever the range, today drawn, and its summary counts those days.
+8. A book's bar with every book at 0 minutes is empty (Android divides by 0).
+9. Language badges use `Language.badge` ("UA" for Ukrainian; Android "UK"); otherwise Android's `languageBadge`.
+10. The figures follow the clock: every window and "today" is recomputed on each list, range change, appearance and activation.
+11. The system look: a navigation title and a segmented range picker in place of Android's header, Android's cards and fonts, a Swift Charts week chart without axes, a `Canvas` heatmap as one accessibility element, the `chart.bar` icon; the Library's summary as the first rows of its scroll.
+12. No greeting or date eyebrow above the Library.
+13. The tab order is Library, Catalog, Almanac, Words, Settings (Android's).
 
 ## Read aloud
 
@@ -702,23 +780,6 @@ through "Open book": registering it would make the app an opener for every zip. 
 opened in place: the system copies the file into `Documents/Inbox`, the app imports it like a picked
 file (switching to the Library) and then deletes that copy, whatever the outcome. On the simulator,
 `xcrun simctl openurl <device> file:///<host path>/book.epub` hands a host file to the app this way.
-
-## Reading sessions
-
-Plan 4D: the reader times how long a book is read. `ReaderSessionTracker` (`App/Reader`, on
-`viewModel.sessions`) runs a session exactly while the book is on screen and the app is not in the
-background: it starts when the book shows (`ReaderReady.onAppear`, unless the app is in the
-background) and when the scene becomes active again; it ends when the scene goes to the background
-and when the book's screen goes (Back, another book). `.inactive` (Control Centre, a system alert,
-the app switcher's first moment), sheets, the word bubble and rotation leave it running. The end
-writes through `EndReadingSessionUseCase` (under 15 s nothing is stored) inside background work
-("Reading session"); a failed write is reported ("Reading session write failed"), never shown.
-
-A session stores the book's content key and title, the language at its end (the translation's
-source when the book is translatable, else the unsupported code it was detected as, else "und") and
-`paragraphsRead`, the advance from where it started (never shown). The end reads
-`viewModel.position`, the last place the list reported: a scroll in the last 300 ms before leaving
-may be missed, which changes only `paragraphsRead`.
 
 ## Debug launch arguments
 
