@@ -590,6 +590,17 @@ source named) with Retry.
 **A catalog book becomes a library book** only through the Library's import
 (`ImportBookUseCase`), so the free tier's three-book limit applies as to any file.
 
+**A download cut in the background starts again, once.** A "Read" download runs inside background
+work; when the system's background time runs out it is cut (`CatalogDownloadCutError`, the use
+case's `.cut`: no file, no row, the row enabled again, no message). When the app returns to the
+foreground (`RootTabs` tells `CatalogViewModel.scenePhaseChanged`), that download starts again by
+itself, once, whichever tab shows, and its row shows the downloading state; a cut arriving after the
+app is already back starts it at once. The restart's own cut ends the same way, with no third run; a
+real failure (a server error, offline) shows its banner and never restarts, nor does a download its
+caller cancelled. A Read tap in between drops the pending restart (the reader chose again), and with
+another download running the restart is dropped, never queued; a book that is in the library by then
+opens without a download.
+
 **What differs from Android, on purpose:**
 
 1. The downloaded EPUB is imported (keyed by its content, kept as `books/<key>.epub`) and the
@@ -607,6 +618,10 @@ source named) with Retry.
    `SplitReader/1.0` and the repository's address).
 8. The Project Gutenberg tab is "Classics" (the user's answer of 2026-12-19; Android's
    "Open Library" is the name of a real, separate service).
+9. A download the system cut in the background starts again by itself, once, on the app's return
+   (the user's answer of 2026-12-19; Android has no background cut). It is the only download the app
+   ever starts without a tap: the user asked for this book with "Read", and the system, not the
+   user, stopped it.
 
 **Without the network:** `-debugCatalog <folder>` (below) answers every catalog request from a
 manifest; the smoke test `CatalogSmokeUITests` runs the whole journey on it (popular list,

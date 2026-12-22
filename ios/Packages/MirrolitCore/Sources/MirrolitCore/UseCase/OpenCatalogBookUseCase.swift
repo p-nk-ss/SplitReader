@@ -21,6 +21,9 @@ public struct OpenCatalogBookUseCase: Sendable {
         case limitReached
         /// A user-facing message.
         case failed(message: String)
+        /// The system cut the download in the background (`CatalogDownloadCutError`): no file, no
+        /// row, nothing to tell; the Catalog starts it again once when the app returns.
+        case cut
     }
 
     private let catalog: any CatalogRepository
@@ -84,10 +87,11 @@ public struct OpenCatalogBookUseCase: Sendable {
     }
 
     /// A cancellation (also a step of a cancelled task failing with an error of its own) is
-    /// rethrown; a source that is down is its neutral text, not reported; anything else is
-    /// reported and told in fixed words.
+    /// rethrown; a download the system cut is `.cut`, not reported; a source that is down is its
+    /// neutral text, not reported; anything else is reported and told in fixed words.
     private func outcome(of error: any Error, _ book: CatalogBook) throws -> Outcome {
         if error is CancellationError || Task.isCancelled { throw CancellationError() }
+        if error is CatalogDownloadCutError { return .cut }
         if !(error is CatalogUnavailableError) {
             crashReporter.recordNonFatal(error, message: "Catalog download failed: \(book.id)")
         }

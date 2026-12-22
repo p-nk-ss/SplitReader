@@ -9,6 +9,12 @@ import Observation
 /// the crash report are its rules); `downloadingKey` is the book's `listKey`, so the same id in two
 /// sources is two books.
 ///
+/// A download the system cut in the background (`.cut`) starts again by itself, once, when the app
+/// returns to the foreground (`scenePhaseChanged(active: true)`, from `RootTabs`; the user's answer
+/// of 2026-12-19): the only download the app starts without a tap — the user asked for this one.
+/// The restart's own cut, a failure, the caller's cancel, or any Read tap in between ends it; one
+/// download at a time still holds, so it never duplicates one running.
+///
 /// One search at a time: a newer one (typing, Retry, another source) cancels the one running, and
 /// a superseded search writes nothing — neither its list nor its error (Kotlin's `ensureActive()`)
 /// — so the list and its label always belong to one finished search.
@@ -46,6 +52,12 @@ final class CatalogViewModel {
     /// Counts the searches asked for: only the latest one writes.
     @ObservationIgnored private var searchGeneration = 0
     @ObservationIgnored private var started = false
+    /// The scene is in the foreground (the app starts there); told by `scenePhaseChanged`.
+    @ObservationIgnored private var appActive = true
+    /// A book whose download the system cut, waiting for the app's return to be started again.
+    @ObservationIgnored private(set) var cutDownload: CatalogBook?
+    /// The download running or last run (read by the tests: the automatic restart has no caller).
+    @ObservationIgnored private(set) var downloadTask: Task<Void, Never>?
 
     /// A download's steps, for the tests' seam `onDownloadStep`.
     enum DownloadStep: Equatable {
@@ -155,14 +167,37 @@ final class CatalogViewModel {
     }
 
     /// Fetches `book` into the library and opens it, after the app start's sweep. Returns nil, and
-    /// does nothing, while another download runs.
+    /// does nothing, while another download runs. A tap drops a cut download still waiting for the
+    /// app's return (the reader has chosen again).
     @discardableResult
     func downloadAndOpen(_ book: CatalogBook) -> Task<Void, Never>? {
         guard downloadingKey == nil else { return nil }
+        cutDownload = nil
+        return download(book, restartsWhenCut: true)
+    }
+
+    /// The scene's phase: on the return to the foreground a download the system cut starts again
+    /// (its row shows the downloading state). Returns that download's task, nil when none starts.
+    @discardableResult
+    func scenePhaseChanged(active: Bool) -> Task<Void, Never>? {
+        appActive = active
+        return restartCutDownload()
+    }
+
+    /// Starts the cut download again, once: only in the foreground and when no download runs (a
+    /// running one keeps the single slot; the cut one is dropped, never queued).
+    private func restartCutDownload() -> Task<Void, Never>? {
+        guard appActive, let book = cutDownload else { return nil }
+        cutDownload = nil
+        guard downloadingKey == nil else { return nil }
+        return download(book, restartsWhenCut: false)
+    }
+
+    private func download(_ book: CatalogBook, restartsWhenCut: Bool) -> Task<Void, Never> {
         downloadingKey = book.listKey
         errorMessage = nil
         searchFailed = false
-        return Task { [startupSweep, openBook] in
+        let task = Task { [startupSweep, openBook] in
             onDownloadStep(.waitingForSweep)
             await startupSweep.value
             onDownloadStep(.opening)
@@ -183,8 +218,17 @@ final class CatalogViewModel {
             case .failed(let message):
                 errorMessage = message
                 searchFailed = false
+            case .cut:
+                // As a cancel: the row enabled again, no message. Started again once on the
+                // return (at once if the app is already back); a restart's own cut ends here.
+                if restartsWhenCut {
+                    cutDownload = book
+                    _ = restartCutDownload()
+                }
             }
         }
+        downloadTask = task
+        return task
     }
 
     func dismissError() {
