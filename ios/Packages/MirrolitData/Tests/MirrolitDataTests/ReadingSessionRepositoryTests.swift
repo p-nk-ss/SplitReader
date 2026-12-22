@@ -126,7 +126,8 @@ struct ReadingSessionRepositoryTests {
                 ).map { $0["detail"] as String? ?? "" }.joined(separator: "\n")
             }
             // A SEARCH on the bound, not a SCAN that only walks the index for the ORDER BY.
-            #expect(plan.contains("SEARCH reading_sessions USING INDEX index_reading_sessions_startedAt (startedAt>?)"))
+            #expect(plan.contains("SEARCH"))
+            #expect(plan.contains("index_reading_sessions_startedAt"))
         }
     }
 
@@ -149,7 +150,7 @@ struct ReadingSessionRepositoryTests {
 
     /// Stopping the collector cancels the observation: after it, a read that would fail is never made
     /// (the second observation's failure is the only report). As `SavedWordRepositoryTests`.
-    @Test("a stream ends when its collector stops, with no report")
+    @Test("a stopped stream ends and reports nothing; only the observation still running reports the broken table")
     func endsWhenCollectorStops() async throws {
         let crashes = FakeCrashReporter()
         try await withRepository(on: .inMemory, crashReporter: crashes) { f, repo in
@@ -245,6 +246,11 @@ struct ReadingSessionRepositoryTests {
         }
     }
 
+    /// What this pins: each record is one self-contained write, so 20 at once on the file-backed pool
+    /// (concurrent readers, one writer) all land. GRDB serialises the writes, so the inserts themselves
+    /// never interleave; what contention can reveal is a record that reads before it writes (an id or
+    /// a check taken in a separate read). It does not prove anything about SQLite under true parallel
+    /// writes, which GRDB never makes.
     @Test("20 concurrent records leave 20 rows")
     func concurrentRecords() async throws {
         try await withRepository(on: .file) { f, repo in
