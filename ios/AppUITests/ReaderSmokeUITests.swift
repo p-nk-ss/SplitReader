@@ -1018,7 +1018,7 @@ final class ReaderSmokeUITests: XCTestCase {
         waitForCards(app, [novel])
 
         // 1. The tab bar and the empty state.
-        XCTAssertEqual(tabNames(app), ["Library", "Catalog", "Words", "Settings"], "the tabs in order")
+        XCTAssertEqual(tabNames(app), ["Library", "Catalog", "Almanac", "Words", "Settings"], "the tabs in order")
         openWordsTab(app)
         let empty = element(app, "words_empty")
         let count = element(app, "words_count")
@@ -1324,7 +1324,7 @@ final class ReaderSmokeUITests: XCTestCase {
 
     /// The tab bar's buttons, left to right (a bar at the bottom on the iPhone, at the top on the iPad).
     private func tabNames(_ app: XCUIApplication) -> [String] {
-        let names: Set = ["Library", "Catalog", "Words", "Settings"]
+        let names: Set = ["Library", "Catalog", "Almanac", "Words", "Settings"]
         let bar = app.tabBars.firstMatch
         let buttons = (bar.exists ? bar.buttons : app.buttons).allElementsBoundByIndex
             .filter { names.contains($0.label) }
@@ -1355,6 +1355,154 @@ final class ReaderSmokeUITests: XCTestCase {
         }
         if !read { print("ReaderSmokeUITests.savedWords: the notice read \"\(shown)\", not \"\(text)\"") }
         return read
+    }
+
+    /// Reading sessions and the Almanac (Plan 4D) on `en-novel.epub`, no pack. `-debugSessionHeadStart
+    /// 300` makes every session 300 s plus the real time it lasted, so k sessions show N minutes with
+    /// 5k ≤ N ≤ 5k + ⌊E / 60⌋, E the test's own time from the first open to the last leave: a lost
+    /// session falls below 5k and a doubled one above the bound while E < 300 s. Nothing depends on the
+    /// date (no streak, no day count, no week bars), so a run across midnight passes. Existence, labels
+    /// and values only: no frames, no sizes.
+    func testAlmanac() {
+        XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        var app = launch(["-debugFreshData", "-debugImport", books("en-novel.epub"), "-debugSessionHeadStart", "300"])
+        waitForCards(app, [novel])
+
+        // 1. The tabs, the empty Almanac in every range, the Library with nothing read (J-LIB-10, ALM-005).
+        XCTAssertEqual(tabNames(app), ["Library", "Catalog", "Almanac", "Words", "Settings"], "the tabs in order")
+        openAlmanacTab(app)
+        let emptyTitle = element(app, "almanac_empty_title")
+        let weekChart = element(app, "almanac_week_chart")
+        XCTAssertTrue(emptyTitle.waitForExistence(timeout: 10), "the empty Almanac")
+        XCTAssertEqual(emptyTitle.label, "Open a book to start tracking your reading.")
+        XCTAssertFalse(weekChart.exists, "no week chart while empty")
+        for range in ["Month", "Year", "All time", "Week"] {
+            rangeButton(app, range).tap()
+            XCTAssertTrue(waitUntil(timeout: 3) { self.rangeButton(app, range).isSelected }, "precondition: \(range) selected")
+            XCTAssertTrue(emptyTitle.exists, "still empty on \(range)")
+            XCTAssertEqual(emptyTitle.label, "Open a book to start tracking your reading.", "on \(range)")
+            XCTAssertFalse(weekChart.exists, "no week chart on \(range)")
+        }
+        app.buttons["Library"].firstMatch.tap()
+        let streak = element(app, "library_streak")
+        let statsLine = element(app, "library_stats_line")
+        XCTAssertTrue(streak.waitForExistence(timeout: 10), "the streak ribbon")
+        XCTAssertFalse(statsLine.exists, "no summary line before any reading")
+        XCTAssertEqual(streak.label, "Start your streak")
+        XCTAssertEqual(streak.value as? String, "0/180m")
+
+        // 2. Two sessions: one ended by going to the background, one by Back.
+        let started = Date()
+        open(app, novel)
+        dragText(app, by: -200, hold: true) // the book is started: the Continue card shows later
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended,
+                      "precondition: the app went to the background")
+        app.activate()
+        XCTAssertTrue(probe(app).waitForExistence(timeout: 10), "precondition: the reader is back")
+        showBars(app)
+        back(app).tap()
+        var elapsed = Date().timeIntervalSince(started)
+        print("ReaderSmokeUITests.almanac: two sessions in \(Int(elapsed)) s")
+        XCTAssertLessThan(elapsed, 240, "too slow to tell a lost or doubled session")
+
+        // 3. The Library (k = 2): the line, the ribbon's ratio and "+N MIN TODAY", one N.
+        // The line shows the first session's minutes until the second's write lands: wait for the bound.
+        var n = -1
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            n = self.statsMinutes(statsLine)
+            return self.minutesInBound(n, sessions: 2, elapsed: elapsed)
+        }, "\(n) minutes for 2 sessions in \(Int(elapsed)) s: \(statsLine.exists ? statsLine.label : "no line")")
+        XCTAssertEqual(statsLine.label, "\(n) minutes of reading this week · 0 words saved.")
+        XCTAssertEqual(streak.value as? String, "\(n)/180m")
+        let today = element(app, "continue_minutes_today")
+        XCTAssertTrue(today.waitForExistence(timeout: 5), "+N MIN TODAY on the Continue card")
+        XCTAssertEqual(today.label, "+\(n) MIN TODAY")
+        screenshot(app, "library-summary")
+
+        // 4. The Almanac (k = 2).
+        openAlmanacTab(app)
+        let minutes = element(app, "almanac_stat_minutes")
+        XCTAssertTrue(minutes.waitForExistence(timeout: 10), "the minutes block")
+        XCTAssertEqual(minutes.label, "\(n) minutes")
+        XCTAssertEqual(minutes.value as? String, "of 180 this week")
+        XCTAssertEqual(element(app, "almanac_stat_pages").label, "\(2 * n) pages")
+        let heatmap = element(app, "almanac_heatmap")
+        scrollAlmanac(app, until: heatmap)
+        XCTAssertTrue((heatmap.value as? String ?? "").hasSuffix(" · \(n) MIN"), "the heatmap: \(heatmap.value ?? "-")")
+        let book = element(app, "almanac_book_0")
+        scrollAlmanac(app, until: book)
+        XCTAssertEqual(book.label, novel)
+        XCTAssertEqual(book.value as? String, "\(n)M")
+        let language = element(app, "almanac_lang_0")
+        scrollAlmanac(app, until: language)
+        XCTAssertEqual(language.label, "EN")
+        XCTAssertEqual(language.value as? String, "\(n) MIN")
+        screenshot(app, "almanac")
+        rangeButton(app, "All time").tap()
+        XCTAssertTrue(waitUntil(timeout: 3) { (minutes.value as? String) == "all time" },
+                      "All time: \(minutes.value ?? "-")")
+
+        // 5. A third session ended by going away, then the process killed (Review Focus 1). The kill
+        // comes `killGrace` after the app is reported in the background — about the earliest a person
+        // can swipe it away in the switcher. A kill at the very moment XCUITest reports the background
+        // (`sendToBackgroundAndTerminate`) comes before SwiftUI's `.background` phase has run the write:
+        // the session was seen lost that way in the simulator (and found at 1 s).
+        app.buttons["Library"].firstMatch.tap()
+        open(app, novel)
+        XCUIDevice.shared.press(.home)
+        elapsed = Date().timeIntervalSince(started)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended,
+                      "precondition: the app went to the background")
+        Thread.sleep(forTimeInterval: Self.killGrace)
+        app.terminate()
+        XCTAssertLessThan(elapsed, 240, "too slow to tell a lost or doubled session")
+        app = launch([])
+        openAlmanacTab(app)
+        let relaunched = element(app, "almanac_stat_minutes")
+        XCTAssertTrue(relaunched.waitForExistence(timeout: 10), "the minutes block after the relaunch")
+        var m = -1
+        XCTAssertTrue(waitUntil(timeout: 5) {
+            m = Int(relaunched.label.split(separator: " ").first ?? "") ?? -1
+            return self.minutesInBound(m, sessions: 3, elapsed: elapsed)
+        }, "\(relaunched.label) for 3 sessions in \(Int(elapsed)) s")
+    }
+
+    /// `testAlmanac`'s pause between the app reported in the background and its kill.
+    private static let killGrace: TimeInterval = 2
+
+    private func openAlmanacTab(_ app: XCUIApplication) {
+        let tab = app.buttons["Almanac"].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 10), "the Almanac tab")
+        tab.tap()
+        XCTAssertTrue(element(app, "almanac_range").waitForExistence(timeout: 10), "the Almanac tab opens")
+    }
+
+    /// The range picker's segment `label`.
+    private func rangeButton(_ app: XCUIApplication, _ label: String) -> XCUIElement {
+        element(app, "almanac_range").buttons[label].firstMatch
+    }
+
+    /// Short drags up on the Almanac until `target` is in the tree (at most six).
+    private func scrollAlmanac(_ app: XCUIApplication, until target: XCUIElement) {
+        let window = app.windows.firstMatch
+        for _ in 0..<6 where !target.exists {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+                .press(forDuration: 0.2, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+        }
+        XCTAssertTrue(target.exists, "precondition: \(target) in the tree")
+    }
+
+    /// N of "N minutes of reading this week · 0 words saved.", or -1.
+    private func statsMinutes(_ line: XCUIElement) -> Int {
+        guard line.exists, let match = line.label.firstMatch(of: /^(\d+) minutes? of reading this week/) else { return -1 }
+        return Int(match.1) ?? -1
+    }
+
+    /// 5k ≤ n ≤ 5k + ⌊elapsed / 60⌋: each of k sessions has `-debugSessionHeadStart 300`'s 5 minutes.
+    private func minutesInBound(_ n: Int, sessions k: Int, elapsed: TimeInterval) -> Bool {
+        n >= 5 * k && n <= 5 * k + Int(elapsed / 60)
     }
 
     /// Bookmarks (Plan 4A): the top bar's button and its sheet — add, the list, a jump, remove, a
