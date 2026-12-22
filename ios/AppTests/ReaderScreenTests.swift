@@ -420,7 +420,8 @@ struct ReaderScreenSpeechTests {
                 #expect(synthesizer.calls == [.speak(text: "run", code: "en")], "closing the bubble touched the speech")
             }
             for _ in 0..<300 where made.viewModel != nil { try? await Task.sleep(for: .milliseconds(10)) }
-            #expect(made.viewModel == nil, "the reader's view model outlived its screen")
+            // Precondition of the rig's own check that its composition was let go.
+            try #require(made.viewModel == nil, "precondition: the reader's view model outlived its screen")
         }
     }
 

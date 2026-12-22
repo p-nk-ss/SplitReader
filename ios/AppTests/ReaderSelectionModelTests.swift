@@ -1125,7 +1125,6 @@ struct ReaderSelectionModelTests {
 
             speech.listen(from: model)
 
-            #expect(synthesizer.spokenCodes == [])
             #expect(synthesizer.calls == [.stop])
             #expect(speech.notice.text == "No voice for this language")
         }
