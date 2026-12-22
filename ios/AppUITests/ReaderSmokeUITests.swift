@@ -1191,10 +1191,14 @@ final class ReaderSmokeUITests: XCTestCase {
         let rateValue = element(app, "settings_tts_rate_value")
         XCTAssertEqual(rateValue.label, "×1.00", "the default rate")
         XCTAssertEqual(element(app, "settings_tts_pitch_value").label, "×1.00", "the default pitch")
-        // The tree holds the rows on screen only: Read aloud and About here, then Storage and Read
-        // aloud after short drags back up.
-        XCTAssertEqual(settingsHeaders(app).filter { $0 != "storage" }, ["read aloud", "about"], "Read aloud above About")
+        // The tree holds the rows on screen only: Read aloud and About after short drags down (until
+        // About is in the tree), then Storage and Read aloud after short drags back up.
         let form = app.collectionViews.firstMatch
+        for _ in 0..<6 where !settingsHeaders(app).contains("about") {
+            form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+                .press(forDuration: 0.2, thenDragTo: form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+        }
+        XCTAssertEqual(settingsHeaders(app).filter { $0 != "storage" }, ["read aloud", "about"], "Read aloud above About")
         for _ in 0..<6 where !settingsHeaders(app).starts(with: ["storage", "read aloud"]) {
             form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
                 .press(forDuration: 0.2, thenDragTo: form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
@@ -1202,10 +1206,14 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertEqual(Array(settingsHeaders(app).prefix(2)), ["storage", "read aloud"], "Read aloud below Storage")
         scrollSettings(app, to: testVoice)
         app.sliders["settings_tts_rate"].adjust(toNormalizedSliderPosition: 1.0)
-        XCTAssertTrue(waitUntil(timeout: 3) { rateValue.label != "×1.00" }, "the rate slider moves the value: \(rateValue.label)")
-        let r = rateValue.label
-        let rate = Double(r.dropFirst()) ?? -1
-        print("ReaderSmokeUITests.readAloud: rate \(r)")
+        // Moved to its end the slider reads ×2.00 on the iPhone; the iPad's synthesized drag stops a
+        // little short (×1.98 seen), so "near its end" is what is asserted.
+        var rate = 0.0
+        XCTAssertTrue(waitUntil(timeout: 3) {
+            rate = Double(rateValue.label.dropFirst()) ?? 0
+            return rate >= 1.9
+        }, "the rate slider moved near its end: \(rateValue.label)")
+        print("ReaderSmokeUITests.readAloud: rate \(rateValue.label)")
         testVoice.tap()
         XCTAssertTrue(noticeReads(app, "No voice for this language"), "Test voice speaks the target, German: no voice")
         XCTAssertEqual(speechNow(app), "", "… and nothing is spoken")
@@ -1219,9 +1227,15 @@ final class ReaderSmokeUITests: XCTestCase {
         print("ReaderSmokeUITests.readAloud: \"\(w)\"")
         XCTAssertTrue(listen.exists, "the bubble has Listen")
         listen.tap()
-        let expectedRate = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), min(0.5 * rate, 1.0))
-        XCTAssertTrue(speechReads(app, "debug.en|\(expectedRate)|1.00|\(w)|speaking"),
-                      "Listen speaks the word in English at half of \(r): \(speechNow(app))")
+        // The utterance's rate is 0.5 × the stored rate (at most 1.00). The label rounds the stored
+        // value to 0.005 and the probe its own to 0.005, so they agree within 0.0025 + 0.005.
+        let expected = min(0.5 * rate, 1.0)
+        XCTAssertTrue(waitUntil(timeout: 3) {
+            let parts = self.speechNow(app).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 5, let spoken = Double(parts[1]) else { return false }
+            return parts[0] == "debug.en" && abs(spoken - expected) <= 0.0075 && parts[2] == "1.00"
+                && parts[3] == w && parts[4] == "speaking"
+        }, "Listen speaks \"\(w)\" in English at about \(expected): \(speechNow(app))")
         XCTAssertTrue(popup.exists, "the bubble stays after Listen")
 
         // 3. The stops: leaving the reader, then the app going to the background.
@@ -1232,10 +1246,10 @@ final class ReaderSmokeUITests: XCTestCase {
         openTranslated(app)
         pressWord(app, wordTarget(app))
         listen.tap()
-        XCTAssertTrue(speechEnds(app, "|speaking"), "Listen again: \(speechNow(app))")
+        XCTAssertTrue(speechEnds(app, "|speaking"), "precondition: Listen again: \(speechNow(app))")
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended,
-                      "the app went to the background")
+                      "precondition: the app went to the background")
         app.activate()
         XCTAssertTrue(speechEnds(app, "|stopped"), "going to the background stops the speech: \(speechNow(app))")
 

@@ -148,6 +148,24 @@ struct AppContainerTests {
         }
     }
 
+    @Test("Words' Pronounce and Settings' Test voice speak through the container's one synthesizer")
+    func wordsAndSettingsSpeech() async throws {
+        let speech = FakeSpeechSynthesizer()
+        try await withContainer(plant: { _ in () }, speech: speech) { container, _ in
+            let word = SavedWord(
+                word: "ferry", sourceLang: "en", targetLang: "de", translation: "Fähre", bookUri: nil,
+                bookTitle: "B", chapterIndex: 0, paragraphIndex: 0, contextSnippet: "")
+            container.wordsViewModel.pronounce(word)
+            #expect(speech.calls == [.speak(text: "ferry", code: "en")], "Words speaks through the container's synthesizer")
+
+            let settings = container.settingsViewModel
+            settings.testVoice()
+            #expect(speech.calls.count == 2, "Settings speaks through the container's synthesizer: \(speech.calls)")
+            #expect(speech.calls.last == .speak(
+                text: SettingsViewModel.voiceSample(for: settings.target), code: settings.target.code))
+        }
+    }
+
     @Test("a file opened from another app goes through the container to the library's view model")
     func incomingFilesHandOff() async throws {
         try await withContainer(plant: { paths in
