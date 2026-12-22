@@ -42,8 +42,21 @@ struct WordBubbleTests {
         #expect(Self.make(.translating(downloadProgress: .infinity)).body == .progress("Translating…"))
         // The state's own text, whatever its source (a use case's short error, a lookup reason).
         #expect(Self.make(.failed("DeepL API key isn't set")).body == .failed("DeepL API key isn't set"))
-        #expect(Self.make(.failed("Already in German"), type: .sentence)
+        #expect(Self.make(.unavailable("Already in German"), type: .sentence)
             == WordBubbleContent(header: "SENTENCE", selected: "run", body: .failed("Already in German")))
+    }
+
+    @Test("Retry only after a failed or refused lookup, for a word and a sentence; never loading, translated or not looked up")
+    func retryOnlyWhenFailed() {
+        #expect(Self.make(.failed("DeepL API key isn't set")).retry)
+        #expect(Self.make(.failed("Translation was interrupted — tap Retry"), type: .sentence).retry)
+        #expect(Self.make(.failed("Translation was interrupted — tap Retry"), type: .sentence).showsChips)
+        #expect(!Self.make(.unavailable("Already in German")).retry)
+        #expect(!Self.make(.unavailable("Already in German"), type: .sentence).showsChips)
+        #expect(!Self.make(.pending).retry)
+        #expect(!Self.make(.translating(downloadProgress: nil)).retry)
+        #expect(!Self.make(.translating(downloadProgress: 0.5)).retry)
+        #expect(!Self.make(.ready(text: "laufen", notice: nil)).retry)
     }
 
     @Test("a translation from another translator carries the fallback strip's line; none without the reader's source")
@@ -82,11 +95,11 @@ struct WordBubbleTests {
         let pending = Self.make(.pending)
         let translating = Self.make(.translating(downloadProgress: nil))
         let ready = Self.make(.ready(text: "laufen", notice: nil))
-        let failed = Self.make(.failed("Translation was interrupted — tap the word again"))
+        let failed = Self.make(.failed("Translation was interrupted — tap Retry"))
         #expect(WordBubbleContent.announcement(from: nil, to: translating) == "WORD: run. Translating…")
         #expect(WordBubbleContent.announcement(from: translating, to: ready) == "laufen")
         #expect(WordBubbleContent.announcement(from: translating, to: failed)
-            == "Translation was interrupted — tap the word again")
+            == "Translation was interrupted — tap Retry")
         #expect(WordBubbleContent.announcement(from: ready, to: ready) == nil)
         #expect(WordBubbleContent.announcement(from: ready, to: pending) == nil)
         #expect(WordBubbleContent.announcement(from: pending, to: translating) == nil)
@@ -238,6 +251,51 @@ struct WordBubbleTests {
         }
         #expect(height(.hidden) < height(.enabled))
         #expect(height(.disabled) == height(.enabled))
+    }
+
+    private func withFailedBubble(
+        type: SelectionType, calls: Calls, _ body: (HostedTree) async throws -> Void
+    ) async throws {
+        let content = WordBubbleContent.make(
+            Self.selection(.failed("Translation was interrupted — tap Retry"), type: type), source: .english, target: .german)
+        let bubble = WordBubble(
+            content: content, palette: Self.palette, maxHeight: 400,
+            onSave: { calls.all.append("save") }, onRetry: { calls.all.append("retry") },
+            onClose: { calls.all.append("close") })
+        try await HostedTree.host(UIHostingController(rootView: bubble), size: Self.hostSize, body)
+    }
+
+    @Test("a failed word's bubble has Retry, enabled, at least 44 pt tall, before a disabled Save; activating it calls onRetry once")
+    func retryChip() async throws {
+        let calls = Calls()
+        try await withFailedBubble(type: .word, calls: calls) { tree in
+            await tree.settle { _ in tree.element("word_bubble_retry") != nil }
+            let retry = try #require(tree.element("word_bubble_retry"))
+            #expect(retry.label == "Retry")
+            #expect(retry.enabled)
+            #expect(retry.traits.contains(.button))
+            #expect(retry.node.accessibilityFrame.height >= 44, "\(retry.node.accessibilityFrame)")
+            let save = try #require(tree.element("word_popup_save"))
+            #expect(!save.enabled)
+            #expect(retry.node.accessibilityFrame.maxX <= save.node.accessibilityFrame.minX)
+
+            _ = retry.node.accessibilityActivate()
+            #expect(calls.all == ["retry"])
+        }
+    }
+
+    @Test("a failed sentence's bubble has Retry and no Save; a translated word's has Save and no Retry")
+    func retryChipRow() async throws {
+        try await withFailedBubble(type: .sentence, calls: Calls()) { tree in
+            await tree.settle { _ in tree.element("word_bubble_retry") != nil }
+            #expect(tree.element("word_bubble_retry") != nil)
+            #expect(tree.element("word_popup_save") == nil)
+        }
+        try await withBubble(.enabled) { tree in
+            await tree.settle { _ in tree.element("word_popup_save") != nil }
+            #expect(tree.element("word_popup_save") != nil)
+            #expect(tree.element("word_bubble_retry") == nil)
+        }
     }
 
     /// The bubble's frame, as laid out.

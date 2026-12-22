@@ -264,7 +264,7 @@ struct ReaderSelectionModelTests {
             let model = await Self.quietDeeplModel(rig)
             model.receive(Self.notes([1: .needsModel(.german, .bergamot)]))
             model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
-            await eventually { model.selection?.translation == .failed("German paragraph — tap Download and translate beside it") }
+            await eventually { model.selection?.translation == .unavailable("German paragraph — tap Download and translate beside it") }
             let selected = model.selection
 
             model.receive(Self.notes([1: .needsModel(.german, .system)]))
@@ -284,6 +284,7 @@ struct ReaderSelectionModelTests {
             await eventually {
                 if case .ready = model.selection?.translation { return true }
                 if case .failed = model.selection?.translation { return true }
+                if case .unavailable = model.selection?.translation { return true }
                 return false
             }
 
@@ -323,7 +324,7 @@ struct ReaderSelectionModelTests {
 
             model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 6)
 
-            await eventually { model.selection?.translation == .failed("German paragraph — tap Download and translate beside it") }
+            await eventually { model.selection?.translation == .unavailable("German paragraph — tap Download and translate beside it") }
             #expect(model.selection?.word == "Ein")
             await settle(.milliseconds(100))
             #expect(Array(rig.bridge.texts.dropFirst(texts)) == [], "the lookup reached a translator")
@@ -583,6 +584,78 @@ struct ReaderSelectionModelTests {
             }
             await settle(.milliseconds(100))
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup started a download")
+        }
+    }
+
+    // MARK: - Retry and the reader's recovery (batch 2, A3 and A4)
+
+    private static let enDeMissing = SelectionTranslation.failed(
+        "Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
+
+    @Test("the bubble's Retry asks a failed lookup again once, never downloading; with the pack there it translates")
+    func bubbleRetry() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.fetcher.offline = true
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { model.selection?.translation == Self.enDeMissing }
+            rig.fetcher.offline = false
+            let log = rig.log.all.count
+
+            model.retrySelection()
+            #expect(model.selection?.translation == .translating(downloadProgress: nil))
+            await eventually { model.selection?.translation == Self.enDeMissing }
+            await settle(.milliseconds(100))
+            #expect(Array(rig.log.all.dropFirst(log)) == [], "the Retry started a download")
+
+            try await Self.install(rig)
+            let texts = rig.bridge.texts.count
+            model.retrySelection()
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
+            #expect(Array(rig.bridge.texts.dropFirst(texts)) == ["run"])
+        }
+    }
+
+    @Test("the reader's Retry downloads the pack and translates again: a failed lookup of the book's pair is asked once more by itself")
+    func recoveryAfterTheReadersRetry() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.fetcher.offline = true
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { model.selection?.translation == Self.enDeMissing }
+            rig.fetcher.offline = false
+
+            model.retry()
+
+            await eventually { model.snapshot.text(0, 0) == "[en-de]run fast now" }
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
+            await settle(.milliseconds(200))
+            #expect(rig.bridge.texts.filter { $0 == "run" }.count == 1, "the lookup was asked more than once: \(rig.bridge.texts)")
+        }
+    }
+
+    /// The pack the bubble said was missing is downloaded by the reader's own retry on the return
+    /// from the background (ruling R7), and the reader translates again.
+    @Test("a failed lookup is asked again once the pack it waited for has downloaded on the return and the reader translates")
+    func recoveryAfterTheReturn() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.fetcher.offline = true
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { model.selection?.translation == Self.enDeMissing }
+            rig.fetcher.offline = false
+
+            model.backgrounded()
+            model.foregrounded()
+
+            await eventually { model.snapshot.text(0, 0) == "[en-de]run fast now" }
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
         }
     }
 

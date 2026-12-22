@@ -52,6 +52,13 @@ extension ReaderTranslationModel {
         selectionTranslator.dragEnd()
     }
 
+    /// The bubble's Retry: a failed lookup is asked again once, as a new press asks (the translator's
+    /// own source, target and provider; nothing prepared). Nothing while loading or translated.
+    func retrySelection() {
+        guard !isClosed else { return }
+        selectionTranslator.retry()
+    }
+
     /// Drops the selection and cancels its request.
     func clearSelection() {
         selectionTranslator.clear()

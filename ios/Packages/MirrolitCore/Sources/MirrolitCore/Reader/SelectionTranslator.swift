@@ -11,12 +11,17 @@ import Foundation
 /// own download of the pair, the lookup mirrors that download's progress until it ends and asks once
 /// more (still without preparing): the pack is then there, or the lookup fails with
 /// `packMissingText`. Only the reader fetches.
+///
+/// A failed lookup (`.failed`) is asked again, the same way and still without preparing, on the
+/// bubble's Retry (`retry`) and once when the reader's own translation of the same pair recovers
+/// (`readerRecovered`, called by the reader's translation model); a second failure waits for the next
+/// of either. A selection that is not looked up (`.unavailable`) has neither.
 @MainActor public final class SelectionTranslator {
     /// A selection's text when its language can't be translated and the caller gave no reason.
     static let untranslatableText = "This book's language can't be translated yet — choose it in the language menu"
     /// The request ended with neither an answer nor an error, and not because this translator
     /// cancelled it.
-    static let interruptedText = "Translation was interrupted — tap the word again"
+    static let interruptedText = "Translation was interrupted — tap Retry"
 
     /// What the bubble says for a System pair whose languages iOS has not downloaded (an iOS state:
     /// Android has none). The download itself is the reader banner's, never the bubble's.
@@ -107,6 +112,25 @@ import Foundation
         launch(current)
     }
 
+    /// The bubble's Retry: a failed selection is asked again, once, as a new press asks (the same
+    /// source, target and provider, `detectParagraphs: false`, never preparing). Nothing for any other
+    /// state: no Retry shows while loading, with a translation, or for an `.unavailable` selection.
+    public func retry() {
+        guard var current = state, case .failed = current.translation else { return }
+        current.translation = .translating(downloadProgress: nil)
+        state = current
+        launch(current)
+    }
+
+    /// The reader's own translation of `source` → `target` works again after it had failed or waited
+    /// for a pack (the reader's translation model calls this once per such recovery): a failed
+    /// selection of that same pair is asked again once, as `retry` asks. Nothing for another pair or
+    /// a selection that is not failed (one loading, translated, unavailable, or none).
+    public func readerRecovered(source: Language, target: Language) {
+        guard let state, case .failed = state.translation, self.source == source, self.target == target else { return }
+        retry()
+    }
+
     /// Cancels any request and drops the selection.
     public func clear() {
         requestTask?.cancel()
@@ -119,7 +143,7 @@ import Foundation
         request += 1
         let mine = request
         guard let source else {
-            apply(mine, selection, .failed(untranslatable ?? Self.untranslatableText))
+            apply(mine, selection, .unavailable(untranslatable ?? Self.untranslatableText))
             return
         }
         let (translateText, target, provider) = (translateText, target, provider)

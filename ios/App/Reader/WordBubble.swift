@@ -35,6 +35,12 @@ struct WordBubbleContent: Equatable {
     let selected: String
     let body: Body
     var save: SaveButton = .hidden
+    /// "Retry" (`word_bubble_retry`): only for a failed or refused lookup (`.failed`), never while
+    /// loading, with a translation, or for a selection that is not looked up (`.unavailable`).
+    var retry = false
+
+    /// The chip row shows: Save (a WORD selection) or Retry.
+    var showsChips: Bool { save != .hidden || retry }
 
     /// The bubble for `s`. `source` and `target` are the reader's languages: the fallback line names
     /// them as the reader's fallback strip does (Kotlin passes the reader's `sourceLang` and
@@ -58,11 +64,13 @@ struct WordBubbleContent: Equatable {
                         requested: note.requested, servedBy: note.servedBy, reason: note.reason, source: $0, target: target)
                 }
             })
-        case .failed(let message):
+        case .failed(let message), .unavailable(let message):
             .failed(message)
         }
         let save: SaveButton = s.type == .sentence ? .hidden : canSave ? .enabled : .disabled
-        return WordBubbleContent(header: s.type == .word ? "WORD" : "SENTENCE", selected: s.word, body: body, save: save)
+        let retry = if case .failed = s.translation { true } else { false }
+        return WordBubbleContent(
+            header: s.type == .word ? "WORD" : "SENTENCE", selected: s.word, body: body, save: save, retry: retry)
     }
 
     /// What VoiceOver says when the bubble goes from `old` to `new`: the whole bubble when it appears,
@@ -81,8 +89,9 @@ struct WordBubbleContent: Equatable {
 }
 
 /// The bubble (reader notes §7.3): `bg2`, a 1 pt `edge`, radius 14, 16 pt inside, 10 pt between
-/// the parts. Header and Close, the selected text (6 lines at most), a rule, the body, and unless
-/// Save is hidden a rule and the chip row (`ReaderPane.kt:252-268`). Taps on it
+/// the parts. Header and Close, the selected text (6 lines at most), a rule, the body, and when it
+/// has a chip (Retry after a failure, Save for a WORD) a rule and the chip row
+/// (`ReaderPane.kt:252-268`; Retry is iOS's). Taps on it
 /// never reach the list (it is reader chrome). When the bubble is taller than `maxHeight`
 /// the text between the header and the chip row scrolls; the header and the chip row stay whole. Every part has its own accessibility id; the container's
 /// (`reader_word_popup`) only contains them.
@@ -93,6 +102,8 @@ struct WordBubble: View {
     let maxHeight: CGFloat
     /// The Save chip's action (declared before `onClose`, so a trailing closure stays Close).
     var onSave: () -> Void = {}
+    /// The Retry chip's action.
+    var onRetry: () -> Void = {}
     let onClose: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -117,7 +128,7 @@ struct WordBubble: View {
                     details
                     ScrollView { details }
                 }
-                if content.save != .hidden {
+                if content.showsChips {
                     rule
                     chips.fixedSize(horizontal: false, vertical: true)
                 }
@@ -179,11 +190,18 @@ struct WordBubble: View {
         }
     }
 
-    /// The chip row (`ReaderPane.kt:252-268`): Save only until 4C puts Listen before it.
+    /// The chip row (`ReaderPane.kt:252-268`): Retry after a failure (iOS's), then Save for a WORD
+    /// (4C puts Listen before Save).
     private var chips: some View {
         HStack(spacing: Self.chipSpacing) {
-            BubbleChip(label: "Save", enabled: content.save == .enabled, palette: palette, action: onSave)
-                .accessibilityIdentifier("word_popup_save")
+            if content.retry {
+                BubbleChip(label: "Retry", enabled: true, palette: palette, action: onRetry)
+                    .accessibilityIdentifier("word_bubble_retry")
+            }
+            if content.save != .hidden {
+                BubbleChip(label: "Save", enabled: content.save == .enabled, palette: palette, action: onSave)
+                    .accessibilityIdentifier("word_popup_save")
+            }
         }
     }
 

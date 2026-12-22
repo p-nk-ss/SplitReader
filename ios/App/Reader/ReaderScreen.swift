@@ -192,7 +192,8 @@ private struct ReaderReady: View {
                     // Save keeps the selection (Kotlin's `onSaveWord` does not dismiss).
                     WordBubble(
                         content: bubble, palette: palette, maxHeight: maxHeight,
-                        onSave: { viewModel.wordSaver?.save(saveRequest) }
+                        onSave: { viewModel.wordSaver?.save(saveRequest) },
+                        onRetry: { translation?.retrySelection() }
                     ) {
                         translation?.clearSelection()
                     }

@@ -229,6 +229,11 @@ final class ReaderTranslationModel {
     /// The engine was asked to retry: its next state counts as a change even when it equals the last
     /// one received (the same error again, the states between skipped by the newest-only stream).
     @ObservationIgnored private var retryAsked = false
+    /// The reader's translation stopped working or waited for its model since it last translated: a
+    /// failure (shown or not), "Preparing translation…" or System's needs-download banner. The next
+    /// new translation is a recovery (`receive`), which a failed word lookup of that pair answers by
+    /// asking once more (`SelectionTranslator.readerRecovered`); then it is cleared.
+    @ObservationIgnored private var readerFailing = false
 
     /// A reset of the engine's translations (a new open, a close, another target) was asked and the
     /// engine has not answered it yet: its translations are in the old language, never shown again.
@@ -752,6 +757,11 @@ final class ReaderTranslationModel {
             stateChanged(next.state)
         }
         publish()
+        // After `publish`: a selection the new notes make stale is gone before it could be asked again.
+        if readerFailing, !awaitingReset, let source, Self.translatedCount(next) > Self.translatedCount(before) {
+            readerFailing = false
+            selectionTranslator.readerRecovered(source: source, target: target)
+        }
     }
 
     private func stateChanged(_ state: TranslationState) {
@@ -797,6 +807,7 @@ final class ReaderTranslationModel {
             if cutByBackground, !persistent {
                 // Most likely the system's own cut of a download in the background: not shown.
                 setBanner(.none)
+                readerFailing = true
                 if returnedSinceCut {
                     // Back already: asked again once, then the flag is spent.
                     cutByBackground = false
@@ -892,6 +903,10 @@ final class ReaderTranslationModel {
     private func setBanner(_ value: Banner) {
         preparingTimer?.cancel()
         preparingTimer = nil
+        switch value {
+        case .preparing, .failed, .needsDownload: readerFailing = true
+        case .none, .translating: break
+        }
         if banner != value { didChangeBanner?(value) }
         banner = value
     }
