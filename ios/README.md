@@ -569,7 +569,7 @@ under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the la
 6. The voice is chosen: the system's voice for the code, else an installed voice of the language (same tag, then the device's region, then the likely region, then any); never a novelty or personal voice.
 7. Stored rate and pitch are clamped on read too (NaN reads as the default).
 8. The value label is always "×1.00" with a full stop (`en_US_POSIX`).
-9. The system's look with Android's copy: Listen a 44 pt `BubbleChip`, Pronounce with `headphones`, `Slider`s, the Settings notice 16 pt above the bottom safe area.
+9. The system's look with Android's copy: Listen a `BubbleChip` at least 44 pt tall, Pronounce with `headphones`, `Slider`s, the Settings notice 16 pt above the bottom safe area.
 10. "Read aloud" sits after Storage and before About (Android has no About: there it is before Premium).
 11. No pending utterance: the synthesizer takes a word at once (it is created on the first one).
 
