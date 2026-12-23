@@ -123,7 +123,8 @@ struct AlmanacViewModelTests {
         await task.value
     }
 
-    private static var horizon: Int64 { now - 3650 * day }
+    /// The window's repository bound: 3650 calendar days, today included → the day before the first, 00:00 UTC.
+    private static var horizon: Int64 { utc(2026, 12, 21, 0) - 3650 * day }
 
     // MARK: - The streams and the figures
 
@@ -238,14 +239,14 @@ struct AlmanacViewModelTests {
         #expect(h.sessions.calls == [.observe(since: Self.horizon)])
         #expect(h.words.calls == [.observeAll])
 
-        let later = Self.now + Self.hour
+        let later = Self.now + Self.day
         h.clock.now = later
         h.sessions.seed(Self.sessions + [Self.session(at: later - 60_000, seconds: 300)])
         h.words.seed(Self.words + [Self.word(9, savedAt: later - 60_000)])
         h.pauses.open()
 
         await eventually { h.viewModel.figures.rangeMinutes == 35 && h.viewModel.figures.rangeWords == 2 }
-        #expect(h.sessions.calls == [.observe(since: Self.horizon), .observe(since: later - 3650 * Self.day)])
+        #expect(h.sessions.calls == [.observe(since: Self.horizon), .observe(since: Self.horizon + Self.day)])
         #expect(h.words.calls == [.observeAll, .observeAll])
         #expect(h.viewModel.figures == h.expected(.week))
         await Self.stop(task)

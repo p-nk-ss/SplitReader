@@ -33,7 +33,8 @@ struct LibrarySummaryModelTests {
     }
 
     /// The Task 3 Library data (LibrarySummaryTests.make): today 09:00 20 min, yesterday 23:50 10 min,
-    /// the 18th 10 min; words a day and 8 days ago → 40 minutes, 1 word, a 2-day streak, 30 min today.
+    /// the 18th 10 min; words a day and 8 days ago → 40 minutes, 1 word, a 2-day streak, 20 min today (since
+    /// midnight: yesterday 23:50 is yesterday's).
     private static let sessions = [
         session(1, at: utc(2026, 12, 21, 9), seconds: 1200),
         session(2, at: utc(2026, 12, 20, 23, 50), seconds: 600),
@@ -109,7 +110,8 @@ struct LibrarySummaryModelTests {
         await task.value
     }
 
-    private static var horizon: Int64 { now - 365 * day }
+    /// The window's repository bound: 365 calendar days, today included → the day before the first, 00:00 UTC.
+    private static var horizon: Int64 { utc(2026, 12, 21, 0) - 365 * day }
 
     @Test("not loaded until both streams have delivered once; loaded stays after follow ends")
     func loadedAfterBothStreams() async throws {
@@ -145,7 +147,7 @@ struct LibrarySummaryModelTests {
         #expect(h.model.summary.weeklyMinutes == 40)
         #expect(h.model.summary.savedWordsThisWeek == 1)
         #expect(h.model.summary.streakDays == 2)
-        #expect(h.model.summary.minutesToday == 30)
+        #expect(h.model.summary.minutesToday == 20)
         await Self.stop(task)
     }
 
@@ -158,7 +160,7 @@ struct LibrarySummaryModelTests {
         try await h.sessions.record(Self.session(9, at: Self.now - Self.hour, seconds: 300))
 
         await eventually { h.model.summary.weeklyMinutes == 45 }
-        #expect(h.model.summary.minutesToday == 35)
+        #expect(h.model.summary.minutesToday == 25)
         #expect(h.model.summary == h.expected)
         await Self.stop(task)
     }
@@ -196,14 +198,14 @@ struct LibrarySummaryModelTests {
         #expect(h.sessions.calls == [.observe(since: Self.horizon)])
         #expect(h.words.calls == [.observeAll])
 
-        let later = Self.now + Self.hour
+        let later = Self.now + Self.day
         h.clock.now = later
         h.sessions.seed(Self.sessions + [Self.session(9, at: later - 60_000, seconds: 300)])
         h.words.seed(Self.words + [Self.word(9, savedAt: later - 60_000)])
         h.pauses.open()
 
         await eventually { h.model.summary.weeklyMinutes == 45 && h.model.summary.savedWordsThisWeek == 2 }
-        #expect(h.sessions.calls == [.observe(since: Self.horizon), .observe(since: later - 365 * Self.day)])
+        #expect(h.sessions.calls == [.observe(since: Self.horizon), .observe(since: Self.horizon + Self.day)])
         #expect(h.words.calls == [.observeAll, .observeAll])
         #expect(h.model.summary == h.expected)
         await Self.stop(task)

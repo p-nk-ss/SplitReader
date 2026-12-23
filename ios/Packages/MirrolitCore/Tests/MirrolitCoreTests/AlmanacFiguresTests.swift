@@ -111,9 +111,9 @@ import Testing
         #expect(Self.figures([F.session(at: Self.now - 3 * F.day, seconds: 60)], .week).hasData)
     }
 
-    @Test("the week starts exactly now − 7 × 24 h")
+    @Test("the week starts at midnight six calendar days before today")
     func windowEdge() {
-        let edge = Self.now - 7 * F.day
+        let edge = F.utc(2026, 12, 15, 0, 0, 0)
         #expect(Self.figures([F.session(at: edge, seconds: 120)], .week).rangeMinutes == 2)
         #expect(Self.figures([F.session(at: edge - 1, seconds: 120)], .week).rangeMinutes == 0)
     }

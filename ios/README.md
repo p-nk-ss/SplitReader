@@ -553,10 +553,15 @@ ordered by `startedAt`, then id, on `index_reading_sessions_startedAt`); every f
 MirrolitCore (`ReadingStats`, `AlmanacFigures`, `LibrarySummary`) with an injected `now` and
 `Calendar` (the app passes the clock and `.current`). A session counts wholly on the local day it
 started (a `ReadingDay` key in the calendar's time zone, never `startOfDay`); seconds are summed per
-day, book or language, then divided by 60. The windows are Android's rolling 24-hour periods, all
-computed in `ReadingStats.since`: Week, Month, Year and All time are the last 7, 30, 365 and 3650 ×
-24 h; the Library's "this week" the last 7 × 24 h and "+N MIN TODAY" the last 24 h (the plan's open
-question 1 asks whether to count calendar days instead). The figures are recomputed from the clock on
+day, book or language, then divided by 60. The windows are calendar days (the user's answer of
+2026-12-23; Android: rolling 24-hour periods), all computed in `ReadingStats.since` as a
+`StatsWindow` (its first `ReadingDay`): today is since local midnight; Week, Month, Year and All time
+are today and the 6, 29, 364 and 3649 days before; the Library's "this week" (minutes and words) is
+the Week's, "+N MIN TODAY" today's — at 08:00 last night's session is not today's. A session over
+midnight counts wholly on the day it started; a day whose midnight does not exist (daylight saving
+starting at 00:00, Cairo or Santiago) starts at its first instant. The repository is asked for the
+rows since the day before the first day at 00:00 UTC (`queryBound`, earlier than that day in any
+time zone) and Core keeps those on the window's days. The figures are recomputed from the clock on
 every list, on a range change, when the screen appears and when the scene becomes active.
 
 **The Almanac tab** (`chart.bar`, between Catalog and Words) follows the sessions of the last 3650
@@ -608,6 +613,7 @@ did-enter-background, the write's task waited about 256 ms for the main actor af
 9. Language badges use `Language.badge` ("UA" for Ukrainian; Android "UK"); otherwise Android's `languageBadge`.
 10. The figures follow the clock: every window and "today" is recomputed on each list, range change, appearance and activation.
 11. The system look: a navigation title and a segmented range picker in place of Android's header, Android's cards and fonts, a Swift Charts week chart without axes, a `Canvas` heatmap as one accessibility element, the `chart.bar` icon; the Library's summary as the first rows of its scroll.
+12. Every window counts calendar days (today since local midnight, a week = today and the six days before; Android: rolling 24-hour periods; the user's answer of 2026-12-23).
 12. No greeting or date eyebrow above the Library.
 13. The tab order is Library, Catalog, Almanac, Words, Settings (Android's).
 

@@ -14,7 +14,7 @@ public enum TimeRange: String, CaseIterable, Sendable {
         }
     }
 
-    /// Rolling days back: 7, 30, 365, 3650.
+    /// Calendar days, today included (`ReadingStats.since`): 7, 30, 365, 3650.
     public var daysBack: Int {
         switch self {
         case .week: 7
@@ -93,11 +93,11 @@ public struct AlmanacFigures: Equatable, Sendable {
         sessions: [ReadingSession], words: [SavedWord], range: TimeRange, now: Int64, calendar: Calendar
     ) -> AlmanacFigures {
         let today = ReadingDay(epochMillis: now, calendar: calendar)
-        let since = ReadingStats.since(daysBack: range.daysBack, now: now)
-        let daily = ReadingStats.dailyMinutes(sessions, since: since, calendar: calendar)
+        let since = ReadingStats.since(daysBack: range.daysBack, now: now, calendar: calendar)
+        let daily = ReadingStats.dailyMinutes(sessions, since: since)
         let streakDaily = ReadingStats.dailyMinutes(
-            sessions, since: ReadingStats.since(daysBack: ReadingStats.streakDays, now: now), calendar: calendar)
-        let everyDay = ReadingStats.dailyMinutes(sessions, since: .min, calendar: calendar)
+            sessions, since: ReadingStats.since(daysBack: ReadingStats.streakDays, now: now, calendar: calendar))
+        let everyDay = ReadingStats.dailyMinutes(sessions, since: .everyDay(calendar))
         let minutes = daily.reduce(0) { $0 &+ $1.minutes }
         return AlmanacFigures(
             range: range,

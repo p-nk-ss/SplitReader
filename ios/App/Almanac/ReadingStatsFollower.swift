@@ -6,7 +6,8 @@ import MirrolitCore
 /// the last list of each, also when a stream ends and between follows.
 ///
 /// `follow(onChange:)` is the Words rules: each stream in its own child task; one that ends by itself
-/// keeps its last value and, after `restartPause`, is made again (`since` recomputed from `now()`) —
+/// keeps its last value and, after `restartPause`, is made again (`since` recomputed from `now()` and
+/// `calendar()`) —
 /// never at once; a cancellation during the pause ends it. A list taken after the calling task was
 /// cancelled is dropped. Every stream it made has ended when it returns. A second call while one runs
 /// waits until that one ends (or its own task is cancelled), then follows: the screen's `.task` is the
@@ -25,6 +26,8 @@ final class ReadingStatsFollower {
     private let wordRepository: any SavedWordRepository
     private let horizonDays: Int
     private let now: () -> Int64
+    /// The calendar the window's days are counted in.
+    private let calendar: () -> Calendar
     /// Waits before a stream that ended by itself is observed again; returns early when the calling
     /// task is cancelled.
     private let restartPause: () async -> Void
@@ -35,12 +38,13 @@ final class ReadingStatsFollower {
 
     init(
         sessions: any ReadingSessionRepository, words: any SavedWordRepository, horizonDays: Int,
-        now: @escaping () -> Int64, restartPause: @escaping () async -> Void
+        now: @escaping () -> Int64, calendar: @escaping () -> Calendar, restartPause: @escaping () async -> Void
     ) {
         sessionRepository = sessions
         wordRepository = words
         self.horizonDays = horizonDays
         self.now = now
+        self.calendar = calendar
         self.restartPause = restartPause
     }
 
@@ -66,8 +70,8 @@ final class ReadingStatsFollower {
 
     private func followSessions(_ onChange: @MainActor () -> Void) async {
         while !Task.isCancelled {
-            let since = ReadingStats.since(daysBack: horizonDays, now: now())
-            for await list in sessionRepository.observeSessions(since: since) {
+            let since = ReadingStats.since(daysBack: horizonDays, now: now(), calendar: calendar())
+            for await list in sessionRepository.observeSessions(since: since.queryBound) {
                 guard !Task.isCancelled else { return }
                 sessions = list
                 sessionsArrived = true

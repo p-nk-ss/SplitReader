@@ -179,8 +179,8 @@ struct LibraryScreen: View {
 }
 
 /// The "Continue reading" card: the first started book that is not finished, where the reader
-/// stopped (excerpt, else the synopsis), its progress, "+N MIN TODAY" when the last 24 hours have
-/// minutes (HeroLastOpenedCard), and a button. A tap anywhere opens it.
+/// stopped (excerpt, else the synopsis), its progress, "+N MIN TODAY" when today (since local
+/// midnight) has minutes (HeroLastOpenedCard), and a button. A tap anywhere opens it.
 struct ContinueReadingCard: View {
     let book: BookItem
     let todayLine: String?
