@@ -1247,11 +1247,16 @@ final class ReaderSmokeUITests: XCTestCase {
         pressWord(app, wordTarget(app))
         listen.tap()
         XCTAssertTrue(speechEnds(app, "|speaking"), "precondition: Listen again: \(speechNow(app))")
+        let bubbleFrame = popup.frame
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended,
                       "precondition: the app went to the background")
         app.activate()
         XCTAssertTrue(speechEnds(app, "|stopped"), "going to the background stops the speech: \(speechNow(app))")
+        // `activate()` returns while the system still zooms the app in (on the iPad the bubble was
+        // seen at 80–93 % of its size, off its place): a tap now lands where Close is not yet.
+        XCTAssertTrue(waitUntil(timeout: 5) { popup.frame == bubbleFrame },
+                      "precondition: back from the background, the bubble is where it was: \(popup.frame), not \(bubbleFrame)")
 
         // 4. Pronounce: the saved word, in its own language (English), never the target's.
         closeBubble(app)
