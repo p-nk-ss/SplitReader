@@ -28,7 +28,7 @@ import MirrolitData
 ///   utterance in its `debug_speech` probe.
 /// - `-debugSpeechNoVoice <code>[,<code>…]` gives those codes no voice under `-debugSpeech`.
 /// - `-debugTtsRate <rate>` stores that speech rate at launch, clamped through `SpeechTuning` (the
-///   iPad's `testReadAloud`: its synthesized slider drag stops short of the end); not a number: ignored.
+///   iPad's `testReadAloud`: its synthesized slider drag stops short of the end); not a finite number: ignored.
 /// - `-debugSessionHeadStart <seconds>` makes every reading session start that long before it really
 ///   began (the readers' session clock reads early; the end's is the wall clock), so the smoke test
 ///   counts minutes without waiting; absent, not a number, not finite or negative: none.
@@ -47,7 +47,7 @@ struct DebugLaunch {
     let packDelay: Duration?
     /// `-debugSessionHeadStart`: how much earlier every reading session starts; nil without a valid value.
     let sessionHeadStart: Duration?
-    /// `-debugTtsRate`, clamped through `SpeechTuning`; nil without a number.
+    /// `-debugTtsRate`, clamped through `SpeechTuning`; nil without a finite number (nan, inf ignored).
     let ttsRate: Float?
     /// `-debugCatalog` was given (with or without a usable folder).
     let catalogAsked: Bool
@@ -72,7 +72,8 @@ struct DebugLaunch {
         target = Self.value(of: "-debugTarget", in: arguments).flatMap { Language.fromCodeOrNull($0) }
         packDelay = Self.seconds(of: "-debugPackDelay", in: arguments)
         sessionHeadStart = Self.seconds(of: "-debugSessionHeadStart", in: arguments)
-        ttsRate = Self.value(of: "-debugTtsRate", in: arguments).flatMap(Float.init).map(SpeechTuning.rate)
+        ttsRate = Self.value(of: "-debugTtsRate", in: arguments).flatMap(Float.init)
+            .flatMap { $0.isFinite ? SpeechTuning.rate($0) : nil }
     }
 
     /// Why `-debugPacks` will not do what was asked, logged at launch: no folder given or a relative

@@ -25,9 +25,15 @@ enum HostedImage {
     }
 
 
-    /// Saves `view` drawn at `size` as `<name>.png` into `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR` when it is set.
+    /// `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR` (seen as `MIRROLIT_SCREENSHOT_DIR`), when set: the screenshot
+    /// tests run only then (`.enabled(if:)`), so without it they report skipped.
+    nonisolated static var screenshotFolder: String? {
+        ProcessInfo.processInfo.environment["MIRROLIT_SCREENSHOT_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Saves `view` drawn at `size` as `<name>.png` into `screenshotFolder`.
     static func save<V: View>(_ view: V, size: CGSize, dark: Bool, name: String) async throws {
-        guard let folder = ProcessInfo.processInfo.environment["MIRROLIT_SCREENSHOT_DIR"], !folder.isEmpty else { return }
+        let folder = try #require(screenshotFolder)
         let image = try await image(view, size: size, dark: dark)
         let url = URL(fileURLWithPath: folder).appendingPathComponent("\(name).png")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

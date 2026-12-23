@@ -327,34 +327,48 @@ private struct BubbleChip: View {
 private struct ChipRow: Layout {
     let spacing: CGFloat
 
-    private func widest(_ subviews: Subviews) -> CGFloat {
-        subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+    /// The chips' one-line widths, measured once per change of the chips, and the decision made for a
+    /// width: `sizeThatFits` decides, `placeSubviews` uses that decision for its bounds' width.
+    struct Cache {
+        var widest: CGFloat
+        var decided: (width: CGFloat?, row: Bool)?
     }
 
-    private func fitsInRow(_ width: CGFloat?, _ subviews: Subviews) -> Bool {
-        guard let width else { return true }
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache(widest: subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0)
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = makeCache(subviews: subviews)
+    }
+
+    /// One row of equal shares for `width` (none: unconstrained, a row), decided once per width.
+    private func row(_ width: CGFloat?, _ subviews: Subviews, _ cache: inout Cache) -> Bool {
+        if let decided = cache.decided, decided.width == width { return decided.row }
         let n = CGFloat(subviews.count)
-        return widest(subviews) * n + spacing * (n - 1) <= width + 0.5
+        let row = width.map { cache.widest * n + spacing * (n - 1) <= $0 + 0.5 } ?? true
+        cache.decided = (width, row)
+        return row
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard !subviews.isEmpty else { return .zero }
         let n = CGFloat(subviews.count)
-        if fitsInRow(proposal.width, subviews) {
-            let width = proposal.width ?? (widest(subviews) * n + spacing * (n - 1))
+        if row(proposal.width, subviews, &cache) {
+            let width = proposal.width ?? (cache.widest * n + spacing * (n - 1))
             let share = (width - spacing * (n - 1)) / n
             let height = subviews.map { $0.sizeThatFits(ProposedViewSize(width: share, height: nil)).height }.max() ?? 0
             return CGSize(width: width, height: height)
         }
-        let width = proposal.width ?? widest(subviews)
+        let width = proposal.width ?? cache.widest
         let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
         return CGSize(width: width, height: heights.reduce(0, +) + spacing * (n - 1))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard !subviews.isEmpty else { return }
         let n = CGFloat(subviews.count)
-        if fitsInRow(bounds.width, subviews) {
+        if row(bounds.width, subviews, &cache) {
             let share = (bounds.width - spacing * (n - 1)) / n
             for (i, subview) in subviews.enumerated() {
                 subview.place(

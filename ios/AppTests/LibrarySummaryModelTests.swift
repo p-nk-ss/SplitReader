@@ -161,7 +161,7 @@ struct LibrarySummaryModelTests {
         let task = Task { await model.follow() }
         defer { task.cancel() }
         await eventually { model.summary.weeklyMinutes == 40 }
-        try await Task.sleep(for: .milliseconds(50))
+        await settle(.milliseconds(50))
         #expect(!model.hasLoaded)
         #expect(h.pauses.begun == 0)
         await Self.stop(task)

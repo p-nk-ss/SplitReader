@@ -60,6 +60,22 @@ import Testing
             == [DailyMinutes(day: F.d(2026, 12, 20), minutes: 10)])
     }
 
+    @Test("a session that runs an hour past midnight counts wholly on its start day, not in the next day's today")
+    func sessionOverMidnightInToday() {
+        let zone = "Europe/Berlin"
+        // 23:30 → 01:00: 5400 s, 3600 s of it after 00:00.
+        let over = F.session(at: F.at(2026, 12, 20, 23, 30, in: zone), seconds: 5400, title: "Over")
+        let now = F.at(2026, 12, 21, 2, 0, in: zone)
+        let today = Self.window(1, now: now, zone: zone)
+        #expect(Self.daily([over], since: today, zone: zone) == [])
+        #expect(ReadingStats.timeByBook([over], since: today) == [])
+        #expect(Self.daily([over], since: Self.window(2, now: now, zone: zone), zone: zone)
+            == [DailyMinutes(day: F.d(2026, 12, 20), minutes: 90)])
+        let summary = LibrarySummary.make(sessions: [over], words: [], now: now, calendar: F.calendar(zone))
+        #expect(summary.minutesToday == 0)
+        #expect(summary.weeklyMinutes == 90)
+    }
+
     @Test("daylight saving starting at midnight (Santiago, Cairo): the window starts at that day's first instant")
     func daylightSavingAtMidnight() throws {
         for zoneName in ["America/Santiago", "Africa/Cairo"] {

@@ -54,9 +54,10 @@ struct ProminentButtonTests {
 
     /// Saves hosted screenshots of Library's "Continue reading" card on Paper and Night into
     /// `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR` when it is set (nothing is checked).
-    @Test("screenshots of a prominent button on Paper and Night (only with TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR)")
+    @Test("screenshots of a prominent button on Paper and Night (only with TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR)",
+          .enabled(if: HostedImage.screenshotFolder != nil, "TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR is not set"))
     func screenshots() async throws {
-        guard let folder = ProcessInfo.processInfo.environment["MIRROLIT_SCREENSHOT_DIR"], !folder.isEmpty else { return }
+        let folder = try #require(HostedImage.screenshotFolder)
         for key in [ReaderThemeKey.PAPER, .NIGHT] {
             let palette = ReaderPalette.of(key)
             let book = BookItem(

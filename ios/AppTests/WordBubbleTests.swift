@@ -248,6 +248,33 @@ struct WordBubbleTests {
         (view as? UIScrollView).map { [$0] } ?? view.subviews.flatMap { scrollViews(in: $0) }
     }
 
+    /// Fix round 1, minor 1: the row/stack decision uses the widest chip times the count, not the sum of
+    /// the widths (a sum that fits would still break the longest label in its equal third).
+    @Test("at 320 pt, at a text size where the chips' widths add up to less than the row but the widest does not fit its third, no chip label breaks")
+    func rowDecidedByTheWidestChip() async throws {
+        let content = WordBubbleContent.make(
+            Self.selection(.failed("Translation was interrupted — tap Retry")), source: .english, target: .german)
+        let width: CGFloat = 320 - 2 * WordBubble.outerPadding
+        let inner = width - 2 * WordBubble.innerPadding
+        let labels = ["Listen", "Retry", "Save"]
+        func widths(_ size: DynamicTypeSize) -> [CGFloat] {
+            let font = ChromeFonts.serifUIFont(11, weight: .regular, italic: true, traits: Self.traits(size))
+            return labels.map { Hosted.textWidth($0, font) + 24 }
+        }
+        let third = (inner - 2 * WordBubble.chipSpacing) / 3
+        let sizes: [DynamicTypeSize] = [.xxxLarge, .accessibility1, .accessibility2, .accessibility3, .accessibility4]
+        let size = try #require(sizes.first { size in
+            let w = widths(size)
+            return w.reduce(0, +) + 2 * WordBubble.chipSpacing <= inner && w.max()! > third
+        }, "precondition: a size where the sum fits and the widest does not fit its third")
+        let (_, chips) = try await chipFrames(content, width: width, size: size, cap: 10_000)
+        let font = ChromeFonts.serifUIFont(11, weight: .regular, italic: true, traits: Self.traits(size))
+        let oneLine = max(44, ceil(font.lineHeight) + 20)
+        for (name, chip) in zip(labels, chips) {
+            #expect(chip.height <= oneLine + 1, "\(name) at \(size) on one line: \(chip), one line \(oneLine)")
+        }
+    }
+
     @Test("at 320 pt and the default text size the chips (Listen, Retry, Save) are one row of equal chips")
     func failedWordChipsOneRow() async throws {
         let content = WordBubbleContent.make(
@@ -265,7 +292,8 @@ struct WordBubbleTests {
 
     /// Saves the failed word's bubble at 320 pt, AX5 (stacked) and default (one row), on Paper and Night,
     /// into `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR` when it is set (nothing is checked).
-    @Test("screenshots of the chip row at 320 pt, stacked and in one row (only with TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR)")
+    @Test("screenshots of the chip row at 320 pt, stacked and in one row (only with TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR)",
+          .enabled(if: HostedImage.screenshotFolder != nil, "TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR is not set"))
     func chipRowScreenshots() async throws {
         let content = WordBubbleContent.make(
             Self.selection(.failed("Translation was interrupted — tap Retry")), source: .english, target: .german)

@@ -6,9 +6,9 @@ import MirrolitCore
 /// the last list of each, also when a stream ends and between follows.
 ///
 /// `follow(onChange:)` is the Words rules: each stream in its own child task; one that ends by itself
-/// keeps its last value (an empty list when it had none: arrived) and, after `restartPause`, is made again (`since` recomputed from `now()` and
-/// `calendar()`) —
-/// never at once; a cancellation during the pause ends it. A list taken after the calling task was
+/// keeps its last value (an empty list when it had none: arrived) and, after `restartPause`, is made
+/// again (`since` recomputed from `now()` and `calendar()`) — never at once; a cancellation during the
+/// pause ends it. A list taken after the calling task was
 /// cancelled is dropped. Every stream it made has ended when it returns. A second call while one runs
 /// waits until that one ends (or its own task is cancelled), then follows: the screen's `.task` is the
 /// one caller, and re-entering the tab can start the next call before the cancelled one has left.

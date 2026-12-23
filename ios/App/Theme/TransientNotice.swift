@@ -59,7 +59,8 @@ private extension Clock where Self.Duration == Swift.Duration {
 
 /// The notice's capsule: the text verbatim, labelled with it, wrapped (never cut) inside a 16 pt margin
 /// on each side — a long notice at the largest text size takes several lines, so the shape is a
-/// rounded rectangle that is a capsule on one line; it takes no touches, so whatever is under it keeps
+/// rounded rectangle (radius 18: a capsule for one line near the default text size, a rounded
+/// rectangle for a taller line or several); it takes no touches, so whatever is under it keeps
 /// them (it is not reader chrome). With a reader palette it is drawn as the reader's
 /// other pills (`bg2`, a 1 pt `edge`, `ink2` text: `TranslationPillView`), so it belongs on every
 /// theme (the reader and Words both pass theirs); without one in the system's look.
@@ -69,8 +70,8 @@ struct TransientNoticeView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicType
 
-    /// A capsule while the text is one line (a radius over half the height is clamped), rounded corners
-    /// that keep a wrapped text inside when it is not.
+    /// Radius 18: a capsule for one line near the default text size (a radius over half the height is
+    /// clamped), rounded corners that keep a taller or wrapped text inside otherwise.
     private static let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
     init(text: String, palette: ReaderPalette? = nil) {
