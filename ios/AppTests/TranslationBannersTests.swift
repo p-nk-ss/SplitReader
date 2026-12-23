@@ -135,7 +135,7 @@ struct TranslationBannersTests {
         }
     }
 
-    @Test("the pill keeps one action: Retry for a transient failure, the picker for a persistent one, the bars for System's languages")
+    @Test("the pill keeps one action: Retry for a transient failure, the bars for a persistent one and for System's languages")
     func pillControls() {
         typealias Text = TranslationBannerText
         #expect(Text.notDownloadedPill == "LANGUAGES NOT DOWNLOADED")
@@ -144,14 +144,13 @@ struct TranslationBannersTests {
                      accessibilityValue: "Translation failed. No network"))
         // A persistent failure: its short text and a chevron, at every width (no chip that rarely fits).
         #expect(Text.compactPill(Self.persistent)
-            == .init(label: "DeepL API key isn't set", chip: nil, chevron: true, action: .switchTranslator,
+            == .init(label: "DeepL API key isn't set", chip: nil, chevron: true, action: .showBars,
                      accessibilityValue: "Translation failed. DeepL API key isn't set — tap Switch translator to add it"))
         #expect(Text.compactPill(Self.needsDownload)
             == .init(label: "LANGUAGES NOT DOWNLOADED", chip: nil, chevron: false, action: .showBars,
                      accessibilityValue: "System translation needs the English and German languages — tap Download"))
         // The retry identifier stays on the control that retries.
         #expect(TranslationErrorPill.control(.retry) == ("Retry", "translation_retry"))
-        #expect(TranslationErrorPill.control(.switchTranslator) == ("Switch translator", "translation_switch"))
         #expect(TranslationErrorPill.control(.showBars) == ("Show controls", "translation_show_bars"))
     }
 
@@ -232,7 +231,7 @@ struct TranslationBannersTests {
         // The pill's one tap.
         for (banner, expected) in [
             (Self.transient("x"), [1, 0, 0, 0]),
-            (Self.persistent, [0, 1, 0, 0]),
+            (Self.persistent, [0, 0, 0, 1]),
             (Self.needsDownload, [0, 0, 0, 1]),
         ] {
             let taps = Taps()
@@ -246,7 +245,9 @@ struct TranslationBannersTests {
         #expect(Self.banners(Self.needsDownload, bars: false).errorCard == nil)
     }
 
-    @Test("the reader's banners: Download asks the model for iOS's sheet, a persistent failure's pill opens the picker without retrying")
+    /// The user's answer of 2026-12-23: the pill of a failure that cannot succeed shows the bars and with
+    /// them the card's Switch translator; it never retries.
+    @Test("the reader's banners: Download asks the model for iOS's sheet, a persistent failure's pill shows the bars and the card's Switch translator, never retrying")
     func readerBannersWiring() async throws {
         try await withTranslationRig { rig in
             let model = rig.model()
@@ -258,9 +259,12 @@ struct TranslationBannersTests {
             let before = model.engineRetries
             try #require(Self.banners(model, bars: false, taps: taps).errorPill).onTap()
             #expect(model.engineRetries == before)
+            #expect(taps.barsShown == 1)
+            #expect(taps.switched == 0)
+            let card = try #require(Self.banners(model, bars: true, taps: taps).errorCard)
+            #expect(card.card.actions.contains(.switchTranslator))
+            card.onAction(.switchTranslator)
             #expect(taps.switched == 1)
-            try #require(Self.banners(model, bars: true, taps: taps).errorCard).onAction(.switchTranslator)
-            #expect(taps.switched == 2)
             #expect(model.engineRetries == before)
         }
         try await withTranslationRig(preferences: Self.preferences()) { rig in

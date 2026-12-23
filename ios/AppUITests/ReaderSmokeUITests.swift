@@ -630,12 +630,20 @@ final class ReaderSmokeUITests: XCTestCase {
         assertSheetsGone(app, "after Save")
         let invalid = "Invalid DeepL API key — tap Switch translator to update it"
         _ = waitForFailure(app)
-        showBars(app)
+        // With the bars hidden the persistent failure's pill shows the bars and the card's Switch
+        // translator (it never retries a failure that cannot succeed).
+        hideBars(app)
+        let pillButton = app.buttons["translation_show_bars"].firstMatch
+        XCTAssertTrue(pillButton.waitForExistence(timeout: 5), "the persistent failure's pill shows the bars")
+        pillButton.tap()
+        XCTAssertTrue(back(app).waitForExistence(timeout: 3), "the pill's tap shows the bars")
+        XCTAssertTrue(app.buttons["translation_switch"].firstMatch.waitForExistence(timeout: 3), "… and the card's Switch translator")
         XCTAssertTrue(app.staticTexts[invalid].waitForExistence(timeout: 5), "the persistent failure's card: \(invalid)")
         // The failure (card or pill) never shows the key. While a sheet is open the banners are not in
         // the tree, so this is the place the search can reach them.
         assertNothingShows(app, "bad", "the persistent failure")
         screenshot(app, "translator-invalid-key")
+        showBars(app)  // afresh: the bars the pill showed may have hidden by themselves by now
         app.buttons["translation_switch"].firstMatch.tap()
         XCTAssertTrue(translatorRow(app, "deepl").waitForExistence(timeout: 5), "Switch translator opens the picker")
         XCTAssertTrue(translatorRow(app, "deepl").isSelected, "DeepL is current")

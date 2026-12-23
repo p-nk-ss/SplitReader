@@ -269,8 +269,10 @@ key cannot be saved (Android saves Azure keyless then). Clear forgets
 the key at once; when that provider was the current one no choice is left and Offline HQ serves. A
 bad key is a persistent failure ("Invalid DeepL API key — tap Switch translator to update it"), and
 so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — tap Switch translator to pick another", the pill
-"DeepL quota is used up"; iOS only, Android shows "DeepL error (456): "): the card's Switch translator (or the compact pill, with a chevron, while the bars are hidden) opens the
-picker. System languages are never downloaded by the app: when they are missing, the card says so
+"DeepL quota is used up"; iOS only, Android shows "DeepL error (456): "): the card's Switch translator opens the
+picker; while the bars are hidden the compact pill (its short text and a chevron) shows the bars and
+with them that card — it never retries (the user's answer of 2026-12-23; before, the pill opened the
+picker itself). System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
 paragraphs are translated with no second tap. When another engine answered than the one chosen, a
 strip under the top bar says so, and the language picker's TO strip names the engine that answers
