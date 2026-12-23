@@ -138,11 +138,16 @@ struct SettingsContentTests {
         }
     }
 
-    @Test("the sliders: labelled Speech rate and Pitch, valued ×1.00, the value labels ×1.00")
+    /// The user's answer of 2026-12-23 (4C Q10): VoiceOver reads each row once, on the slider.
+    @Test("the sliders: labelled Speech rate and Pitch, valued ×1.00; the row's texts are not read again")
     func readAloudSliders() async throws {
         try await Self.withReadAloud { tree, _, _, _ in
-            #expect(tree.element("settings_tts_rate_value")?.label == "×1.00")
-            #expect(tree.element("settings_tts_pitch_value")?.label == "×1.00")
+            let elements = tree.elements()
+            #expect(elements.filter { $0.label == "Speech rate" }.map(\.identifier) == ["settings_tts_rate"])
+            #expect(elements.filter { $0.label == "Pitch" }.map(\.identifier) == ["settings_tts_pitch"])
+            #expect(!elements.contains { $0.label == "×1.00" }, "a value text read beside its slider")
+            #expect(tree.element("settings_tts_rate_value") == nil)
+            #expect(tree.element("settings_tts_pitch_value") == nil)
             let rate = try #require(tree.element("settings_tts_rate"))
             let pitch = try #require(tree.element("settings_tts_pitch"))
             #expect(rate.label == "Speech rate")
@@ -175,7 +180,7 @@ struct SettingsContentTests {
             #expect(vm.ttsRate > 1)
             #expect(prefs.getTtsRate() == vm.ttsRate)
             #expect(vm.ttsPitch == 1)
-            #expect(tree.element("settings_tts_rate_value")?.label == SettingsViewModel.valueLabel(vm.ttsRate))
+            #expect(tree.element("settings_tts_rate")?.value == SettingsViewModel.valueLabel(vm.ttsRate))
         }
     }
 }

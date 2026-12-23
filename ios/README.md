@@ -638,8 +638,10 @@ bars, the translation, the reading position), and the bubble stays open.
 **Pronounce** (`word_detail_pronounce`, SF Symbol `headphones`) sits between "Add note" and
 "Delete" in a saved word's detail and speaks the word in its `sourceLang`, never its target.
 **Settings' "Read aloud"** section, after Storage and before About: "Speech rate" and "Pitch"
-(`settings_tts_rate` / `settings_tts_pitch`, their values `…_value`, "×1.00"; continuous sliders over
-0.5…2.0, stored globally as `tts_rate` / `tts_pitch` on every change) and "Test voice"
+(`settings_tts_rate` / `settings_tts_pitch`, "×1.00" shown beside the label; continuous sliders over
+0.5…2.0, stored globally as `tts_rate` / `tts_pitch` on every change; VoiceOver reads a row once: the
+row's texts are hidden from accessibility and the slider is labelled "Speech rate" / "Pitch" and
+valued "×1.00" — tests read the value from the slider) and "Test voice"
 (`settings_test_voice`), which says a sample sentence of the target language in its voice
 (`SettingsViewModel.voiceSample`, one per language since the user's answer of 2026-12-23: English
 "The quick brown fox jumps over the lazy dog.", Russian "Съешь же ещё этих мягких французских
@@ -660,8 +662,8 @@ not stop it. While a word is spoken the audio session is `.playback` / `.spokenA
 is deactivated with `.notifyOthersOnDeactivation`, so other audio comes back. Rate and pitch are
 read at every word.
 
-**Ids:** `word_popup_listen`, `word_detail_pronounce`, `settings_tts_rate` / `settings_tts_rate_value`,
-`settings_tts_pitch` / `settings_tts_pitch_value`, `settings_test_voice`, and in Debug builds
+**Ids:** `word_popup_listen`, `word_detail_pronounce`, `settings_tts_rate` (label "Speech rate", value "×1.00"),
+`settings_tts_pitch` (label "Pitch", value "×1.00"), `settings_test_voice`, and in Debug builds
 under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the last utterance).
 
 **Differs from Android.**

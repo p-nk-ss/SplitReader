@@ -1188,9 +1188,12 @@ final class ReaderSmokeUITests: XCTestCase {
         let testVoice = element(app, "settings_test_voice")
         scrollSettings(app, to: testVoice)
         XCTAssertTrue(testVoice.exists, "Test voice")
-        let rateValue = element(app, "settings_tts_rate_value")
-        XCTAssertEqual(rateValue.label, "×1.00", "the default rate")
-        XCTAssertEqual(element(app, "settings_tts_pitch_value").label, "×1.00", "the default pitch")
+        // The row's texts are hidden from accessibility: each slider carries its label and value.
+        let rateSlider = app.sliders["settings_tts_rate"]
+        let rateValue = { rateSlider.value as? String ?? "-" }
+        XCTAssertEqual(rateSlider.label, "Speech rate")
+        XCTAssertEqual(rateValue(), "×1.00", "the default rate")
+        XCTAssertEqual(app.sliders["settings_tts_pitch"].value as? String, "×1.00", "the default pitch")
         // The tree holds the rows on screen only: Read aloud and About after short drags down (until
         // About is in the tree), then Storage and Read aloud after short drags back up.
         let form = app.collectionViews.firstMatch
@@ -1205,15 +1208,15 @@ final class ReaderSmokeUITests: XCTestCase {
         }
         XCTAssertEqual(Array(settingsHeaders(app).prefix(2)), ["storage", "read aloud"], "Read aloud below Storage")
         scrollSettings(app, to: testVoice)
-        app.sliders["settings_tts_rate"].adjust(toNormalizedSliderPosition: 1.0)
+        rateSlider.adjust(toNormalizedSliderPosition: 1.0)
         // Moved to its end the slider reads ×2.00 on the iPhone; the iPad's synthesized drag stops a
         // little short (×1.98 seen), so "near its end" is what is asserted.
         var rate = 0.0
         XCTAssertTrue(waitUntil(timeout: 3) {
-            rate = Double(rateValue.label.dropFirst()) ?? 0
+            rate = Double(rateValue().dropFirst()) ?? 0
             return rate >= 1.9
-        }, "the rate slider moved near its end: \(rateValue.label)")
-        print("ReaderSmokeUITests.readAloud: rate \(rateValue.label)")
+        }, "the rate slider moved near its end: \(rateValue())")
+        print("ReaderSmokeUITests.readAloud: rate \(rateValue())")
         testVoice.tap()
         XCTAssertTrue(
             noticeReads(app, "No German voice on this device — add one in Settings › Accessibility › Spoken Content"),
