@@ -640,8 +640,11 @@ bars, the translation, the reading position), and the bubble stays open.
 **Settings' "Read aloud"** section, after Storage and before About: "Speech rate" and "Pitch"
 (`settings_tts_rate` / `settings_tts_pitch`, their values `…_value`, "×1.00"; continuous sliders over
 0.5…2.0, stored globally as `tts_rate` / `tts_pitch` on every change) and "Test voice"
-(`settings_test_voice`), which says "The quick brown fox jumps over the lazy dog." (Russian: "Съешь
-же ещё этих мягких французских булочек.") in the target language's voice.
+(`settings_test_voice`), which says a sample sentence of the target language in its voice
+(`SettingsViewModel.voiceSample`, one per language since the user's answer of 2026-12-23: English
+"The quick brown fox jumps over the lazy dog.", Russian "Съешь же ещё этих мягких французских
+булочек.", German "Franz jagt im komplett verwahrlosten Taxi quer durch Bayern." and so on; Android
+gives every target but Russian the English sentence).
 
 **No voice, the stops, the audio session.** The app has one synthesizer
 (`AppContainer.speechSynthesizer`, `SystemSpeechSynthesizer` in `MirrolitData/Speech`); every caller

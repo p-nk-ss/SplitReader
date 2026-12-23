@@ -438,7 +438,7 @@ struct SettingsViewModelTests {
         }
     }
 
-    @Test("Test voice speaks the target's sample in the target's code: English, Russian, German gets English")
+    @Test("Test voice speaks the target's sample in the target's code: English, Russian, German")
     func testVoiceSamples() {
         let english = "The quick brown fox jumps over the lazy dog."
         let en = speaking(target: .english)
@@ -457,8 +457,45 @@ struct SettingsViewModelTests {
 
         let de = speaking(target: .german)
         de.vm.testVoice()
-        #expect(de.speech.calls == [.speak(text: english, code: "de")])
+        #expect(de.speech.calls == [.speak(text: Self.samples[.german]!, code: "de")])
         #expect(de.vm.notice.text == nil)
+    }
+
+    /// The user's answer of 2026-12-23 (4C Q3): a sample sentence per target language.
+    private static let samples: [Language: String] = [
+        .english: "The quick brown fox jumps over the lazy dog.",
+        .russian: "Съешь же ещё этих мягких французских булочек.",
+        .ukrainian: "Жебракують філософи при ґанку церкви в Гадячі, ще й шатро їхнє п'яне знаємо.",
+        .german: "Franz jagt im komplett verwahrlosten Taxi quer durch Bayern.",
+        .french: "Portez ce vieux whisky au juge blond qui fume.",
+        .spanish: "El veloz murciélago hindú comía feliz cardillo y kiwi.",
+        .italian: "Quel vituperabile xenofobo zelante assaggia il whisky ed esclama: alleluja!",
+        .portuguese: "Um pequeno jabuti xereta viu dez cegonhas felizes.",
+        .dutch: "Pa's wijze lynx bezag vroom het fikse aquaduct.",
+        .polish: "Pchnąć w tę łódź jeża lub ośm skrzyń fig.",
+        .chinese: "天地玄黄，宇宙洪荒，日月盈昃，辰宿列张。",
+        .japanese: "いろはにほへと ちりぬるを わかよたれそ つねならむ。",
+        .korean: "키스의 고유조건은 입술끼리 만나야 하고 특별한 기술은 필요치 않다.",
+        .arabic: "نص حكيم له سر قاطع وذو شأن عظيم مكتوب على ثوب أخضر ومغلف بجلد أزرق.",
+        .hindi: "ऋषियों को सताने वाले दुष्ट राक्षसों के राजा रावण का सर्वनाश करने वाले विष्णुवतार भगवान श्रीराम अयोध्या के महाराज दशरथ के बड़े सुपुत्र थे।",
+        .turkish: "Pijamalı hasta yağız şoföre çabucak güvendi.",
+        .swedish: "Flygande bäckasiner söka hwila på mjuka tuvor.",
+        .czech: "Příliš žluťoučký kůň úpěl ďábelské ódy.",
+    ]
+
+    @Test("every target language has its own sample, non-empty; only English gets the English one")
+    func voiceSamplePerLanguage() {
+        let english = SettingsViewModel.voiceSample(for: .english)
+        for language in Language.allCases {
+            let sample = SettingsViewModel.voiceSample(for: language)
+            #expect(!sample.isEmpty, "\(language)")
+            #expect((sample == english) == (language == .english), "\(language): \(sample)")
+            // Exactly the given text, scalar by scalar (String == is canonical equivalence).
+            #expect(
+                Array(sample.unicodeScalars) == Array((Self.samples[language] ?? "").unicodeScalars),
+                "\(language): \(sample)")
+        }
+        #expect(Set(Language.allCases.map(SettingsViewModel.voiceSample(for:))).count == Language.allCases.count)
     }
 
     @Test("Test voice after setTarget(.russian) from English speaks the Russian sample")
