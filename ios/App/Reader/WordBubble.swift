@@ -190,9 +190,17 @@ struct WordBubble: View {
 
     /// The chip row (`ReaderPane.kt:252-268`): Listen first, for a WORD and a SENTENCE, in every
     /// state and always enabled (it speaks the selected text, never the translation); then Retry after
-    /// a failure (iOS's); then Save for a WORD.
+    /// a failure (iOS's); then Save for a WORD. One row of equal chips when every label fits its share
+    /// on one line; otherwise (a narrow screen at an accessibility size) the chips stack, each the
+    /// row's width, so no label breaks mid-word (the user's answer of 2026-12-23).
     private var chips: some View {
-        HStack(spacing: Self.chipSpacing) {
+        ChipRow(spacing: Self.chipSpacing) { chipViews }
+    }
+
+    /// The chips themselves, in order (laid out by `chips`).
+    @ViewBuilder
+    private var chipViews: some View {
+        Group {
             BubbleChip(label: "Listen", enabled: true, palette: palette, action: onListen)
                 .accessibilityIdentifier("word_popup_listen")
             if content.retry {
@@ -285,6 +293,58 @@ private struct BubbleChip: View {
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
         .accessibilityLabel(label)
+    }
+}
+
+/// The bubble's chips: one row of equal shares when the widest chip's one-line width fits its share
+/// (a `ViewThatFits` over an `HStack` would compare the sum of the widths, and a short label's slack
+/// would let a long one break in its equal share); otherwise one chip under the other, each the full
+/// width.
+private struct ChipRow: Layout {
+    let spacing: CGFloat
+
+    private func widest(_ subviews: Subviews) -> CGFloat {
+        subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+    }
+
+    private func fitsInRow(_ width: CGFloat?, _ subviews: Subviews) -> Bool {
+        guard let width else { return true }
+        let n = CGFloat(subviews.count)
+        return widest(subviews) * n + spacing * (n - 1) <= width + 0.5
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let n = CGFloat(subviews.count)
+        if fitsInRow(proposal.width, subviews) {
+            let width = proposal.width ?? (widest(subviews) * n + spacing * (n - 1))
+            let share = (width - spacing * (n - 1)) / n
+            let height = subviews.map { $0.sizeThatFits(ProposedViewSize(width: share, height: nil)).height }.max() ?? 0
+            return CGSize(width: width, height: height)
+        }
+        let width = proposal.width ?? widest(subviews)
+        let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+        return CGSize(width: width, height: heights.reduce(0, +) + spacing * (n - 1))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let n = CGFloat(subviews.count)
+        if fitsInRow(bounds.width, subviews) {
+            let share = (bounds.width - spacing * (n - 1)) / n
+            for (i, subview) in subviews.enumerated() {
+                subview.place(
+                    at: CGPoint(x: bounds.minX + CGFloat(i) * (share + spacing), y: bounds.minY),
+                    proposal: ProposedViewSize(width: share, height: bounds.height))
+            }
+        } else {
+            var y = bounds.minY
+            for subview in subviews {
+                let height = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
+                subview.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: height))
+                y += height + spacing
+            }
+        }
     }
 }
 

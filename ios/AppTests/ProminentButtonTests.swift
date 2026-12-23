@@ -66,7 +66,7 @@ struct ProminentButtonTests {
                 .padding()
                 .background(Color(palette.bg))
                 .environment(\.colorScheme, palette.isDark ? .dark : .light)
-            let image = try await Self.image(card, size: CGSize(width: 393, height: 260), dark: palette.isDark)
+            let image = try await HostedImage.image(card, size: CGSize(width: 393, height: 260), dark: palette.isDark)
             let url = URL(fileURLWithPath: folder).appendingPathComponent("prominent-button-\(palette.displayName.lowercased()).png")
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try #require(image.pngData()).write(to: url)
@@ -111,27 +111,9 @@ struct ProminentButtonTests {
         var description: String { String(format: "#%02X%02X%02X", r, g, b) }
     }
 
-    /// `view` drawn in a window at its fitting size, as on screen, in sRGB at scale 1.
-    private static func image<V: View>(_ view: V, size: CGSize? = nil, dark: Bool) async throws -> UIImage {
-        let controller = UIHostingController(rootView: view)
-        let fitting = size ?? controller.sizeThatFits(in: CGSize(width: 600, height: 400))
-        var drawn: UIImage?
-        try await HostedTree.host(controller, size: fitting) { tree in
-            tree.window.overrideUserInterfaceStyle = dark ? .dark : .light
-            await tree.settle(passes: 20)
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = size == nil ? 1 : 2
-            format.preferredRange = .standard
-            drawn = UIGraphicsImageRenderer(size: fitting, format: format).image { _ in
-                tree.window.drawHierarchy(in: CGRect(origin: .zero, size: fitting), afterScreenUpdates: true)
-            }
-        }
-        return try #require(drawn)
-    }
-
     /// Every pixel of `view` rendered (`image`), as sRGB bytes, row by row; and the width.
     private static func render<V: View>(_ view: V, dark: Bool) async throws -> ([Pixel], Int) {
-        let image = try await image(view, dark: dark)
+        let image = try await HostedImage.image(view, dark: dark)
         let cg = try #require(image.cgImage)
         let (w, h) = (cg.width, cg.height)
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
