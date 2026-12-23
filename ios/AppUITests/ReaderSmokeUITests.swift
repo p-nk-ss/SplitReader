@@ -1247,14 +1247,19 @@ final class ReaderSmokeUITests: XCTestCase {
         pressWord(app, wordTarget(app))
         listen.tap()
         XCTAssertTrue(speechEnds(app, "|speaking"), "precondition: Listen again: \(speechNow(app))")
+        // The reference frame is the settled bubble's: its height follows its body ("Translating…"
+        // is one mono line, the translation a serif line and maybe a notice) and it sits on the bottom.
+        _ = bubbleTranslation(app)
         let bubbleFrame = popup.frame
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended,
                       "precondition: the app went to the background")
         app.activate()
         XCTAssertTrue(speechEnds(app, "|stopped"), "going to the background stops the speech: \(speechNow(app))")
-        // `activate()` returns while the system still zooms the app in (on the iPad the bubble was
-        // seen at 80–93 % of its size, off its place): a tap now lands where Close is not yet.
+        // `activate()` returns while the system still zooms the app in: on the iPad the bubble was
+        // seen at 80–93 % of its size, off its place. That a tap then misses Close is the likely
+        // cause of a red "the bubble closes" here (seen twice in full runs, not reproduced). The
+        // precondition also pins that returning from the background does not move the bubble.
         XCTAssertTrue(waitUntil(timeout: 5) { popup.frame == bubbleFrame },
                       "precondition: back from the background, the bubble is where it was: \(popup.frame), not \(bubbleFrame)")
 
