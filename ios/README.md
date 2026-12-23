@@ -575,7 +575,7 @@ and saved words (`almanac_stat_minutes` / `_pages` / `_words`, label "N minutes"
 "of 180 this week" on Week, else "this month", "this year", "all time"); the week's bars
 (`almanac_week_chart`, Swift Charts, today − 6 … today; each bar's "Nm" above it, not drawn at the
 accessibility text sizes, where each bar's accessibility value still carries its minutes); the
-26-week heatmap (`almanac_heatmap`, one accessibility element valued "N ACTIVE DAYS · M MIN", its
+26-week heatmap (`almanac_heatmap`, one accessibility element valued "N ACTIVE DAYS · M MIN" ("1 ACTIVE DAY" for one), its
 summary text); time by book (`almanac_books`, rows `almanac_book_<i>` labelled with the title and
 valued "NM", top 8, or `almanac_books_empty`); languages (`almanac_languages`, rows
 `almanac_lang_<i>` labelled with the badge and valued "N MIN", or `almanac_langs_empty`).
@@ -613,9 +613,10 @@ did-enter-background, the write's task waited about 256 ms for the main actor af
 9. Language badges use `Language.badge` ("UA" for Ukrainian; Android "UK"); otherwise Android's `languageBadge`.
 10. The figures follow the clock: every window and "today" is recomputed on each list, range change, appearance and activation.
 11. The system look: a navigation title and a segmented range picker in place of Android's header, Android's cards and fonts, a Swift Charts week chart without axes, a `Canvas` heatmap as one accessibility element, the `chart.bar` icon; the Library's summary as the first rows of its scroll.
-12. Every window counts calendar days (today since local midnight, a week = today and the six days before; Android: rolling 24-hour periods; the user's answer of 2026-12-23).
 12. No greeting or date eyebrow above the Library.
 13. The tab order is Library, Catalog, Almanac, Words, Settings (Android's).
+14. Every window counts calendar days (today since local midnight, a week = today and the six days before; Android: rolling 24-hour periods; the user's answer of 2026-12-23).
+15. The heatmap's summary says "1 ACTIVE DAY" for exactly one day (Android "1 ACTIVE DAYS"; the user's answer of 2026-12-23).
 
 ## Read aloud
 
