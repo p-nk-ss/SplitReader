@@ -35,7 +35,39 @@ struct WordSpeakerTests {
         #expect(rig.announced == [])
     }
 
-    @Test("a language without a voice shows \"No voice for this language\", announced once, gone after 2 s")
+    @Test("a language of the app without a voice names it and the way out, announced once, shown 4 s")
+    func noVoiceNamed() async throws {
+        let rig = Rig(noVoice: ["de"])
+        let text = "No German voice on this device — add one in Settings › Accessibility › Spoken Content"
+
+        rig.speaker.speak(SpeechRequest(text: "Brief", languageCode: "de"))
+
+        #expect(rig.synthesizer.calls == [.speak(text: "Brief", code: "de")])
+        #expect(rig.notice.text == text)
+        #expect(rig.announced == [text])
+        await eventually { rig.clock.sleeperCount == 1 }
+        rig.clock.advance(by: .seconds(2))
+        await settle(.milliseconds(50))
+        #expect(rig.notice.text == text, "gone after 2 s: the no-voice notice shows 4 s")
+        rig.clock.advance(by: .seconds(2))
+        await eventually { rig.notice.text == nil }
+        #expect(rig.notice.text == nil)
+        #expect(rig.announced == [text])
+    }
+
+    @Test("every language of the app is named in the notice")
+    func noVoiceTexts() {
+        for language in Language.allCases {
+            #expect(
+                WordSpeaker.noVoiceText(for: language.code)
+                    == "No \(language.englishName) voice on this device — add one in Settings › Accessibility › Spoken Content")
+        }
+        #expect(WordSpeaker.noVoiceText(for: "la") == "No voice for this language")
+        #expect(WordSpeaker.noVoiceText(for: "de-AT") == "No voice for this language")
+        #expect(WordSpeaker.noVoiceText(for: nil) == "No voice for this language")
+    }
+
+    @Test("a language without a Language case shows \"No voice for this language\", announced once, gone after 4 s")
     func noVoice() async throws {
         let rig = Rig(noVoice: ["la"])
 
@@ -45,6 +77,9 @@ struct WordSpeakerTests {
         #expect(rig.notice.text == "No voice for this language")
         #expect(rig.announced == ["No voice for this language"])
         await eventually { rig.clock.sleeperCount == 1 }
+        rig.clock.advance(by: .seconds(2))
+        await settle(.milliseconds(50))
+        #expect(rig.notice.text == "No voice for this language", "gone after 2 s")
         rig.clock.advance(by: .seconds(2))
         await eventually { rig.notice.text == nil }
         #expect(rig.notice.text == nil)

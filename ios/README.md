@@ -496,7 +496,7 @@ search or a language filter stays selected. The detail and the note sheet use th
 neutrals, as the list.
 
 **Differs from Android.**
-1. One feedback for all five Toasts: the 2 s `TransientNotice` plus a VoiceOver announcement.
+1. One feedback for all five Toasts: the 2 s `TransientNotice` plus a VoiceOver announcement (the no-voice notice of Read aloud stays 4 s).
 2. The duplicate check and the insert are one statement, and a Save tapped while one runs is dropped (Android can store two rows).
 3. `normalizeWord` keeps a trailing combining mark with its letter ("café" stays "café"; Kotlin trims per UTF-16 unit).
 4. "1 week ago" (Android "1 weeks ago"); a future save time reads "Today"; month labels in English. The date groups count calendar days in the device's calendar and time zone (Android: whole 24-hour periods since the save) — a word saved at 23:00 reads "Yesterday" at 08:00 the next morning (the user's answer of 2026-12-19); a day whose midnight does not exist (daylight saving starting at 00:00, Cairo or Santiago) is one day too.
@@ -646,8 +646,11 @@ bars, the translation, the reading position), and the bubble stays open.
 **No voice, the stops, the audio session.** The app has one synthesizer
 (`AppContainer.speechSynthesizer`, `SystemSpeechSynthesizer` in `MirrolitData/Speech`); every caller
 speaks through `WordSpeaker`, and a new word cuts the one speaking. When the device has no voice for
-the language nothing is spoken and the screen's `TransientNotice` says "No voice for this language"
-for 2 s; the button stays enabled. Speech stops when the reader closes, when it switches to another
+the language nothing is spoken and the screen's `TransientNotice` names the language and the way out,
+"No German voice on this device — add one in Settings › Accessibility › Spoken Content" (the language's English name from `Language.englishName`; for a code that is not one
+of the app's languages, or no language, "No voice for this language"), for 4 s (the other notices
+2 s); it wraps — never cut — inside 16 pt margins at 320 pt and the accessibility sizes; the button
+stays enabled. Speech stops when the reader closes, when it switches to another
 book and when the app goes to the background; closing the bubble or leaving Words or Settings does
 not stop it. While a word is spoken the audio session is `.playback` / `.spokenAudio` /
 `.duckOthers` (heard with the silent switch on, other audio lowered); after the last word ends it
@@ -659,7 +662,7 @@ read at every word.
 under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the last utterance).
 
 **Differs from Android.**
-1. No English fallback: no voice for the language → nothing spoken, "No voice for this language" for 2 s (the user's answer of 2026-12-19).
+1. No English fallback: no voice for the language → nothing spoken, "No <Language> voice on this device — add one in Settings › Accessibility › Spoken Content" ("No voice for this language" for a code the app does not know) for 4 s (the user's answers of 2026-12-19 and 2026-12-23).
 2. Speech stops on reader close, book change and `.background` (Android never stops).
 3. The audio session is `.playback` / `.spokenAudio` / `.duckOthers`, deactivated after the last word (Android asks for no audio focus).
 4. The rate is mapped: `AVSpeechUtteranceDefaultSpeechRate × rate`, clamped to the system's range (×2.00 is the system's fastest); the pitch is taken as it is.
@@ -674,7 +677,7 @@ under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the la
 **Smoke test.** `ReaderSmokeUITests.testReadAloud` (on the iPhone and the iPad; the real en→de
 pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`; `-debugSpeech -debugSpeechNoVoice de`, so no
 sound and no German voice): Settings' headers Storage, Read aloud, About in that order, both values
-"×1.00", the rate slider moved to its end, Test voice saying "No voice for this language" with
+"×1.00", the rate slider moved to its end, Test voice saying "No German voice on this device — add one in Settings › Accessibility › Spoken Content" with
 nothing spoken; Listen on a pressed word speaking it in English at half the rate shown (the bubble
 stays); the speech stopped by leaving the reader, and again by Home after a second Listen; a saved
 word's Pronounce speaking it in English.
@@ -815,7 +818,7 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 | `-debugTranslators` | No translator reaches the network or Apple's Translation framework (`App/Debug/DebugTranslators.swift`). The online engines' transport is `DebugTranslationTransport`: it answers Quick Translate, Google Cloud, DeepL and Azure each in that service's own response format (so the engines' real parsing runs) with the translation `[<PROVIDER>] <original text>` (`[DEEPL] Hello.`), and answers 401 to the key `bad`; it logs nothing. System (Apple) is `DebugSystemBackend`: English, German and Russian; every pair of them is "supported, not installed" until `DebugSystemDownloads.install(source:target:)` marks both languages downloaded (where iOS's sheet would), then it translates as `[SYSTEM] <text>`; before that a translate throws "not downloaded"; any other pair is unsupported. The keys go through the app's one key store as in production, but its items are `DebugKeychainItems`, kept in the process's memory: nothing is written to the Keychain, and the keys are gone when the app ends. Without the flag the Keychain is the real one (`SecItemKeychain`). |
 | `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
 | `-debugSpeech` | Nothing is heard (`App/Debug/DebugSpeech.swift`): the app's real `SystemSpeechSynthesizer` (the trim, the voice choice, the rate mapping, the stops) runs over `DebugSpeechOutput`, which has a voice `debug.<code>` for every language and records each utterance without sound, and over an audio session that does nothing. A Debug-only 1 × 1 element `debug_speech` over the tabs (label "Last speech") reads the last utterance: `<voice>\|<rate>\|<pitch>\|<text>\|speaking`, or `…\|stopped` once it was cut (rate and pitch with two decimals; empty before the first). |
-| `-debugSpeechNoVoice <code>[,<code>…]` | With `-debugSpeech`, those language codes have no voice (`testReadAloud` passes `de`: Test voice and a German word say "No voice for this language"). |
+| `-debugSpeechNoVoice <code>[,<code>…]` | With `-debugSpeech`, those language codes have no voice (`testReadAloud` passes `de`: Test voice and a German word say "No German voice on this device — …"). |
 | `-debugSessionHeadStart <seconds>` | Every reading session starts that long before it really began (the readers' session clock reads early; the end's is the wall clock), so a session lasts that much more than the time really spent and the smoke test can count minutes without waiting. Absent, empty, not a number, not finite or negative: none. |
 
 Pass them in Xcode (scheme → Run → Arguments) or with

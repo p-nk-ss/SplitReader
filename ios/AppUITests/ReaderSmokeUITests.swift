@@ -1215,7 +1215,9 @@ final class ReaderSmokeUITests: XCTestCase {
         }, "the rate slider moved near its end: \(rateValue.label)")
         print("ReaderSmokeUITests.readAloud: rate \(rateValue.label)")
         testVoice.tap()
-        XCTAssertTrue(noticeReads(app, "No voice for this language"), "Test voice speaks the target, German: no voice")
+        XCTAssertTrue(
+            noticeReads(app, "No German voice on this device — add one in Settings › Accessibility › Spoken Content"),
+            "Test voice speaks the target, German: no voice")
         XCTAssertEqual(speechNow(app), "", "… and nothing is spoken")
 
         // 2. Listen: the selected original, in English, at the rate set; the bubble stays.

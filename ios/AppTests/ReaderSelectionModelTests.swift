@@ -1139,7 +1139,8 @@ struct ReaderSelectionModelTests {
 
             speech.listen(from: model)
 
-            #expect(speech.notice.text == "No voice for this language")
+            #expect(speech.notice.text
+                == "No English voice on this device — add one in Settings › Accessibility › Spoken Content")
             #expect(model.selection == selected)
             #expect(model.selection != nil)
         }

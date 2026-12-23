@@ -470,12 +470,12 @@ struct SettingsViewModelTests {
         #expect(SettingsViewModel.voiceSample(for: .russian) == "Съешь же ещё этих мягких французских булочек.")
     }
 
-    @Test("Test voice with no voice for the target: No voice for this language")
+    @Test("Test voice with no voice for the target: the notice names German and the way out")
     func testVoiceNoVoice() {
         let (vm, _, speech) = speaking(target: .german, noVoice: ["de"])
         vm.testVoice()
         #expect(speech.spokenCodes == ["de"])
-        #expect(vm.notice.text == "No voice for this language")
+        #expect(vm.notice.text == "No German voice on this device — add one in Settings › Accessibility › Spoken Content")
     }
 
     @Test("valueLabel: × and two decimals with a full stop")

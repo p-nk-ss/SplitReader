@@ -48,6 +48,31 @@ public enum Language: String, CaseIterable, Sendable {
         }
     }
 
+    /// The language's English name, fixed (not the device's locale data): the no-voice notice's
+    /// "No German voice on this device …".
+    public var englishName: String {
+        switch self {
+        case .english: "English"
+        case .ukrainian: "Ukrainian"
+        case .german: "German"
+        case .french: "French"
+        case .spanish: "Spanish"
+        case .italian: "Italian"
+        case .portuguese: "Portuguese"
+        case .dutch: "Dutch"
+        case .polish: "Polish"
+        case .chinese: "Chinese"
+        case .japanese: "Japanese"
+        case .korean: "Korean"
+        case .arabic: "Arabic"
+        case .hindi: "Hindi"
+        case .turkish: "Turkish"
+        case .swedish: "Swedish"
+        case .czech: "Czech"
+        case .russian: "Russian"
+        }
+    }
+
     /// The short label shown in the UI: the uppercased code, except Ukrainian's "UA" ("UK" reads as
     /// the United Kingdom).
     public var badge: String {

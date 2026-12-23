@@ -185,7 +185,6 @@ private struct ReaderReady: View {
                 if let text = noticeText {
                     TransientNoticeView(text: text, palette: palette)
                         .padding(.top, 8)
-                        .padding(.horizontal, 16)
                         .transition(.opacity)
                 }
             }

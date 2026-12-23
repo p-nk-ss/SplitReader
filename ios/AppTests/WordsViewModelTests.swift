@@ -432,6 +432,16 @@ struct WordsViewModelTests {
         #expect(h.viewModel.notice.text == nil)
     }
 
+    @Test("a German word with no German voice: the notice names German and the way out")
+    func pronounceNoVoiceNamed() {
+        let h = Self.harness([])
+        h.speech.noVoice = ["de"]
+        h.viewModel.pronounce(Self.word(9, "Brief", "de", savedAt: Self.now))
+        #expect(h.speech.calls == [.speak(text: "Brief", code: "de")])
+        #expect(h.viewModel.notice.text
+            == "No German voice on this device — add one in Settings › Accessibility › Spoken Content")
+    }
+
     @Test("a word saved under la (no Language): spoken as la; with no voice for it, No voice for this language")
     func pronounceUnknownCode() {
         let h = Self.harness([])
