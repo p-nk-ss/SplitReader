@@ -62,6 +62,7 @@ struct MirrolitApp: App {
             catalogTransport: launch.catalogTransport(), speech: speech,
             sessionHeadStart: launch.sessionHeadStart ?? .zero)
         launch.applyTarget(to: container.preferences)
+        launch.applyTtsRate(to: container.preferences)
         launch.startImports(into: container.libraryViewModel)
         return Launched(container: container, speechProbe: speechProbe)
         #else

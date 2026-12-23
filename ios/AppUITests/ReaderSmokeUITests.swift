@@ -1181,9 +1181,12 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: "\(packs)/ende/model.bin"), "no en→de pack in \(packs)")
         XCUIDevice.shared.orientation = .portrait
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        // On the iPad the synthesized slider drag stops short of the end (×1.98 seen): the rate is set at
+        // launch there instead (`-debugTtsRate`), and only the phone drags the slider.
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
         let app = launch(
             ["-debugFreshData", "-debugImport", books("en-novel.epub"), "-debugTarget", "de", "-debugTranslators",
-             "-debugSpeech", "-debugSpeechNoVoice", "de"],
+             "-debugSpeech", "-debugSpeechNoVoice", "de"] + (pad ? ["-debugTtsRate", "2.0"] : []),
             packs: packs)
         waitForCards(app, [novel])
         let probe = element(app, "debug_speech")
@@ -1200,7 +1203,7 @@ final class ReaderSmokeUITests: XCTestCase {
         let rateSlider = app.sliders["settings_tts_rate"]
         let rateValue = { rateSlider.value as? String ?? "-" }
         XCTAssertEqual(rateSlider.label, "Speech rate")
-        XCTAssertEqual(rateValue(), "×1.00", "the default rate")
+        XCTAssertEqual(rateValue(), pad ? "×2.00" : "×1.00", pad ? "the rate set at launch" : "the default rate")
         XCTAssertEqual(app.sliders["settings_tts_pitch"].value as? String, "×1.00", "the default pitch")
         // The tree holds the rows on screen only: Read aloud and About after short drags down (until
         // About is in the tree), then Storage and Read aloud after short drags back up.
@@ -1216,14 +1219,18 @@ final class ReaderSmokeUITests: XCTestCase {
         }
         XCTAssertEqual(Array(settingsHeaders(app).prefix(2)), ["storage", "read aloud"], "Read aloud below Storage")
         scrollSettings(app, to: testVoice)
-        rateSlider.adjust(toNormalizedSliderPosition: 1.0)
-        // Moved to its end the slider reads ×2.00 on the iPhone; the iPad's synthesized drag stops a
-        // little short (×1.98 seen), so "near its end" is what is asserted.
         var rate = 0.0
-        XCTAssertTrue(waitUntil(timeout: 3) {
+        if pad {
             rate = Double(rateValue().dropFirst()) ?? 0
-            return rate >= 1.9
-        }, "the rate slider moved near its end: \(rateValue())")
+            XCTAssertEqual(rateValue(), "×2.00", "the rate from -debugTtsRate")
+        } else {
+            rateSlider.adjust(toNormalizedSliderPosition: 1.0)
+            // Moved to its end the slider reads ×2.00 on the iPhone.
+            XCTAssertTrue(waitUntil(timeout: 3) {
+                rate = Double(rateValue().dropFirst()) ?? 0
+                return rate >= 1.9
+            }, "the rate slider moved near its end: \(rateValue())")
+        }
         print("ReaderSmokeUITests.readAloud: rate \(rateValue())")
         testVoice.tap()
         XCTAssertTrue(
