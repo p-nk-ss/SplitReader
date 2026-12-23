@@ -156,32 +156,160 @@ struct WordBubbleTests {
         #expect(full.height - bubble(selected, answer, nil).height >= Hosted.textHeight(notice, noticeFont, width: inner) - 1, "\(size)")
     }
 
-    @Test("at 320 pt and the largest text size a failed word's chip row (Listen, Retry, Save) cuts no label: the row is as tall as its tallest label needs in its share of the row")
-    func failedWordChipsNotClipped() throws {
+    /// The chips' frames (Listen, Retry, Save) and the bubble's, hosted at `width` (the bubble's own)
+    /// and `size`, the bubble capped at `cap`.
+    private func chipFrames(
+        _ content: WordBubbleContent, width: CGFloat, size: DynamicTypeSize, cap: CGFloat
+    ) async throws -> (bubble: CGRect, chips: [CGRect]) {
+        let probe = FrameProbe()
+        let bubble = WordBubble(content: content, palette: Self.palette, maxHeight: cap, onClose: {})
+            .frame(width: width)
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { probe.frame = $0 }
+            .environment(\.dynamicTypeSize, size)
+        let ids = ["word_popup_listen", "word_bubble_retry", "word_popup_save"]
+        var result: (CGRect, [CGRect])?
+        try await HostedTree.host(UIHostingController(rootView: bubble), size: CGSize(width: width + 40, height: 1000)) { tree in
+            await tree.settle { _ in ids.allSatisfy { tree.element($0) != nil } && probe.frame != nil }
+            let frames = try ids.map { try #require(tree.element($0), "\($0)").node.accessibilityFrame }
+            result = (try #require(probe.frame), frames)
+        }
+        return try #require(result)
+    }
+
+    /// The user's answer of 2026-12-23 (4D-4C bubble question): a row that does not fit stacks.
+    @Test("at 320 pt and the largest text size the chips (Listen, Retry, Save) stack: each label on one line, each chip inside the bubble, the cap holding with the row pinned")
+    func failedWordChipsStack() async throws {
         let size = DynamicTypeSize.accessibility5
-        let message = "Translation was interrupted — tap Retry"
-        let content = WordBubbleContent.make(Self.selection(.failed(message)), source: .english, target: .german)
+        let long = Array(repeating: "Translation was interrupted", count: 12).joined(separator: " ") + " — tap Retry"
+        let content = WordBubbleContent.make(Self.selection(.failed(long)), source: .english, target: .german)
         try #require(content.retry && content.save == .disabled, "precondition: Listen, Retry and Save")
         let width: CGFloat = 320 - 2 * WordBubble.outerPadding
         let inner = width - 2 * WordBubble.innerPadding
-        let t = Self.traits(size)
-        let full = Hosted.size(
-            WordBubble(content: content, palette: Self.palette, maxHeight: 10_000, onClose: {}),
-            width: width, dynamicType: size)
-        #expect(full.width <= width)
-        // Each chip has an equal share of the row, less its 12 pt each side; its label wraps in that.
-        let chipFont = ChromeFonts.serifUIFont(11, weight: .regular, italic: true, traits: t)
-        let labelWidth = (inner - 2 * WordBubble.chipSpacing) / 3 - 24
-        let chip = ["Listen", "Retry", "Save"]
-            .map { max(44, Hosted.textHeight($0, chipFont, width: labelWidth) + 20) }
-            .max() ?? 44
-        let selectedFont = ChromeFonts.serifUIFont(15, weight: .medium, italic: true, traits: t)
-        let failedFont = ChromeFonts.serifUIFont(14, weight: .regular, italic: false, traits: t)
-        let header = max(ChromeFonts.monoUIFont(11, weight: .regular, traits: t).lineHeight, 20)
-        let parts = 2 * WordBubble.innerPadding + header + 2 * WordBubble.spacing + 1
-            + Hosted.textHeight("run", selectedFont, width: inner) + Hosted.textHeight(message, failedFont, width: inner)
-        let chipRow = 2 * WordBubble.spacing + 1 + chip
-        #expect(full.height >= parts + chipRow - 1, "\(full.height) of \(parts) + \(chipRow)")
+        // A phone-tall reader (an iPhone 17's, 778 pt): the long failure makes the bubble meet the cap.
+        let cap = ReaderBottomChrome<EmptyView, EmptyView>.bubbleCap(readerHeight: 778)
+        let (bubble, chips) = try await chipFrames(content, width: width, size: size, cap: cap)
+        #expect(bubble.height <= cap + 0.5, "the cap: \(bubble) of \(cap)")
+        try #require(bubble.height >= cap - 1, "precondition: the cap is in force, \(bubble)")
+        let chipFont = ChromeFonts.serifUIFont(11, weight: .regular, italic: true, traits: Self.traits(size))
+        let oneLine = max(44, ceil(chipFont.lineHeight) + 20)
+        try #require(
+            ["Listen", "Retry", "Save"].contains { Hosted.textWidth($0, chipFont) + 24 > (inner - 2 * WordBubble.chipSpacing) / 3 },
+            "precondition: a label does not fit its third of the row")
+        for (name, chip) in zip(["Listen", "Retry", "Save"], chips) {
+            #expect(chip.height <= oneLine + 1, "\(name) on one line: \(chip), one line \(oneLine)")
+            #expect(chip.width >= inner - 1, "\(name) takes the whole width: \(chip)")
+            #expect(bubble.insetBy(dx: -0.5, dy: -0.5).contains(chip), "\(name) \(chip) in the bubble \(bubble)")
+        }
+        // One above the other, in order.
+        #expect(chips[0].maxY <= chips[1].minY + 0.5 && chips[1].maxY <= chips[2].minY + 0.5, "stacked: \(chips)")
+        // Pinned: the row ends at the bubble's bottom padding (the text above it scrolls).
+        #expect(abs(chips[2].maxY - (bubble.maxY - WordBubble.innerPadding)) <= 1, "the row pinned at the bottom: \(chips[2]) in \(bubble)")
+    }
+
+    /// Fix round 1 (I-2): on a short narrow reader the pinned stack would leave the text no room, so the
+    /// chips scroll with it.
+    @Test("at 320 pt, AX5 on a short reader (548 pt) the stacked chips scroll after the text: the cap holds, the text shows, every chip is reachable inside the bubble")
+    func stackedChipsScrollOnAShortReader() async throws {
+        let size = DynamicTypeSize.accessibility5
+        let content = WordBubbleContent.make(
+            Self.selection(.failed("Translation was interrupted — tap Retry")), source: .english, target: .german)
+        try #require(content.retry && content.save == .disabled, "precondition: Listen, Retry and Save")
+        let width: CGFloat = 320 - 2 * WordBubble.outerPadding
+        let cap = ReaderBottomChrome<EmptyView, EmptyView>.bubbleCap(readerHeight: 548)
+        let probe = FrameProbe()
+        let view = WordBubble(content: content, palette: Self.palette, maxHeight: cap, onClose: {})
+            .frame(width: width)
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { probe.frame = $0 }
+            .environment(\.dynamicTypeSize, size)
+        let ids = ["word_popup_listen", "word_bubble_retry", "word_popup_save"]
+        try await HostedTree.host(UIHostingController(rootView: view), size: CGSize(width: width + 40, height: 1000)) { tree in
+            await tree.settle { _ in ids.allSatisfy { tree.element($0) != nil } && probe.frame != nil }
+            let bubble = try #require(probe.frame)
+            #expect(bubble.height <= cap + 0.5, "the cap: \(bubble) of \(cap)")
+            let inside = bubble.insetBy(dx: -0.5, dy: -0.5)
+            // The text shows (some of it, below the header).
+            let text = try #require(tree.element("word_popup_text")).node.accessibilityFrame
+            #expect(text.intersection(bubble).height > 0, "the text \(text) visible in \(bubble)")
+            // Scrolled to its end, every chip lies inside the bubble.
+            let scroll = try #require(Self.scrollViews(in: tree.window).first, "no scroll view")
+            #expect(scroll.bounds.height > 0, "the text's scroll has room: \(scroll.frame)")
+            scroll.setContentOffset(
+                CGPoint(x: 0, y: max(0, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)),
+                animated: false)
+            await tree.settle(passes: 20)
+            for id in ids {
+                let chip = try #require(tree.element(id)).node.accessibilityFrame
+                #expect(inside.contains(chip), "\(id) \(chip) in the bubble \(bubble)")
+            }
+        }
+    }
+
+    private static func scrollViews(in view: UIView) -> [UIScrollView] {
+        (view as? UIScrollView).map { [$0] } ?? view.subviews.flatMap { scrollViews(in: $0) }
+    }
+
+    /// Fix round 1, minor 1: the row/stack decision uses the widest chip times the count, not the sum of
+    /// the widths (a sum that fits would still break the longest label in its equal third).
+    @Test("at 320 pt, at a text size where the chips' widths add up to less than the row but the widest does not fit its third, no chip label breaks")
+    func rowDecidedByTheWidestChip() async throws {
+        let content = WordBubbleContent.make(
+            Self.selection(.failed("Translation was interrupted — tap Retry")), source: .english, target: .german)
+        let width: CGFloat = 320 - 2 * WordBubble.outerPadding
+        let inner = width - 2 * WordBubble.innerPadding
+        let labels = ["Listen", "Retry", "Save"]
+        func widths(_ size: DynamicTypeSize) -> [CGFloat] {
+            let font = ChromeFonts.serifUIFont(11, weight: .regular, italic: true, traits: Self.traits(size))
+            return labels.map { Hosted.textWidth($0, font) + 24 }
+        }
+        let third = (inner - 2 * WordBubble.chipSpacing) / 3
+        let sizes: [DynamicTypeSize] = [.xxxLarge, .accessibility1, .accessibility2, .accessibility3, .accessibility4]
+        let size = try #require(sizes.first { size in
+            let w = widths(size)
+            return w.reduce(0, +) + 2 * WordBubble.chipSpacing <= inner && w.max()! > third
+        }, "precondition: a size where the sum fits and the widest does not fit its third")
+        let (_, chips) = try await chipFrames(content, width: width, size: size, cap: 10_000)
+        let font = ChromeFonts.serifUIFont(11, weight: .regular, italic: true, traits: Self.traits(size))
+        let oneLine = max(44, ceil(font.lineHeight) + 20)
+        for (name, chip) in zip(labels, chips) {
+            #expect(chip.height <= oneLine + 1, "\(name) at \(size) on one line: \(chip), one line \(oneLine)")
+        }
+    }
+
+    @Test("at 320 pt and the default text size the chips (Listen, Retry, Save) are one row of equal chips")
+    func failedWordChipsOneRow() async throws {
+        let content = WordBubbleContent.make(
+            Self.selection(.failed("Translation was interrupted — tap Retry")), source: .english, target: .german)
+        let width: CGFloat = 320 - 2 * WordBubble.outerPadding
+        let (bubble, chips) = try await chipFrames(content, width: width, size: .large, cap: 10_000)
+        for (name, chip) in zip(["Listen", "Retry", "Save"], chips) {
+            #expect(abs(chip.minY - chips[0].minY) <= 0.5, "\(name) in the row: \(chips)")
+            #expect(chip.height <= 44 + 0.5, "\(name): \(chip)")
+            #expect(abs(chip.width - chips[0].width) <= 1, "equal shares: \(chips)")
+            #expect(bubble.insetBy(dx: -0.5, dy: -0.5).contains(chip), "\(name) \(chip) in \(bubble)")
+        }
+        #expect(chips[0].maxX <= chips[1].minX && chips[1].maxX <= chips[2].minX, "side by side: \(chips)")
+    }
+
+    /// Saves the failed word's bubble at 320 pt, AX5 (stacked) and default (one row), on Paper and Night,
+    /// into `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR` when it is set (nothing is checked).
+    @Test("screenshots of the chip row at 320 pt, stacked and in one row (only with TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR)",
+          .enabled(if: HostedImage.screenshotFolder != nil, "TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR is not set"))
+    func chipRowScreenshots() async throws {
+        let content = WordBubbleContent.make(
+            Self.selection(.failed("Translation was interrupted — tap Retry")), source: .english, target: .german)
+        for key in [ReaderThemeKey.PAPER, .NIGHT] {
+            let palette = ReaderPalette.of(key)
+            for (size, name, height) in [(DynamicTypeSize.accessibility5, "ax5", 640.0), (.large, "default", 300.0)] {
+                let view = WordBubble(content: content, palette: palette, maxHeight: 10_000, onClose: {})
+                    .padding(WordBubble.outerPadding)
+                    .frame(width: 320, height: height, alignment: .top)
+                    .background(Color(palette.bg))
+                    .environment(\.dynamicTypeSize, size)
+                try await HostedImage.save(
+                    view, size: CGSize(width: 320, height: height), dark: palette.isDark,
+                    name: "word-bubble-chips-\(name)-\(palette.displayName.lowercased())")
+            }
+        }
     }
 
     @Test("the selected text stops at 6 lines and the answer at 8")
@@ -387,19 +515,22 @@ struct WordBubbleTests {
         var frame: CGRect?
     }
 
-    /// An ordinary word with Save is 177 pt tall; an iPhone 17 in landscape gives the bubble about
-    /// 154 pt (half the reader less 32).
+    /// The least cap a reader gives (`bubbleCapFloor`, an iPhone 17 in landscape) with a translation
+    /// long enough to need it: the text scrolls, the row stays pinned (a cap that leaves the text less
+    /// than `minDetailsHeight` scrolls the chips too: `stackedChipsScrollOnAShortReader`).
     @Test("a bubble taller than its cap scrolls its text and keeps the whole Save chip inside it")
     func saveStaysWholeUnderTheCap() async throws {
         let probe = FrameProbe()
-        let cap: CGFloat = 150
-        let bubble = WordBubble(content: Self.content(.enabled), palette: Self.palette, maxHeight: cap, onClose: {})
+        let cap = ReaderBottomChrome<EmptyView, EmptyView>.bubbleCapFloor
+        let long = Array(repeating: "laufen", count: 40).joined(separator: " ")
+        let content = WordBubbleContent(header: "WORD", selected: "run", body: .ready(text: long, notice: nil), save: .enabled)
+        let bubble = WordBubble(content: content, palette: Self.palette, maxHeight: cap, onClose: {})
             .frame(width: 520)
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { probe.frame = $0 }
         try await HostedTree.host(UIHostingController(rootView: bubble), size: CGSize(width: 852, height: 393)) { tree in
             await tree.settle { _ in tree.element("word_popup_save") != nil && probe.frame != nil }
             let popup = try #require(probe.frame)
-            try #require(popup.height <= cap + 0.5, "the cap is in force: \(popup)")
+            try #require(popup.height <= cap + 0.5 && popup.height >= cap - 1, "the cap is in force: \(popup)")
             let save = try #require(tree.element("word_popup_save")).node.accessibilityFrame
             #expect(popup.insetBy(dx: -0.5, dy: -0.5).contains(save), "Save \(save) in the bubble \(popup)")
             #expect(save.height >= 44 - 0.01, "\(save)")

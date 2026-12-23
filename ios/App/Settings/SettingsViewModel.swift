@@ -191,11 +191,29 @@ final class SettingsViewModel {
         speaker.speak(SpeechRequest(text: Self.voiceSample(for: target), languageCode: target.code))
     }
 
-    /// Android's `VOICE_SAMPLE`: English and Russian; any other target gets the English sentence.
+    /// Test voice's sentence in the target language (the user's answer of 2026-12-23, 4C Q3; Android's
+    /// `VOICE_SAMPLE` has English and Russian only and gives every other target the English one).
     nonisolated static func voiceSample(for target: Language) -> String {
         switch target {
+        case .english: "The quick brown fox jumps over the lazy dog."
         case .russian: "Съешь же ещё этих мягких французских булочек."
-        default: "The quick brown fox jumps over the lazy dog."
+        case .ukrainian: "Жебракують філософи при ґанку церкви в Гадячі, ще й шатро їхнє п'яне знаємо."
+        case .german: "Franz jagt im komplett verwahrlosten Taxi quer durch Bayern."
+        case .french: "Portez ce vieux whisky au juge blond qui fume."
+        case .spanish: "El veloz murciélago hindú comía feliz cardillo y kiwi."
+        case .italian: "Quel vituperabile xenofobo zelante assaggia il whisky ed esclama: alleluja!"
+        case .portuguese: "Um pequeno jabuti xereta viu dez cegonhas felizes."
+        case .dutch: "Pa's wijze lynx bezag vroom het fikse aquaduct."
+        case .polish: "Pchnąć w tę łódź jeża lub ośm skrzyń fig."
+        case .chinese: "天地玄黄，宇宙洪荒，日月盈昃，辰宿列张。"
+        case .japanese: "いろはにほへと ちりぬるを わかよたれそ つねならむ。"
+        case .korean: "키스의 고유조건은 입술끼리 만나야 하고 특별한 기술은 필요치 않다."
+        case .arabic: "نص حكيم له سر قاطع وذو شأن عظيم مكتوب على ثوب أخضر ومغلف بجلد أزرق."
+        case .hindi:
+            "ऋषियों को सताने वाले दुष्ट राक्षसों के राजा रावण का सर्वनाश करने वाले विष्णुवतार भगवान श्रीराम अयोध्या के महाराज दशरथ के बड़े सुपुत्र थे।"
+        case .turkish: "Pijamalı hasta yağız şoföre çabucak güvendi."
+        case .swedish: "Flygande bäckasiner söka hwila på mjuka tuvor."
+        case .czech: "Příliš žluťoučký kůň úpěl ďábelské ódy."
         }
     }
 

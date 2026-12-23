@@ -8,6 +8,7 @@ import SwiftUI
 /// Debug tool: downloads the en→de Offline HQ pack and translates one fixed paragraph, to check
 /// bergamot-translator on real hardware. Not the engine's pack store (no resume, no LRU, one pair).
 struct BergamotProbeView: View {
+    let palette: ReaderPalette
     @State private var progress = ""
     @State private var german = ""
     @State private var timing = ""
@@ -21,7 +22,7 @@ struct BergamotProbeView: View {
                     Button("Download en→de") { Task { await download() } }
                     Button("Translate") { Task { await translate() } }
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentButton(palette)
                 .disabled(busy)
 
                 if !progress.isEmpty { Text(progress).font(.callout).monospacedDigit() }

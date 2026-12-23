@@ -24,6 +24,15 @@ import Testing
         ])
     }
 
+    @Test("each language's English name")
+    func englishNames() {
+        #expect(Language.allCases.map(\.englishName) == [
+            "English", "Ukrainian", "German", "French", "Spanish", "Italian", "Portuguese",
+            "Dutch", "Polish", "Chinese", "Japanese", "Korean", "Arabic", "Hindi", "Turkish",
+            "Swedish", "Czech", "Russian",
+        ])
+    }
+
     @Test("the badge is the uppercased code, except Ukrainian's UA")
     func badges() {
         #expect(Language.allCases.map(\.badge) == [

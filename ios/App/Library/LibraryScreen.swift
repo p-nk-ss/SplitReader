@@ -107,14 +107,9 @@ struct LibraryScreen: View {
             // Until the first list arrives: neither "Your library is empty" nor the grid.
             Color.clear
         } else if viewModel.books.isEmpty {
-            // Hidden under the loading overlay while an import runs. The summary sits above it (Android
-            // shows the ribbon over an empty library too).
-            VStack(spacing: 0) {
-                summaryRows
-                    .padding(.horizontal)
-                    .padding(.top, 8)
-                emptyLibrary
-            }
+            // Hidden under the loading overlay while an import runs. No summary above an empty library
+            // (the user's answer of 2026-12-23; Android shows the ribbon): the history stays in the Almanac.
+            emptyLibrary
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
@@ -122,7 +117,10 @@ struct LibraryScreen: View {
                     // Shown while a search runs too, as Android's ribbon.
                     summaryRows
                     if !searching, let book = viewModel.continueReading {
-                        ContinueReadingCard(book: book, todayLine: summary.hasLoaded ? summary.summary.todayLine : nil) {
+                        ContinueReadingCard(
+                            book: book, todayLine: summary.hasLoaded ? summary.summary.todayLine : nil,
+                            palette: appearance.palette
+                        ) {
                             viewModel.openBookFromLibrary(book.uri)
                         }
                     }
@@ -147,7 +145,7 @@ struct LibraryScreen: View {
             Text("Tap “Open book” to add an EPUB, FB2 or MOBI.")
         } actions: {
             Button("Open book") { showImporter = true }
-                .buttonStyle(.borderedProminent)
+                .prominentButton(appearance.palette)
         }
     }
 
@@ -179,11 +177,13 @@ struct LibraryScreen: View {
 }
 
 /// The "Continue reading" card: the first started book that is not finished, where the reader
-/// stopped (excerpt, else the synopsis), its progress, "+N MIN TODAY" when the last 24 hours have
-/// minutes (HeroLastOpenedCard), and a button. A tap anywhere opens it.
+/// stopped (excerpt, else the synopsis), its progress, "+N MIN TODAY" when today (since local
+/// midnight) has minutes (HeroLastOpenedCard), and a button. A tap anywhere opens it.
 struct ContinueReadingCard: View {
     let book: BookItem
     let todayLine: String?
+    /// For the button's label on the accent (`prominentButton`).
+    let palette: ReaderPalette
     let onContinue: () -> Void
 
     var body: some View {
@@ -222,7 +222,7 @@ struct ContinueReadingCard: View {
                         .accessibilityIdentifier("continue_minutes_today")
                 }
                 Button("Continue reading", action: onContinue)
-                    .buttonStyle(.borderedProminent)
+                    .prominentButton(palette)
                     .padding(.top, 4)
             }
         }

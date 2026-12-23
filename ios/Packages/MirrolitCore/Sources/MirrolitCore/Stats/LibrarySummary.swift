@@ -4,11 +4,11 @@ import Foundation
 public struct LibrarySummary: Equatable, Sendable {
     /// GetStreakUseCase().current.
     public let streakDays: Int
-    /// Sum of dailyMinutes since now − 7 × 24 h.
+    /// Sum of dailyMinutes of today and the six days before (calendar days, `ReadingStats.since`).
     public let weeklyMinutes: Int
-    /// Words with savedAt >= now − 7 × 24 h.
+    /// Words saved today or in the six days before.
     public let savedWordsThisWeek: Int
-    /// Sum of dailyMinutes since now − 24 h (each date floored).
+    /// Minutes of the sessions started since local midnight (floored).
     public let minutesToday: Int
     /// ReadingGoal.weeklyMinutes.
     public let weeklyGoal: Int
@@ -29,16 +29,15 @@ public struct LibrarySummary: Equatable, Sendable {
     public static func make(sessions: [ReadingSession], words: [SavedWord], now: Int64, calendar: Calendar)
         -> LibrarySummary
     {
+        func window(_ daysBack: Int) -> StatsWindow { ReadingStats.since(daysBack: daysBack, now: now, calendar: calendar) }
         func minutes(daysBack: Int) -> Int {
-            ReadingStats.dailyMinutes(sessions, since: ReadingStats.since(daysBack: daysBack, now: now), calendar: calendar)
-                .reduce(0) { $0 &+ $1.minutes }
+            ReadingStats.dailyMinutes(sessions, since: window(daysBack)).reduce(0) { $0 &+ $1.minutes }
         }
-        let streakDaily = ReadingStats.dailyMinutes(
-            sessions, since: ReadingStats.since(daysBack: ReadingStats.streakDays, now: now), calendar: calendar)
+        let streakDaily = ReadingStats.dailyMinutes(sessions, since: window(ReadingStats.streakDays))
         return LibrarySummary(
             streakDays: ReadingStats.streak(streakDaily, today: ReadingDay(epochMillis: now, calendar: calendar)).current,
             weeklyMinutes: minutes(daysBack: 7),
-            savedWordsThisWeek: ReadingStats.savedWords(words, since: ReadingStats.since(daysBack: 7, now: now)),
+            savedWordsThisWeek: ReadingStats.savedWords(words, since: window(7)),
             minutesToday: minutes(daysBack: 1)
         )
     }

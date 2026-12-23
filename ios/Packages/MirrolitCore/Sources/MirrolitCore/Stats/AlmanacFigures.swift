@@ -14,7 +14,7 @@ public enum TimeRange: String, CaseIterable, Sendable {
         }
     }
 
-    /// Rolling days back: 7, 30, 365, 3650.
+    /// Calendar days, today included (`ReadingStats.since`): 7, 30, 365, 3650.
     public var daysBack: Int {
         switch self {
         case .week: 7
@@ -93,11 +93,11 @@ public struct AlmanacFigures: Equatable, Sendable {
         sessions: [ReadingSession], words: [SavedWord], range: TimeRange, now: Int64, calendar: Calendar
     ) -> AlmanacFigures {
         let today = ReadingDay(epochMillis: now, calendar: calendar)
-        let since = ReadingStats.since(daysBack: range.daysBack, now: now)
-        let daily = ReadingStats.dailyMinutes(sessions, since: since, calendar: calendar)
+        let since = ReadingStats.since(daysBack: range.daysBack, now: now, calendar: calendar)
+        let daily = ReadingStats.dailyMinutes(sessions, since: since)
         let streakDaily = ReadingStats.dailyMinutes(
-            sessions, since: ReadingStats.since(daysBack: ReadingStats.streakDays, now: now), calendar: calendar)
-        let everyDay = ReadingStats.dailyMinutes(sessions, since: .min, calendar: calendar)
+            sessions, since: ReadingStats.since(daysBack: ReadingStats.streakDays, now: now, calendar: calendar))
+        let everyDay = ReadingStats.dailyMinutes(sessions, since: .everyDay(calendar))
         let minutes = daily.reduce(0) { $0 &+ $1.minutes }
         return AlmanacFigures(
             range: range,
@@ -206,8 +206,11 @@ public struct Heatmap: Equatable, Sendable {
         self.totalMinutes = totalMinutes
     }
 
-    /// R.string.almanac_heatmap_summary: "%1$d ACTIVE DAYS · %2$d MIN" (open question 13).
-    public var summary: String { "\(activeDays) ACTIVE DAYS · \(totalMinutes) MIN" }
+    /// R.string.almanac_heatmap_summary: "%1$d ACTIVE DAYS · %2$d MIN"; "1 ACTIVE DAY" for exactly one day
+    /// (the user's answer of 2026-12-23, open question 13; Android always "DAYS").
+    public var summary: String {
+        "\(activeDays) ACTIVE \(activeDays == 1 ? "DAY" : "DAYS") · \(totalMinutes) MIN"
+    }
 
     /// 0 → 0; ≤ 10 → 1; ≤ 25 → 2; ≤ 60 → 3; else 4.
     public static func level(_ minutes: Int) -> Int {

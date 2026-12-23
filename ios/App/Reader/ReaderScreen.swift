@@ -185,7 +185,6 @@ private struct ReaderReady: View {
                 if let text = noticeText {
                     TransientNoticeView(text: text, palette: palette)
                         .padding(.top, 8)
-                        .padding(.horizontal, 16)
                         .transition(.opacity)
                 }
             }
@@ -535,7 +534,8 @@ final class ReaderBars {
         restartTimer()
     }
 
-    /// Shown by a control (the needs-download pill), with the full delay; nothing when already shown.
+    /// Shown by a control (the compact pill of the needs-download banner or of a persistent failure),
+    /// with the full delay; nothing when already shown.
     func show() {
         guard !visible else { return }
         toggle()

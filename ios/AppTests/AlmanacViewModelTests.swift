@@ -123,7 +123,8 @@ struct AlmanacViewModelTests {
         await task.value
     }
 
-    private static var horizon: Int64 { now - 3650 * day }
+    /// The window's repository bound: 3650 calendar days, today included → the day before the first, 00:00 UTC.
+    private static var horizon: Int64 { utc(2026, 12, 21, 0) - 3650 * day }
 
     // MARK: - The streams and the figures
 
@@ -145,6 +146,31 @@ struct AlmanacViewModelTests {
         await Self.stop(task)
         viewModel.refresh()
         #expect(viewModel.hasLoaded, "a refresh after follow ended forgot the lists")
+    }
+
+    @Test("a sessions stream that ends before its first list counts as arrived empty; a later list replaces it")
+    func sessionsEndBeforeTheirFirstList() async throws {
+        let h = Self.harness()
+        h.sessions.deferStreams = true
+        let viewModel = h.viewModel
+        let task = Task { await viewModel.follow() }
+        defer { task.cancel() }
+        await eventually { h.sessions.calls.count == 1 && viewModel.figures.rangeWords == 1 }
+        #expect(!viewModel.hasLoaded, "loaded while the sessions had not answered")
+
+        h.sessions.finishStreams()
+        await eventually { h.pauses.begun == 1 }
+        #expect(viewModel.hasLoaded, "a stream that ended without a list kept the Almanac blank")
+        #expect(
+            viewModel.figures
+                == AlmanacFigures.make(sessions: [], words: Self.words, range: .week, now: Self.now, calendar: utcCalendar))
+
+        h.sessions.deferStreams = false
+        h.pauses.open()
+        await eventually { viewModel.figures.rangeMinutes == 30 }
+        #expect(viewModel.figures == h.expected(.week))
+        #expect(viewModel.hasLoaded)
+        await Self.stop(task)
     }
 
     @Test("follow observes the sessions of the last 3650 days and every word; the Week figures from them")
@@ -238,14 +264,14 @@ struct AlmanacViewModelTests {
         #expect(h.sessions.calls == [.observe(since: Self.horizon)])
         #expect(h.words.calls == [.observeAll])
 
-        let later = Self.now + Self.hour
+        let later = Self.now + Self.day
         h.clock.now = later
         h.sessions.seed(Self.sessions + [Self.session(at: later - 60_000, seconds: 300)])
         h.words.seed(Self.words + [Self.word(9, savedAt: later - 60_000)])
         h.pauses.open()
 
         await eventually { h.viewModel.figures.rangeMinutes == 35 && h.viewModel.figures.rangeWords == 2 }
-        #expect(h.sessions.calls == [.observe(since: Self.horizon), .observe(since: later - 3650 * Self.day)])
+        #expect(h.sessions.calls == [.observe(since: Self.horizon), .observe(since: Self.horizon + Self.day)])
         #expect(h.words.calls == [.observeAll, .observeAll])
         #expect(h.viewModel.figures == h.expected(.week))
         await Self.stop(task)

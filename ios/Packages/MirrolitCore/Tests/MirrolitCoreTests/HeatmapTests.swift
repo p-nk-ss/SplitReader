@@ -46,4 +46,13 @@ import Testing
         #expect(map.columns[25][6] == Heatmap.Cell(day: Self.today, minutes: 30, level: 3))
         #expect(map.columns[25][3].minutes == 0 && map.columns[25][3].level == 0)
     }
+
+    @Test("one active day is \"1 ACTIVE DAY\"; 0 and more are plural")
+    func summarySingular() {
+        #expect(Heatmap(columns: [], activeDays: 1, totalMinutes: 1).summary == "1 ACTIVE DAY · 1 MIN")
+        #expect(Heatmap(columns: [], activeDays: 0, totalMinutes: 0).summary == "0 ACTIVE DAYS · 0 MIN")
+        #expect(Heatmap(columns: [], activeDays: 2, totalMinutes: 61).summary == "2 ACTIVE DAYS · 61 MIN")
+        #expect(Heatmap.make(daily: [DailyMinutes(day: Self.today, minutes: 4)], today: Self.today).summary
+            == "1 ACTIVE DAY · 4 MIN")
+    }
 }

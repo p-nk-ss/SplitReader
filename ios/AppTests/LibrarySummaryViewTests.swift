@@ -6,8 +6,8 @@ import UIKit
 
 /// The Library's reading summary hosted in `LibraryScreen` over `LibraryHarness` and fake session and
 /// word repositories (HomeSections.kt GreetingBlock, StreakRibbon, HeroLastOpenedCard; Differs 11–12):
-/// the line, the ribbon's label and value, "+N MIN TODAY", the ribbon during a search and above an empty
-/// library, and the ribbon's two rows on compact width (Review Focus 5).
+/// the line, the ribbon's label and value, "+N MIN TODAY", the ribbon during a search, no summary above
+/// an empty library, and the ribbon's two rows on compact width (Review Focus 5).
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct LibrarySummaryViewTests {
@@ -198,17 +198,22 @@ struct LibrarySummaryViewTests {
         }
     }
 
-    @Test("an empty library with sessions: the ribbon above the empty view")
-    func ribbonAboveEmptyLibrary() async throws {
-        try await Self.withLibrary(books: 0, sessions: Self.sessions) { tree, _ in
+    /// The user's answer of 2026-12-23 (4D Q12): the reading history stays in the Almanac.
+    @Test("an empty library with sessions and words: no line, no ribbon; the first book brings them")
+    func noSummaryAboveEmptyLibrary() async throws {
+        try await Self.withLibrary(books: 0, sessions: Self.sessions, words: Self.words) { tree, h in
             let emptyLabel = "Your library is empty"
-            #expect(await tree.settle { _ in
-                tree.element("library_streak") != nil && tree.elements().contains { $0.label == emptyLabel }
-            })
-            let ribbon = try Self.frame(tree.element("library_streak"))
-            let empty = try Self.frame(tree.elements().first { $0.label == emptyLabel })
-            #expect(ribbon.maxY <= empty.minY, "ribbon \(ribbon), empty view \(empty)")
+            #expect(await tree.settle { _ in tree.elements().contains { $0.label == emptyLabel } })
+            // Long enough for both streams to have delivered (they answer at once).
+            await tree.settle(passes: 60)
+            #expect(tree.element("library_streak") == nil, "the ribbon above an empty library")
+            #expect(tree.element("library_stats_line") == nil, "the line above an empty library")
+            #expect(tree.element("continue_minutes_today") == nil)
+
+            h.library.put(key(1), title: "Book 1", chapterCount: 10)
+            #expect(await tree.settle { _ in tree.element("library_streak") != nil })
             #expect(tree.element("library_streak")?.value == "42/180m")
+            #expect(tree.element("library_stats_line")?.label == "42 minutes of reading this week · 3 words saved.")
         }
     }
 

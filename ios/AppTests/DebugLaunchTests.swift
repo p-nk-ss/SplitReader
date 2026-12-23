@@ -25,6 +25,28 @@ struct DebugLaunchTests {
         #expect(launch.imports == [URL(fileURLWithPath: "/books/a book.epub"), URL(fileURLWithPath: "/books/b.fb2")])
     }
 
+    @Test("-debugTtsRate sets the stored speech rate, clamped through SpeechTuning; absent, not a number or not finite: untouched")
+    func ttsRate() {
+        /// The stored rate after the launch, from 1.5 (not the default, so "untouched" and "reset" differ).
+        func applied(_ arguments: [String]) -> Float {
+            let preferences = FakeReadingPreferences()
+            preferences.saveTtsRate(1.5)
+            DebugLaunch(arguments: ["/path/Mirrolit"] + arguments).applyTtsRate(to: preferences)
+            return preferences.getTtsRate()
+        }
+        #expect(DebugLaunch(arguments: ["/path/Mirrolit", "-debugTtsRate", "2.0"]).ttsRate == 2.0)
+        #expect(applied(["-debugTtsRate", "2.0"]) == 2.0)
+        #expect(applied(["-debugTtsRate", "1.25"]) == 1.25)
+        #expect(applied(["-debugTtsRate", "9"]) == ReadingDefaults.TTS_RATE_RANGE.upperBound)
+        #expect(applied(["-debugTtsRate", "0.1"]) == ReadingDefaults.TTS_RATE_RANGE.lowerBound)
+        for ignored in ["fast", "nan", "inf", "-inf"] {
+            #expect(applied(["-debugTtsRate", ignored]) == 1.5, "\(ignored)")
+            #expect(DebugLaunch(arguments: ["/path/Mirrolit", "-debugTtsRate", ignored]).ttsRate == nil, "\(ignored)")
+        }
+        #expect(applied([]) == 1.5)
+        #expect(DebugLaunch(arguments: ["/path/Mirrolit"]).ttsRate == nil)
+    }
+
     @Test("-debugImport without a value imports nothing")
     func importWithoutValue() {
         #expect(DebugLaunch(arguments: ["/path/Mirrolit", "-debugImport"]).imports.isEmpty)

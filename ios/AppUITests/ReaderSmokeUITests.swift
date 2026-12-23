@@ -630,12 +630,20 @@ final class ReaderSmokeUITests: XCTestCase {
         assertSheetsGone(app, "after Save")
         let invalid = "Invalid DeepL API key — tap Switch translator to update it"
         _ = waitForFailure(app)
-        showBars(app)
+        // With the bars hidden the persistent failure's pill shows the bars and the card's Switch
+        // translator (it never retries a failure that cannot succeed).
+        hideBars(app)
+        let pillButton = app.buttons["translation_show_bars"].firstMatch
+        XCTAssertTrue(pillButton.waitForExistence(timeout: 5), "the persistent failure's pill shows the bars")
+        pillButton.tap()
+        XCTAssertTrue(back(app).waitForExistence(timeout: 3), "the pill's tap shows the bars")
+        XCTAssertTrue(app.buttons["translation_switch"].firstMatch.waitForExistence(timeout: 3), "… and the card's Switch translator")
         XCTAssertTrue(app.staticTexts[invalid].waitForExistence(timeout: 5), "the persistent failure's card: \(invalid)")
         // The failure (card or pill) never shows the key. While a sheet is open the banners are not in
         // the tree, so this is the place the search can reach them.
         assertNothingShows(app, "bad", "the persistent failure")
         screenshot(app, "translator-invalid-key")
+        showBars(app)  // afresh: the bars the pill showed may have hidden by themselves by now
         app.buttons["translation_switch"].firstMatch.tap()
         XCTAssertTrue(translatorRow(app, "deepl").waitForExistence(timeout: 5), "Switch translator opens the picker")
         XCTAssertTrue(translatorRow(app, "deepl").isSelected, "DeepL is current")
@@ -1173,9 +1181,12 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: "\(packs)/ende/model.bin"), "no en→de pack in \(packs)")
         XCUIDevice.shared.orientation = .portrait
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        // On the iPad the synthesized slider drag stops short of the end (×1.98 seen): the rate is set at
+        // launch there instead (`-debugTtsRate`), and only the phone drags the slider.
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
         let app = launch(
             ["-debugFreshData", "-debugImport", books("en-novel.epub"), "-debugTarget", "de", "-debugTranslators",
-             "-debugSpeech", "-debugSpeechNoVoice", "de"],
+             "-debugSpeech", "-debugSpeechNoVoice", "de"] + (pad ? ["-debugTtsRate", "2.0"] : []),
             packs: packs)
         waitForCards(app, [novel])
         let probe = element(app, "debug_speech")
@@ -1188,9 +1199,12 @@ final class ReaderSmokeUITests: XCTestCase {
         let testVoice = element(app, "settings_test_voice")
         scrollSettings(app, to: testVoice)
         XCTAssertTrue(testVoice.exists, "Test voice")
-        let rateValue = element(app, "settings_tts_rate_value")
-        XCTAssertEqual(rateValue.label, "×1.00", "the default rate")
-        XCTAssertEqual(element(app, "settings_tts_pitch_value").label, "×1.00", "the default pitch")
+        // The row's texts are hidden from accessibility: each slider carries its label and value.
+        let rateSlider = app.sliders["settings_tts_rate"]
+        let rateValue = { rateSlider.value as? String ?? "-" }
+        XCTAssertEqual(rateSlider.label, "Speech rate")
+        XCTAssertEqual(rateValue(), pad ? "×2.00" : "×1.00", pad ? "the rate set at launch" : "the default rate")
+        XCTAssertEqual(app.sliders["settings_tts_pitch"].value as? String, "×1.00", "the default pitch")
         // The tree holds the rows on screen only: Read aloud and About after short drags down (until
         // About is in the tree), then Storage and Read aloud after short drags back up.
         let form = app.collectionViews.firstMatch
@@ -1205,17 +1219,23 @@ final class ReaderSmokeUITests: XCTestCase {
         }
         XCTAssertEqual(Array(settingsHeaders(app).prefix(2)), ["storage", "read aloud"], "Read aloud below Storage")
         scrollSettings(app, to: testVoice)
-        app.sliders["settings_tts_rate"].adjust(toNormalizedSliderPosition: 1.0)
-        // Moved to its end the slider reads ×2.00 on the iPhone; the iPad's synthesized drag stops a
-        // little short (×1.98 seen), so "near its end" is what is asserted.
         var rate = 0.0
-        XCTAssertTrue(waitUntil(timeout: 3) {
-            rate = Double(rateValue.label.dropFirst()) ?? 0
-            return rate >= 1.9
-        }, "the rate slider moved near its end: \(rateValue.label)")
-        print("ReaderSmokeUITests.readAloud: rate \(rateValue.label)")
+        if pad {
+            rate = Double(rateValue().dropFirst()) ?? 0
+            XCTAssertEqual(rateValue(), "×2.00", "the rate from -debugTtsRate")
+        } else {
+            rateSlider.adjust(toNormalizedSliderPosition: 1.0)
+            // Moved to its end the slider reads ×2.00 on the iPhone.
+            XCTAssertTrue(waitUntil(timeout: 3) {
+                rate = Double(rateValue().dropFirst()) ?? 0
+                return rate >= 1.9
+            }, "the rate slider moved near its end: \(rateValue())")
+        }
+        print("ReaderSmokeUITests.readAloud: rate \(rateValue())")
         testVoice.tap()
-        XCTAssertTrue(noticeReads(app, "No voice for this language"), "Test voice speaks the target, German: no voice")
+        XCTAssertTrue(
+            noticeReads(app, "No German voice on this device — add one in Settings › Accessibility › Spoken Content"),
+            "Test voice speaks the target, German: no voice")
         XCTAssertEqual(speechNow(app), "", "… and nothing is spoken")
 
         // 2. Listen: the selected original, in English, at the rate set; the bubble stays.
@@ -1370,9 +1390,17 @@ final class ReaderSmokeUITests: XCTestCase {
     /// Reading sessions and the Almanac (Plan 4D) on `en-novel.epub`, no pack. `-debugSessionHeadStart
     /// 300` makes every session 300 s plus the real time it lasted, so k sessions show N minutes with
     /// 5k ≤ N ≤ 5k + ⌊E / 60⌋, E the test's own time from the first open to the last leave: a lost
-    /// session falls below 5k and a doubled one above the bound while E < 300 s. Nothing depends on the
-    /// date (no streak, no day count, no week bars), so a run across midnight passes. Existence, labels
-    /// and values only: no frames, no sizes.
+    /// session falls below 5k and a doubled one above the bound while E < 300 s. "Today" is since local
+    /// midnight, so "+N MIN TODAY" is checked strictly only when the first (backdated) session began
+    /// today; across midnight it may be absent or smaller (`sessionsStartedToday`). Nothing else depends
+    /// on the date (no streak, no day count, no week bars). Existence, labels and values only: no
+    /// frames, no sizes.
+    /// Whether a session begun at `started` less the 300 s head start began on today's local date (the
+    /// app counts "today" from local midnight in the device's calendar, as here).
+    static func sessionsStartedToday(since started: Date, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        calendar.isDate(started.addingTimeInterval(-300), inSameDayAs: now)
+    }
+
     func testAlmanac() {
         XCUIDevice.shared.orientation = .portrait
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
@@ -1426,9 +1454,20 @@ final class ReaderSmokeUITests: XCTestCase {
         }, "\(n) minutes for 2 sessions in \(Int(elapsed)) s: \(statsLine.exists ? statsLine.label : "no line")")
         XCTAssertEqual(statsLine.label, "\(n) minutes of reading this week · 0 words saved.")
         XCTAssertEqual(streak.value as? String, "\(n)/180m")
+        // "Today" is since local midnight: the sessions started (backdated by the head start) on an
+        // earlier day count in the week but not today. Strict when the first one began today.
         let today = element(app, "continue_minutes_today")
-        XCTAssertTrue(today.waitForExistence(timeout: 5), "+N MIN TODAY on the Continue card")
-        XCTAssertEqual(today.label, "+\(n) MIN TODAY")
+        if Self.sessionsStartedToday(since: started) {
+            XCTAssertTrue(today.waitForExistence(timeout: 5), "+N MIN TODAY on the Continue card")
+            XCTAssertEqual(today.label, "+\(n) MIN TODAY")
+        } else {
+            _ = today.waitForExistence(timeout: 5)
+            if today.exists {
+                let m = Int(today.label.dropFirst().prefix { $0.isNumber }) ?? -1
+                XCTAssertTrue((0...n).contains(m), "across midnight at most \(n) today: \(today.label)")
+            }
+            print("ReaderSmokeUITests.almanac: the sessions began before midnight; today: \(today.exists ? today.label : "none")")
+        }
         screenshot(app, "library-summary")
 
         // 4. The Almanac (k = 2).

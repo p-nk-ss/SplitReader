@@ -42,10 +42,12 @@ final class AlmanacViewModel {
         self.now = now
         self.calendar = calendar
         streams = ReadingStatsFollower(
-            sessions: sessions, words: words, horizonDays: Self.horizonDays, now: now, restartPause: restartPause)
+            sessions: sessions, words: words, horizonDays: Self.horizonDays, now: now, calendar: calendar,
+            restartPause: restartPause)
     }
 
-    /// Follows observeSessions(since: ReadingStats.since(daysBack: horizonDays, now: now())) and
+    /// Follows observeSessions(since: ReadingStats.since(daysBack: horizonDays, now: now(), calendar:
+    /// calendar()).queryBound) and
     /// observeAll() until the calling task is cancelled, refreshing on each value. Each stream is
     /// followed in its own child task; one that ends by itself (a database read failure) keeps its last
     /// value and, after `restartPause`, is made again (`since` recomputed) — never at once; a

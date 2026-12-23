@@ -28,12 +28,13 @@ final class TransientNotice {
 
     isolated deinit { hiding?.cancel() }
 
-    /// Shows `text` (replacing any), announces it, hides it `duration` after this call.
-    func show(_ text: String) {
+    /// Shows `text` (replacing any), announces it, hides it `duration` (default `Self.duration`) after
+    /// this call.
+    func show(_ text: String, for duration: Duration = TransientNotice.duration) {
         hiding?.cancel()
         self.text = text
         announce(text)
-        let wait = clock.sleeper(after: Self.duration)
+        let wait = clock.sleeper(after: duration)
         hiding = Task { [weak self] in
             do { try await wait() } catch { return }
             guard let self, !Task.isCancelled else { return }
@@ -56,8 +57,11 @@ private extension Clock where Self.Duration == Swift.Duration {
     }
 }
 
-/// The notice's capsule: the text verbatim, labelled with it; it takes no touches, so whatever is
-/// under it keeps them (it is not reader chrome). With a reader palette it is drawn as the reader's
+/// The notice's capsule: the text verbatim, labelled with it, wrapped (never cut) inside a 16 pt margin
+/// on each side — a long notice at the largest text size takes several lines, so the shape is a
+/// rounded rectangle (radius 18: a capsule for one line near the default text size, a rounded
+/// rectangle for a taller line or several); it takes no touches, so whatever is under it keeps
+/// them (it is not reader chrome). With a reader palette it is drawn as the reader's
 /// other pills (`bg2`, a 1 pt `edge`, `ink2` text: `TranslationPillView`), so it belongs on every
 /// theme (the reader and Words both pass theirs); without one in the system's look.
 struct TransientNoticeView: View {
@@ -65,6 +69,10 @@ struct TransientNoticeView: View {
     let palette: ReaderPalette?
 
     @Environment(\.dynamicTypeSize) private var dynamicType
+
+    /// Radius 18: a capsule for one line near the default text size (a radius over half the height is
+    /// clamped), rounded corners that keep a taller or wrapped text inside otherwise.
+    private static let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
     init(text: String, palette: ReaderPalette? = nil) {
         self.text = text
@@ -78,9 +86,11 @@ struct TransientNoticeView: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .background(palette.map { AnyShapeStyle(Color($0.bg2)) } ?? AnyShapeStyle(.regularMaterial), in: Capsule())
-            .overlay(Capsule().strokeBorder(
+            .fixedSize(horizontal: false, vertical: true)
+            .background(palette.map { AnyShapeStyle(Color($0.bg2)) } ?? AnyShapeStyle(.regularMaterial), in: Self.shape)
+            .overlay(Self.shape.strokeBorder(
                 palette.map { AnyShapeStyle(Color($0.edge)) } ?? AnyShapeStyle(.separator), lineWidth: 1))
+            .padding(.horizontal, 16)
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(text)

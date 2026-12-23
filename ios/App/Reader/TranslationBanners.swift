@@ -43,10 +43,9 @@ enum TranslationBannerText {
     enum PillAction: Equatable {
         /// A failure Retry may cure.
         case retry
-        /// A persistent failure: Retry would only repeat it, so the tap opens the translator picker.
-        case switchTranslator
-        /// System's languages are not downloaded: the tap shows the bars, and with them the card's
-        /// Download.
+        /// Shows the bars, and with them the card: for a persistent failure (Retry would only repeat
+        /// it) the card's Switch translator (the user's answer of 2026-12-23; until then the tap opened
+        /// the picker), for System's languages not downloaded the card's Download.
         case showBars
     }
 
@@ -77,7 +76,8 @@ enum TranslationBannerText {
 
     /// The compact pill for `banner`, or nil when it shows none: "TRANSLATION FAILED" + Retry for a
     /// failure Retry may cure (R10a); the short text and a chevron for a persistent one, its tap the
-    /// picker; "LANGUAGES NOT DOWNLOADED" for System's languages, its tap the bars.
+    /// bars (and the card's Switch translator); "LANGUAGES NOT DOWNLOADED" for System's languages, its
+    /// tap the bars.
     static func compactPill(_ banner: ReaderTranslationModel.Banner) -> CompactPill? {
         switch banner {
         case .failed(let message, _, false):
@@ -86,7 +86,7 @@ enum TranslationBannerText {
                 accessibilityValue: failureValue(message))
         case .failed(let message, let short, true):
             CompactPill(
-                label: short, chip: nil, chevron: true, action: .switchTranslator,
+                label: short, chip: nil, chevron: true, action: .showBars,
                 accessibilityValue: failureValue(message))
         case .needsDownload(let message):
             CompactPill(
@@ -270,7 +270,6 @@ struct TranslationBanners: View {
     func perform(_ action: TranslationBannerText.PillAction) {
         switch action {
         case .retry: onRetry()
-        case .switchTranslator: onSwitchTranslator()
         case .showBars: onShowBars()
         }
     }
@@ -368,7 +367,8 @@ struct TranslationPillView: View {
 /// action (`TranslationBannerText.compactPill`): "TRANSLATION FAILED" and a Retry chip, the chip
 /// alone when both do not fit (an accessibility size on a phone); a persistent failure's short text
 /// and a chevron that is always drawn (the text truncates at its end before it, never wraps), the
-/// same at every width; "LANGUAGES NOT DOWNLOADED", which shows the bars. VoiceOver reads the action
+/// same at every width, which shows the bars and the card's Switch translator; "LANGUAGES NOT
+/// DOWNLOADED", which shows the bars. VoiceOver reads the action
 /// and the full message.
 struct TranslationErrorPill: View {
     static let chipHorizontal: CGFloat = 8
@@ -388,7 +388,6 @@ struct TranslationErrorPill: View {
     static func control(_ action: TranslationBannerText.PillAction) -> (label: String, id: String) {
         switch action {
         case .retry: (TranslationBannerText.retry, "translation_retry")
-        case .switchTranslator: (TranslationBannerText.switchTranslator, "translation_switch")
         case .showBars: (TranslationBannerText.showControls, "translation_show_bars")
         }
     }

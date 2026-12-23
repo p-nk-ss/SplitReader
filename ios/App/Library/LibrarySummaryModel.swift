@@ -38,10 +38,12 @@ final class LibrarySummaryModel {
         self.now = now
         self.calendar = calendar
         streams = ReadingStatsFollower(
-            sessions: sessions, words: words, horizonDays: Self.horizonDays, now: now, restartPause: restartPause)
+            sessions: sessions, words: words, horizonDays: Self.horizonDays, now: now, calendar: calendar,
+            restartPause: restartPause)
     }
 
-    /// Follows observeSessions(since: ReadingStats.since(daysBack: horizonDays, now: now())) and
+    /// Follows observeSessions(since: ReadingStats.since(daysBack: horizonDays, now: now(), calendar:
+    /// calendar()).queryBound) and
     /// observeAll() until the calling task is cancelled, refreshing on each value. A stream that ends by
     /// itself keeps its last value and, after `restartPause`, is made again (`since` recomputed); a
     /// cancellation during the pause ends it. A list taken after the calling task was cancelled is

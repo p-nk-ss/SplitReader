@@ -30,8 +30,8 @@ import Testing
         #expect(summary.weeklyMinutes == 40)
         #expect(summary.savedWordsThisWeek == 1)
         #expect(summary.streakDays == 2)
-        // The 24 h window from yesterday 12:00 holds yesterday 23:50 and today 09:00.
-        #expect(summary.minutesToday == 30)
+        // Today since midnight: 09:00 only; yesterday 23:50 is yesterday's.
+        #expect(summary.minutesToday == 20)
         #expect(summary.weeklyGoal == 180)
     }
 
@@ -44,16 +44,35 @@ import Testing
         #expect(Self.make(sessions).minutesToday == 0)
     }
 
-    @Test("the windows are rolling 24-hour periods")
+    @Test("the windows are calendar days: the week is today and the six days before, today since midnight")
     func windows() {
         let sessions = [
-            F.session(at: Self.now - 7 * F.day, seconds: 120),
-            F.session(at: Self.now - 7 * F.day - 1, seconds: 600),
-            F.session(at: Self.now - F.day, seconds: 180),
+            F.session(at: F.utc(2026, 12, 15, 0, 0, 0), seconds: 120),
+            F.session(at: F.utc(2026, 12, 15, 0, 0, 0) - 1, seconds: 600),
+            F.session(at: F.utc(2026, 12, 21, 0, 0, 0), seconds: 180),
+            F.session(at: F.utc(2026, 12, 21, 0, 0, 0) - 1, seconds: 240),
         ]
-        let summary = Self.make(sessions)
-        #expect(summary.weeklyMinutes == 5)
+        let words = [
+            F.word(savedAt: F.utc(2026, 12, 15, 0, 0, 0)), F.word(savedAt: F.utc(2026, 12, 15, 0, 0, 0) - 1),
+        ]
+        let summary = Self.make(sessions, words: words)
+        #expect(summary.weeklyMinutes == 9)
         #expect(summary.minutesToday == 3)
+        #expect(summary.savedWordsThisWeek == 1)
+    }
+
+    @Test("at 08:00 last night's session is not today's")
+    func todayAtEight() {
+        let zone = "Asia/Tokyo"
+        let now = F.at(2026, 12, 21, 8, 0, in: zone)
+        let sessions = [
+            F.session(at: F.at(2026, 12, 20, 23, 30, in: zone), seconds: 1800),
+            F.session(at: F.at(2026, 12, 21, 7, 0, in: zone), seconds: 300),
+        ]
+        let summary = LibrarySummary.make(sessions: sessions, words: [], now: now, calendar: F.calendar(zone))
+        #expect(summary.minutesToday == 5)
+        #expect(summary.todayLine == "+5 MIN TODAY")
+        #expect(summary.weeklyMinutes == 35)
     }
 
     @Test("the empty summary")

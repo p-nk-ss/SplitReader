@@ -269,8 +269,10 @@ key cannot be saved (Android saves Azure keyless then). Clear forgets
 the key at once; when that provider was the current one no choice is left and Offline HQ serves. A
 bad key is a persistent failure ("Invalid DeepL API key — tap Switch translator to update it"), and
 so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — tap Switch translator to pick another", the pill
-"DeepL quota is used up"; iOS only, Android shows "DeepL error (456): "): the card's Switch translator (or the compact pill, with a chevron, while the bars are hidden) opens the
-picker. System languages are never downloaded by the app: when they are missing, the card says so
+"DeepL quota is used up"; iOS only, Android shows "DeepL error (456): "): the card's Switch translator opens the
+picker; while the bars are hidden the compact pill (its short text and a chevron) shows the bars and
+with them that card — it never retries (the user's answer of 2026-12-23; before, the pill opened the
+picker itself). System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
 paragraphs are translated with no second tap. When another engine answered than the one chosen, a
 strip under the top bar says so, and the language picker's TO strip names the engine that answers
@@ -464,8 +466,9 @@ insert's one statement (`insertIfAbsent`), so a double tap stores one row. The a
 `TransientNotice`: "Saved to dictionary", "Already in your dictionary" or "Nothing to save".
 
 **`TransientNotice`.** Every short message of this feature (the three above, "Note saved", "Word
-deleted") is a small capsule (`transient_notice`) shown for 2 s — a newer one replaces it and
-restarts the 2 s — and posted as a VoiceOver announcement. In the reader it sits under the top bar
+deleted") is a small pill (`transient_notice`, wrapped inside 16 pt side margins, never cut) shown
+for 2 s — a newer one replaces it and restarts the time — and posted as a VoiceOver announcement
+(Read aloud's no-voice notice stays 4 s). In the reader it sits under the top bar
 and the banners (at the top safe area while the bars hide); in Words 16 pt above the bottom. It
 takes no touches.
 
@@ -496,7 +499,7 @@ search or a language filter stays selected. The detail and the note sheet use th
 neutrals, as the list.
 
 **Differs from Android.**
-1. One feedback for all five Toasts: the 2 s `TransientNotice` plus a VoiceOver announcement.
+1. One feedback for all five Toasts: the 2 s `TransientNotice` plus a VoiceOver announcement (the no-voice notice of Read aloud stays 4 s).
 2. The duplicate check and the insert are one statement, and a Save tapped while one runs is dropped (Android can store two rows).
 3. `normalizeWord` keeps a trailing combining mark with its letter ("café" stays "café"; Kotlin trims per UTF-16 unit).
 4. "1 week ago" (Android "1 weeks ago"); a future save time reads "Today"; month labels in English. The date groups count calendar days in the device's calendar and time zone (Android: whole 24-hour periods since the save) — a word saved at 23:00 reads "Yesterday" at 08:00 the next morning (the user's answer of 2026-12-19); a day whose midnight does not exist (daylight saving starting at 00:00, Cairo or Santiago) is one day too.
@@ -511,7 +514,7 @@ neutrals, as the list.
 13. The tabs read Library, Catalog, Almanac, Words, Settings (Android's order since Plan 4D).
 14. A search that matches none of the saved words shows "No words match" without the hint, and the count line reads every saved word (Android: "No saved words yet", the hint and "0 saved words"). The user's answer of 2026-12-19. (A language filter cannot hide every word: its pill comes from every word, and it goes back to All when its last word goes.)
 15. The search field is always shown in Words, Catalog and Library (`.navigationBarDrawer(displayMode: .always)`; the user's answer of 2026-12-19): a row under the large title, which moves the content below it down (the Library's filter tabs and grid, the Catalog's eyebrow, source tabs, banner and list); on the iPad it replaces the toolbar's magnifier button. On the iPad, Catalog and Library keep the title and the tab bar while the field is focused (`.searchPresentationToolbarBehavior`, `.avoidHidingContent` on the iPad idiom only, `SearchLook`): without it a first tap on the Catalog's source tabs only ended the search, and a first tap on the Library's shelf tabs did not select the tab. The iPhone keeps the system's look, and Words does not need it (a first tap on a pill or a row worked on the iPad without it).
-16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper). The user's answer of 2026-12-19.
+16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons, and since 2026-12-23 the label of every system prominent button — Library's "Open book" and "Continue reading", Catalog's "Retry"s — through `prominentButton(_:)`) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper; the system's white label read 2.6:1 on Night). The user's answers of 2026-12-19 and 2026-12-23.
 17. When one of the Words tab's observations (every word, or the displayed list) ends by itself (a database read failure), it is observed again after a pause while the tab shows: 2 s, doubled for each restart that brought no list, at most 60 s, back to 2 s after a list (Android's flow would stay ended). The user's answer of 2026-12-19.
 
 **Smoke test.** `ReaderSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
@@ -553,14 +556,21 @@ ordered by `startedAt`, then id, on `index_reading_sessions_startedAt`); every f
 MirrolitCore (`ReadingStats`, `AlmanacFigures`, `LibrarySummary`) with an injected `now` and
 `Calendar` (the app passes the clock and `.current`). A session counts wholly on the local day it
 started (a `ReadingDay` key in the calendar's time zone, never `startOfDay`); seconds are summed per
-day, book or language, then divided by 60. The windows are Android's rolling 24-hour periods, all
-computed in `ReadingStats.since`: Week, Month, Year and All time are the last 7, 30, 365 and 3650 ×
-24 h; the Library's "this week" the last 7 × 24 h and "+N MIN TODAY" the last 24 h (the plan's open
-question 1 asks whether to count calendar days instead). The figures are recomputed from the clock on
+day, book or language, then divided by 60. The windows are calendar days (the user's answer of
+2026-12-23; Android: rolling 24-hour periods), all computed in `ReadingStats.since` as a
+`StatsWindow` (its first `ReadingDay`): today is since local midnight; Week, Month, Year and All time
+are today and the 6, 29, 364 and 3649 days before; the Library's "this week" (minutes and words) is
+the Week's, "+N MIN TODAY" today's — at 08:00 last night's session is not today's. A session over
+midnight counts wholly on the day it started; a day whose midnight does not exist (daylight saving
+starting at 00:00, Cairo or Santiago) starts at its first instant. The repository is asked for the
+rows since the day before the first day at 00:00 UTC (`queryBound`, earlier than that day in any
+time zone) and Core keeps those on the window's days. The figures are recomputed from the clock on
 every list, on a range change, when the screen appears and when the scene becomes active.
 
 **The Almanac tab** (`chart.bar`, between Catalog and Words) follows the sessions of the last 3650
 days and every saved word while it shows (a stream that ends by itself is observed again after 2 s;
+one that ends before its first list counts as an empty list, so the other's figures show — the
+Library's summary too — until a later list replaces it; one that has not answered yet shows nothing;
 one caller, the screen's `.task`). Under the title, the range (`almanac_range`: Week, Month, Year,
 All time). Nothing read in the range and no streak: the empty card (`almanac_empty`,
 `almanac_empty_title` "Open a book to start tracking your reading.", `almanac_empty_body`).
@@ -570,7 +580,7 @@ and saved words (`almanac_stat_minutes` / `_pages` / `_words`, label "N minutes"
 "of 180 this week" on Week, else "this month", "this year", "all time"); the week's bars
 (`almanac_week_chart`, Swift Charts, today − 6 … today; each bar's "Nm" above it, not drawn at the
 accessibility text sizes, where each bar's accessibility value still carries its minutes); the
-26-week heatmap (`almanac_heatmap`, one accessibility element valued "N ACTIVE DAYS · M MIN", its
+26-week heatmap (`almanac_heatmap`, one accessibility element valued "N ACTIVE DAYS · M MIN" ("1 ACTIVE DAY" for one), its
 summary text); time by book (`almanac_books`, rows `almanac_book_<i>` labelled with the title and
 valued "NM", top 8, or `almanac_books_empty`); languages (`almanac_languages`, rows
 `almanac_lang_<i>` labelled with the badge and valued "N MIN", or `almanac_langs_empty`).
@@ -579,8 +589,9 @@ valued "NM", top 8, or `almanac_books_empty`); languages (`almanac_languages`, r
 followed while the Library shows): the line "N minutes of reading this week · M words saved."
 (`library_stats_line`, only when either is above 0), the streak ribbon (`library_streak`, one
 element: label "N-day streak · keep it warm" or "Start your streak", value "N/180m"; seven decorative
-bars; two rows on compact width, one on regular) as the first rows of the Library's scroll — above an
-empty library too, and while a search runs — and "+N MIN TODAY" (`continue_minutes_today`) on the
+bars; two rows on compact width, one on regular) as the first rows of the Library's scroll — also
+while a search runs, but never above an empty library (no line, ribbon or "+N MIN TODAY" when the
+library has no book; the reading history stays in the Almanac) — and "+N MIN TODAY" (`continue_minutes_today`) on the
 Continue card.
 
 **The smoke test** `ReaderSmokeUITests.testAlmanac` (no pack; on the iPhone and the iPad) launches
@@ -594,7 +605,7 @@ language, and "all time"; a third session ended by Home, the process killed the 
 background, the relaunched Almanac counting it. (Measured in the simulator: the write is done about
 0.63 s after Home, before the background is reported at about 1.0 s. Before the tracker ended on
 did-enter-background, the write's task waited about 256 ms for the main actor after SwiftUI's
-`.background` phase, and that kill lost the session.) No assertion depends on the date.
+`.background` phase, and that kill lost the session.) Only "+N MIN TODAY" depends on the date ("today" is since local midnight): checked strictly when the first session, less the 300 s head start, began today; across midnight it may be absent or at most N.
 
 **Differs from Android.**
 1. One observed query of the rows, the maths in Core with an injected calendar (Android: three SQL aggregates with `'localtime'`).
@@ -610,6 +621,9 @@ did-enter-background, the write's task waited about 256 ms for the main actor af
 11. The system look: a navigation title and a segmented range picker in place of Android's header, Android's cards and fonts, a Swift Charts week chart without axes, a `Canvas` heatmap as one accessibility element, the `chart.bar` icon; the Library's summary as the first rows of its scroll.
 12. No greeting or date eyebrow above the Library.
 13. The tab order is Library, Catalog, Almanac, Words, Settings (Android's).
+14. Every window counts calendar days (today since local midnight, a week = today and the six days before; Android: rolling 24-hour periods; the user's answer of 2026-12-23).
+15. The heatmap's summary says "1 ACTIVE DAY" for exactly one day (Android "1 ACTIVE DAYS"; the user's answer of 2026-12-23).
+16. No summary (line, ribbon) above an empty library (Android shows the ribbon there; the user's answer of 2026-12-23).
 
 ## Read aloud
 
@@ -617,7 +631,11 @@ Plan 4C: the app says a word, never a paragraph or the book.
 
 **Listen.** The word bubble's chip row starts with Listen (`word_popup_listen`), for a WORD and a
 SENTENCE, in every state of the lookup and always enabled; then Retry after a failed lookup, then
-Save for a WORD. It speaks the selected original text (trimmed as Kotlin's `trim()`), never the
+Save for a WORD. The chips are one row of equal shares when the widest label fits its share on one
+line; otherwise (320 pt at an accessibility size) they stack, each the bubble's width, so no label
+breaks mid-word (`ChipRow`; the user's answer of 2026-12-23). The row is pinned under the text,
+which scrolls above it, unless that would leave the text less than 60 pt (`minDetailsHeight`:
+stacked chips at an accessibility size on a short reader); then the chips scroll after the text. It speaks the selected original text (trimmed as Kotlin's `trim()`), never the
 translation, in the language the paragraph's lookup and Save use (`wordLanguageCode` through
 `speechLanguageCode`: the paragraph's own language when it was detected as another one). An
 untranslatable book speaks the code it was detected as; one detected as romanised text
@@ -627,28 +645,36 @@ bars, the translation, the reading position), and the bubble stays open.
 **Pronounce** (`word_detail_pronounce`, SF Symbol `headphones`) sits between "Add note" and
 "Delete" in a saved word's detail and speaks the word in its `sourceLang`, never its target.
 **Settings' "Read aloud"** section, after Storage and before About: "Speech rate" and "Pitch"
-(`settings_tts_rate` / `settings_tts_pitch`, their values `…_value`, "×1.00"; continuous sliders over
-0.5…2.0, stored globally as `tts_rate` / `tts_pitch` on every change) and "Test voice"
-(`settings_test_voice`), which says "The quick brown fox jumps over the lazy dog." (Russian: "Съешь
-же ещё этих мягких французских булочек.") in the target language's voice.
+(`settings_tts_rate` / `settings_tts_pitch`, "×1.00" shown beside the label; continuous sliders over
+0.5…2.0, stored globally as `tts_rate` / `tts_pitch` on every change; VoiceOver reads a row once: the
+row's texts are hidden from accessibility and the slider is labelled "Speech rate" / "Pitch" and
+valued "×1.00" — tests read the value from the slider) and "Test voice"
+(`settings_test_voice`), which says a sample sentence of the target language in its voice
+(`SettingsViewModel.voiceSample`, one per language since the user's answer of 2026-12-23: English
+"The quick brown fox jumps over the lazy dog.", Russian "Съешь же ещё этих мягких французских
+булочек.", German "Franz jagt im komplett verwahrlosten Taxi quer durch Bayern." and so on; Android
+gives every target but Russian the English sentence).
 
 **No voice, the stops, the audio session.** The app has one synthesizer
 (`AppContainer.speechSynthesizer`, `SystemSpeechSynthesizer` in `MirrolitData/Speech`); every caller
 speaks through `WordSpeaker`, and a new word cuts the one speaking. When the device has no voice for
-the language nothing is spoken and the screen's `TransientNotice` says "No voice for this language"
-for 2 s; the button stays enabled. Speech stops when the reader closes, when it switches to another
+the language nothing is spoken and the screen's `TransientNotice` names the language and the way out,
+"No German voice on this device — add one in Settings › Accessibility › Spoken Content" (the language's English name from `Language.englishName`; for a code that is not one
+of the app's languages, or no language, "No voice for this language"), for 4 s (the other notices
+2 s); it wraps — never cut — inside 16 pt margins at 320 pt and the accessibility sizes; the button
+stays enabled. Speech stops when the reader closes, when it switches to another
 book and when the app goes to the background; closing the bubble or leaving Words or Settings does
 not stop it. While a word is spoken the audio session is `.playback` / `.spokenAudio` /
 `.duckOthers` (heard with the silent switch on, other audio lowered); after the last word ends it
 is deactivated with `.notifyOthersOnDeactivation`, so other audio comes back. Rate and pitch are
 read at every word.
 
-**Ids:** `word_popup_listen`, `word_detail_pronounce`, `settings_tts_rate` / `settings_tts_rate_value`,
-`settings_tts_pitch` / `settings_tts_pitch_value`, `settings_test_voice`, and in Debug builds
+**Ids:** `word_popup_listen`, `word_detail_pronounce`, `settings_tts_rate` (label "Speech rate", value "×1.00"),
+`settings_tts_pitch` (label "Pitch", value "×1.00"), `settings_test_voice`, and in Debug builds
 under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the last utterance).
 
 **Differs from Android.**
-1. No English fallback: no voice for the language → nothing spoken, "No voice for this language" for 2 s (the user's answer of 2026-12-19).
+1. No English fallback: no voice for the language → nothing spoken, "No <Language> voice on this device — add one in Settings › Accessibility › Spoken Content" ("No voice for this language" for a code the app does not know) for 4 s (the user's answers of 2026-12-19 and 2026-12-23).
 2. Speech stops on reader close, book change and `.background` (Android never stops).
 3. The audio session is `.playback` / `.spokenAudio` / `.duckOthers`, deactivated after the last word (Android asks for no audio focus).
 4. The rate is mapped: `AVSpeechUtteranceDefaultSpeechRate × rate`, clamped to the system's range (×2.00 is the system's fastest); the pitch is taken as it is.
@@ -663,7 +689,7 @@ under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the la
 **Smoke test.** `ReaderSmokeUITests.testReadAloud` (on the iPhone and the iPad; the real en→de
 pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`; `-debugSpeech -debugSpeechNoVoice de`, so no
 sound and no German voice): Settings' headers Storage, Read aloud, About in that order, both values
-"×1.00", the rate slider moved to its end, Test voice saying "No voice for this language" with
+"×1.00", the rate slider moved to its end (on the iPad the rate comes from `-debugTtsRate 2.0` instead), Test voice saying "No German voice on this device — add one in Settings › Accessibility › Spoken Content" with
 nothing spoken; Listen on a pressed word speaking it in English at half the rate shown (the bubble
 stays); the speech stopped by leaving the reader, and again by Home after a second Listen; a saved
 word's Pronounce speaking it in English.
@@ -804,7 +830,8 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 | `-debugTranslators` | No translator reaches the network or Apple's Translation framework (`App/Debug/DebugTranslators.swift`). The online engines' transport is `DebugTranslationTransport`: it answers Quick Translate, Google Cloud, DeepL and Azure each in that service's own response format (so the engines' real parsing runs) with the translation `[<PROVIDER>] <original text>` (`[DEEPL] Hello.`), and answers 401 to the key `bad`; it logs nothing. System (Apple) is `DebugSystemBackend`: English, German and Russian; every pair of them is "supported, not installed" until `DebugSystemDownloads.install(source:target:)` marks both languages downloaded (where iOS's sheet would), then it translates as `[SYSTEM] <text>`; before that a translate throws "not downloaded"; any other pair is unsupported. The keys go through the app's one key store as in production, but its items are `DebugKeychainItems`, kept in the process's memory: nothing is written to the Keychain, and the keys are gone when the app ends. Without the flag the Keychain is the real one (`SecItemKeychain`). |
 | `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
 | `-debugSpeech` | Nothing is heard (`App/Debug/DebugSpeech.swift`): the app's real `SystemSpeechSynthesizer` (the trim, the voice choice, the rate mapping, the stops) runs over `DebugSpeechOutput`, which has a voice `debug.<code>` for every language and records each utterance without sound, and over an audio session that does nothing. A Debug-only 1 × 1 element `debug_speech` over the tabs (label "Last speech") reads the last utterance: `<voice>\|<rate>\|<pitch>\|<text>\|speaking`, or `…\|stopped` once it was cut (rate and pitch with two decimals; empty before the first). |
-| `-debugSpeechNoVoice <code>[,<code>…]` | With `-debugSpeech`, those language codes have no voice (`testReadAloud` passes `de`: Test voice and a German word say "No voice for this language"). |
+| `-debugTtsRate <rate>` | Stores that speech rate at launch, clamped through `SpeechTuning` (0.5…2.0); not a finite number (also `nan`, `inf`): ignored. `testReadAloud` passes `2.0` on the iPad, whose synthesized slider drag stops short of the end; the iPhone drags the slider. |
+| `-debugSpeechNoVoice <code>[,<code>…]` | With `-debugSpeech`, those language codes have no voice (`testReadAloud` passes `de`: Test voice and a German word say "No German voice on this device — …"). |
 | `-debugSessionHeadStart <seconds>` | Every reading session starts that long before it really began (the readers' session clock reads early; the end's is the wall clock), so a session lasts that much more than the time really spent and the smoke test can count minutes without waiting. Absent, empty, not a number, not finite or negative: none. |
 
 Pass them in Xcode (scheme → Run → Arguments) or with

@@ -150,7 +150,7 @@ struct SettingsScreen: View {
                         Text("Unlock unlimited library for testing. Debug builds only.")
                     }
                     .accessibilityIdentifier("settings_debug_premium_switch")
-                    NavigationLink("Bergamot probe") { BergamotProbeView() }
+                    NavigationLink("Bergamot probe") { BergamotProbeView(palette: appearance.palette) }
                 }
                 #endif
             }
@@ -210,7 +210,8 @@ struct SettingsScreen: View {
 
 /// Read aloud (`SettingsScreen.kt:324-347`): "Speech rate" and "Pitch", each its label with the value
 /// ("×1.00") trailing and a continuous slider over `ReadingDefaults.TTS_*_RANGE` under them, then
-/// "Test voice". A slider writes on every change, as Android's.
+/// "Test voice". A slider writes on every change, as Android's. VoiceOver reads a row once: the texts
+/// above the slider are hidden from it, the slider is labelled ("Speech rate") and valued ("×1.00").
 struct ReadAloudSection: View {
     let viewModel: SettingsViewModel
 
@@ -244,14 +245,16 @@ struct ReadAloudSection: View {
         var body: some View {
             let valueText = SettingsViewModel.valueLabel(value)
             VStack(alignment: .leading, spacing: 4) {
+                // Hidden from accessibility: the slider carries the label and the value, so VoiceOver
+                // reads the row once (the user's answer of 2026-12-23).
                 HStack {
                     Text(label)
                     Spacer()
                     Text(valueText)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("\(id)_value")
                 }
+                .accessibilityHidden(true)
                 // The slider's label is its accessibility label (the visible one is the row's text).
                 Slider(value: Binding(get: { value }, set: { onChange($0) }), in: range) {
                     Text(label)
