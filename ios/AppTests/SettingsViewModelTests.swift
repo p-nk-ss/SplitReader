@@ -131,7 +131,7 @@ struct SettingsViewModelTests {
     private static let ukEn = ModelPair(source: .ukrainian, target: .english)!
 
     private func make(_ fake: FakeSettingsTranslation, prefs: FakeReadingPreferences = FakeReadingPreferences()) -> SettingsViewModel {
-        SettingsViewModel(translation: fake, preferences: prefs)
+        SettingsViewModel(translation: fake, preferences: prefs, synthesizer: FakeSpeechSynthesizer())
     }
 
     /// Runs `appeared()` as the screen's task, and the body while it runs; then cancels it.
@@ -249,7 +249,8 @@ struct SettingsViewModelTests {
     func deleteThroughTheComposition() async throws {
         try await withTranslationRig { rig in
             for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {}
-            let vm = SettingsViewModel(translation: rig.composition, preferences: rig.preferences)
+            let vm = SettingsViewModel(
+                translation: rig.composition, preferences: rig.preferences, synthesizer: FakeSpeechSynthesizer())
             await shown(vm) {
                 await eventually { vm.packs.map(\.pair) == [Self.enDe] }
                 #expect(vm.systemListed)  // the fake system lists English, German and Russian
@@ -375,7 +376,8 @@ struct SettingsViewModelTests {
     @Test("the default language is the reader's own target: stored, and read by a reader model; a target the reader set is shown at the next appearance")
     func targetIsTheReadersPreference() async throws {
         try await withTranslationRig { rig in
-            let vm = SettingsViewModel(translation: rig.composition, preferences: rig.preferences)
+            let vm = SettingsViewModel(
+                translation: rig.composition, preferences: rig.preferences, synthesizer: FakeSpeechSynthesizer())
             #expect(vm.target == .english)
 
             vm.setTarget(.german)
@@ -390,5 +392,105 @@ struct SettingsViewModelTests {
                 await eventually { vm.target == .russian }
             }
         }
+    }
+
+    // MARK: Read aloud (Plan 4C)
+
+    private func speaking(
+        target: Language = .english, rate: Float? = nil, pitch: Float? = nil, noVoice: Set<String> = []
+    ) -> (vm: SettingsViewModel, prefs: FakeReadingPreferences, speech: FakeSpeechSynthesizer) {
+        let prefs = FakeReadingPreferences()
+        prefs.setTargetLanguage(target)
+        if let rate { prefs.saveTtsRate(rate) }
+        if let pitch { prefs.saveTtsPitch(pitch) }
+        let speech = FakeSpeechSynthesizer(noVoice: noVoice)
+        let vm = SettingsViewModel(
+            translation: FakeSettingsTranslation(), preferences: prefs, synthesizer: speech,
+            notice: TransientNotice(clock: TestClock(), announce: { _ in }))
+        return (vm, prefs, speech)
+    }
+
+    @Test("rate and pitch read at init through SpeechTuning: the defaults, stored values, out of range, NaN")
+    func ttsRead() {
+        #expect(speaking().vm.ttsRate == 1)
+        #expect(speaking().vm.ttsPitch == 1)
+        let stored = speaking(rate: 1.25, pitch: 0.75).vm
+        #expect(stored.ttsRate == 1.25)
+        #expect(stored.ttsPitch == 0.75)
+        let high = speaking(rate: 7, pitch: 7).vm
+        #expect(high.ttsRate == 2)
+        #expect(high.ttsPitch == 2)
+        let nan = speaking(rate: .nan, pitch: .nan).vm
+        #expect(nan.ttsRate == 1)
+        #expect(nan.ttsPitch == 1)
+    }
+
+    @Test("setTtsRate and setTtsPitch clamp, store and show")
+    func ttsWrite() {
+        let (vm, prefs, _) = speaking()
+        for (given, expected): (Float, Float) in [(3, 2), (0.1, 0.5), (1.37, 1.37), (.nan, 1)] {
+            vm.setTtsRate(given)
+            #expect(vm.ttsRate == expected, "rate \(given)")
+            #expect(prefs.getTtsRate() == expected, "stored rate \(given)")
+            vm.setTtsPitch(given)
+            #expect(vm.ttsPitch == expected, "pitch \(given)")
+            #expect(prefs.getTtsPitch() == expected, "stored pitch \(given)")
+        }
+    }
+
+    @Test("Test voice speaks the target's sample in the target's code: English, Russian, German gets English")
+    func testVoiceSamples() {
+        let english = "The quick brown fox jumps over the lazy dog."
+        let en = speaking(target: .english)
+        en.vm.testVoice()
+        #expect(en.speech.calls == [.speak(text: english, code: "en")])
+
+        let ru = speaking(target: .russian)
+        ru.vm.testVoice()
+        guard case let .speak(text, code) = ru.speech.calls.first else {
+            Issue.record("nothing spoken: \(ru.speech.calls)")
+            return
+        }
+        #expect(ru.speech.calls.count == 1)
+        #expect(Array(text.unicodeScalars) == Array("Съешь же ещё этих мягких французских булочек.".unicodeScalars))
+        #expect(code == "ru")
+
+        let de = speaking(target: .german)
+        de.vm.testVoice()
+        #expect(de.speech.calls == [.speak(text: english, code: "de")])
+        #expect(de.vm.notice.text == nil)
+    }
+
+    @Test("Test voice after setTarget(.russian) from English speaks the Russian sample")
+    func testVoiceFollowsTarget() {
+        let (vm, _, speech) = speaking(target: .english)
+        vm.setTarget(.russian)
+        vm.testVoice()
+        #expect(speech.calls == [.speak(text: SettingsViewModel.voiceSample(for: .russian), code: "ru")])
+        #expect(SettingsViewModel.voiceSample(for: .russian) == "Съешь же ещё этих мягких французских булочек.")
+    }
+
+    @Test("Test voice with no voice for the target: No voice for this language")
+    func testVoiceNoVoice() {
+        let (vm, _, speech) = speaking(target: .german, noVoice: ["de"])
+        vm.testVoice()
+        #expect(speech.spokenCodes == ["de"])
+        #expect(vm.notice.text == "No voice for this language")
+    }
+
+    @Test("valueLabel: × and two decimals with a full stop")
+    func valueLabels() {
+        #expect(SettingsViewModel.valueLabel(1) == "×1.00")
+        #expect(SettingsViewModel.valueLabel(0.5) == "×0.50")
+        #expect(SettingsViewModel.valueLabel(2) == "×2.00")
+        #expect(SettingsViewModel.valueLabel(1.234) == "×1.23")
+        #expect(SettingsViewModel.valueLabel(1.236) == "×1.24")
+    }
+
+    @Test("valueLabel rounds an exact half up, as Android's \"%.2f\"")
+    func valueLabelHalves() {
+        #expect(SettingsViewModel.valueLabel(1.125) == "×1.13")
+        #expect(SettingsViewModel.valueLabel(0.625) == "×0.63")
+        #expect(SettingsViewModel.valueLabel(1.625) == "×1.63")
     }
 }

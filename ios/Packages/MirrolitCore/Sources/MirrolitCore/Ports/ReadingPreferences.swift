@@ -1,7 +1,8 @@
 import Foundation
 
-/// `ReadingPreferences.kt` without TTS: the reader's place, progress, excerpt and "finished" mark
-/// for each book, the global reading appearance, the chosen translator and the language choices. Synchronous, as on Android.
+/// `ReadingPreferences.kt`: the reader's place, progress, excerpt and "finished" mark for each book,
+/// the global reading appearance, the chosen translator, the language choices and the read-aloud
+/// rate and pitch. Synchronous, as on Android.
 public protocol ReadingPreferences: Sendable {
     /// The reading appearance now (Kotlin: `appearance.value`), sanitized.
     var appearance: ReadingAppearance { get }
@@ -46,4 +47,17 @@ public protocol ReadingPreferences: Sendable {
     func getSourceLanguage(_ bookUri: String) -> Language?
     /// Nil clears the choice.
     func setSourceLanguage(_ bookUri: String, _ language: Language?)
+
+    // Read aloud (global, not per book; ReadingPreferences.kt:58-61).
+
+    /// Stores `rate` as given (callers clamp through `SpeechTuning`, as Android's Settings does).
+    func saveTtsRate(_ rate: Float)
+    /// The stored rate, unclamped (a stored NaN is returned as it is: `SpeechTuning` turns it into
+    /// the default); `ReadingDefaults.TTS_RATE` when absent or not a number.
+    func getTtsRate() -> Float
+    /// Stores `pitch` as given (callers clamp through `SpeechTuning`).
+    func saveTtsPitch(_ pitch: Float)
+    /// The stored pitch, unclamped (a stored NaN is returned as it is: `SpeechTuning` turns it into
+    /// the default); `ReadingDefaults.TTS_PITCH` when absent or not a number.
+    func getTtsPitch() -> Float
 }

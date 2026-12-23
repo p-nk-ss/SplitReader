@@ -14,8 +14,13 @@ public enum SelectionTranslation: Equatable, Sendable {
     case translating(downloadProgress: Float?)
     /// The answer, with the fallback notice when another translator served it.
     case ready(text: String, notice: FallbackNote?)
-    /// Why there is no answer: a short text without button references.
+    /// The lookup failed or was refused (an error, an interruption, a pack or System languages not
+    /// downloaded): a short text; the bubble offers Retry (`SelectionTranslator.retry`).
     case failed(String)
+    /// The selection is not looked up at all — its paragraph or book is shown as it is (another
+    /// language without its model, already the target, a language no translator has): why. No Retry:
+    /// asking again would say the same.
+    case unavailable(String)
 }
 
 /// The fallback notice of the segment that translated the selection (Kotlin keeps the whole

@@ -33,7 +33,7 @@ struct ReaderSelectionTests {
 
         init(
             translated: Bool = true, showIllustrations: Bool = true, size: CGSize = ReaderListHarness.phone,
-            notes: [Int: [Int: ParagraphNote]] = [:], replacing: [Int: String] = [:]
+            notes: [Int: [Int: ParagraphNote]] = [:], replacing: [Int: String] = [:], sourceLanguage: String = "en"
         ) async throws {
             files = try ReaderTestFiles()
             book = ReaderSelectionTests.book(files, replacing: replacing)
@@ -41,7 +41,7 @@ struct ReaderSelectionTests {
             var snapshot = translated ? TwoColumnRowTests.snapshot(book) : .off
             snapshot.notes = notes
             h = ReaderListHarness(
-                content: content, size: size, translation: snapshot, sourceLanguage: "en", clock: clock)
+                content: content, size: size, translation: snapshot, sourceLanguage: sourceLanguage, clock: clock)
             h.controller.onWordPressed = { [unowned self] c, p, o in pressed.append((c, p, o)) }
             h.controller.selectionHaptic = { [unowned self] in haptics += 1 }
             h.jump(ReadingPosition(chapter: 0, paragraph: 0, offset: 0))
@@ -184,6 +184,45 @@ struct ReaderSelectionTests {
         }
         #expect(r.haptics == 0)
         #expect(recorder.values.isEmpty, "\(recorder.values)")
+    }
+
+    /// A scripted tokenizer for the list: every call's language recorded; a word except on "。".
+    final class ListTokenizer: WordTokenizer, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _languages: [String] = []
+        var languages: [String] { lock.withLock { _languages } }
+
+        func word(in text: String, at utf16Offset: Int, language: String) -> Range<Int>? {
+            lock.withLock { _languages.append(language) }
+            return (text as NSString).character(at: utf16Offset) == 0x3002 ? nil : utf16Offset..<(utf16Offset + 1)
+        }
+    }
+
+    @Test("in a Chinese book the list asks the tokenizer in Chinese: a press on \"。\" is no word, one on a character is; a note's language wins")
+    func chineseWordAt() async throws {
+        let chinese = "我今天去北京大学看朋友。"
+        let r = try await Reading(
+            notes: [0: [2: .translatedFrom(.japanese)]], replacing: [1: chinese, 2: chinese], sourceLanguage: "zh")
+        defer { r.close() }
+        let tokenizer = ListTokenizer()
+        r.controller.wordTokenizer = tokenizer
+        let cell = r.cell(0, 1)
+
+        #expect(r.controller.word(at: r.point(of: 11, in: cell)) == nil, "the full stop")
+        #expect(r.controller.word(at: r.point(of: 9, in: cell))?.offset == 9)
+        #expect(r.controller.word(at: r.point(of: 9, in: r.cell(0, 2))) != nil)
+        #expect(tokenizer.languages == ["zh", "zh", "ja"])
+    }
+
+    @Test("in an English book the list never asks the tokenizer")
+    func latinWordAtSkipsTheTokenizer() async throws {
+        let r = try await Reading()
+        defer { r.close() }
+        let tokenizer = ListTokenizer()
+        r.controller.wordTokenizer = tokenizer
+
+        #expect(r.controller.word(at: r.point(of: 0, in: r.cell(0, 1))) != nil, "precondition: a word")
+        #expect(tokenizer.languages.isEmpty)
     }
 
     @Test("with the word highlight off a long press on a word reports nothing and does not begin")

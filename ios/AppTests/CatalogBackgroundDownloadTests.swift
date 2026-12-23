@@ -6,7 +6,8 @@ import UIKit
 
 /// `BackgroundCatalogRepository` ("Differs from Android" 5): a catalog book download runs inside
 /// background work, begun before the first byte is asked and ended once on every path; the system's
-/// expiry ends the download as a cancel does; a search begins none. Through the real
+/// expiry cuts the download (`.cut`), which starts again once on the app's return; a search begins
+/// none. Through the real
 /// `OpenCatalogBookUseCase` and `ImportBookUseCase` of `CatalogHarness`. Nothing waits on the clock.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
@@ -93,12 +94,33 @@ struct CatalogBackgroundDownloadTests {
         #expect(files(h).isEmpty, "\(files(h))")
     }
 
-    @Test("the system's expiry cancels the download: CancellationError, no temp file, no row, the task ended once")
-    func expiryIsACancel() async throws {
+    /// The use case rethrows any error of a cancelled caller as a cancel, so this is pinned here,
+    /// on the decorator itself.
+    @Test("the decorator: a download its caller cancels throws CancellationError, never a cut")
+    func decoratorCallerCancelIsNoCut() async throws {
         let host = FakeHost()
-        let h = try CatalogHarness(wrap: { catalog in
-            BackgroundCatalogRepository(inner: catalog, background: ApplicationBackgroundWork(host: { host }))
-        })
+        let fake = FakeCatalogRepository()
+        let repository = BackgroundCatalogRepository(inner: fake, background: ApplicationBackgroundWork(host: { host }))
+        let gate = Gate()
+        fake.downloadGate = gate
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mirrolit-decorator-\(UUID().uuidString).epub")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let book = catalogBook()
+        let download = Task { try await repository.downloadEpub(book, to: file) }
+        await fake.downloadCalls.wait(1)
+
+        download.cancel()
+        gate.open()
+        let result = await download.result
+
+        #expect(throws: CancellationError.self) { try result.get() }
+    }
+
+    @Test("the system's expiry cuts the download: .cut, no temp file, no row, the task ended once")
+    func expiryIsACut() async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
         defer { h.close() }
         let gate = Gate()
         h.catalog.downloadGate = gate
@@ -112,44 +134,212 @@ struct CatalogBackgroundDownloadTests {
 
         expire()
         #expect(host.ended == [UIBackgroundTaskIdentifier(rawValue: 1)], "ended before the handler returns")
-        // The download finishes anyway (a transport not interrupted by the cancel): still a cancel.
+        // The download finishes anyway (a transport not interrupted by the cancel): still a cut.
         gate.open()
 
-        await #expect(throws: CancellationError.self) { try await open.value }
+        #expect(try await open.value == .cut)
         #expect(host.ended == [UIBackgroundTaskIdentifier(rawValue: 1)])
         #expect(try await h.library.bookCount() == 0)
         #expect(files(h).isEmpty, "\(files(h))")
         #expect(h.downloads.libraryKey(of: book) == nil)
-        #expect(h.crashReporter.calls.isEmpty, "a cancel is not reported")
+        #expect(h.crashReporter.calls.isEmpty, "a cut is not reported")
     }
 
-    @Test("after an expiry the row is enabled again with no error, and the next Read downloads and opens the book")
-    func expiryThenReadAgain() async throws {
-        let host = FakeHost()
-        let h = try CatalogHarness(wrap: { catalog in
+    // The user's answer of 2026-12-19: a download the system cut in the background starts again by
+    // itself, once, when the app returns to the foreground.
+
+    /// A harness whose catalog is the app's decorator over the fake, its background work the real
+    /// `ApplicationBackgroundWork` over `host` (the test plays the system's expiry).
+    private func expiring(_ host: FakeHost) throws -> CatalogHarness {
+        try CatalogHarness(wrap: { catalog in
             BackgroundCatalogRepository(inner: catalog, background: ApplicationBackgroundWork(host: { host }))
         })
-        defer { h.close() }
+    }
+
+    /// Taps Read on `book`, sends the app to the background and lets the system cut that download:
+    /// its background task (the first) expires, then the fake finishes it anyway.
+    private func readCutInBackground(_ h: CatalogHarness, _ host: FakeHost, _ book: CatalogBook) async throws {
         let gate = Gate()
         h.catalog.downloadGate = gate
-        let book = catalogBook()
         let first = try #require(h.viewModel.downloadAndOpen(book))
         await h.catalog.downloadCalls.wait(1)
-        let expire = try #require(host.expirations.first)
-        expire()
+        h.viewModel.scenePhaseChanged(active: false)
+        try #require(host.expirations.count == 1)
+        host.expirations[0]()
+        gate.open()
+        await first.value
+    }
+
+    @Test("cut in the background, then the return: one restart, its row downloading, and the book opens from the library")
+    func cutRestartsOnReturn() async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook()
+        try await readCutInBackground(h, host, book)
+
+        #expect(h.viewModel.downloadingKey == nil, "the rows are enabled while away: nothing restarts")
+        #expect(h.viewModel.errorMessage == nil, "a cut download is not an error")
+
+        let second = Gate()
+        h.catalog.downloadGate = second
+        let restart = try #require(h.viewModel.scenePhaseChanged(active: true), "the return restarts it")
+        #expect(h.viewModel.downloadingKey == book.listKey, "the row shows the downloading state again")
+        await h.catalog.downloadCalls.wait(2)
+        second.open()
+        await restart.value
+
+        #expect(h.viewModel.openedBook == h.uri(of: book), "the restart's book opens")
+        #expect(h.viewModel.scenePhaseChanged(active: true) == nil, "one restart only")
+    }
+
+    @Test("a restart cut again ends as a cut does: idle row, no message, no third run")
+    func cutTwice() async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook()
+        try await readCutInBackground(h, host, book)
+
+        let second = Gate()
+        h.catalog.downloadGate = second
+        let restart = try #require(h.viewModel.scenePhaseChanged(active: true))
+        await h.catalog.downloadCalls.wait(2)
+        h.viewModel.scenePhaseChanged(active: false)
+        try #require(host.expirations.count == 2)
+        host.expirations[1]()
+        second.open()
+        await restart.value
+
+        #expect(h.viewModel.downloadingKey == nil, "a cut restart ends as a cut: the row idle")
+        #expect(h.viewModel.errorMessage == nil, "a cut restart ends as a cut: no message")
+        #expect(h.viewModel.cutDownload == nil)
+        let third = h.viewModel.scenePhaseChanged(active: true)
+        await third?.value
+        #expect(third == nil, "no third run")
+        #expect(h.catalog.downloads == [book, book], "two download requests, no third")
+    }
+
+    @Test("a download that fails while away (server error, offline) shows its error and never restarts",
+          arguments: [
+              (CatalogUnavailableError(source: .gutenberg) as any Error, "This catalog is temporarily unavailable. Try again later."),
+              (URLError(.notConnectedToInternet) as any Error, "No internet connection."),
+          ])
+    func failureNeverRestarts(_ failure: any Error, _ shown: String) async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook()
+        let gate = Gate()
+        h.catalog.downloadGate = gate
+        h.catalog.downloadFailure = failure
+        let first = try #require(h.viewModel.downloadAndOpen(book))
+        await h.catalog.downloadCalls.wait(1)
+        h.viewModel.scenePhaseChanged(active: false)
+        gate.open()
+        await first.value
+        #expect(h.viewModel.errorMessage == shown, "the failure's banner, as before")
+
+        let restart = h.viewModel.scenePhaseChanged(active: true)
+        await restart?.value
+        #expect(restart == nil)
+        #expect(h.catalog.downloads == [book])
+    }
+
+    @Test("a download its caller cancels never restarts")
+    func cancelNeverRestarts() async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook()
+        let gate = Gate()
+        h.catalog.downloadGate = gate
+        let first = try #require(h.viewModel.downloadAndOpen(book))
+        await h.catalog.downloadCalls.wait(1)
+        h.viewModel.scenePhaseChanged(active: false)
+        first.cancel()
         gate.open()
         await first.value
 
-        #expect(h.viewModel.downloadingKey == nil, "the rows are enabled again")
-        #expect(h.viewModel.errorMessage == nil, "a cut download is not an error")
-        #expect(h.viewModel.openedBook == nil)
-        #expect(!h.viewModel.showLimitReached)
+        let restart = h.viewModel.scenePhaseChanged(active: true)
+        await restart?.value
+        #expect(restart == nil)
+        #expect(h.catalog.downloads == [book])
+    }
 
-        let second = try #require(h.viewModel.downloadAndOpen(book), "Read is accepted again")
-        await second.value
-        #expect(h.viewModel.openedBook == h.uri(of: book))
+    @Test("a cut arriving after the app is back restarts at once")
+    func cutAfterReturn() async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook()
+        let gate = Gate()
+        h.catalog.downloadGate = gate
+        let first = try #require(h.viewModel.downloadAndOpen(book))
+        await h.catalog.downloadCalls.wait(1)
+        h.viewModel.scenePhaseChanged(active: false)
+        host.expirations[0]()
+        // Back before the cut download's task has ended.
+        h.viewModel.scenePhaseChanged(active: true)
+        gate.open()
+        await first.value
+        await h.viewModel.downloadTask?.value
+
         #expect(h.catalog.downloads == [book, book])
-        #expect(host.ended == [UIBackgroundTaskIdentifier(rawValue: 1), UIBackgroundTaskIdentifier(rawValue: 2)])
+    }
+
+    @Test("Read on another book after the cut: that book downloads, the cut one never restarts")
+    func anotherReadDropsTheRestart() async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook(), other = catalogBook("84")
+        try await readCutInBackground(h, host, book)
+
+        let held = Gate()
+        h.catalog.downloadGate = held
+        let tap = try #require(h.viewModel.downloadAndOpen(other))
+        await h.catalog.downloadCalls.wait(2)
+        // The tap dropped the cut download: the return starts nothing beside the tapped one.
+        let during = h.viewModel.scenePhaseChanged(active: true)
+        #expect(during == nil, "the tap dropped the cut download")
+        held.open()
+        await tap.value
+        await during?.value
+
+        #expect(h.catalog.downloads == [book, other])
+    }
+
+    @Test("Read on the same book after the cut: one download, no duplicate on the return")
+    func sameReadNoDuplicate() async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook()
+        try await readCutInBackground(h, host, book)
+
+        h.catalog.downloadGate = nil
+        let tap = try #require(h.viewModel.downloadAndOpen(book), "Read is accepted again")
+        await tap.value
+        #expect(h.viewModel.scenePhaseChanged(active: true) == nil, "no second download of it")
+    }
+
+    @Test("the book in the library by the return: the restart opens it with no download")
+    func inTheLibraryByTheReturn() async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook()
+        try await readCutInBackground(h, host, book)
+        // Fetched and remembered meanwhile by another path (the use case itself, no Read tap).
+        h.catalog.downloadGate = nil
+        _ = try await h.openBook(book)
+
+        let restart = try #require(h.viewModel.scenePhaseChanged(active: true))
+        await restart.value
+
+        #expect(h.catalog.downloads == [book, book], "no duplicate download")
+        #expect(h.viewModel.openedBook == h.uri(of: book))
     }
 
     @Test("a search begins no background work")

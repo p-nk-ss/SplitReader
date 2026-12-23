@@ -27,6 +27,10 @@ struct WordsScreen: View {
 
     static let emptyText = "No saved words yet"
     static let emptyHint = "Long-press any word in the reader\nto save it to your words."
+    /// Words are saved, but the search matches none of them (the user's answer of 2026-12-19; Android
+    /// shows "No saved words yet" there). A language filter never hides every word: its pill comes
+    /// from every word, and it goes back to All when its last word goes.
+    static let noMatchText = "No words match"
 
     var body: some View {
         NavigationSplitView {
@@ -78,9 +82,15 @@ struct WordsScreen: View {
                 .foregroundStyle(Color(palette.ink3))
                 .accessibilityIdentifier("words_count")
             pills
-            if viewModel.words.isEmpty {
+            switch viewModel.content {
+            case .noWords:
                 empty
-            } else {
+            case .noMatch:
+                noMatch
+            case .pending:
+                // The two lists disagree for a moment: no message rather than a wrong one.
+                EmptyView()
+            case .words:
                 ForEach(Array(viewModel.groups.enumerated()), id: \.element.label) { index, group in
                     Section {
                         ForEach(group.words, id: \.id) { word in
@@ -120,7 +130,7 @@ struct WordsScreen: View {
         Button(action: action) {
             Text(label)
                 .font(ChromeFonts.mono(11, weight: .medium, dynamicType: dynamicType))
-                .foregroundStyle(Color(selected ? palette.bg : palette.ink2))
+                .foregroundStyle(Color(selected ? palette.onAccent : palette.ink2))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(Color(selected ? palette.accent : palette.bg3), in: Capsule())
@@ -151,6 +161,17 @@ struct WordsScreen: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 32)
         .listRowSeparator(.hidden)
+    }
+
+    /// The empty state's text without its icon and hint: there are words, none of them shown.
+    private var noMatch: some View {
+        Text(Self.noMatchText)
+            .font(ChromeFonts.serif(16, italic: true, dynamicType: dynamicType))
+            .foregroundStyle(Color(palette.ink3))
+            .accessibilityIdentifier("words_no_match")
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 32)
+            .listRowSeparator(.hidden)
     }
 
     private func row(_ word: SavedWord) -> some View {
@@ -200,6 +221,7 @@ struct WordsDetailColumn: View {
             WordDetailView(
                 word: word, palette: palette,
                 onAddNote: { onAddNote(word) },
+                onPronounce: { viewModel.pronounce(word) },
                 onDelete: { viewModel.requestDelete(word) })
         } else {
             VStack(spacing: 12) {

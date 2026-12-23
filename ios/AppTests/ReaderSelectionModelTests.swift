@@ -264,7 +264,7 @@ struct ReaderSelectionModelTests {
             let model = await Self.quietDeeplModel(rig)
             model.receive(Self.notes([1: .needsModel(.german, .bergamot)]))
             model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
-            await eventually { model.selection?.translation == .failed("German paragraph — tap Download and translate beside it") }
+            await eventually { model.selection?.translation == .unavailable("German paragraph — tap Download and translate beside it") }
             let selected = model.selection
 
             model.receive(Self.notes([1: .needsModel(.german, .system)]))
@@ -284,6 +284,7 @@ struct ReaderSelectionModelTests {
             await eventually {
                 if case .ready = model.selection?.translation { return true }
                 if case .failed = model.selection?.translation { return true }
+                if case .unavailable = model.selection?.translation { return true }
                 return false
             }
 
@@ -323,7 +324,7 @@ struct ReaderSelectionModelTests {
 
             model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 6)
 
-            await eventually { model.selection?.translation == .failed("German paragraph — tap Download and translate beside it") }
+            await eventually { model.selection?.translation == .unavailable("German paragraph — tap Download and translate beside it") }
             #expect(model.selection?.word == "Ein")
             await settle(.milliseconds(100))
             #expect(Array(rig.bridge.texts.dropFirst(texts)) == [], "the lookup reached a translator")
@@ -407,7 +408,7 @@ struct ReaderSelectionModelTests {
             model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
 
             await eventually {
-                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
             await settle(.milliseconds(100))
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup started a download")
@@ -456,7 +457,7 @@ struct ReaderSelectionModelTests {
             gate.open()
 
             await eventually {
-                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
             await eventually { if case .failed = model.banner { true } else { false } }
             await settle(.milliseconds(200))
@@ -535,7 +536,7 @@ struct ReaderSelectionModelTests {
             model.selectionDragEnded()
 
             await eventually {
-                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
             await settle(.milliseconds(100))
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the release started a download")
@@ -552,7 +553,7 @@ struct ReaderSelectionModelTests {
             await eventually { if case .failed = model.banner { true } else { false } }
             model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
             await eventually {
-                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet")
+                model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
             rig.fetcher.offline = false
             try await Self.install(rig)
@@ -583,6 +584,254 @@ struct ReaderSelectionModelTests {
             }
             await settle(.milliseconds(100))
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup started a download")
+        }
+    }
+
+    // MARK: - Chinese and Japanese: a press selects one word (batch 2, A5)
+
+    /// A scripted tokenizer: every call recorded; answers `range`.
+    final class FakeTokenizer: WordTokenizer, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _languages: [String] = []
+        let range: Range<Int>?
+
+        init(_ range: Range<Int>?) { self.range = range }
+
+        var languages: [String] { lock.withLock { _languages } }
+
+        func word(in text: String, at utf16Offset: Int, language: String) -> Range<Int>? {
+            lock.withLock { _languages.append(language) }
+            return range
+        }
+    }
+
+    private static let chineseBook = Book(
+        title: "T", author: "A",
+        chapters: [Chapter(index: 0, title: "C0", paragraphs: ["我今天去北京大学看朋友。", "run fast now"])],
+        filePath: "book")
+
+    @Test("in a book read as Chinese a press selects the tokenizer's word, asked in Chinese; the selection is a WORD")
+    func chineseBookPress() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await rig.opened(Self.chineseBook)
+            model.setSourceLanguage(.chinese)
+            let tokenizer = FakeTokenizer(9..<11)
+            model.wordTokenizer = tokenizer
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 10)
+
+            #expect(model.selection.map { [$0.word, "\($0.start)", "\($0.end)"] } == ["朋友", "9", "11"])
+            #expect(model.selection?.type == .word)
+            #expect(tokenizer.languages == ["zh"])
+        }
+    }
+
+    @Test("a press the tokenizer finds no word for selects nothing; an English book's press never asks it")
+    func tokenizerMissAndLatin() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await rig.opened(Self.chineseBook)
+            let english = FakeTokenizer(0..<1)
+            model.wordTokenizer = english
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 1)
+            #expect(model.selection?.word == "run")
+            #expect(english.languages.isEmpty, "a Latin paragraph went through the tokenizer: \(english.languages)")
+
+            model.setSourceLanguage(.chinese)
+            let miss = FakeTokenizer(nil)
+            model.wordTokenizer = miss
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 11)
+            #expect(model.selection == nil)
+            #expect(miss.languages == ["zh"])
+        }
+    }
+
+    @Test("a paragraph noted as Japanese in an English book is segmented as Japanese")
+    func japaneseParagraphNote() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(Self.chineseBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 1))
+            await eventually { (0...1).allSatisfy { !model.snapshot.text(0, $0).isEmpty } }
+            await settle(.milliseconds(100))
+            model.receive(Self.notes([0: .translatedFrom(.japanese)]))
+            #expect(model.snapshot.note(0, 0) == .translatedFrom(.japanese), "precondition")
+            let tokenizer = FakeTokenizer(4..<6)
+            model.wordTokenizer = tokenizer
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 5)
+
+            #expect(model.selection?.word == "北京")
+            #expect(tokenizer.languages == ["ja"])
+        }
+    }
+
+    // MARK: - Retry and the reader's recovery (batch 2, A3 and A4)
+
+    private static let enDeMissing = SelectionTranslation.failed(
+        "Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
+
+    @Test("the bubble's Retry asks a failed lookup again once, never downloading; with the pack there it translates")
+    func bubbleRetry() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.fetcher.offline = true
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { model.selection?.translation == Self.enDeMissing }
+            rig.fetcher.offline = false
+            let log = rig.log.all.count
+
+            model.retrySelection()
+            #expect(model.selection?.translation == .translating(downloadProgress: nil))
+            await eventually { model.selection?.translation == Self.enDeMissing }
+            await settle(.milliseconds(100))
+            #expect(Array(rig.log.all.dropFirst(log)) == [], "the Retry started a download")
+
+            try await Self.install(rig)
+            let texts = rig.bridge.texts.count
+            model.retrySelection()
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
+            #expect(Array(rig.bridge.texts.dropFirst(texts)) == ["run"])
+        }
+    }
+
+    @Test("the reader's Retry downloads the pack and translates again: a failed lookup of the book's pair is asked once more by itself")
+    func recoveryAfterTheReadersRetry() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.fetcher.offline = true
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { model.selection?.translation == Self.enDeMissing }
+            rig.fetcher.offline = false
+            // Every state the bubble shows from here: one ask is one "Translating…" (a second one, its
+            // answer from the cache, would not reach the library).
+            var seen: [SelectionTranslation?] = []
+            let mirror = model.selectionTranslator.onChange
+            model.selectionTranslator.onChange = { seen.append($0?.translation); mirror?($0) }
+
+            model.retry()
+
+            await eventually { model.snapshot.text(0, 0) == "[en-de]run fast now" }
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
+            await settle(.milliseconds(200))
+            #expect(rig.bridge.texts.filter { $0 == "run" }.count == 1, "the lookup was asked more than once: \(rig.bridge.texts)")
+            #expect(seen.filter { if case .translating? = $0 { true } else { false } }.count == 1,
+                    "asked again more than once: \(seen)")
+        }
+    }
+
+    @Test("the recovery rule: only after a failure, never under a trouble banner or an awaited reset, only with more translations")
+    func recoveryRule() {
+        typealias M = ReaderTranslationModel
+        let failed = M.Banner.failed(message: "m", short: "s", persistent: false)
+        func rule(_ failing: Bool, _ banner: M.Banner, reset: Bool = false, _ before: Int, _ after: Int) -> [Bool] {
+            let r = M.recovery(failing: failing, banner: banner, awaitingReset: reset, translatedBefore: before, translatedAfter: after)
+            return [r.recovered, r.failing]
+        }
+        #expect(rule(true, .none, 1, 2) == [true, false], "a recovery")
+        #expect(rule(true, .translating(40), 1, 2) == [true, false])
+        #expect(rule(false, .none, 1, 2) == [false, false], "never failed")
+        #expect(rule(true, .none, reset: true, 1, 2) == [false, true], "a reset awaited")
+        #expect(rule(true, .none, 2, 2) == [false, true], "no new translation")
+        #expect(rule(true, failed, 1, 2) == [false, true], "under the failure banner")
+        #expect(rule(false, failed, 1, 1) == [false, true], "the banner makes the reader failing")
+        #expect(rule(false, .preparing(nil), 1, 2) == [false, true])
+        #expect(rule(false, .needsDownload(message: "m"), 1, 2) == [false, true])
+    }
+
+    /// Fix round 1: a reader that never failed has nothing to recover from — a new segment arriving
+    /// does not ask a lookup again that failed for its own reason.
+    @Test("a healthy reader translating a new segment does not ask again a lookup that failed for its own reason")
+    func noRecoveryWithoutAFailure() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(Self.alphaBook(200))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { (0...2).allSatisfy { !model.snapshot.text(0, $0).isEmpty } }
+            await settle(.milliseconds(100))
+            rig.transport.failDeepL(texts: ["alpha"])
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+            await eventually { if case .failed = model.selection?.translation { true } else { false } }
+            #expect(model.banner == .none, "precondition: the reader is healthy")
+
+            model.visibleRange(Self.at(0, 150), Self.at(0, 152))
+            await eventually { (150...152).allSatisfy { !model.snapshot.text(0, $0).isEmpty } }
+            await settle(.milliseconds(200))
+
+            #expect(rig.transport.deeplRequests.filter { $0.text == "alpha" }.count == 1,
+                    "the lookup was asked again: \(rig.transport.deeplRequests.map(\.text))")
+        }
+    }
+
+    /// Fix round 1: a translation arriving while the failure banner still shows (a cached segment,
+    /// a paragraph in another language) must not spend the recovery; the banner's Retry that then
+    /// makes the reader translate again asks the lookup once more.
+    @Test("a translation arriving under the failure banner does not spend the recovery; the banner's Retry then asks the lookup again")
+    func recoveryNotSpentUnderTheBanner() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            rig.transport.failDeepL(all: true)
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { if case .failed = model.selection?.translation { true } else { false } }
+            await settle(.milliseconds(100))
+            guard case let .failed(message, short, persistent) = model.banner else {
+                Issue.record("precondition: the failure banner")
+                return
+            }
+
+            // An unrelated translation under the same failure.
+            model.receive(TranslationUpdate(
+                translations: [0: ["", "", "[cached] sit down here"]],
+                state: .error(message: message, persistent: persistent, short: short)))
+            await settle(.milliseconds(100))
+            rig.transport.failDeepL()
+            model.retry()
+
+            await eventually { model.selection?.translation == .ready(text: "[DEEPL] run", notice: nil) }
+        }
+    }
+
+    /// Fix round 1, ruling 4: an online translator with the translation hidden runs no engine, so no
+    /// banner can offer the download (see `hiddenOnlineProviderWithoutThePair`).
+    @Test("the pack-missing text names the banner when the reader can show one: Offline HQ with the translation hidden")
+    func packMissingNamesTheBannerWhenOneCanShow() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.fetcher.offline = true
+            rig.live.update { var a = $0; a.showTranslation = false; return a }
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+
+            await eventually { model.selection?.translation == Self.enDeMissing }
+        }
+    }
+
+    /// The pack the bubble said was missing is downloaded by the reader's own retry on the return
+    /// from the background (ruling R7), and the reader translates again.
+    @Test("a failed lookup is asked again once the pack it waited for has downloaded on the return and the reader translates")
+    func recoveryAfterTheReturn() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            rig.fetcher.offline = true
+            let model = await rig.opened(Self.runBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { if case .failed = model.banner { true } else { false } }
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            await eventually { model.selection?.translation == Self.enDeMissing }
+            rig.fetcher.offline = false
+
+            model.backgrounded()
+            model.foregrounded()
+
+            await eventually { model.snapshot.text(0, 0) == "[en-de]run fast now" }
+            await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
         }
     }
 
@@ -744,6 +993,169 @@ struct ReaderSelectionModelTests {
 
             #expect(repository.calls == [.insert(word: "walk", sourceLang: "de")])
             #expect(repository.stored.first?.targetLang == "fr")
+        }
+    }
+
+    // MARK: - Listen (Plan 4C; Review Focus 2)
+
+    /// A reader's speech over a fake synthesizer (`noVoice`: the codes it has no voice for); its
+    /// notice never hides.
+    private static func speech(noVoice: Set<String> = []) -> (ReaderSpeech, FakeSpeechSynthesizer) {
+        let synthesizer = FakeSpeechSynthesizer(noVoice: noVoice)
+        let speech = ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in }))
+        return (speech, synthesizer)
+    }
+
+    /// Kotlin `ParagraphNoteUiTest`'s.
+    @Test("Listen on a word from a German paragraph speaks German")
+    func listenOnAGermanParagraphSpeaksGerman() async throws {
+        // Into French, so the paragraph's language, the book's and the target all differ.
+        try await withTranslationRig(preferences: Self.preferences(.french)) { rig in
+            let model = await Self.quietDeeplModel(rig)
+            let (speech, synthesizer) = Self.speech()
+            model.receive(Self.notes([1: .translatedFrom(.german)]))
+            model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 0)
+            try #require(model.selection?.word == "walk", "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.spokenCodes == ["de"])
+        }
+    }
+
+    @Test("Listen speaks the original, never the translation, and asks the translator nothing")
+    func listenSpeaksTheOriginal() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            let (speech, synthesizer) = Self.speech()
+            let before = rig.transport.deeplRequests.count
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [.speak(text: "run", code: "en")])
+            await settle(.milliseconds(50))
+            #expect(rig.transport.deeplRequests.dropFirst(before).map(\.text) == [], "requests made by Listen")
+        }
+    }
+
+    @Test("Listen is there in every translation state: while translating and after a failure")
+    func listenInEveryState() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let model = await rig.opened(Self.runBook)
+            let (speech, synthesizer) = Self.speech()
+            let gate = AsyncGate()
+            rig.transport.hold("api.deepl.com", at: gate)
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            await eventually { model.selection?.translation == .translating(downloadProgress: nil) }
+            try #require(model.selection?.translation == .translating(downloadProgress: nil), "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [.speak(text: "run", code: "en")])
+            gate.open()
+        }
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.deepl)
+            let model = await rig.opened(Self.runBook)
+            let (speech, synthesizer) = Self.speech()
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            await eventually { model.selection?.translation == .failed("DeepL API key isn't set") }
+            try #require(model.selection?.translation == .failed("DeepL API key isn't set"), "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [.speak(text: "run", code: "en")])
+        }
+    }
+
+    @Test("Listen on a sentence a handle drag widened speaks the whole sentence")
+    func listenOnASentence() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            let (speech, synthesizer) = Self.speech()
+            model.dragSelection(start: 0, end: 8)
+            try #require(model.selection?.type == .sentence, "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [.speak(text: "run fast", code: "en")])
+        }
+    }
+
+    @Test("Listen leaves the selection and the translation as they were")
+    func listenLeavesTheSelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            let (speech, synthesizer) = Self.speech()
+            let selected = model.selection
+            let snapshot = model.snapshot
+
+            speech.listen(from: model)
+
+            try #require(synthesizer.calls.count == 1, "precondition: Listen spoke")
+            #expect(model.selection == selected)
+            #expect(model.snapshot == snapshot)
+        }
+    }
+
+    @Test("Listen in a book the translators lack speaks the language it was detected as")
+    func listenInAnUntranslatableBook() async throws {
+        try await withTranslationRig { rig in
+            let model = await rig.opened(TranslationBooks.marked(Array(repeating: [("fin_", 30)], count: 6)))
+            let (speech, synthesizer) = Self.speech()
+            try #require(model.detection == .unsupported("fi") && !model.translatable, "precondition")
+            model.selectWord(chapter: 1, paragraph: 0, utf16Offset: 6)
+            try #require(model.selection?.word == "paragraph", "precondition: \(String(describing: model.selection))")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.spokenCodes == ["fi"])
+        }
+    }
+
+    @Test("Listen in a book whose language was not detected speaks nothing and says there is no voice")
+    func listenInAnUndetectedBook() async throws {
+        try await withTranslationRig(detector: MarkerDetector(fallback: nil), preferences: Self.preferences()) { rig in
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            let (speech, synthesizer) = Self.speech()
+            try #require(model.detection == .unknown, "precondition")
+            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 0)
+            try #require(model.selection != nil, "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [.stop])
+            #expect(speech.notice.text == "No voice for this language")
+        }
+    }
+
+    @Test("Listen in a language without a voice says so and keeps the selection")
+    func listenWithoutAVoice() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await Self.deeplSelection(rig)
+            let (speech, _) = Self.speech(noVoice: ["en"])
+            let selected = model.selection
+
+            speech.listen(from: model)
+
+            #expect(speech.notice.text == "No voice for this language")
+            #expect(model.selection == selected)
+            #expect(model.selection != nil)
+        }
+    }
+
+    @Test("Listen with no selection does nothing")
+    func listenWithoutASelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = await rig.opened(Self.runBook)
+            let (speech, synthesizer) = Self.speech()
+            try #require(model.selection == nil, "precondition")
+
+            speech.listen(from: model)
+
+            #expect(synthesizer.calls == [])
+            #expect(speech.notice.text == nil)
         }
     }
 }

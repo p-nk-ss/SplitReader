@@ -5,7 +5,8 @@ import UIKit
 /// HQ pack download, or a catalog book's download (`BackgroundCatalogRepository`). `body` runs once;
 /// its result or error is the caller's. When the system's time runs out the body's task is
 /// cancelled (a pack download keeps its `.part` and resumes when it is asked again; a catalog
-/// download ends as a cancel and leaves no file).
+/// download leaves no file and is reported as cut, `CatalogDownloadCutError`, then started again
+/// once on the app's return).
 protocol BackgroundWork: Sendable {
     func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T
 }

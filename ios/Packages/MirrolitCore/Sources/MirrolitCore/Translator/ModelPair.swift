@@ -128,3 +128,16 @@ public struct TranslationHTTPError: Error, Equatable, Sendable, CustomStringConv
 
     public var description: String { "HTTP \(status) \(reason)" }
 }
+
+/// A rate limit (`cause`, a 429) that outlasted the retries already made for it: Quick Translate
+/// repeats a failed piece of a long paragraph itself, with `TranslateTextUseCase.RATE_LIMIT_BACKOFF`.
+/// The use case reports it as `cause` and never repeats the paragraph for it.
+public struct RateLimitRetriesSpentError: Error, Equatable, Sendable, CustomStringConvertible {
+    public let cause: TranslationHTTPError
+
+    public init(cause: TranslationHTTPError) {
+        self.cause = cause
+    }
+
+    public var description: String { cause.description }
+}

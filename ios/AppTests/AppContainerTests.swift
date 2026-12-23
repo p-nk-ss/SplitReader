@@ -129,6 +129,73 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the reader's view model gets the book's session tracker")
+    func readerSessions() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let viewModel = container.makeReaderViewModel(uri: "book-a")
+            let sessions = try #require(viewModel.sessions)
+            #expect(sessions.uri == "book-a")
+        }
+    }
+
+    @Test("with a session head start of 300 s a session shown and hidden at once is stored on the container's database with at least 300 s", .timeLimit(.minutes(1)))
+    func sessionHeadStart() async throws {
+        let log = EventLog()
+        try await withContainer(
+            plant: { _ in () }, background: RecordingBackgroundWork(log: log), sessionHeadStart: .seconds(300)
+        ) { container, _ in
+            let sessions = try #require(container.makeReaderViewModel(uri: "book-a").sessions)
+            sessions.bookShown(
+                Book(title: "T", author: "A", chapters: [Chapter(index: 0, title: "C", paragraphs: ["p"])], filePath: "book-a"),
+                appActive: true, position: { .START }, language: { "en" })
+
+            await sessions.bookHidden()?.value
+
+            var stored = container.readingSessionRepository.observeSessions(since: 0).makeAsyncIterator()
+            let list = try #require(await stored.next())
+            #expect(list.count == 1)
+            #expect((list.first?.durationSeconds ?? 0) >= 300, "\(list)")
+            #expect(log.all == ["begin Reading session", "end Reading session"])
+        }
+    }
+
+    @Test("the container's one synthesizer is the one it was given; each reader's speech speaks through it on its word saver's notice, one notice per reader")
+    func readerSpeech() async throws {
+        let speech = FakeSpeechSynthesizer()
+        try await withContainer(plant: { _ in () }, speech: speech) { container, _ in
+            #expect(container.speechSynthesizer === speech)
+            let first = container.makeReaderViewModel(uri: "book-a")
+            let second = container.makeReaderViewModel(uri: "book-b")
+            let firstSpeech = try #require(first.speech)
+            let secondSpeech = try #require(second.speech)
+            #expect(firstSpeech.notice === first.wordSaver?.notice)
+            #expect(secondSpeech.notice === second.wordSaver?.notice)
+            #expect(firstSpeech.notice !== secondSpeech.notice)
+
+            firstSpeech.stop()
+
+            #expect(speech.calls == [.stop], "the reader's speech goes through the container's synthesizer")
+        }
+    }
+
+    @Test("Words' Pronounce and Settings' Test voice speak through the container's one synthesizer")
+    func wordsAndSettingsSpeech() async throws {
+        let speech = FakeSpeechSynthesizer()
+        try await withContainer(plant: { _ in () }, speech: speech) { container, _ in
+            let word = SavedWord(
+                word: "ferry", sourceLang: "en", targetLang: "de", translation: "Fähre", bookUri: nil,
+                bookTitle: "B", chapterIndex: 0, paragraphIndex: 0, contextSnippet: "")
+            container.wordsViewModel.pronounce(word)
+            #expect(speech.calls == [.speak(text: "ferry", code: "en")], "Words speaks through the container's synthesizer")
+
+            let settings = container.settingsViewModel
+            settings.testVoice()
+            #expect(speech.calls.count == 2, "Settings speaks through the container's synthesizer: \(speech.calls)")
+            #expect(speech.calls.last == .speak(
+                text: SettingsViewModel.voiceSample(for: settings.target), code: settings.target.code))
+        }
+    }
+
     @Test("a file opened from another app goes through the container to the library's view model")
     func incomingFilesHandOff() async throws {
         try await withContainer(plant: { paths in
@@ -295,6 +362,7 @@ struct AppContainerTests {
         suites: SuiteStores = SuiteStores(), translators: TranslatorBackends = AppContainerTests.fakeTranslators(),
         catalogTransport: any CatalogTransport = FakeCatalogTransport(),
         background: any BackgroundWork = ApplicationBackgroundWork(),
+        speech: any SpeechSynthesizer = FakeSpeechSynthesizer(), sessionHeadStart: Duration = .zero,
         _ body: (AppContainer, P) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory
@@ -309,7 +377,7 @@ struct AppContainerTests {
         let container = try AppContainer(
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
             stores: { suites.store($0) }, translators: translators, now: now, catalogTransport: catalogTransport,
-            background: background)
+            background: background, speech: { _ in speech }, sessionHeadStart: sessionHeadStart)
         try await body(container, planted)
     }
 

@@ -476,6 +476,15 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
         }
     }
 
+    // Read aloud: in memory, `ReadingDefaults` until saved, unclamped (as the manager).
+    private var ttsRate = ReadingDefaults.TTS_RATE
+    private var ttsPitch = ReadingDefaults.TTS_PITCH
+
+    func saveTtsRate(_ rate: Float) { lock.withLock { ttsRate = rate } }
+    func getTtsRate() -> Float { lock.withLock { ttsRate } }
+    func saveTtsPitch(_ pitch: Float) { lock.withLock { ttsPitch = pitch } }
+    func getTtsPitch() -> Float { lock.withLock { ttsPitch } }
+
     // The appearance in memory: sanitized on update, published to every stream (current first).
     private var _appearance = ReadingAppearance.defaults
     private var subscribers: [UUID: AsyncStream<ReadingAppearance>.Continuation] = [:]

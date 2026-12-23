@@ -110,12 +110,12 @@ struct QuickTranslateProviderTests {
 /// visible), records every `q`, and can fail one request or cancel the caller at one.
 private final class EchoQuickTransport: HTTPTransport, Sendable {
     private let state = Mutex<[URLRequest]>([])
-    /// The request (1-based) answered with this status instead.
-    private let fail: (request: Int, status: Int)?
+    /// The requests (1-based) answered with this status instead.
+    private let fail: (requests: Set<Int>, status: Int)?
     /// The request (1-based) during which the caller's task is cancelled (its answer still arrives).
     private let cancelAt: Int?
 
-    init(fail: (request: Int, status: Int)? = nil, cancelAt: Int? = nil) {
+    init(fail: (requests: Set<Int>, status: Int)? = nil, cancelAt: Int? = nil) {
         self.fail = fail
         self.cancelAt = cancelAt
     }
@@ -129,7 +129,7 @@ private final class EchoQuickTransport: HTTPTransport, Sendable {
 
     func send(_ request: URLRequest) async throws -> Data {
         let number = state.withLock { $0.append(request); return $0.count }
-        if let fail, fail.request == number {
+        if let fail, fail.requests.contains(number) {
             throw TranslationHTTPError(status: fail.status, reason: URLSessionTransport.reasonPhrase(fail.status))
         }
         if cancelAt == number { withUnsafeCurrentTask { $0?.cancel() } }
@@ -137,11 +137,31 @@ private final class EchoQuickTransport: HTTPTransport, Sendable {
     }
 }
 
+/// A `sleep` that returns at once (or throws when its task is cancelled) and records each duration
+/// with the number of requests `transport` had received when it began.
+private final class RecordingPause: Sendable {
+    private let log = Mutex<[(duration: Duration, afterRequests: Int)]>([])
+    private let transport: EchoQuickTransport
+
+    init(_ transport: EchoQuickTransport) { self.transport = transport }
+
+    var entries: [(duration: Duration, afterRequests: Int)] { log.withLock { $0 } }
+    var durations: [Duration] { entries.map(\.duration) }
+
+    func sleep(_ duration: Duration) async throws {
+        let count = transport.requests.count
+        log.withLock { $0.append((duration, count)) }
+        try Task.checkCancellation()
+    }
+}
+
 /// Question 11 (2026-12-11): a paragraph too long for one URL goes in pieces of whole sentences.
+@Suite(.timeLimit(.minutes(1)))
 struct QuickTranslatePiecesTests {
     private func translate(_ text: String, _ transport: EchoQuickTransport, _ source: Language = .russian,
-                           _ target: Language = .english) async throws -> String {
-        try await QuickTranslateProvider(transport: transport).translate(text, source, target)
+                           _ target: Language = .english, pause: RecordingPause? = nil) async throws -> String {
+        let pause = pause ?? RecordingPause(transport)
+        return try await QuickTranslateProvider(transport: transport, sleep: pause.sleep).translate(text, source, target)
     }
 
     private func urlBytes(_ request: URLRequest) -> Int { request.url!.absoluteString.utf8.count }
@@ -192,7 +212,7 @@ struct QuickTranslatePiecesTests {
 
     @Test("a failing second piece fails the whole paragraph with its error, and nothing more is sent")
     func failingSecondPiece() async {
-        let transport = EchoQuickTransport(fail: (request: 2, status: 500))
+        let transport = EchoQuickTransport(fail: (requests: [2], status: 500))
         let error = await failure { try await translate(russian, transport) }
         #expect(error as? TranslationHTTPError == TranslationHTTPError(status: 500, reason: "Internal Server Error"))
         #expect(transport.requests.count == 2)
@@ -202,10 +222,99 @@ struct QuickTranslatePiecesTests {
     func cancellationBetweenPieces() async {
         let transport = EchoQuickTransport(cancelAt: 1)
         let text = russian
-        let task = Task { try await QuickTranslateProvider(transport: transport).translate(text, .russian, .english) }
+        let pause = RecordingPause(transport)
+        let task = Task { try await QuickTranslateProvider(transport: transport, sleep: pause.sleep).translate(text, .russian, .english) }
         let error = await failure { try await task.value }
         #expect(error is CancellationError)
         #expect(transport.requests.count == 1)
+    }
+
+    // The user's answer of 2026-12-19: pieces 300 ms apart; a rate-limited piece is repeated alone.
+
+    @Test("the pieces are sent 300 ms apart: a pause before each piece after the first, none before the first")
+    func pauseBetweenPieces() async throws {
+        let transport = EchoQuickTransport()
+        let pause = RecordingPause(transport)
+        _ = try await translate(russian, transport, pause: pause)
+        let count = transport.requests.count
+        #expect(count > 2)
+        #expect(pause.durations == Array(repeating: .milliseconds(300), count: count - 1))
+        #expect(pause.entries.map(\.afterRequests) == Array(1..<count))
+    }
+
+    @Test("a rate-limited piece is repeated alone after the 429 backoff; the pieces translated are kept",
+          arguments: [429, 302])
+    func rateLimitedPieceRepeated(_ status: Int) async throws {
+        let clean = EchoQuickTransport()
+        let expected = try await translate(russian, clean)
+        let pieces = clean.queries
+
+        let transport = EchoQuickTransport(fail: (requests: [2], status: status))
+        let pause = RecordingPause(transport)
+        let result = try await translate(russian, transport, pause: pause)
+
+        let sentTwiceOnlyTheSecond = transport.queries == [pieces[0], pieces[1]] + pieces.dropFirst()
+        #expect(sentTwiceOnlyTheSecond, "only the second piece is sent again")
+        let everyPieceKeptOnce = result == expected
+        #expect(everyPieceKeptOnce, "the translation is the clean run's: every piece's answer kept once")
+        let waits = pause.entries.map { "\($0.duration) after \($0.afterRequests)" }
+        #expect(Array(waits.prefix(3)) == ["0.3 seconds after 1", "1.0 seconds after 2", "0.3 seconds after 3"])
+        #expect(pause.durations.filter { $0 != .milliseconds(300) } == [TranslateTextUseCase.RATE_LIMIT_BACKOFF[0]])
+    }
+
+    @Test("a piece still rate-limited after the backoff fails the paragraph, and nothing more is sent")
+    func rateLimitedPieceGivesUp() async {
+        let transport = EchoQuickTransport(fail: (requests: [2, 3, 4], status: 429))
+        let pause = RecordingPause(transport)
+        let error = await failure { try await translate(russian, transport, pause: pause) }
+        #expect(error as? RateLimitRetriesSpentError
+            == RateLimitRetriesSpentError(cause: TranslationHTTPError(status: 429, reason: "Too Many Requests")))
+        #expect(transport.requests.count == 4, "one request for the first piece, three for the second")
+        #expect(pause.durations == [.milliseconds(300)] + TranslateTextUseCase.RATE_LIMIT_BACKOFF)
+    }
+
+    @Test("a paragraph that fits is sent without a pause and its 429 is thrown as it is (the use case repeats it)")
+    func fittingParagraph429() async {
+        let transport = EchoQuickTransport(fail: (requests: [1], status: 429))
+        let pause = RecordingPause(transport)
+        let error = await failure { try await translate("Это предложение.", transport, pause: pause) }
+        #expect(error as? TranslationHTTPError == TranslationHTTPError(status: 429, reason: "Too Many Requests"))
+        #expect(transport.requests.count == 1)
+        #expect(pause.durations.isEmpty)
+    }
+
+    @Test("cancelled during the pause between pieces: the work ends at once, the next piece is not sent")
+    func cancelledInPiecePause() async {
+        let transport = EchoQuickTransport()
+        let sleeper = FakeSleeper()
+        let text = russian
+        let task = Task { try await QuickTranslateProvider(transport: transport, sleep: sleeper.sleep).translate(text, .russian, .english) }
+        for await duration in sleeper.sleepsBegun {
+            #expect(duration == .milliseconds(300))
+            break
+        }
+        task.cancel()
+        let error = await failure { try await task.value }
+        #expect(error is CancellationError)
+        #expect(transport.requests.count == 1)
+    }
+
+    @Test("cancelled during a rate-limited piece's backoff: the work ends at once, the piece is not sent again")
+    func cancelledInBackoff() async {
+        let transport = EchoQuickTransport(fail: (requests: [2], status: 429))
+        let sleeper = FakeSleeper()
+        let text = russian
+        let task = Task { try await QuickTranslateProvider(transport: transport, sleep: sleeper.sleep).translate(text, .russian, .english) }
+        var begun: [Duration] = []
+        for await duration in sleeper.sleepsBegun {
+            begun.append(duration)
+            if begun.count == 1 { sleeper.fireAll() } else { break }
+        }
+        #expect(begun == [.milliseconds(300), TranslateTextUseCase.RATE_LIMIT_BACKOFF[0]])
+        task.cancel()
+        let error = await failure { try await task.value }
+        #expect(error is CancellationError)
+        #expect(transport.requests.count == 2)
     }
 
     @Test("a single sentence over the cap is cut at whitespace under the cap")
@@ -285,6 +394,77 @@ struct QuickTranslatePiecesTests {
         let error = await failure { try await translate(String(repeating: "中", count: 2_000), unbroken, .chinese, .english) }
         #expect(error as? OnlineAnswerError == OnlineAnswerError("Quick Translate can't take a paragraph this long"))
         #expect(unbroken.requests.isEmpty)
+    }
+}
+
+// MARK: - Quick Translate in pieces, through the use case
+
+/// A cache that never holds anything.
+private struct NoCache: TranslationCache {
+    func cached(_ id: String) async -> (original: String, translated: String)? { nil }
+    func insert(id: String, original: String, translated: String, target: String) async {}
+    func count() -> AsyncStream<Int> { AsyncStream { $0.finish() } }
+    func clearAll() async {}
+}
+
+private struct NoAbbreviations: AbbreviationSource {
+    func forLanguage(_ language: Language) -> Abbreviations { .none }
+}
+
+private struct NoParagraphLanguage: LanguageDetector {
+    func identify(_ text: String) async -> String? { nil }
+    func identifyConfident(_ text: String) async -> String? { nil }
+}
+
+/// The real repository and use case over Quick Translate: a rate-limited piece is repeated by the
+/// provider only, never the paragraph by the use case on top.
+@Suite(.timeLimit(.minutes(1)))
+struct QuickTranslatePiecesUseCaseTests {
+    private let russian = (1...200).map { "Это предложение номер \($0) о погоде и о море. " }.joined() + "Конец."
+
+    /// Every state of one ru→en segment of `paragraph`, and the use case's own sleeps.
+    private func run(_ transport: EchoQuickTransport) async -> (states: [TranslationState], useCaseSleeps: [Duration]) {
+        let pause = RecordingPause(transport)
+        let useCaseSleeps = Mutex<[Duration]>([])
+        let repository = TranslationRepositoryImpl(
+            providers: [.quickTranslate: QuickTranslateProvider(transport: transport, sleep: pause.sleep)],
+            cache: NoCache(), usage: TranslationUsageTracker(store: InMemoryKeyValueStore()),
+            abbreviations: NoAbbreviations())
+        let useCase = TranslateTextUseCase(
+            repository: repository, paragraphLanguage: ParagraphLanguage(detector: NoParagraphLanguage()),
+            sleep: { duration in useCaseSleeps.withLock { $0.append(duration) } })
+        var states: [TranslationState] = []
+        for await state in useCase(paragraphs: [russian], sourceLanguage: .russian, targetLanguage: .english,
+                                   provider: .quickTranslate, detectParagraphs: false) {
+            states.append(state)
+        }
+        return (states, useCaseSleeps.withLock { $0 })
+    }
+
+    @Test("a piece still rate-limited fails the paragraph with the 429 text, and the paragraph is not sent again")
+    func givesUpOnce() async {
+        let transport = EchoQuickTransport(fail: (requests: [2, 3, 4], status: 429))
+        let (states, useCaseSleeps) = await run(transport)
+        let errors = states.compactMap { state -> String? in
+            if case .error(let message, let persistent, _) = state { return "\(message) \(persistent)" }
+            return nil
+        }
+        #expect(errors == [
+            "Quick Translate (free, online) is temporarily rate-limited — wait a minute or switch to Offline HQ false",
+        ])
+        #expect(transport.requests.count == 4, "no second round of the whole paragraph")
+        #expect(useCaseSleeps.isEmpty, "the use case adds no backoff of its own")
+    }
+
+    @Test("a piece rate-limited once: the paragraph is translated with one extra request")
+    func recovers() async {
+        let clean = EchoQuickTransport()
+        _ = await run(clean)
+        let transport = EchoQuickTransport(fail: (requests: [2], status: 429))
+        let (states, _) = await run(transport)
+        #expect(!states.contains { if case .error = $0 { true } else { false } })
+        #expect(states.contains { if case .partial(index: 0, _, _) = $0 { true } else { false } })
+        #expect(transport.requests.count == clean.requests.count + 1)
     }
 }
 

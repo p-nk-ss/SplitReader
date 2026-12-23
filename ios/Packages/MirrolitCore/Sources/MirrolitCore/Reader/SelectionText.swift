@@ -1,5 +1,33 @@
 import Foundation
 
+/// The word a press selects in text that does not put spaces between words (Chinese, Japanese): the
+/// system's word segmentation, behind a seam so tests can script it.
+public protocol WordTokenizer: Sendable {
+    /// The UTF-16 range of the word token holding the character at `utf16Offset` of `text`, the text
+    /// segmented as `language` (a language code); nil when that character is in no word (punctuation,
+    /// a space).
+    func word(in text: String, at utf16Offset: Int, language: String) -> Range<Int>?
+}
+
+/// `CFStringTokenizer` by words in the language's locale: ICU's dictionary segmentation of Han and
+/// kana (Foundation only, so Core keeps building on macOS). Punctuation and spaces are in no token.
+public struct SystemWordTokenizer: WordTokenizer {
+    public init() {}
+
+    public func word(in text: String, at utf16Offset: Int, language: String) -> Range<Int>? {
+        let length = text.utf16.count
+        guard utf16Offset >= 0, utf16Offset < length else { return nil }
+        let tokenizer = CFStringTokenizerCreate(
+            nil, text as CFString, CFRange(location: 0, length: length), kCFStringTokenizerUnitWord,
+            Locale(identifier: language) as CFLocale
+        )
+        guard CFStringTokenizerGoToTokenAtIndex(tokenizer, utf16Offset) != [] else { return nil }
+        let range = CFStringTokenizerGetCurrentTokenRange(tokenizer)
+        guard range.location != kCFNotFound, range.length > 0 else { return nil }
+        return range.location..<(range.location + range.length)
+    }
+}
+
 /// The text rules of the reader's selection: which characters a long press selects
 /// (`ReaderPane.kt` ParagraphItem onLongPress), where a dragged handle snaps (`ReaderSelection.kt`
 /// snapToWordStart/End), the range a drag reports (`ReaderViewModel.updateWordSelectionRange`) and
@@ -34,6 +62,49 @@ public enum SelectionText {
         start = max(ns.rangeOfComposedCharacterSequence(at: start).location, runStart)
         end = min(NSMaxRange(ns.rangeOfComposedCharacterSequence(at: end - 1)), runEnd)
         return start..<end
+    }
+
+    /// The word a press at `utf16Offset` selects in a paragraph in `language` (`pressLanguage`; nil
+    /// when unknown). Chinese and Japanese (`segmentsWords`) put no spaces between words, so there the
+    /// pressed word is the `tokenizer`'s token holding the pressed character (the offset clamped to
+    /// the last character, as above), widened to whole characters; punctuation, a miss, or a token
+    /// with no letter or digit selects nothing. Every other language — and no language — takes
+    /// `word(in:at:)` unchanged and never asks the tokenizer (the user's answer of 2026-12-19; Android
+    /// selects the whole run in CJK text).
+    public static func word(
+        in text: String, at utf16Offset: Int, language: String?,
+        tokenizer: any WordTokenizer = SystemWordTokenizer()
+    ) -> Range<Int>? {
+        guard let language, segmentsWords(language) else { return word(in: text, at: utf16Offset) }
+        let units = Array(text.utf16)
+        guard !units.isEmpty else { return nil }
+        let offset = min(max(utf16Offset, 0), units.count - 1)
+        guard let token = tokenizer.word(in: text, at: offset, language: language),
+              token.lowerBound >= 0, token.upperBound <= units.count, token.contains(offset),
+              String(decoding: units[token], as: UTF16.self).unicodeScalars.contains(where: isLetterOrDigit)
+        else { return nil }
+        let ns = text as NSString
+        let start = ns.rangeOfComposedCharacterSequence(at: token.lowerBound).location
+        let end = NSMaxRange(ns.rangeOfComposedCharacterSequence(at: token.upperBound - 1))
+        return start..<end
+    }
+
+    /// Chinese and Japanese, in any script but Latin ("zh", "zh-Hant", "ja"; not "zh-Latn"): languages
+    /// whose words a press finds with the tokenizer.
+    public static func segmentsWords(_ language: String) -> Bool {
+        let code = language.kotlinLowercased()
+        if code.kotlinHasSuffix("-latn") { return false }
+        let primary = code.prefix { $0 != "-" }
+        return primary == "zh" || primary == "ja"
+    }
+
+    /// The language a press in a paragraph segments its words in: the paragraph's own when its note
+    /// names one (`wordLanguageCode`, the language its lookup, Save and Listen use), else the book's
+    /// original language (`bookCode`, the reader's `OriginalLanguage.code`); nil when neither is known.
+    /// The list and the model both ask this, so they agree on whether a press finds a word.
+    public static func pressLanguage(note: ParagraphNote?, bookCode: String?) -> String? {
+        let code = wordLanguageCode(note: note, bookCode: bookCode ?? "")
+        return code.isEmpty ? nil : code
     }
 
     /// §7.1 item 4: the offset when it is a word boundary, else the nearest boundary before it.
@@ -130,6 +201,15 @@ public enum SelectionText {
     /// Kotlin `Char.isWhitespace()` on one UTF-16 unit (a surrogate half never is).
     private static func isWhitespace(_ unit: UTF16.CodeUnit) -> Bool {
         Unicode.Scalar(unit)?.isKotlinWhitespace ?? false
+    }
+
+    /// A letter or a decimal digit, by the whole scalar: a token of supplementary-plane Han (𠮷) is a
+    /// word, where the per-unit test sees two surrogate halves.
+    private static func isLetterOrDigit(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber: true
+        default: false
+        }
     }
 
     /// Kotlin `Char.isLetterOrDigit()` on one UTF-16 unit (a surrogate half never is).

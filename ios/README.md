@@ -18,7 +18,7 @@ ios/
 │   ├── Translation/         # TranslationComposition (Offline HQ for the app), background work for downloads
 │   └── Resources/OFL.txt    # the fonts' licence
 ├── AppTests/                # MirrolitTests: hosted unit tests of the view models and the reader list, fakes in Support/
-├── AppUITests/              # MirrolitUITests: the Library, Reader and Catalog smoke tests (8 tests)
+├── AppUITests/              # MirrolitUITests: the Library, Reader and Catalog smoke tests (9 tests)
 ├── Packages/
 │   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/)
 │   ├── MirrolitData/        # depends on MirrolitCore, GRDB, BergamotKit (iOS only); database, engine bridge
@@ -101,13 +101,15 @@ macOS (`#if canImport(BergamotKit)`).
 | App build | `xcodebuild -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build build` |
 | App unit tests (`MirrolitTests`, view models over fakes and the real container over temp folders) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Library smoke test (`MirrolitUITests`, about a minute; repeat with `name=iPad Pro 11-inch (M5)`) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
-| Reader smoke test (`ReaderSmokeUITests`, a few minutes; repeat with `name=iPad Pro 11-inch (M5)`; without `TEST_RUNNER_BERGAMOT_PACKS` its `testTranslation`, `testTranslators`, `testWordPopup` and `testSavedWords` are skipped) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
+| Reader smoke test (`ReaderSmokeUITests`, a few minutes; repeat with `name=iPad Pro 11-inch (M5)`; without `TEST_RUNNER_BERGAMOT_PACKS` its `testTranslation`, `testTranslators`, `testWordPopup`, `testSavedWords` and `testReadAloud` are skipped) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
 | Translation smoke test (`ReaderSmokeUITests.testTranslation`: the real en→de model from the local packs, no network; needs `fetch-pack.sh en de`; repeat on the iPad. It does not prove the cache after a restart: that is `OfflineHQEndToEndTests` above and the repository unit tests) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslation` |
 | Translators smoke test (`ReaderSmokeUITests.testTranslators`: every engine but Offline HQ canned by `-debugTranslators`, the real en→de pack for Offline HQ, no network, no Keychain; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslators` |
 | Bookmarks smoke test (`ReaderSmokeUITests.testBookmarks`, a few minutes, no packs; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testBookmarks` |
+| Almanac smoke test (`ReaderSmokeUITests.testAlmanac`, about two minutes, no packs, `-debugSessionHeadStart 300`; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testAlmanac` |
 | Catalog smoke test (`CatalogSmokeUITests`, about two minutes, no network: `-debugCatalog` over the committed fixtures; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/CatalogSmokeUITests` |
 | Saved words smoke test (`ReaderSmokeUITests.testSavedWords`, about a minute; the real en→de pack, skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testSavedWords` |
-| Every UI smoke test with translation (the whole UI target, 8 tests, the packs given; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
+| Read-aloud smoke test (`ReaderSmokeUITests.testReadAloud`, about a minute and a half; the real en→de pack and `-debugSpeech`, silent; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testReadAloud` |
+| Every UI smoke test with translation (the whole UI target, 10 tests, the packs given; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters, Display and Bookmarks sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
@@ -245,9 +247,13 @@ The online engines live in `MirrolitData/Translation/Online/` and send through o
 except that Quick Translate reports one as its rate limit (its 429: the same text and backoff).
 Quick Translate puts the text in its URL (at most 16,000 bytes): a longer paragraph goes in pieces of
 whole sentences (Core's `Sentences.split`; a sentence too long alone is cut at whitespace, or after a
-full-width comma in Chinese or Japanese), one request after another, the answers joined with single
-spaces (none into Chinese or Japanese); a failed piece fails the paragraph, and only a run with no
-place to cut that cannot fit is refused ("Quick Translate can't take a paragraph this long").
+full-width comma in Chinese or Japanese), one request after another with a 300 ms pause between
+them, the answers joined with single spaces (none into Chinese or Japanese). A piece the endpoint
+rate-limits (429, or a 3xx) is sent again alone after the waits a paragraph's 429 gets (1 s, then
+3 s; the pieces already translated are kept, and the paragraph is not sent again on top); a piece
+that still fails fails the paragraph, and only a run with no place to cut that cannot fit is
+refused ("Quick Translate can't take a paragraph this long"). A cancel during any pause ends the
+work at once.
 System is `SystemTranslationProvider` over `AppleTranslationBackend` (`MirrolitData/Translation/System/`), which gets a paragraph whole. Keys
 live only in the Keychain (`KeychainKeyStore` over `SecItemKeychain`: this device only, not
 synchronised, not in backups); the first launch of a fresh install removes keys an earlier install
@@ -262,7 +268,7 @@ key: one typed, or one already stored (then only Azure's region is saved); a reg
 key cannot be saved (Android saves Azure keyless then). Clear forgets
 the key at once; when that provider was the current one no choice is left and Offline HQ serves. A
 bad key is a persistent failure ("Invalid DeepL API key — tap Switch translator to update it"), and
-so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — try a different provider", the pill
+so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — tap Switch translator to pick another", the pill
 "DeepL quota is used up"; iOS only, Android shows "DeepL error (456): "): the card's Switch translator (or the compact pill, with a chevron, while the bars are hidden) opens the
 picker. System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
@@ -313,8 +319,39 @@ did. On the iPad the footer lies in the Dock's swipe-up area at the screen's bot
 from there is the system's.
 
 A lookup never starts a pack download: with Offline HQ it uses the book's pack when installed, shows
-that pack's progress while the reader's own translation downloads it, and otherwise says the pack is
-missing; only the reader's translation (or a tap on "Download and translate") fetches a pack.
+that pack's progress while the reader's own translation downloads it, and otherwise says "<provider>'s
+<Source> → <Target> language pack isn't downloaded yet — download it from the banner above"; only the
+reader's translation (its banner's Retry, or a tap on "Download and translate") fetches a pack. When
+the reader can show no banner for the pair — an online translator is chosen and the translation is
+hidden, so the reader's engine does not run (the lookup fell back to Offline HQ) — the text stops
+after "isn't downloaded yet".
+
+**Retry.** A lookup that failed or was refused — an error, "Translation was interrupted — tap
+Retry", the pack-missing text, System's needs-download text — shows a Retry chip
+(`word_bubble_retry`) in the bubble's chip row, before Save (a SENTENCE gets the row with Retry
+alone). A tap asks once more for the same selection exactly as a press does (the same translator,
+nothing prepared or downloaded) and shows "Translating…" meanwhile. No Retry while loading, with a
+translation, or for a selection that is not looked up at all (a book or paragraph shown as it is:
+"Already in German", "German paragraph — tap Download and translate beside it", …: asking again
+would say the same). A failed lookup is also asked once more by itself when the reader's own
+translation of the same pair recovers — the reader translates again after it had failed, or after
+"Preparing translation…" or System's needs-download banner: after the banner's Retry, a pack
+download, the return from the background. One re-ask per recovery: a second failure waits for the
+next recovery or for Retry. A translation that arrives while the failure banner (or "Preparing
+translation…", or the needs-download banner) still shows — a cached segment, a paragraph in another
+language — is not a recovery. A change of translator, key or language closes the selection, so those
+never re-ask.
+
+**Chinese and Japanese.** In a paragraph whose language is Chinese or Japanese (its own when the
+reader noted another language for it, else the book's) a long press selects one word: the system's
+word segmentation (`CFStringTokenizer` in that language) gives the word holding the pressed
+character; a press on punctuation selects nothing. Every other language keeps the rule above (the
+whitespace-bounded run, trimmed). The handles already snap to dictionary words in such text (the
+same segmentation, without a locale), so dragging widens the selection word by word; a dragged
+range holds no space and so stays a WORD. In such a paragraph Latin words go through the same
+segmentation (a hyphenated word may select one of its pieces). Chinese or Japanese text in a book of
+another language, in a paragraph the reader has no note for, follows the book's language and still
+selects the whole run between spaces.
 
 Display's "Word highlight on tap" (`word_highlight_switch`, in the reader's Display sheet only, not
 in Settings) turns the long press off; it is on again every time the reader opens (not stored, as on
@@ -325,8 +362,8 @@ scroll — as in iOS's own text views. A scroll that starts at once is unaffecte
 
 **Differs from Android.** The selection's ends have visible handles (a short line and a dot in the
 accent colour; Android draws none and only underlines the edge letters, which iOS keeps too); a
-handle takes a touch within 28 pt of its dot, as Android's invisible one. The bubble has no Listen
-yet (read-aloud comes in Plan 4C); its Save is in "Saved words" below. The bubble sits above the footer while
+handle takes a touch within 28 pt of its dot, as Android's invisible one. The bubble's Listen is
+in "Read aloud" below, its Save in "Saved words". The bubble sits above the footer while
 the bars show and at the bottom safe-area edge while they are hidden. A light haptic tap marks the
 selection. While the bubble is open the bars do not hide by themselves (their 3.5 s start again when
 it closes). A lookup never downloads: Android's lookup fetches a missing pack itself and shows its
@@ -338,7 +375,9 @@ the device's locale (Android uses it: under Swedish "k:a" is one word there, thr
 so the same text snaps the same way on every device. The underlined edge letters cover a whole
 character — an emoji, a letter with its marks — where Android underlines one UTF-16 unit. Turning
 "Show translation" off closes the selection and its bubble (Android keeps it); a press while the
-translation is hidden still selects a word and looks it up.
+translation is hidden still selects a word and looks it up. The bubble's Retry and the re-ask on
+the reader's recovery are iOS's (the user's answers of 2026-12-19). In Chinese and Japanese a press
+selects one word (Android selects the whole run between spaces, punctuation included).
 
 **Smoke test.** `ReaderSmokeUITests.testWordPopup` (on the iPhone and the iPad; the real en→de pack,
 `-debugTranslators`; skipped without `TEST_RUNNER_BERGAMOT_PACKS`): a 0.8 s press opens the bubble
@@ -373,7 +412,8 @@ sheet first opens. It opens the "Bookmarks" sheet: the book's title in small cap
 (`bookmark_row_<chapter>_<paragraph>`) shows a caption — the chapter's title and "¶ N" — over the
 paragraph's first 80 characters (two lines); VoiceOver reads the caption as its label and the
 preview as its value. A tap on it jumps there and closes the sheet; its × (`bookmark_remove_<chapter>_<paragraph>`,
-"Remove") removes it and leaves the sheet open. Only the bookmarks scroll; the header and the
+"Remove") removes it and leaves the sheet open; a swipe to the left on a row offers "Delete", which
+does exactly what the × does (on the iPad a full swipe deletes at once). Only the bookmarks scroll; the header and the
 toggle stay. The sheet closes by a drag, a tap outside on the iPad, or a tap on a bookmark; while it
 is open the bars do not hide by themselves, and opening it closes a word selection.
 
@@ -393,8 +433,12 @@ removes (Android's × calls the same toggle, so on a stale list it adds the book
 write (the book's row gone) is reported as a non-fatal and changes nothing, where Android would
 crash. A toggle right after a jump acts on the jump's target (Android's BMK-011 cannot happen). The
 list is a system sheet at the medium and large detents with no close button, and the icons are
-the SF Symbols `bookmark` / `bookmark.fill`; the copy and the states are Android's. No labels, no
-swipe-to-delete, no bookmark list outside the reader (Android has none).
+the SF Symbols `bookmark` / `bookmark.fill`; the copy and the states are Android's. A row's swipe
+offers "Delete" beside its × (the user's answer of 2026-12-19; Android has no swipe): the rows are a
+plain `List` for it, drawn as the sheet was. VoiceOver keeps the × as "Remove"; the app adds no
+"Delete" action of its own, so the only "Delete" is the one the system offers for the swipe (what
+the Actions rotor shows is a device check). No labels, no
+bookmark list outside the reader (Android has none).
 
 **Smoke test.** `ReaderSmokeUITests.testBookmarks` (on the iPhone and the iPad, no packs):
 a book never read is not bookmarked and its sheet is empty; the toggle adds (0,0) and the row's
@@ -402,7 +446,7 @@ caption and preview; the sheet open for 5 s and closed with the bars still shown
 in chapter 3 listed below; a rotation with the sheet open keeps the rows and the toggle; a jump from
 chapter 2 to it (the paragraph on top, the button filled); a word bubble closed by opening the
 sheet, the × removing one bookmark; after a relaunch the button filled before the sheet opens and
-exactly one bookmark listed; a bookmark on the short book's last screen jumped to from its start
+exactly one bookmark listed, then swiped away with Delete (the sheet stays, empty); a bookmark on the short book's last screen jumped to from its start
 (the same paragraph on top, the book's last paragraph on screen and its start not, filled); its ×
 leaves the sheet empty.
 
@@ -425,16 +469,22 @@ restarts the 2 s — and posted as a VoiceOver announcement. In the reader it si
 and the banners (at the top safe area while the bars hide); in Words 16 pt above the bottom. It
 takes no touches.
 
-**The Words tab** (`character.book.closed`, between Catalog and Settings) is a split view: the list
+**The Words tab** (`character.book.closed`, between Almanac and Settings) is a split view: the list
 beside the selected word on regular width; on compact width the word pushes over the list. The
 list: the count line (`words_count`, "1 saved word" / "N saved words"), the language pills
 (`words_pill_all`, `words_pill_<code>`; "UA" for Ukrainian), then the words newest first under date
 headers (`words_group_<n>`: "TODAY", "YESTERDAY", "N DAYS AGO", "1 WEEK AGO", "N WEEKS AGO", then
-"MMM YYYY"). A row (`word_row_<lang>_<word>`) is one button read as "<word>, <translation>" with
-the language as its value; its swipe action (and VoiceOver action) "Delete" asks first. No words:
-"No saved words yet" (`words_empty`) and its hint (`words_empty_hint`). The search field ("Search
-words…", always shown) matches the start of the word or of the translation; while it holds text the
-language filter is ignored. Nothing selected on regular width: "Select a word"
+"MMM YYYY"; the days are calendar days in the device's calendar and time zone). A row
+(`word_row_<lang>_<word>`) is one button read as "<word>, <translation>" with the language as its
+value; its swipe action (and VoiceOver action) "Delete" asks first. No words: "No saved words yet"
+(`words_empty`) and its hint (`words_empty_hint`). Words saved but none matching the search: "No
+words match" (`words_no_match`), no hint, and the count line counts every saved word; it is decided
+only once the search's own list has arrived, and while the two lists disagree for a moment nothing
+is shown. The search field ("Search words…", always shown, as in Catalog and Library) matches the
+start of the word or of the translation; while it holds text the language filter is ignored. Should
+either of the tab's database observations end (a read failure), it is observed again after a pause
+of 2 s, doubled for each restart that brought no list, at most 60 s, while the tab shows. Nothing
+selected on regular width: "Select a word"
 (`words_select_prompt`). The detail (`word_detail_*`): the language chip, the word, the translation
 under its language, the quoted context (4 lines), the book and chapter ("<title> · ch. N"; no tap
 action, and the title stays after the book is removed or deleted), "Add note" and "Delete", and the
@@ -449,7 +499,7 @@ neutrals, as the list.
 1. One feedback for all five Toasts: the 2 s `TransientNotice` plus a VoiceOver announcement.
 2. The duplicate check and the insert are one statement, and a Save tapped while one runs is dropped (Android can store two rows).
 3. `normalizeWord` keeps a trailing combining mark with its letter ("café" stays "café"; Kotlin trims per UTF-16 unit).
-4. "1 week ago" (Android "1 weeks ago"); a future save time reads "Today"; month labels in English.
+4. "1 week ago" (Android "1 weeks ago"); a future save time reads "Today"; month labels in English. The date groups count calendar days in the device's calendar and time zone (Android: whole 24-hour periods since the save) — a word saved at 23:00 reads "Yesterday" at 08:00 the next morning (the user's answer of 2026-12-19); a day whose midnight does not exist (daylight saving starting at 00:00, Cairo or Santiago) is one day too.
 5. The language pills come from every word; a picked language whose last word goes puts the filter back on All.
 6. The search escapes `%`, `_` and `\` and trims the query.
 7. Words saved at the same time are ordered by id, newest first.
@@ -457,17 +507,166 @@ neutrals, as the list.
 9. A failed write is reported as a non-fatal and shows nothing (Android would crash).
 10. The system look: a split view, `.navigationTitle("Words")`, `.searchable`, swipe-to-delete for the row's trash icon, a sheet for the note, an alert for the delete; Android's copy and states.
 11. Language badges are `Language.badge` ("UA", Android "UK").
-12. The Save chip is at least 44 pt tall; a SENTENCE shows no chip row until Listen (4C).
-13. The tabs read Library, Catalog, Words, Settings; Almanac goes before Words in Plan 4D.
+12. The Save chip is at least 44 pt tall; a SENTENCE has no Save.
+13. The tabs read Library, Catalog, Almanac, Words, Settings (Android's order since Plan 4D).
+14. A search that matches none of the saved words shows "No words match" without the hint, and the count line reads every saved word (Android: "No saved words yet", the hint and "0 saved words"). The user's answer of 2026-12-19. (A language filter cannot hide every word: its pill comes from every word, and it goes back to All when its last word goes.)
+15. The search field is always shown in Words, Catalog and Library (`.navigationBarDrawer(displayMode: .always)`; the user's answer of 2026-12-19): a row under the large title, which moves the content below it down (the Library's filter tabs and grid, the Catalog's eyebrow, source tabs, banner and list); on the iPad it replaces the toolbar's magnifier button. On the iPad, Catalog and Library keep the title and the tab bar while the field is focused (`.searchPresentationToolbarBehavior`, `.avoidHidingContent` on the iPad idiom only, `SearchLook`): without it a first tap on the Catalog's source tabs only ended the search, and a first tap on the Library's shelf tabs did not select the tab. The iPhone keeps the system's look, and Words does not need it (a first tap on a pill or a row worked on the iPad without it).
+16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper). The user's answer of 2026-12-19.
+17. When one of the Words tab's observations (every word, or the displayed list) ends by itself (a database read failure), it is observed again after a pause while the tab shows: 2 s, doubled for each restart that brought no list, at most 60 s, back to 2 s after a list (Android's flow would stay ended). The user's answer of 2026-12-19.
 
 **Smoke test.** `ReaderSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
-pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`): the four tabs in order and the empty Words
+pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`): the five tabs in order and the empty Words
 tab; Save in a word's bubble ("Saved to dictionary", the bubble stays), Save again ("Already in
 your dictionary"); the list ("1 saved word", "TODAY", the row's label and value, the EN pill); a
-swipe's Delete cancelled in the alert keeps the word; the search ("zz" and "%" find nothing, the
-word's first two letters find it); the detail (word, translation, "<title> · ch. N", the quoted
-context); a note ("Note saved", shown in the detail); Delete through the alert ("Word deleted", the
-empty list and "0 saved words").
+swipe's Delete cancelled in the alert keeps the word; the search ("zz" and "%" show "No words
+match" with "1 saved word" and no hint, the word's first two letters find it), during which the
+cancelled delete's alert does not come back; the search ends with the iPhone's "Close" (required
+there) or, on the iPad, by emptying the field; the detail (word, translation, "<title> · ch. N",
+the quoted context); a note ("Note saved", shown in the detail); Delete through the alert ("Word
+deleted", the empty list and "0 saved words").
+
+## Reading sessions and the Almanac
+
+Plan 4D: the reader times how long a book is read. `ReaderSessionTracker` (`App/Reader`, on
+`viewModel.sessions`) runs a session exactly while the book is on screen and the app is not in the
+background: it starts when the book shows (`ReaderReady.onAppear`, unless the app is in the
+background) and when the scene becomes active again; it ends when the app enters the background
+(UIKit's did-enter-background, heard before SwiftUI's `.background` phase), when the app terminates
+(will-terminate) and when the book's screen goes (Back, another book). `.inactive` alone (Control
+Centre, a system alert, the app switcher's first moment), sheets, the word bubble and rotation leave
+it running; a kill while the app is only inactive — swiped away from the app switcher without
+will-terminate being delivered — can lose the running session. The end time is taken at the event
+and the write through `EndReadingSessionUseCase` (under 15 s nothing is stored) starts at once, off
+the main actor; background work ("Reading session") is begun beside it and ends when the write does
+(its begin waits for the main actor, the write does not); will-terminate waits up to 2 s for every
+write still running; a failed write is reported
+("Reading session write failed"), never shown.
+
+A session stores the book's content key and title, the language at its end (the translation's
+source when the book is translatable, else the unsupported code it was detected as, else "und") and
+`paragraphsRead`, the advance from where it started (never shown). The end reads
+`viewModel.position`, the last place the list reported: a scroll in the last 300 ms before leaving
+may be missed, which changes only `paragraphsRead`.
+
+**The maths is Core's.** Data observes the rows only (`observeSessions(since:)`, `startedAt >= since`
+ordered by `startedAt`, then id, on `index_reading_sessions_startedAt`); every figure is computed in
+MirrolitCore (`ReadingStats`, `AlmanacFigures`, `LibrarySummary`) with an injected `now` and
+`Calendar` (the app passes the clock and `.current`). A session counts wholly on the local day it
+started (a `ReadingDay` key in the calendar's time zone, never `startOfDay`); seconds are summed per
+day, book or language, then divided by 60. The windows are Android's rolling 24-hour periods, all
+computed in `ReadingStats.since`: Week, Month, Year and All time are the last 7, 30, 365 and 3650 ×
+24 h; the Library's "this week" the last 7 × 24 h and "+N MIN TODAY" the last 24 h (the plan's open
+question 1 asks whether to count calendar days instead). The figures are recomputed from the clock on
+every list, on a range change, when the screen appears and when the scene becomes active.
+
+**The Almanac tab** (`chart.bar`, between Catalog and Words) follows the sessions of the last 3650
+days and every saved word while it shows (a stream that ends by itself is observed again after 2 s;
+one caller, the screen's `.task`). Under the title, the range (`almanac_range`: Week, Month, Year,
+All time). Nothing read in the range and no streak: the empty card (`almanac_empty`,
+`almanac_empty_title` "Open a book to start tracking your reading.", `almanac_empty_body`).
+Otherwise the cards, one per row on compact width and Android's three weighted rows on regular
+width: the streak (`almanac_streak`, "N day streak", "Longest: …"); minutes, pages (minutes × 2)
+and saved words (`almanac_stat_minutes` / `_pages` / `_words`, label "N minutes", value the caption:
+"of 180 this week" on Week, else "this month", "this year", "all time"); the week's bars
+(`almanac_week_chart`, Swift Charts, today − 6 … today; each bar's "Nm" above it, not drawn at the
+accessibility text sizes, where each bar's accessibility value still carries its minutes); the
+26-week heatmap (`almanac_heatmap`, one accessibility element valued "N ACTIVE DAYS · M MIN", its
+summary text); time by book (`almanac_books`, rows `almanac_book_<i>` labelled with the title and
+valued "NM", top 8, or `almanac_books_empty`); languages (`almanac_languages`, rows
+`almanac_lang_<i>` labelled with the badge and valued "N MIN", or `almanac_langs_empty`).
+
+**The Library's summary** (`LibrarySummaryModel`, the sessions of the last 365 days and every word,
+followed while the Library shows): the line "N minutes of reading this week · M words saved."
+(`library_stats_line`, only when either is above 0), the streak ribbon (`library_streak`, one
+element: label "N-day streak · keep it warm" or "Start your streak", value "N/180m"; seven decorative
+bars; two rows on compact width, one on regular) as the first rows of the Library's scroll — above an
+empty library too, and while a search runs — and "+N MIN TODAY" (`continue_minutes_today`) on the
+Continue card.
+
+**The smoke test** `ReaderSmokeUITests.testAlmanac` (no pack; on the iPhone and the iPad) launches
+with `-debugSessionHeadStart 300`, so each session is 300 s plus the real time it lasted. It measures
+its own time E from the first open to the last leave and checks that k sessions show N minutes with
+5k ≤ N ≤ 5k + ⌊E / 60⌋ (a lost session falls below, a doubled one above while E < 300 s; it fails at
+E ≥ 240 s, "too slow to tell a lost or doubled session"). The journey: the five tabs and the empty
+Almanac in every range, the Library with nothing read; two sessions (one ended by Home, one by Back);
+the Library's line, ratio and "+N MIN TODAY"; the Almanac's minutes, pages, heatmap, book and
+language, and "all time"; a third session ended by Home, the process killed the moment XCUITest reports the app in the
+background, the relaunched Almanac counting it. (Measured in the simulator: the write is done about
+0.63 s after Home, before the background is reported at about 1.0 s. Before the tracker ended on
+did-enter-background, the write's task waited about 256 ms for the main actor after SwiftUI's
+`.background` phase, and that kill lost the session.) No assertion depends on the date.
+
+**Differs from Android.**
+1. One observed query of the rows, the maths in Core with an injected calendar (Android: three SQL aggregates with `'localtime'`).
+2. Ties ordered: books with equal minutes by title, languages by code (scalars ascending).
+3. The lifecycle: a session runs while the book is shown and the app is not in the background; `.inactive` changes nothing, rotation keeps one session, a book loaded in the background starts none; it ends on did-enter-background and will-terminate, written at once while background work holds the app.
+4. A session for a book whose row is gone is kept with no book (Android's insert fails its foreign key).
+5. A failed write is reported as a non-fatal, never a crash; a cancellation is not reported.
+6. The week chart takes today − 6 … today from every followed session and is scaled by those seven days.
+7. The heatmap shows the last 26 weeks whatever the range, today drawn, and its summary counts those days.
+8. A book's bar with every book at 0 minutes is empty (Android divides by 0).
+9. Language badges use `Language.badge` ("UA" for Ukrainian; Android "UK"); otherwise Android's `languageBadge`.
+10. The figures follow the clock: every window and "today" is recomputed on each list, range change, appearance and activation.
+11. The system look: a navigation title and a segmented range picker in place of Android's header, Android's cards and fonts, a Swift Charts week chart without axes, a `Canvas` heatmap as one accessibility element, the `chart.bar` icon; the Library's summary as the first rows of its scroll.
+12. No greeting or date eyebrow above the Library.
+13. The tab order is Library, Catalog, Almanac, Words, Settings (Android's).
+
+## Read aloud
+
+Plan 4C: the app says a word, never a paragraph or the book.
+
+**Listen.** The word bubble's chip row starts with Listen (`word_popup_listen`), for a WORD and a
+SENTENCE, in every state of the lookup and always enabled; then Retry after a failed lookup, then
+Save for a WORD. It speaks the selected original text (trimmed as Kotlin's `trim()`), never the
+translation, in the language the paragraph's lookup and Save use (`wordLanguageCode` through
+`speechLanguageCode`: the paragraph's own language when it was detected as another one). An
+untranslatable book speaks the code it was detected as; one detected as romanised text
+("hi-latn") or as nothing has no speech language. Listen changes nothing else (the selection, the
+bars, the translation, the reading position), and the bubble stays open.
+
+**Pronounce** (`word_detail_pronounce`, SF Symbol `headphones`) sits between "Add note" and
+"Delete" in a saved word's detail and speaks the word in its `sourceLang`, never its target.
+**Settings' "Read aloud"** section, after Storage and before About: "Speech rate" and "Pitch"
+(`settings_tts_rate` / `settings_tts_pitch`, their values `…_value`, "×1.00"; continuous sliders over
+0.5…2.0, stored globally as `tts_rate` / `tts_pitch` on every change) and "Test voice"
+(`settings_test_voice`), which says "The quick brown fox jumps over the lazy dog." (Russian: "Съешь
+же ещё этих мягких французских булочек.") in the target language's voice.
+
+**No voice, the stops, the audio session.** The app has one synthesizer
+(`AppContainer.speechSynthesizer`, `SystemSpeechSynthesizer` in `MirrolitData/Speech`); every caller
+speaks through `WordSpeaker`, and a new word cuts the one speaking. When the device has no voice for
+the language nothing is spoken and the screen's `TransientNotice` says "No voice for this language"
+for 2 s; the button stays enabled. Speech stops when the reader closes, when it switches to another
+book and when the app goes to the background; closing the bubble or leaving Words or Settings does
+not stop it. While a word is spoken the audio session is `.playback` / `.spokenAudio` /
+`.duckOthers` (heard with the silent switch on, other audio lowered); after the last word ends it
+is deactivated with `.notifyOthersOnDeactivation`, so other audio comes back. Rate and pitch are
+read at every word.
+
+**Ids:** `word_popup_listen`, `word_detail_pronounce`, `settings_tts_rate` / `settings_tts_rate_value`,
+`settings_tts_pitch` / `settings_tts_pitch_value`, `settings_test_voice`, and in Debug builds
+under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the last utterance).
+
+**Differs from Android.**
+1. No English fallback: no voice for the language → nothing spoken, "No voice for this language" for 2 s (the user's answer of 2026-12-19).
+2. Speech stops on reader close, book change and `.background` (Android never stops).
+3. The audio session is `.playback` / `.spokenAudio` / `.duckOthers`, deactivated after the last word (Android asks for no audio focus).
+4. The rate is mapped: `AVSpeechUtteranceDefaultSpeechRate × rate`, clamped to the system's range (×2.00 is the system's fastest); the pitch is taken as it is.
+5. A romanised ("hi-latn") or undetected untranslatable book has no speech language (Android: a Hindi or an English voice).
+6. The voice is chosen: the system's voice for the code, else an installed voice of the language (same tag, then the device's region, then the likely region, then any); never a novelty or personal voice.
+7. Stored rate and pitch are clamped on read too (NaN reads as the default).
+8. The value label is always "×1.00" with a full stop (`en_US_POSIX`).
+9. The system's look with Android's copy: Listen a `BubbleChip` at least 44 pt tall, Pronounce with `headphones`, `Slider`s, the Settings notice 16 pt above the bottom safe area.
+10. "Read aloud" sits after Storage and before About (Android has no About: there it is before Premium).
+11. No pending utterance: the synthesizer takes a word at once (it is created on the first one).
+
+**Smoke test.** `ReaderSmokeUITests.testReadAloud` (on the iPhone and the iPad; the real en→de
+pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`; `-debugSpeech -debugSpeechNoVoice de`, so no
+sound and no German voice): Settings' headers Storage, Read aloud, About in that order, both values
+"×1.00", the rate slider moved to its end, Test voice saying "No voice for this language" with
+nothing spoken; Listen on a pressed word speaking it in English at half the rate shown (the bubble
+stays); the speech stopped by leaving the reader, and again by Home after a second Listen; a saved
+word's Pronounce speaking it in English.
 
 ## Translation core
 
@@ -519,7 +718,7 @@ else), verifies it and translates one sentence.
 The Catalog tab lists free public-domain books from two sources, picked with the segmented
 control at the top:
 
-- **Open Library** is Project Gutenberg (the label keeps that name out of the app): its OPDS feed
+- **Classics** is Project Gutenberg (the label keeps that name out of the app): its OPDS feed
   at gutenberg.org, the most-downloaded list for an empty query, the search feed otherwise; a book
   is the feed's `…/ebooks/<id>.epub.images` EPUB (gutenberg.org answers it with a 302, which the
   catalog's transport follows).
@@ -529,20 +728,30 @@ control at the top:
 Only page 1 is asked for. The first listing is fetched when the tab is first shown, never before;
 a book is fetched only by a tap on its row. Every catalog request goes through one transport
 (`URLSessionCatalogTransport`: ephemeral, no cookies, no cache) with the User-Agent
-`Mirrolit/1.0 (+https://github.com/p-nk-ss/SplitReader)` and a fixed `Accept-Language: en`; an
+`Mirrolit/1.0` and a fixed `Accept-Language: en`; an
 answer over 8 MB (a listing, a cover) or 200 MB (a book) is refused. Request URLs are never logged,
 and no message shown names a URL or a source.
 
 **Fallback and breaker.** When gutenberg.org fails as unavailable (HTTP 5xx), offline (no route,
-no DNS) or unreachable (a timeout, a reset, TLS), the Open Library tab asks Gutendex
+no DNS) or unreachable (a timeout, a reset, TLS), the Classics tab asks Gutendex
 (`gutendex.com/books/`) and downloads from the `gutenberg.pglaf.org` mirror, once. Unless both
 failed as offline (the device has no network), a fallback opens a breaker: for 10 minutes every
-Open Library search and download goes straight to the fallback. The breaker lives in memory; a
+Classics search and download goes straight to the fallback. The breaker lives in memory; a
 relaunch closes it. Both down: "This catalog is temporarily unavailable. Try again later." (no
 source named) with Retry.
 
 **A catalog book becomes a library book** only through the Library's import
 (`ImportBookUseCase`), so the free tier's three-book limit applies as to any file.
+
+**A download cut in the background starts again, once.** A "Read" download runs inside background
+work; when the system's background time runs out it is cut (`CatalogDownloadCutError`, the use
+case's `.cut`: no file, no row, the row enabled again, no message). When the app returns to the
+foreground (`RootTabs` tells `CatalogViewModel.scenePhaseChanged`), that download starts again by
+itself, once, whichever tab shows, and its row shows the downloading state; a cut arriving after the
+app is already back starts it at once. The restart's own cut ends the same way, with no third run; a
+real failure (a server error, offline) shows its banner and never restarts, nor does a download its
+caller cancelled. A Read tap in between drops the pending restart (the reader chose again), so it
+never runs beside another download; a book that is in the library by then opens without a download.
 
 **What differs from Android, on purpose:**
 
@@ -557,6 +766,14 @@ source named) with Retry.
 5. The system look: a navigation title, the search field in the navigation bar, a segmented
    picker; the copy and the states are Android's. No Google Drive source.
 6. Redirects are followed (the translators' transport refuses them).
+7. The User-Agent is `Mirrolit/1.0`, with no link (the user's answer of 2026-12-19; Android sends
+   `SplitReader/1.0` and the repository's address).
+8. The Project Gutenberg tab is "Classics" (the user's answer of 2026-12-19; Android's
+   "Open Library" is the name of a real, separate service).
+9. A download the system cut in the background starts again by itself, once, on the app's return
+   (the user's answer of 2026-12-19; Android has no background cut). It is the only download the app
+   ever starts without a tap: the user asked for this book with "Read", and the system, not the
+   user, stopped it.
 
 **Without the network:** `-debugCatalog <folder>` (below) answers every catalog request from a
 manifest; the smoke test `CatalogSmokeUITests` runs the whole journey on it (popular list,
@@ -586,6 +803,9 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 | `-debugTarget <language code>` | Stores that target language at launch (`de`, `fr`, …); an unknown code is ignored. |
 | `-debugTranslators` | No translator reaches the network or Apple's Translation framework (`App/Debug/DebugTranslators.swift`). The online engines' transport is `DebugTranslationTransport`: it answers Quick Translate, Google Cloud, DeepL and Azure each in that service's own response format (so the engines' real parsing runs) with the translation `[<PROVIDER>] <original text>` (`[DEEPL] Hello.`), and answers 401 to the key `bad`; it logs nothing. System (Apple) is `DebugSystemBackend`: English, German and Russian; every pair of them is "supported, not installed" until `DebugSystemDownloads.install(source:target:)` marks both languages downloaded (where iOS's sheet would), then it translates as `[SYSTEM] <text>`; before that a translate throws "not downloaded"; any other pair is unsupported. The keys go through the app's one key store as in production, but its items are `DebugKeychainItems`, kept in the process's memory: nothing is written to the Keychain, and the keys are gone when the app ends. Without the flag the Keychain is the real one (`SecItemKeychain`). |
 | `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
+| `-debugSpeech` | Nothing is heard (`App/Debug/DebugSpeech.swift`): the app's real `SystemSpeechSynthesizer` (the trim, the voice choice, the rate mapping, the stops) runs over `DebugSpeechOutput`, which has a voice `debug.<code>` for every language and records each utterance without sound, and over an audio session that does nothing. A Debug-only 1 × 1 element `debug_speech` over the tabs (label "Last speech") reads the last utterance: `<voice>\|<rate>\|<pitch>\|<text>\|speaking`, or `…\|stopped` once it was cut (rate and pitch with two decimals; empty before the first). |
+| `-debugSpeechNoVoice <code>[,<code>…]` | With `-debugSpeech`, those language codes have no voice (`testReadAloud` passes `de`: Test voice and a German word say "No voice for this language"). |
+| `-debugSessionHeadStart <seconds>` | Every reading session starts that long before it really began (the readers' session clock reads early; the end's is the wall clock), so a session lasts that much more than the time really spent and the smoke test can count minutes without waiting. Absent, empty, not a number, not finite or negative: none. |
 
 Pass them in Xcode (scheme → Run → Arguments) or with
 `xcrun simctl launch <device> io.mirrolit.app.dev -debugFreshData -debugImport /path/a.epub,/path/b.fb2`.

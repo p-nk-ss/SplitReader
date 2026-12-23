@@ -25,9 +25,15 @@ import MirrolitCore
 extension ReaderTranslationModel {
     /// A long press at `utf16Offset` of a paragraph's original text: selects the word there and looks
     /// it up. Nothing when the model is closed, the book or paragraph is unknown, or no word is there.
+    /// In a Chinese or Japanese paragraph (its note's language, else the book's original language)
+    /// the word is the tokenizer's token under the press.
     func selectWord(chapter: Int, paragraph: Int, utf16Offset: Int) {
+        let language = SelectionText.pressLanguage(
+            note: snapshot.note(chapter, paragraph),
+            bookCode: OriginalLanguage.code(translatable: translatable, source: source, detection: detection))
         guard !isClosed, let text = paragraphText(chapter, paragraph),
-              let range = SelectionText.word(in: text, at: utf16Offset) else { return }
+              let range = SelectionText.word(in: text, at: utf16Offset, language: language, tokenizer: wordTokenizer)
+        else { return }
         let word = (text as NSString).substring(with: NSRange(location: range.lowerBound, length: range.count))
         let lookup = currentLookup(chapter, paragraph)
         // A pressed selection is a word whatever its text; only a drag makes a sentence.
@@ -50,6 +56,13 @@ extension ReaderTranslationModel {
     func selectionDragEnded() {
         guard !isClosed else { return }
         selectionTranslator.dragEnd()
+    }
+
+    /// The bubble's Retry: a failed lookup is asked again once, as a new press asks (the translator's
+    /// own source, target and provider; nothing prepared). Nothing while loading or translated.
+    func retrySelection() {
+        guard !isClosed else { return }
+        selectionTranslator.retry()
     }
 
     /// Drops the selection and cancels its request.

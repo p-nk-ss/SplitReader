@@ -418,6 +418,21 @@ private struct Harness {
         }
     }
 
+    /// The user's answer of 2026-12-19: a download the system cut is its own outcome.
+    @Test("a download the system cut is .cut, and it is not reported")
+    func cutDownload() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.catalog.script(.fail(CatalogDownloadCutError()))
+            let book = Self.gutenberg()
+
+            let outcome = try await h.useCase(book)
+
+            #expect(outcome == .cut)
+            #expect(h.crash.calls.isEmpty, "a cut is not reported")
+        }
+    }
+
     @Test("the same book from the mirror and from gutenberg.org is one library book")
     func mirrorAndPrimaryAreOneBook() async throws {
         try await withTempDir { dir in

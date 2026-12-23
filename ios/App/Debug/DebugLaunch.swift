@@ -23,15 +23,28 @@ import MirrolitData
 ///   framework. The keys are kept in memory (`DebugKeychainItems`), never in the Keychain.
 /// - `-debugCatalog <folder>` answers every catalog request from `<folder>/catalog.json`
 ///   (`DebugCatalogTransport`): the catalog never reaches the network.
+/// - `-debugSpeech` speaks nothing: the real `SystemSpeechSynthesizer` over `DebugSpeechOutput` (a
+///   voice "debug.<code>" for every language) and `DebugSilentAudioSession`; RootTabs shows the last
+///   utterance in its `debug_speech` probe.
+/// - `-debugSpeechNoVoice <code>[,<code>…]` gives those codes no voice under `-debugSpeech`.
+/// - `-debugSessionHeadStart <seconds>` makes every reading session start that long before it really
+///   began (the readers' session clock reads early; the end's is the wall clock), so the smoke test
+///   counts minutes without waiting; absent, not a number, not finite or negative: none.
 struct DebugLaunch {
     let freshData: Bool
     let translators: Bool
+    /// `-debugSpeech`.
+    let speech: Bool
+    /// `-debugSpeechNoVoice <code,…>`; empty without.
+    let speechNoVoice: Set<String>
     let imports: [URL]
     /// `-debugPacks`: an absolute folder, or nil (no flag, no value, a relative path).
     let packs: URL?
     let target: Language?
     /// `-debugPackDelay`: the wait before a pack's model file is served; nil without a valid value.
     let packDelay: Duration?
+    /// `-debugSessionHeadStart`: how much earlier every reading session starts; nil without a valid value.
+    let sessionHeadStart: Duration?
     /// `-debugCatalog` was given (with or without a usable folder).
     let catalogAsked: Bool
     /// `-debugCatalog`: an absolute folder, or nil (no flag, no value, a relative path).
@@ -40,6 +53,10 @@ struct DebugLaunch {
     init(arguments: [String]) {
         freshData = arguments.contains("-debugFreshData")
         translators = arguments.contains("-debugTranslators")
+        speech = arguments.contains("-debugSpeech")
+        speechNoVoice = Set(
+            (Self.value(of: "-debugSpeechNoVoice", in: arguments) ?? "").split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
         if let flag = arguments.firstIndex(of: "-debugImport"), flag + 1 < arguments.count {
             imports = arguments[flag + 1].split(separator: ",").map { URL(fileURLWithPath: String($0)) }
         } else {
@@ -49,9 +66,8 @@ struct DebugLaunch {
         catalogAsked = arguments.contains("-debugCatalog")
         (catalog, catalogProblem) = Self.catalog(arguments)
         target = Self.value(of: "-debugTarget", in: arguments).flatMap { Language.fromCodeOrNull($0) }
-        packDelay = Self.value(of: "-debugPackDelay", in: arguments).flatMap(Double.init).flatMap { seconds in
-            seconds.isFinite && seconds >= 0 ? .milliseconds(Int((seconds * 1000).rounded())) : nil
-        }
+        packDelay = Self.seconds(of: "-debugPackDelay", in: arguments)
+        sessionHeadStart = Self.seconds(of: "-debugSessionHeadStart", in: arguments)
     }
 
     /// Why `-debugPacks` will not do what was asked, logged at launch: no folder given or a relative
@@ -94,6 +110,14 @@ struct DebugLaunch {
             return (folder, "-debugCatalog folder \(path) has no \(DebugCatalogTransport.manifestName); every catalog request fails as offline until it is written")
         }
         return (folder, nil)
+    }
+
+    /// The argument after `flag` as a duration in seconds (to the millisecond): nil when absent, not a
+    /// number, not finite or negative.
+    private static func seconds(of flag: String, in arguments: [String]) -> Duration? {
+        value(of: flag, in: arguments).flatMap(Double.init).flatMap { seconds in
+            seconds.isFinite && seconds >= 0 ? .milliseconds(Int((seconds * 1000).rounded())) : nil
+        }
     }
 
     /// The non-empty argument after `flag`.
@@ -142,6 +166,17 @@ struct DebugLaunch {
     func catalogTransport() -> (any CatalogTransport)? {
         guard catalogAsked else { return nil }
         return catalog.map { DebugCatalogTransport(folder: $0) } ?? DebugCatalogTransport.offline
+    }
+
+    /// -debugSpeech: SystemSpeechSynthesizer(preferences:, output: DebugSpeechOutput(noVoice:),
+    /// session: DebugSilentAudioSession()) and that output for the probe; nil without the flag.
+    @MainActor
+    func speechSynthesizer(preferences: any ReadingPreferences) -> (any SpeechSynthesizer, DebugSpeechOutput)? {
+        guard speech else { return nil }
+        let output = DebugSpeechOutput(noVoice: speechNoVoice)
+        let synthesizer = SystemSpeechSynthesizer(
+            preferences: preferences, output: output, session: DebugSilentAudioSession())
+        return (synthesizer, output)
     }
 
     /// `-debugTarget`: stores the target language (before any screen reads it).

@@ -174,6 +174,24 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
         store.set(language?.code, forKey: "source_language_\(bookUri)")
     }
 
+    // MARK: Read aloud (Android's global keys, Float; unclamped: `SpeechTuning` clamps)
+
+    public func saveTtsRate(_ rate: Float) {
+        store.set(rate, forKey: "tts_rate")
+    }
+
+    public func getTtsRate() -> Float {
+        number("tts_rate")?.floatValue ?? ReadingDefaults.TTS_RATE
+    }
+
+    public func saveTtsPitch(_ pitch: Float) {
+        store.set(pitch, forKey: "tts_pitch")
+    }
+
+    public func getTtsPitch() -> Float {
+        number("tts_pitch")?.floatValue ?? ReadingDefaults.TTS_PITCH
+    }
+
     // Typed reads: an absent key (or one that holds no number) reads 0 / nil, as
     // `UserDefaults.integer(forKey:)` / `object(forKey:)` did.
 

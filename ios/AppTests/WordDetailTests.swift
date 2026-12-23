@@ -32,7 +32,8 @@ struct WordDetailTests {
         _ body: (HostedTree) async throws -> Void
     ) async throws {
         let view = WordDetailView(
-            word: word, palette: palette, onAddNote: { calls.all.append("note") }, onDelete: { calls.all.append("delete") })
+            word: word, palette: palette, onAddNote: { calls.all.append("note") },
+            onPronounce: { calls.all.append("pronounce") }, onDelete: { calls.all.append("delete") })
         try await HostedTree.host(UIHostingController(rootView: view), size: size) { tree in
             await tree.settle { $0.contains { $0.identifier == "word_detail_delete" } }
             try await body(tree)
@@ -68,14 +69,36 @@ struct WordDetailTests {
         }
     }
 
-    @Test("the language chip is the palette's bg on its accent, for every palette")
+    @Test("the language chip is the palette's onAccent on its accent, for every palette")
     func chipColors() {
         for key in ReaderThemeKey.allCases {
             let palette = ReaderPalette.of(key)
             let colors = WordDetailView.chipColors(palette)
-            #expect(colors.text == palette.bg, "\(key)")
+            #expect(colors.text == palette.onAccent, "\(key)")
             #expect(colors.fill == palette.accent, "\(key)")
         }
+    }
+
+    /// The user's answer of 2026-12-19: on Paper the chip's text is white (the bg read 3.95:1).
+    @Test("on Paper the chip's text is drawn white, not in the palette's bg")
+    func chipDrawnOnPaper() async throws {
+        try await Self.withDetail(Self.word(), palette: .of(.PAPER)) { tree in
+            let chip = try #require(tree.element("word_detail_language"))
+            let frame = tree.window.convert(chip.node.accessibilityFrame, from: nil)
+            #expect(Self.whitePixels(Self.pixels(tree.window, in: Self.insideCapsule(frame))) > 0)
+        }
+    }
+
+    /// Pixels drawn pure white (each channel 250 or more): no palette colour is, so only text in
+    /// `onAccent` on a light palette.
+    static func whitePixels(_ pixels: [RGB]) -> Int {
+        pixels.filter { $0.r >= 250 && $0.g >= 250 && $0.b >= 250 }.count
+    }
+
+    /// A band through the middle of a capsule or rounded shape at `frame`, its round ends left out: only
+    /// the shape's fill and what is drawn on it, never the (possibly white) ground around it.
+    static func insideCapsule(_ frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX + frame.height / 2, y: frame.midY - 3, width: frame.width - frame.height, height: 6)
     }
 
     /// The chip as drawn on Night: its text pixels are the palette's bg (dark), not white (2.6:1).
@@ -150,6 +173,29 @@ struct WordDetailTests {
             #expect(add.node.accessibilityFrame.height >= 44)
             #expect(delete.node.accessibilityFrame.height >= 44)
             #expect(add.node.accessibilityFrame.maxX <= delete.node.accessibilityFrame.minX)
+        }
+    }
+
+    @Test("Pronounce: labelled Pronounce, at least 44 pt tall, between Add note and Delete")
+    func pronounceChip() async throws {
+        try await Self.withDetail(Self.word()) { tree in
+            let pronounce = try #require(tree.element("word_detail_pronounce"))
+            #expect(pronounce.label == "Pronounce")
+            #expect(pronounce.node.accessibilityFrame.height >= 44)
+            let row = ["word_detail_add_note", "word_detail_pronounce", "word_detail_delete"]
+            let byX = tree.elements().filter { row.contains($0.identifier ?? "") }
+                .sorted { $0.node.accessibilityFrame.minX < $1.node.accessibilityFrame.minX }
+                .compactMap(\.identifier)
+            #expect(byX == row)
+        }
+    }
+
+    @Test("Pronounce calls onPronounce once, and neither onAddNote nor onDelete")
+    func pronounceActivation() async throws {
+        let calls = Calls()
+        try await Self.withDetail(Self.word(), calls: calls) { tree in
+            _ = try #require(tree.element("word_detail_pronounce")).node.accessibilityActivate()
+            #expect(calls.all == ["pronounce"])
         }
     }
 

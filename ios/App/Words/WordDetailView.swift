@@ -5,29 +5,33 @@ import SwiftUI
 /// the source language chip, the word, the translation under its language, the context, the book,
 /// the actions and the note. In the system's look (the plan's "Differs from Android" 10) with the
 /// reader palette's neutrals, as the list column and Android's pane: ink / ink2 / ink3 text on `bg3`
-/// cards, the language chip `bg` on `accent` (`chipColors`; white on accent is about 2.6:1 on Night
-/// and AMOLED). The faces and the copy are Android's. `partOfSpeech` is never shown (no writer sets
-/// it); "Pronounce" joins the action row in Plan 4C.
+/// cards, the language chip `ReaderPalette.onAccent` on `accent` (`chipColors`: white on Paper and
+/// Sepia, `bg` on Night and AMOLED). The faces and the copy are Android's. `partOfSpeech` is never shown (no writer sets
+/// it).
 struct WordDetailView: View {
     let word: SavedWord
     let palette: ReaderPalette
     let onAddNote: () -> Void
+    let onPronounce: () -> Void
     let onDelete: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicType
 
     init(
-        word: SavedWord, palette: ReaderPalette, onAddNote: @escaping () -> Void, onDelete: @escaping () -> Void
+        word: SavedWord, palette: ReaderPalette, onAddNote: @escaping () -> Void,
+        onPronounce: @escaping () -> Void, onDelete: @escaping () -> Void
     ) {
         self.word = word
         self.palette = palette
         self.onAddNote = onAddNote
+        self.onPronounce = onPronounce
         self.onDelete = onDelete
     }
 
-    /// The language chip's text and fill: the palette's `bg` on its `accent` (Android's `WordDetail`).
+    /// The language chip's text and fill: `onAccent` on the palette's `accent` (Android's `WordDetail`
+    /// puts `bg` there; white on the light palettes is the user's answer of 2026-12-19).
     static func chipColors(_ palette: ReaderPalette) -> (text: UIColor, fill: UIColor) {
-        (palette.bg, palette.accent)
+        (palette.onAccent, palette.accent)
     }
 
     /// "<bookTitle> · ch. <chapterIndex + 1>"
@@ -143,9 +147,11 @@ struct WordDetailView: View {
         .accessibilityIdentifier("word_detail_book")
     }
 
+    /// "Add note", "Pronounce" (Android's `Headphones`), "Delete" (WordsDetailPane.kt `ActionRow`).
     private var actions: some View {
         HStack(spacing: 8) {
             chip("Add note", systemImage: "square.and.pencil", identifier: "word_detail_add_note", action: onAddNote)
+            chip("Pronounce", systemImage: "headphones", identifier: "word_detail_pronounce", action: onPronounce)
             chip("Delete", systemImage: "trash", identifier: "word_detail_delete", destructive: true, action: onDelete)
         }
     }

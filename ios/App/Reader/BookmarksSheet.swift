@@ -4,7 +4,10 @@ import SwiftUI
 /// The "Bookmarks" sheet (`ReaderDialogs.kt:621-730`), laid out as the Chapters sheet: the book's
 /// title in small capitals above the title, the toggle row for the paragraph on top, then the
 /// book's bookmarks — only they scroll. A tap on the toggle or on a row's × leaves the sheet open;
-/// a tap on a row jumps there and closes it.
+/// a tap on a row jumps there and closes it. A row's trailing swipe offers "Delete", which does
+/// what its × does (`onRemove`; the user's answer of 2026-12-19): the rows are a plain `List` for it
+/// (SwiftUI's swipe actions exist only there), drawn as before — the sheet's background, no system
+/// separators (each row keeps its own 1 pt rule), 28 pt sides.
 ///
 /// Differs from Android (the plan's "Differs from Android" 5): a system sheet with no close button
 /// (a drag, a tap outside on the iPad, or a tap on a bookmark closes it); SF Symbols for the icons.
@@ -64,13 +67,26 @@ struct BookmarksSheet: View {
                     .padding(.vertical, 16)
                     .accessibilityIdentifier("bookmarks_empty")
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(rows) { row in rowView(row) }
+                List {
+                    ForEach(rows) { row in
+                        rowView(row)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 28, bottom: 0, trailing: 28))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color(palette.bg))
+                            .swipeActions(edge: .trailing) {
+                                // Not the destructive role: it animates the row away before the
+                                // write, and a failed remove would leave it hidden. The row goes
+                                // when the bookmark does.
+                                Button("Delete") {
+                                    onRemove(row.chapterIndex, row.paragraphIndex)
+                                }
+                                .tint(.red)
+                            }
                     }
-                    .padding(.horizontal, 28)
-                    .padding(.bottom, 12)
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .contentMargins(.bottom, 12, for: .scrollContent)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

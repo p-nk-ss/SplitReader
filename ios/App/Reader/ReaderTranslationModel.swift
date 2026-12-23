@@ -196,6 +196,9 @@ final class ReaderTranslationModel {
     /// per handle release); its state is mirrored into `selection`. Used only by the selection
     /// extension.
     @ObservationIgnored let selectionTranslator: SelectionTranslator
+    /// Finds the pressed word in a Chinese or Japanese paragraph (the list's `wordTokenizer` does the
+    /// same); tests put a scripted one here.
+    @ObservationIgnored var wordTokenizer: any WordTokenizer = SystemWordTokenizer()
     /// The subscription to the engine's snapshots the model follows (its generation and task); an
     /// older one is cancelled when a new one starts, and the current one at `close`.
     @ObservationIgnored private var following = 0
@@ -229,6 +232,11 @@ final class ReaderTranslationModel {
     /// The engine was asked to retry: its next state counts as a change even when it equals the last
     /// one received (the same error again, the states between skipped by the newest-only stream).
     @ObservationIgnored private var retryAsked = false
+    /// The reader's translation stopped working or waited for its model since it last translated: a
+    /// failure (shown or not), "Preparing translation…" or System's needs-download banner. The next
+    /// new translation is a recovery (`receive`), which a failed word lookup of that pair answers by
+    /// asking once more (`SelectionTranslator.readerRecovered`); then it is cleared.
+    @ObservationIgnored private var readerFailing = false
 
     /// A reset of the engine's translations (a new open, a close, another target) was asked and the
     /// engine has not answered it yet: its translations are in the old language, never shown again.
@@ -305,6 +313,12 @@ final class ReaderTranslationModel {
         selectionTranslator.onChange = { [weak self] in self?.selection = $0 }
         selectionTranslator.readerDownload = { [weak self] source, target in
             self?.readerDownloadProgress(source, target)
+        }
+        // The engine runs an online translator only while the translation is shown: hidden, the
+        // reader shows no banner for the pair, so the pack-missing text names none.
+        selectionTranslator.readerShowsBanner = { [weak self] _, _ in
+            guard let self else { return true }
+            return !provider.requiresNetwork || paneVisible
         }
     }
 
@@ -752,6 +766,31 @@ final class ReaderTranslationModel {
             stateChanged(next.state)
         }
         publish()
+        // After `publish`: a selection the new notes make stale is gone before it could be asked again.
+        let rule = Self.recovery(
+            failing: readerFailing, banner: banner, awaitingReset: awaitingReset,
+            translatedBefore: Self.translatedCount(before), translatedAfter: Self.translatedCount(next))
+        readerFailing = rule.failing
+        if rule.recovered, let source {
+            selectionTranslator.readerRecovered(source: source, target: target)
+        }
+    }
+
+    /// The recovery rule (a failed word lookup asked again by itself): a snapshot is a recovery when
+    /// the reader had failed or waited for its model (`failing`), no such banner shows any more, no
+    /// reset is awaited (the translations may still be the old language's), and it holds more
+    /// translations than the one before. A failure, "Preparing translation…" or the needs-download
+    /// banner still showing keeps (or makes) the reader failing, so a translation that arrives under
+    /// it — a cached segment, a paragraph in another language — does not spend the recovery.
+    static func recovery(
+        failing: Bool, banner: Banner, awaitingReset: Bool, translatedBefore: Int, translatedAfter: Int
+    ) -> (recovered: Bool, failing: Bool) {
+        switch banner {
+        case .preparing, .failed, .needsDownload: return (false, true)
+        case .none, .translating: break
+        }
+        guard failing, !awaitingReset, translatedAfter > translatedBefore else { return (false, failing) }
+        return (true, false)
     }
 
     private func stateChanged(_ state: TranslationState) {
@@ -797,6 +836,7 @@ final class ReaderTranslationModel {
             if cutByBackground, !persistent {
                 // Most likely the system's own cut of a download in the background: not shown.
                 setBanner(.none)
+                readerFailing = true
                 if returnedSinceCut {
                     // Back already: asked again once, then the flag is spent.
                     cutByBackground = false
@@ -892,6 +932,10 @@ final class ReaderTranslationModel {
     private func setBanner(_ value: Banner) {
         preparingTimer?.cancel()
         preparingTimer = nil
+        switch value {
+        case .preparing, .failed, .needsDownload: readerFailing = true
+        case .none, .translating: break
+        }
         if banner != value { didChangeBanner?(value) }
         banner = value
     }

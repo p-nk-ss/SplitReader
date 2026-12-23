@@ -60,7 +60,15 @@ struct CatalogScreen: View {
                 content
             }
             .navigationTitle("Catalog")
-            .searchable(text: query, prompt: "Search by title or author…")
+            // Always shown, as on the Words tab (the user's answer of 2026-12-19): on the iPad in
+            // portrait the automatic placement collapsed it into a "Search" button.
+            .searchable(
+                text: query, placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search by title or author…")
+            // iPad only: the title and the tab bar stay while the field is focused. Hiding them moved
+            // the source tabs up, and the first tap on a tab only ended the search
+            // (CatalogSmokeUITests.pickSource taps once). The iPhone keeps the system's look.
+            .searchPresentationToolbarBehavior(SearchLook.toolbarBehavior)
             .navigationDestination(item: $viewModel.openedBook) { uri in
                 ReaderScreen(uri: uri, makeViewModel: makeReader, appearance: appearance) {
                     onReaderClosed()

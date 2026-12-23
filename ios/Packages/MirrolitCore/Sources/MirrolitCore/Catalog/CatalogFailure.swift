@@ -28,9 +28,17 @@ public enum CatalogFailureKind: Sendable {
     }
 }
 
+/// A book download the system cut while the app was in the background (its background time ran
+/// out), told apart from a cancel by its caller and from a network or server error: the one
+/// failure the Catalog starts again by itself, once, when the app returns (the user's answer of
+/// 2026-12-19). Thrown by the app's background decorator of `CatalogRepository.downloadEpub`.
+public struct CatalogDownloadCutError: Error, Equatable, Sendable {
+    public init() {}
+}
+
 /// What the reader is told when a search or a download fails: fixed English texts, never the
 /// platform's error text and never a URL. The unavailable text names no source (the Gutenberg tab
-/// is labelled "Open Library", a real, separate service).
+/// is labelled "Classics").
 public enum CatalogMessages {
     public enum Action: Sendable { case search, download }
 

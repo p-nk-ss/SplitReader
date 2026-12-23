@@ -11,7 +11,7 @@ import Testing
 /// Serialised: the stub's script table is global state.
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct CatalogTransportTests {
-    private let userAgent = "Mirrolit/1.0 (+https://github.com/p-nk-ss/SplitReader)"
+    private let userAgent = "Mirrolit/1.0"
 
     private func transport(maxTextBytes: Int = URLSessionCatalogTransport.maxTextBytes,
                            maxBookBytes: Int64 = URLSessionCatalogTransport.maxBookBytes) -> URLSessionCatalogTransport {

@@ -141,7 +141,7 @@ private struct RussianDetector: LanguageDetector {
         await settle(t)
 
         #expect(repo.calls.isEmpty)
-        #expect(t.state?.translation == .failed("This book's language can't be translated yet — choose it in the language menu"))
+        #expect(t.state?.translation == .unavailable("This book's language can't be translated yet — choose it in the language menu"))
     }
 
     @Test("a selection that can't be looked up says the caller's reason, after a drag too")
@@ -154,11 +154,11 @@ private struct RussianDetector: LanguageDetector {
             type: .word, untranslatable: "German paragraph"
         )
         await settle(t)
-        #expect(t.state?.translation == .failed("German paragraph"))
+        #expect(t.state?.translation == .unavailable("German paragraph"))
         t.dragTo(text: "Brief aus", start: 0, end: 9, type: .sentence)
         t.dragEnd()
         await settle(t)
-        #expect(t.state?.translation == .failed("German paragraph"))
+        #expect(t.state?.translation == .unavailable("German paragraph"))
     }
 
     @Test("select translates once and becomes Ready")
@@ -371,7 +371,7 @@ private struct RussianDetector: LanguageDetector {
         pick(t, "run")
         await settle(t)
 
-        #expect(t.state?.translation == .failed("Translation was interrupted — tap the word again"))
+        #expect(t.state?.translation == .failed("Translation was interrupted — tap Retry"))
     }
 
     // MARK: - iOS (Plan 2D Task 1)
@@ -411,7 +411,7 @@ private struct RussianDetector: LanguageDetector {
         feed.finish()
         await settle(t)
 
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
         #expect(repo.prepared.isEmpty, "the lookup fetched the pack after the reader's attempt failed")
         #expect(repo.calls.isEmpty)
     }
@@ -446,8 +446,30 @@ private struct RussianDetector: LanguageDetector {
         pick(t, "run", provider: ON_DEVICE)
         await settle(t)
 
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
         #expect(repo.prepared.isEmpty, "a download was started: \(repo.prepared)")
+    }
+
+    @Test("when the reader can show no banner for the pair, the pack text names none; it is asked with the lookup's pair")
+    func missingPackWithoutABanner() async {
+        let repo = repo(ready: { _ in false })
+        let t = translator(repo)
+        var asked: [String] = []
+        var shows = false
+        t.readerShowsBanner = { s, tgt in
+            asked.append("\(s.code)>\(tgt.code)")
+            return shows
+        }
+
+        pick(t, "run", provider: ON_DEVICE)
+        await settle(t)
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        shows = true
+        t.retry()
+        await settle(t)
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
+        #expect(asked == ["en>ru", "en>ru"])
+        #expect(repo.prepared.isEmpty)
     }
 
     @Test("the pack text names the engine that would have answered, not the one chosen")
@@ -460,7 +482,7 @@ private struct RussianDetector: LanguageDetector {
         pick(t, "run", provider: .deepl)
         await settle(t)
 
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
         #expect(repo.prepared.isEmpty)
     }
 
@@ -478,7 +500,7 @@ private struct RussianDetector: LanguageDetector {
 
         pick(t, "run", provider: ON_DEVICE)
         await settle(t)
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
 
         t.dragTo(text: "run fast", start: 0, end: 8, type: .sentence)
         t.dragEnd()
@@ -499,7 +521,7 @@ private struct RussianDetector: LanguageDetector {
 
         pick(t, "run", provider: ON_DEVICE)
         await settle(t)
-        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet"))
+        #expect(t.state?.translation == .failed("Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above"))
         installed.value = true
 
         t.dragTo(text: "run fast", start: 0, end: 8, type: .sentence)
@@ -578,6 +600,129 @@ private struct RussianDetector: LanguageDetector {
         var answered = selection
         answered.translation = ready("t:run")
         #expect(watch.history == [selection, answered, nil])
+    }
+
+    // MARK: - Retry and the reader's recovery (batch 2, A3 and A4)
+
+    @Test("Retry asks a failed lookup again once, the same way, and shows Translating while it runs")
+    func retryAsksAgain() async {
+        let repo = ScriptedTranslationRepository(transientFailures: ["run": 1], onTranslate: { [held] in await held.onTranslate($0) })
+        let t = translator(repo)
+        pick(t, "run")
+        await settle(t)
+        guard case .failed = t.state?.translation else {
+            Issue.record("not failed: \(String(describing: t.state))")
+            return
+        }
+        held.hold("run")
+
+        t.retry()
+        #expect(t.state?.translation == translating(), "the bubble's loading state at once")
+        await held.arrived("run")
+        t.retry()
+        held.answer("run")
+        await settle(t)
+
+        #expect(t.state?.translation == ready("t:run"))
+        #expect(repo.calls == ["run", "run"], "one request per Retry, none while loading")
+        #expect(repo.served == [SEL_PAID, SEL_PAID])
+        #expect(repo.prepared.isEmpty)
+    }
+
+    @Test("no Retry for a translation or a selection that is not looked up")
+    func retryOnlyWhenFailed() async {
+        let repo = repo()
+        let t = translator(repo)
+        pick(t, "run")
+        await settle(t)
+        t.retry()
+        await settle(t)
+        #expect(repo.calls == ["run"])
+        #expect(t.state?.translation == ready("t:run"))
+
+        t.select(
+            word: "Brief", chapter: 0, paragraph: 1, start: 0, end: 5, source: nil, target: .russian, provider: SEL_PAID,
+            type: .word, untranslatable: "German paragraph")
+        await settle(t)
+        let watch = Watch(t)
+        t.retry()
+        t.readerRecovered(source: .english, target: .russian)
+        await settle(t)
+        #expect(repo.calls == ["run"])
+        #expect(watch.history.isEmpty, "an unavailable selection was asked again: \(watch.history)")
+        #expect(t.state?.translation == .unavailable("German paragraph"))
+    }
+
+    @Test("Retry after a missing pack never prepares it; with the pack there it translates")
+    func retryMissingPack() async {
+        let installed = Flag(false)
+        let repo = repo(prepareProgress: [0.5], ready: { _ in installed.value })
+        let t = translator(repo)
+        let packMissing = SelectionTranslation.failed(
+            "Offline HQ's English → Russian language pack isn't downloaded yet — download it from the banner above")
+        pick(t, "run", provider: ON_DEVICE)
+        await settle(t)
+        #expect(t.state?.translation == packMissing)
+
+        t.retry()
+        await settle(t)
+        #expect(t.state?.translation == packMissing)
+        installed.value = true
+        t.retry()
+        await settle(t)
+
+        #expect(t.state?.translation == ready("t:run"))
+        #expect(repo.prepared.isEmpty, "a Retry prepared the pack")
+    }
+
+    @Test("the reader's recovery of the same pair asks a failed lookup again once; another pair asks nothing")
+    func recoveryAsksAgain() async {
+        let repo = ScriptedTranslationRepository(transientFailures: ["run": 1])
+        let t = translator(repo)
+        pick(t, "run")
+        await settle(t)
+        #expect(repo.calls == ["run"])
+
+        t.readerRecovered(source: .german, target: .russian)
+        t.readerRecovered(source: .english, target: .german)
+        await settle(t)
+        #expect(repo.calls == ["run"], "another pair's recovery asked again")
+        guard case .failed = t.state?.translation else {
+            Issue.record("not failed: \(String(describing: t.state))")
+            return
+        }
+
+        t.readerRecovered(source: .english, target: .russian)
+        #expect(t.state?.translation == translating())
+        await settle(t)
+        #expect(t.state?.translation == ready("t:run"))
+        t.readerRecovered(source: .english, target: .russian)
+        await settle(t)
+        #expect(repo.calls == ["run", "run"], "a recovery asked again for a translated selection")
+    }
+
+    @Test("a lookup that fails again after a recovery waits for the next one: no loop")
+    func secondFailureWaits() async {
+        let repo = ScriptedTranslationRepository(transientFailures: ["run": 2])
+        let t = translator(repo)
+        pick(t, "run")
+        await settle(t)
+
+        t.readerRecovered(source: .english, target: .russian)
+        await settle(t)
+        // Bounded: a loop would ask again on its own here.
+        for _ in 0..<20 { await Task.yield() }
+        await settle(t)
+        #expect(repo.calls == ["run", "run"])
+        guard case .failed = t.state?.translation else {
+            Issue.record("not failed: \(String(describing: t.state))")
+            return
+        }
+
+        t.readerRecovered(source: .english, target: .russian)
+        await settle(t)
+        #expect(repo.calls == ["run", "run", "run"])
+        #expect(t.state?.translation == ready("t:run"))
     }
 
     // MARK: - A request cancelled before its task runs (fix round 1)

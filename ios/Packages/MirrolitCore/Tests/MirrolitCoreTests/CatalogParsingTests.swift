@@ -377,7 +377,7 @@ import Testing
         #expect(book.listKey == "GUTENBERG/1342")
         #expect(book.with(epubUrl: mirror).epubUrl == mirror)
         #expect(book.with(epubUrl: mirror).title == book.title)
-        #expect(CatalogSource.gutenberg.displayName == "Open Library")
+        #expect(CatalogSource.gutenberg.displayName == "Classics")
         #expect(CatalogSource.standardEbooks.displayName == "Standard Ebooks")
     }
 }

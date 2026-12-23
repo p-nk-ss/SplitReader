@@ -5,7 +5,7 @@ import Testing
 @testable import MirrolitData
 
 /// gutenberg.org was down for maintenance (503 + Retry-After) for over a week. The Gutenberg tab
-/// ("Open Library") then falls back to Gutendex (metadata) + the gutenberg.pglaf.org mirror (files).
+/// ("Classics") then falls back to Gutendex (metadata) + the gutenberg.pglaf.org mirror (files).
 ///
 /// Ported from `data/catalog/GutenbergFailoverTest.kt` under the Kotlin names (its five Gutendex
 /// mapping tests live in Core's `CatalogParsingTests`). No network: the real clients run over one

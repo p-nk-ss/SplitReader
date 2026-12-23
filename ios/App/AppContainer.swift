@@ -38,19 +38,33 @@ final class AppContainer {
     let catalogTransport: any CatalogTransport
     /// Turns a catalog book into a library book (through `importBook`).
     let openCatalogBook: OpenCatalogBookUseCase
+    /// The app's one synthesizer: every Listen, Pronounce and Test voice speaks through it, so a new
+    /// one cuts the one before.
+    let speechSynthesizer: any SpeechSynthesizer
+    /// The reading sessions on the app database: each reader's `ReaderSessionTracker` writes through it.
+    let readingSessionRepository: any ReadingSessionRepository
     private let catalog: any CatalogRepository
+    /// Where pack downloads, catalog book downloads and reading-session writes run.
+    private let background: any BackgroundWork
+    /// How much earlier than the wall clock every reading session starts (Debug: `-debugSessionHeadStart`).
+    private let sessionHeadStart: Duration
 
     /// The app's own container, with the `UserDefaults` suites of the reading data, entitlement and
     /// translation. `fetcher`: where packs come from (nil: the network; Debug: `-debugPacks`).
     /// `translators`: nil is production (the network, the Keychain, Apple's translation); Debug:
-    /// `-debugTranslators`. `catalogTransport`: nil is the network.
+    /// `-debugTranslators`. `catalogTransport`: nil is the network. `speech`: the synthesizer made over the
+    /// container's preferences; nil is the system's (Debug: `-debugSpeech`). `sessionHeadStart`: see `init`
+    /// (Debug: `-debugSessionHeadStart`).
     static func live(
         fetcher: (any PackFetcher)? = nil, translators: TranslatorBackends? = nil,
-        catalogTransport: (any CatalogTransport)? = nil
+        catalogTransport: (any CatalogTransport)? = nil,
+        speech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil,
+        sessionHeadStart: Duration = .zero
     ) throws -> AppContainer {
         try AppContainer(
             paths: AppPaths.container(), inbox: AppPaths.inbox(), stores: { UserDefaultsStore(suiteName: $0) },
-            translators: translators ?? .production(), fetcher: fetcher, catalogTransport: catalogTransport)
+            translators: translators ?? .production(), fetcher: fetcher, catalogTransport: catalogTransport,
+            speech: speech, sessionHeadStart: sessionHeadStart)
     }
 
     /// `stores` gives the key-value store for a suite name (`ReadingProgressManager.suiteName`,
@@ -61,15 +75,21 @@ final class AppContainer {
     /// Apple's translation (no default: a test passes fakes, so none touches the real Keychain).
     /// `fetcher`: nil is the network. `catalogTransport`: the catalog's requests (nil: the network,
     /// `URLSessionCatalogTransport`); nothing is asked until the Catalog's first search.
-    /// `background`: where pack downloads and catalog book downloads run (the system's background
-    /// tasks by default; tests record it).
+    /// `background`: where pack downloads, catalog book downloads and reading-session writes run (the
+    /// system's background tasks by default; tests record it). `speech`: makes the app's one synthesizer
+    /// over the container's preferences (`SystemSpeechSynthesizer` when nil; tests give a fake, so none
+    /// speaks). `sessionHeadStart`: every reading session starts this much earlier than it really
+    /// began, so it lasts that much longer (the smoke test's minutes without waiting); its end is the
+    /// wall clock.
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         translators: TranslatorBackends,
         now: @escaping @Sendable () -> Date = { Date() },
         resources: Bundle = .main, fetcher: (any PackFetcher)? = nil,
         catalogTransport: (any CatalogTransport)? = nil,
-        background: any BackgroundWork = ApplicationBackgroundWork()
+        background: any BackgroundWork = ApplicationBackgroundWork(),
+        speech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil,
+        sessionHeadStart: Duration = .zero
     ) throws {
         let assets = try TranslationAssets.bundled(resources)
         self.paths = paths
@@ -90,10 +110,14 @@ final class AppContainer {
         self.library = library
         bookmarkRepository = BookmarkRepositoryImpl(database: database, crashReporter: crashReporter)
         savedWordRepository = SavedWordRepositoryImpl(database: database, crashReporter: crashReporter)
+        readingSessionRepository = ReadingSessionRepositoryImpl(database: database, crashReporter: crashReporter)
+        self.background = background
+        self.sessionHeadStart = sessionHeadStart
         self.files = files
         self.entitlement = entitlement
         self.preferences = preferences
         appearance = LiveAppearance(preferences: preferences)
+        speechSynthesizer = speech?(preferences) ?? SystemSpeechSynthesizer(preferences: preferences)
         self.parse = parse
         self.addBook = addBook
         deleteBook = DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock)
@@ -135,7 +159,8 @@ final class AppContainer {
 
     /// The Settings screen's view model: one for the app's life (its streams are followed only
     /// while the screen shows).
-    private(set) lazy var settingsViewModel = SettingsViewModel(translation: translation, preferences: preferences)
+    private(set) lazy var settingsViewModel = SettingsViewModel(
+        translation: translation, preferences: preferences, synthesizer: speechSynthesizer)
 
     /// The Catalog screen's view model: one for the app's life (it is never torn down, so its
     /// search and download are never cancelled by leaving the tab). Its first search runs when the
@@ -147,14 +172,29 @@ final class AppContainer {
     /// the screen shows).
     private(set) lazy var wordsViewModel = WordsViewModel(
         repository: savedWordRepository, crashReporter: crashReporter, notice: TransientNotice(),
+        synthesizer: speechSynthesizer, now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
+
+    /// The Almanac screen's view model: one for the app's life (its streams are followed only while
+    /// the screen shows).
+    private(set) lazy var almanacViewModel = AlmanacViewModel(
+        sessions: readingSessionRepository, words: savedWordRepository,
+        now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
+
+    /// The Library's reading summary: one for the app's life (its streams are followed only while the
+    /// Library shows).
+    private(set) lazy var librarySummary = LibrarySummaryModel(
+        sessions: readingSessionRepository, words: savedWordRepository,
         now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
 
     /// The catalog rows' covers, through the catalog's transport: one cache for the app's life.
     private(set) lazy var catalogCovers = CatalogCovers(transport: catalogTransport)
 
-    /// The reader's view model for the book `uri`: one per opened reader.
+    /// The reader's view model for the book `uri`: one per opened reader, with one notice that its
+    /// Save and its Listen share (one notice under the top bar, a newer text replacing the older), and
+    /// its session tracker over the container's sessions.
     func makeReaderViewModel(uri: String) -> ReaderViewModel {
-        ReaderViewModel(
+        let notice = TransientNotice()
+        return ReaderViewModel(
             uri: uri, files: files, parse: parse, preferences: preferences, appearance: appearance,
             pictureSizes: pictureSizes,
             makeTranslation: { [translation, preferences, appearance] uri in
@@ -167,8 +207,21 @@ final class AppContainer {
             makeWordSaver: { [savedWordRepository, crashReporter] uri in
                 ReaderWordSaver(
                     uri: uri, save: SaveWordUseCase(repository: savedWordRepository),
-                    crashReporter: crashReporter, notice: TransientNotice())
+                    crashReporter: crashReporter, notice: notice)
+            },
+            makeSpeech: { [speechSynthesizer] in ReaderSpeech(synthesizer: speechSynthesizer, notice: notice) },
+            makeSessions: { [readingSessionRepository, background, crashReporter, sessionHeadStart] uri in
+                ReaderSessionTracker(
+                    uri: uri, repository: readingSessionRepository,
+                    now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) },
+                    headStart: Self.milliseconds(sessionHeadStart), background: background,
+                    crashReporter: crashReporter)
             })
+    }
+
+    /// `duration` in whole milliseconds.
+    private static func milliseconds(_ duration: Duration) -> Int64 {
+        duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000
     }
 
     /// "Open in Mirrolit": imports through the Library's view model, then removes the Inbox copy.

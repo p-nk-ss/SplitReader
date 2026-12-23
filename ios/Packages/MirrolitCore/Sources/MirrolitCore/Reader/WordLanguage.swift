@@ -21,3 +21,24 @@ public func wordLanguageCode(note: ParagraphNote?, bookCode: String) -> String {
 public func wordLanguage(note: ParagraphNote?, book: Language) -> Language {
     Language.fromCodeOrNull(wordLanguageCode(note: note, bookCode: book.code)) ?? book
 }
+
+/// The language Listen speaks a selection in (ReaderScreen.kt `speak` over ParagraphNoteLine.kt
+/// `speechCode`). An untranslatable book speaks the code it was detected as, whatever the
+/// paragraph's note (Kotlin replaces the code); detected as romanised text ("-latn", any case) or as
+/// nothing it has no speech language (plan "Differs" 5: Android reads those with a Hindi or an
+/// English voice). Otherwise `wordLanguageCode(note:bookCode:)` with `bookSource`'s code, or nil
+/// when there is no `bookSource`. nil makes the caller say "no voice".
+public func speechLanguageCode(
+    note: ParagraphNote?, bookSource: Language?, translatable: Bool, detection: SourceDetection
+) -> String? {
+    if !translatable {
+        switch detection {
+        case let .unsupported(code): return code.kotlinHasSuffixIgnoringCase("-latn") ? nil : code
+        case .unknown: return nil
+        // Kotlin's `untranslatedCode` is null here, so the paragraph's code is spoken.
+        case .supported: break
+        }
+    }
+    guard let bookSource else { return nil }
+    return wordLanguageCode(note: note, bookCode: bookSource.code)
+}
