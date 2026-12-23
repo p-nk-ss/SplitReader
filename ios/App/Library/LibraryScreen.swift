@@ -117,7 +117,10 @@ struct LibraryScreen: View {
                     // Shown while a search runs too, as Android's ribbon.
                     summaryRows
                     if !searching, let book = viewModel.continueReading {
-                        ContinueReadingCard(book: book, todayLine: summary.hasLoaded ? summary.summary.todayLine : nil) {
+                        ContinueReadingCard(
+                            book: book, todayLine: summary.hasLoaded ? summary.summary.todayLine : nil,
+                            palette: appearance.palette
+                        ) {
                             viewModel.openBookFromLibrary(book.uri)
                         }
                     }
@@ -142,7 +145,7 @@ struct LibraryScreen: View {
             Text("Tap “Open book” to add an EPUB, FB2 or MOBI.")
         } actions: {
             Button("Open book") { showImporter = true }
-                .buttonStyle(.borderedProminent)
+                .prominentButton(appearance.palette)
         }
     }
 
@@ -179,6 +182,8 @@ struct LibraryScreen: View {
 struct ContinueReadingCard: View {
     let book: BookItem
     let todayLine: String?
+    /// For the button's label on the accent (`prominentButton`).
+    let palette: ReaderPalette
     let onContinue: () -> Void
 
     var body: some View {
@@ -217,7 +222,7 @@ struct ContinueReadingCard: View {
                         .accessibilityIdentifier("continue_minutes_today")
                 }
                 Button("Continue reading", action: onContinue)
-                    .buttonStyle(.borderedProminent)
+                    .prominentButton(palette)
                     .padding(.top, 4)
             }
         }

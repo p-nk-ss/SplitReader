@@ -150,7 +150,7 @@ struct SettingsScreen: View {
                         Text("Unlock unlimited library for testing. Debug builds only.")
                     }
                     .accessibilityIdentifier("settings_debug_premium_switch")
-                    NavigationLink("Bergamot probe") { BergamotProbeView() }
+                    NavigationLink("Bergamot probe") { BergamotProbeView(palette: appearance.palette) }
                 }
                 #endif
             }

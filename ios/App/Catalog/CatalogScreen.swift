@@ -53,7 +53,8 @@ struct CatalogScreen: View {
                     .padding(.horizontal)
                 if let message = viewModel.errorMessage, !viewModel.books.isEmpty {
                     CatalogErrorBanner(
-                        message: message, onRetry: viewModel.searchFailed ? { viewModel.retry() } : nil,
+                        message: message, palette: appearance.palette,
+                        onRetry: viewModel.searchFailed ? { viewModel.retry() } : nil,
                         onDismiss: { viewModel.dismissError() })
                     .padding(.horizontal)
                 }
@@ -115,7 +116,7 @@ struct CatalogScreen: View {
                     .multilineTextAlignment(.center)
                 if retry {
                     Button("Retry") { viewModel.retry() }
-                        .buttonStyle(.borderedProminent)
+                        .prominentButton(appearance.palette)
                 }
             }
             .padding()
@@ -148,6 +149,7 @@ struct CatalogScreen: View {
 /// and "Retry" for a failed search.
 private struct CatalogErrorBanner: View {
     let message: String
+    let palette: ReaderPalette
     let onRetry: (() -> Void)?
     let onDismiss: () -> Void
 
@@ -186,7 +188,7 @@ private struct CatalogErrorBanner: View {
                 .buttonStyle(.borderless)
             if let onRetry {
                 Button("Retry", action: onRetry)
-                    .buttonStyle(.borderedProminent)
+                    .prominentButton(palette)
                     .controlSize(.small)
             }
         }
