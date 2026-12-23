@@ -586,8 +586,9 @@ valued "NM", top 8, or `almanac_books_empty`); languages (`almanac_languages`, r
 followed while the Library shows): the line "N minutes of reading this week · M words saved."
 (`library_stats_line`, only when either is above 0), the streak ribbon (`library_streak`, one
 element: label "N-day streak · keep it warm" or "Start your streak", value "N/180m"; seven decorative
-bars; two rows on compact width, one on regular) as the first rows of the Library's scroll — above an
-empty library too, and while a search runs — and "+N MIN TODAY" (`continue_minutes_today`) on the
+bars; two rows on compact width, one on regular) as the first rows of the Library's scroll — also
+while a search runs, but never above an empty library (no line, ribbon or "+N MIN TODAY" when the
+library has no book; the reading history stays in the Almanac) — and "+N MIN TODAY" (`continue_minutes_today`) on the
 Continue card.
 
 **The smoke test** `ReaderSmokeUITests.testAlmanac` (no pack; on the iPhone and the iPad) launches
@@ -619,6 +620,7 @@ did-enter-background, the write's task waited about 256 ms for the main actor af
 13. The tab order is Library, Catalog, Almanac, Words, Settings (Android's).
 14. Every window counts calendar days (today since local midnight, a week = today and the six days before; Android: rolling 24-hour periods; the user's answer of 2026-12-23).
 15. The heatmap's summary says "1 ACTIVE DAY" for exactly one day (Android "1 ACTIVE DAYS"; the user's answer of 2026-12-23).
+16. No summary (line, ribbon) above an empty library (Android shows the ribbon there; the user's answer of 2026-12-23).
 
 ## Read aloud
 

@@ -107,14 +107,9 @@ struct LibraryScreen: View {
             // Until the first list arrives: neither "Your library is empty" nor the grid.
             Color.clear
         } else if viewModel.books.isEmpty {
-            // Hidden under the loading overlay while an import runs. The summary sits above it (Android
-            // shows the ribbon over an empty library too).
-            VStack(spacing: 0) {
-                summaryRows
-                    .padding(.horizontal)
-                    .padding(.top, 8)
-                emptyLibrary
-            }
+            // Hidden under the loading overlay while an import runs. No summary above an empty library
+            // (the user's answer of 2026-12-23; Android shows the ribbon): the history stays in the Almanac.
+            emptyLibrary
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
