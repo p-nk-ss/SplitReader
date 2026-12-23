@@ -632,7 +632,9 @@ Plan 4C: the app says a word, never a paragraph or the book.
 SENTENCE, in every state of the lookup and always enabled; then Retry after a failed lookup, then
 Save for a WORD. The chips are one row of equal shares when the widest label fits its share on one
 line; otherwise (320 pt at an accessibility size) they stack, each the bubble's width, so no label
-breaks mid-word (`ChipRow`; the user's answer of 2026-12-23). It speaks the selected original text (trimmed as Kotlin's `trim()`), never the
+breaks mid-word (`ChipRow`; the user's answer of 2026-12-23). The row is pinned under the text,
+which scrolls above it, unless that would leave the text less than 60 pt (`minDetailsHeight`:
+stacked chips at an accessibility size on a short reader); then the chips scroll after the text. It speaks the selected original text (trimmed as Kotlin's `trim()`), never the
 translation, in the language the paragraph's lookup and Save use (`wordLanguageCode` through
 `speechLanguageCode`: the paragraph's own language when it was detected as another one). An
 untranslatable book speaks the code it was detected as; one detected as romanised text

@@ -117,19 +117,43 @@ struct WordBubble: View {
     static let translationLines = 8
     /// The chip row's gap between chips.
     static let chipSpacing: CGFloat = 8
+    /// The least height the scrolling text keeps under a pinned chip row; below it the chips scroll too.
+    static let minDetailsHeight: CGFloat = 60
+
+    /// The rule and the chip row under the text.
+    private var pinnedChips: some View {
+        VStack(alignment: .leading, spacing: Self.spacing) {
+            rule
+            chips.fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     var body: some View {
         HeightCap(cap: maxHeight) {
             VStack(alignment: .leading, spacing: Self.spacing) {
                 header
-                // Below the header: whole when it fits, otherwise scrolling in what is left; the
-                // chip row stays whole under it (Android always shows its chips).
+                // Below the header: the text whole when it fits; otherwise it scrolls in what is left
+                // while the chip row stays whole under it (Android always shows its chips) — as long
+                // as that leaves the text `minDetailsHeight`; when the pinned row (stacked chips at an
+                // accessibility size on a short reader) would leave it less, the chips scroll after
+                // the text instead (fix round 1, I-2).
                 ViewThatFits(in: .vertical) {
-                    details
-                    ScrollView { details }
+                    VStack(alignment: .leading, spacing: Self.spacing) {
+                        details
+                        pinnedChips
+                    }
+                    VStack(alignment: .leading, spacing: Self.spacing) {
+                        ScrollView { details }
+                            .frame(minHeight: Self.minDetailsHeight, idealHeight: Self.minDetailsHeight, maxHeight: .infinity)
+                        pinnedChips
+                    }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Self.spacing) {
+                            details
+                            pinnedChips
+                        }
+                    }
                 }
-                rule
-                chips.fixedSize(horizontal: false, vertical: true)
             }
             .padding(Self.innerPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
