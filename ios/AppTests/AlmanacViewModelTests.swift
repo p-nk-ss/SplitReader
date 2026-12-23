@@ -148,6 +148,31 @@ struct AlmanacViewModelTests {
         #expect(viewModel.hasLoaded, "a refresh after follow ended forgot the lists")
     }
 
+    @Test("a sessions stream that ends before its first list counts as arrived empty; a later list replaces it")
+    func sessionsEndBeforeTheirFirstList() async throws {
+        let h = Self.harness()
+        h.sessions.deferStreams = true
+        let viewModel = h.viewModel
+        let task = Task { await viewModel.follow() }
+        defer { task.cancel() }
+        await eventually { h.sessions.calls.count == 1 && viewModel.figures.rangeWords == 1 }
+        #expect(!viewModel.hasLoaded, "loaded while the sessions had not answered")
+
+        h.sessions.finishStreams()
+        await eventually { h.pauses.begun == 1 }
+        #expect(viewModel.hasLoaded, "a stream that ended without a list kept the Almanac blank")
+        #expect(
+            viewModel.figures
+                == AlmanacFigures.make(sessions: [], words: Self.words, range: .week, now: Self.now, calendar: utcCalendar))
+
+        h.sessions.deferStreams = false
+        h.pauses.open()
+        await eventually { viewModel.figures.rangeMinutes == 30 }
+        #expect(viewModel.figures == h.expected(.week))
+        #expect(viewModel.hasLoaded)
+        await Self.stop(task)
+    }
+
     @Test("follow observes the sessions of the last 3650 days and every word; the Week figures from them")
     func followsBothStreams() async throws {
         let h = Self.harness()

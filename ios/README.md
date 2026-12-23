@@ -566,6 +566,8 @@ every list, on a range change, when the screen appears and when the scene become
 
 **The Almanac tab** (`chart.bar`, between Catalog and Words) follows the sessions of the last 3650
 days and every saved word while it shows (a stream that ends by itself is observed again after 2 s;
+one that ends before its first list counts as an empty list, so the other's figures show — the
+Library's summary too — until a later list replaces it; one that has not answered yet shows nothing;
 one caller, the screen's `.task`). Under the title, the range (`almanac_range`: Week, Month, Year,
 All time). Nothing read in the range and no streak: the empty card (`almanac_empty`,
 `almanac_empty_title` "Open a book to start tracking your reading.", `almanac_empty_body`).

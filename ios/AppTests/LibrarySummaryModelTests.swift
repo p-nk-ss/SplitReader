@@ -133,6 +133,40 @@ struct LibrarySummaryModelTests {
         #expect(model.hasLoaded, "a refresh after follow ended forgot the lists")
     }
 
+    @Test("a words stream that ends before its first list counts as arrived empty; a later list replaces it")
+    func wordsEndBeforeTheirFirstList() async throws {
+        let h = Self.harness()
+        h.words.endsAtOnceWhen = { _ in true }
+        let model = h.model
+        let task = Task { await model.follow() }
+        defer { task.cancel() }
+        await eventually { h.pauses.begun == 1 && model.summary.weeklyMinutes == 40 }
+        #expect(model.hasLoaded, "a stream that ended without a list kept the summary hidden")
+        #expect(
+            model.summary
+                == LibrarySummary.make(sessions: Self.sessions, words: [], now: Self.now, calendar: utcCalendar))
+
+        h.words.endsAtOnceWhen = { _ in false }
+        h.pauses.open()
+        await eventually { model.summary.savedWordsThisWeek == 1 }
+        #expect(model.summary == h.expected)
+        await Self.stop(task)
+    }
+
+    @Test("a stream that has not answered yet shows nothing, even when the other one has")
+    func unansweredStreamStaysUnloaded() async throws {
+        let h = Self.harness()
+        h.words.deferStreams = true
+        let model = h.model
+        let task = Task { await model.follow() }
+        defer { task.cancel() }
+        await eventually { model.summary.weeklyMinutes == 40 }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!model.hasLoaded)
+        #expect(h.pauses.begun == 0)
+        await Self.stop(task)
+    }
+
     @Test("follow observes the sessions of the last 365 days and every word; the summary from them")
     func followsBothStreams() async throws {
         let h = Self.harness()
