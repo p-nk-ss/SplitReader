@@ -1390,6 +1390,12 @@ final class ReaderSmokeUITests: XCTestCase {
         return read
     }
 
+    /// Whether a session begun at `started` less the 300 s head start began on today's local date (the
+    /// app counts "today" from local midnight in the device's calendar, as here).
+    static func sessionsStartedToday(since started: Date, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        calendar.isDate(started.addingTimeInterval(-300), inSameDayAs: now)
+    }
+
     /// Reading sessions and the Almanac (Plan 4D) on `en-novel.epub`, no pack. `-debugSessionHeadStart
     /// 300` makes every session 300 s plus the real time it lasted, so k sessions show N minutes with
     /// 5k ≤ N ≤ 5k + ⌊E / 60⌋, E the test's own time from the first open to the last leave: a lost
@@ -1398,12 +1404,6 @@ final class ReaderSmokeUITests: XCTestCase {
     /// today; across midnight it may be absent or smaller (`sessionsStartedToday`). Nothing else depends
     /// on the date (no streak, no day count, no week bars). Existence, labels and values only: no
     /// frames, no sizes.
-    /// Whether a session begun at `started` less the 300 s head start began on today's local date (the
-    /// app counts "today" from local midnight in the device's calendar, as here).
-    static func sessionsStartedToday(since started: Date, now: Date = Date(), calendar: Calendar = .current) -> Bool {
-        calendar.isDate(started.addingTimeInterval(-300), inSameDayAs: now)
-    }
-
     func testAlmanac() {
         XCUIDevice.shared.orientation = .portrait
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }

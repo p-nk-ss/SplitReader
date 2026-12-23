@@ -89,9 +89,10 @@ struct WordBubbleContent: Equatable {
 /// the parts. Header and Close, the selected text (6 lines at most), a rule, the body, a rule and
 /// the chip row: Listen always, then Retry after a failure, then Save for a WORD
 /// (`ReaderPane.kt:252-268`; Retry is iOS's). Taps on it
-/// never reach the list (it is reader chrome). When the bubble is taller than `maxHeight`
-/// the text between the header and the chip row scrolls; the header and the chip row stay whole. Every part has its own accessibility id; the container's
-/// (`reader_word_popup`) only contains them.
+/// never reach the list (it is reader chrome). When the bubble is taller than `maxHeight` the
+/// header stays whole and the text under it scrolls, with the chip row pinned whole below it while
+/// that leaves the text `minDetailsHeight`; otherwise the chips scroll after the text. Every part has
+/// its own accessibility id; the container's (`reader_word_popup`) only contains them.
 struct WordBubble: View {
     let content: WordBubbleContent
     let palette: ReaderPalette
@@ -327,11 +328,9 @@ private struct BubbleChip: View {
 private struct ChipRow: Layout {
     let spacing: CGFloat
 
-    /// The chips' one-line widths, measured once per change of the chips, and the decision made for a
-    /// width: `sizeThatFits` decides, `placeSubviews` uses that decision for its bounds' width.
+    /// The widest chip's one-line width, measured once per change of the chips.
     struct Cache {
         var widest: CGFloat
-        var decided: (width: CGFloat?, row: Bool)?
     }
 
     func makeCache(subviews: Subviews) -> Cache {
@@ -342,19 +341,17 @@ private struct ChipRow: Layout {
         cache = makeCache(subviews: subviews)
     }
 
-    /// One row of equal shares for `width` (none: unconstrained, a row), decided once per width.
-    private func row(_ width: CGFloat?, _ subviews: Subviews, _ cache: inout Cache) -> Bool {
-        if let decided = cache.decided, decided.width == width { return decided.row }
+    /// One row of equal shares for `width` (none: unconstrained, a row): a pure function of the
+    /// widest chip and `width`, so `sizeThatFits` and `placeSubviews` agree for the same width.
+    private func row(_ width: CGFloat?, _ subviews: Subviews, _ cache: Cache) -> Bool {
         let n = CGFloat(subviews.count)
-        let row = width.map { cache.widest * n + spacing * (n - 1) <= $0 + 0.5 } ?? true
-        cache.decided = (width, row)
-        return row
+        return width.map { cache.widest * n + spacing * (n - 1) <= $0 + 0.5 } ?? true
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard !subviews.isEmpty else { return .zero }
         let n = CGFloat(subviews.count)
-        if row(proposal.width, subviews, &cache) {
+        if row(proposal.width, subviews, cache) {
             let width = proposal.width ?? (cache.widest * n + spacing * (n - 1))
             let share = (width - spacing * (n - 1)) / n
             let height = subviews.map { $0.sizeThatFits(ProposedViewSize(width: share, height: nil)).height }.max() ?? 0
@@ -368,7 +365,7 @@ private struct ChipRow: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard !subviews.isEmpty else { return }
         let n = CGFloat(subviews.count)
-        if row(bounds.width, subviews, &cache) {
+        if row(bounds.width, subviews, cache) {
             let share = (bounds.width - spacing * (n - 1)) / n
             for (i, subview) in subviews.enumerated() {
                 subview.place(
