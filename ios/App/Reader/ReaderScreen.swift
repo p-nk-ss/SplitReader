@@ -271,6 +271,7 @@ private struct ReaderReady: View {
         }
         .onChange(of: wordHighlight) { _, on in ReaderSelectionChrome.wordHighlightChanged(on, translation) }
         .onChange(of: bubble != nil, initial: true) { _, shown in bars.bubbleChanged(shown: shown) }
+        .onChange(of: translation?.banner ?? .none, initial: true) { _, banner in bars.bannerChanged(banner) }
         .onChange(of: bubble) { old, new in
             // With VoiceOver: the bubble when it appears, its body when it becomes an answer.
             if let text = WordBubbleContent.announcement(from: old, to: new) {
@@ -494,8 +495,11 @@ struct TranslatorPickerHost: View {
 /// them and a tap that shows them starts the full delay again; while a sheet or the word bubble is
 /// open the timer is paused, and closing it starts the full delay again. Scrolling does nothing to them
 /// (`ReaderScreen.kt:234-243`). While VoiceOver runs they never hide by themselves: Back, Display and
-/// Chapters would leave the accessibility tree. The timer starts with `start`, not at init (SwiftUI
-/// builds a `@State` default on every pass of the view that holds it).
+/// Chapters would leave the accessibility tree. While a persistent failure is the banner
+/// (`holdsBars`) they never hide by themselves either, however they came to be shown: its card (and
+/// its Switch translator) shows only with them (the user's answer of 2026-12-23); a tap still hides
+/// them, and when the failure goes the full delay starts again. The timer starts with `start`, not at
+/// init (SwiftUI builds a `@State` default on every pass of the view that holds it).
 @MainActor
 @Observable
 final class ReaderBars {
@@ -507,6 +511,8 @@ final class ReaderBars {
     private(set) var visible = true
     private(set) var sheetOpen = false
     private(set) var bubbleShown = false
+    /// The banner is a persistent failure (`holdsBars`).
+    private(set) var failureHolds = false
 
     @ObservationIgnored private let clock: any ReaderListClock
     @ObservationIgnored private let voiceOverRunning: @MainActor () -> Bool
@@ -535,7 +541,8 @@ final class ReaderBars {
     }
 
     /// Shown by a control (the compact pill of the needs-download banner or of a persistent failure),
-    /// with the full delay; nothing when already shown.
+    /// with the full delay (no delay at all while a persistent failure holds them); nothing when
+    /// already shown.
     func show() {
         guard !visible else { return }
         toggle()
@@ -556,11 +563,28 @@ final class ReaderBars {
         restartTimer()
     }
 
+    /// The translation banner changed: a persistent failure coming or going pauses the timer or
+    /// starts the full delay again; any other change does nothing to the bars.
+    func bannerChanged(_ banner: ReaderTranslationModel.Banner) {
+        let holds = Self.holdsBars(banner)
+        guard holds != failureHolds else { return }
+        failureHolds = holds
+        restartTimer()
+    }
+
+    /// Whether `banner` keeps the bars from hiding by themselves: a persistent failure (a missing or
+    /// invalid key, a used-up quota, a pair the translator lacks), whose card holds Switch translator.
+    /// Not a failure Retry may cure, nor System's needs-download card.
+    static func holdsBars(_ banner: ReaderTranslationModel.Banner) -> Bool {
+        if case .failed(_, _, persistent: true) = banner { return true }
+        return false
+    }
+
     /// Kotlin's `LaunchedEffect(barsVisible, anyDialogOpen)`: any change of either starts over.
     private func restartTimer() {
         timer?.cancel()
         timer = nil
-        guard started, visible, !sheetOpen, !bubbleShown, !voiceOverRunning() else { return }
+        guard started, visible, !sheetOpen, !bubbleShown, !failureHolds, !voiceOverRunning() else { return }
         timer = clock.after(Self.autoHideSeconds) { [weak self] in
             // VoiceOver may have started during the delay.
             guard let self, !self.voiceOverRunning() else { return }

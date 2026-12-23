@@ -643,7 +643,10 @@ final class ReaderSmokeUITests: XCTestCase {
         // the tree, so this is the place the search can reach them.
         assertNothingShows(app, "bad", "the persistent failure")
         screenshot(app, "translator-invalid-key")
-        showBars(app)  // afresh: the bars the pill showed may have hidden by themselves by now
+        // The bars do not hide by themselves while the persistent failure's card shows (past their
+        // 3.5 s).
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertTrue(back(app).exists, "the bars stay while the persistent failure's card shows")
         app.buttons["translation_switch"].firstMatch.tap()
         XCTAssertTrue(translatorRow(app, "deepl").waitForExistence(timeout: 5), "Switch translator opens the picker")
         XCTAssertTrue(translatorRow(app, "deepl").isSelected, "DeepL is current")
