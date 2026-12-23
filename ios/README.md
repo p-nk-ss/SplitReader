@@ -604,7 +604,7 @@ language, and "all time"; a third session ended by Home, the process killed the 
 background, the relaunched Almanac counting it. (Measured in the simulator: the write is done about
 0.63 s after Home, before the background is reported at about 1.0 s. Before the tracker ended on
 did-enter-background, the write's task waited about 256 ms for the main actor after SwiftUI's
-`.background` phase, and that kill lost the session.) No assertion depends on the date.
+`.background` phase, and that kill lost the session.) Only "+N MIN TODAY" depends on the date ("today" is since local midnight): checked strictly when the first session, less the 300 s head start, began today; across midnight it may be absent or at most N.
 
 **Differs from Android.**
 1. One observed query of the rows, the maths in Core with an injected calendar (Android: three SQL aggregates with `'localtime'`).

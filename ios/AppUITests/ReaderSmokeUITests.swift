@@ -1390,9 +1390,17 @@ final class ReaderSmokeUITests: XCTestCase {
     /// Reading sessions and the Almanac (Plan 4D) on `en-novel.epub`, no pack. `-debugSessionHeadStart
     /// 300` makes every session 300 s plus the real time it lasted, so k sessions show N minutes with
     /// 5k ≤ N ≤ 5k + ⌊E / 60⌋, E the test's own time from the first open to the last leave: a lost
-    /// session falls below 5k and a doubled one above the bound while E < 300 s. Nothing depends on the
-    /// date (no streak, no day count, no week bars), so a run across midnight passes. Existence, labels
-    /// and values only: no frames, no sizes.
+    /// session falls below 5k and a doubled one above the bound while E < 300 s. "Today" is since local
+    /// midnight, so "+N MIN TODAY" is checked strictly only when the first (backdated) session began
+    /// today; across midnight it may be absent or smaller (`sessionsStartedToday`). Nothing else depends
+    /// on the date (no streak, no day count, no week bars). Existence, labels and values only: no
+    /// frames, no sizes.
+    /// Whether a session begun at `started` less the 300 s head start began on today's local date (the
+    /// app counts "today" from local midnight in the device's calendar, as here).
+    static func sessionsStartedToday(since started: Date, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        calendar.isDate(started.addingTimeInterval(-300), inSameDayAs: now)
+    }
+
     func testAlmanac() {
         XCUIDevice.shared.orientation = .portrait
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
@@ -1446,9 +1454,20 @@ final class ReaderSmokeUITests: XCTestCase {
         }, "\(n) minutes for 2 sessions in \(Int(elapsed)) s: \(statsLine.exists ? statsLine.label : "no line")")
         XCTAssertEqual(statsLine.label, "\(n) minutes of reading this week · 0 words saved.")
         XCTAssertEqual(streak.value as? String, "\(n)/180m")
+        // "Today" is since local midnight: the sessions started (backdated by the head start) on an
+        // earlier day count in the week but not today. Strict when the first one began today.
         let today = element(app, "continue_minutes_today")
-        XCTAssertTrue(today.waitForExistence(timeout: 5), "+N MIN TODAY on the Continue card")
-        XCTAssertEqual(today.label, "+\(n) MIN TODAY")
+        if Self.sessionsStartedToday(since: started) {
+            XCTAssertTrue(today.waitForExistence(timeout: 5), "+N MIN TODAY on the Continue card")
+            XCTAssertEqual(today.label, "+\(n) MIN TODAY")
+        } else {
+            _ = today.waitForExistence(timeout: 5)
+            if today.exists {
+                let m = Int(today.label.dropFirst().prefix { $0.isNumber }) ?? -1
+                XCTAssertTrue((0...n).contains(m), "across midnight at most \(n) today: \(today.label)")
+            }
+            print("ReaderSmokeUITests.almanac: the sessions began before midnight; today: \(today.exists ? today.label : "none")")
+        }
         screenshot(app, "library-summary")
 
         // 4. The Almanac (k = 2).
