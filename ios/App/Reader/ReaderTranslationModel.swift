@@ -131,7 +131,9 @@ final class ReaderTranslationModel {
     private(set) var source: Language?
     private(set) var target: Language
     private(set) var snapshot: TranslationSnapshot = .off
-    private(set) var banner: Banner = .none
+    private(set) var banner: Banner = .none {
+        didSet { onBannerChange?(oldValue, banner) }
+    }
     /// The state of `answering`'s model (Offline HQ's pack, System's languages) for the pair, as
     /// `checkModel` last found it.
     private(set) var modelStatus: ModelStatus = .unknown
@@ -155,7 +157,9 @@ final class ReaderTranslationModel {
     /// The reader's word selection and its translation, nil when there is none: the selection
     /// translator's state (`ReaderTranslationModel+Selection.swift`). Dropped at every clearing event
     /// listed there.
-    private(set) var selection: WordSelection?
+    private(set) var selection: WordSelection? {
+        didSet { onSelectionChange?(oldValue, selection) }
+    }
     /// `appearance.showTranslation`, as last sent to the engine.
     private var paneVisible: Bool
 
@@ -265,6 +269,13 @@ final class ReaderTranslationModel {
     @ObservationIgnored var didPublish: ((TranslationSnapshot) -> Void)?
     /// Called with every banner set.
     @ObservationIgnored var didChangeBanner: ((Banner) -> Void)?
+    /// The reader's view model hears every write of `banner` here (old, new), in the same turn and
+    /// in order (`didChangeBanner` above is the tests' probe: it hears only a changed banner set
+    /// through `setBanner`). One listener: the view model that owns this model.
+    @ObservationIgnored var onBannerChange: ((_ old: Banner, _ new: Banner) -> Void)?
+    /// The reader's view model hears every write of `selection` here (old, new), in the same turn
+    /// and in order. One listener: the view model that owns this model.
+    @ObservationIgnored var onSelectionChange: ((_ old: WordSelection?, _ new: WordSelection?) -> Void)?
     /// Called once a new provider of an open book has reached the engine and the snapshot (in the same
     /// main-actor turn: what is shown at that moment is what the reader sees with the new provider).
     @ObservationIgnored var didChangeProvider: ((TranslationProvider) -> Void)?

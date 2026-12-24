@@ -352,31 +352,6 @@ struct ReaderChromeTests {
     private static let runBook = Book(
         title: "T", author: "A", chapters: [Chapter(index: 0, title: "C0", paragraphs: ["run fast now"])], filePath: "book")
 
-    @Test("a tap with a selection shown closes it and leaves the bars as they were; a tap without one toggles them")
-    func tapClosesSelectionOrToggles() async throws {
-        try await withTranslationRig { rig in
-            let model = await rig.opened(Self.runBook)
-            let bars = ReaderBars(clock: ManualClock(), voiceOverRunning: { false })
-            bars.start()
-            for shown in [true, false] {
-                if bars.visible != shown { bars.toggle() }
-                model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
-                #expect(model.selection != nil)
-
-                ReaderSelectionChrome.tapped(model, bars: bars)
-                #expect(model.selection == nil)
-                #expect(bars.visible == shown, "the tap that closed the selection left the bars alone")
-            }
-
-            ReaderSelectionChrome.tapped(model, bars: bars)
-            #expect(bars.visible)
-            ReaderSelectionChrome.tapped(model, bars: bars)
-            #expect(!bars.visible)
-            ReaderSelectionChrome.tapped(nil, bars: bars)  // a reader with no translation model
-            #expect(bars.visible)
-        }
-    }
-
     @Test("while the bubble shows the bars never hide by themselves; when it goes the full 3.5 s start again; its pause and a sheet's are apart")
     func bubblePausesTimer() {
         let clock = ManualClock()

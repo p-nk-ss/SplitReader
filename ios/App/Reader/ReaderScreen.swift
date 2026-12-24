@@ -102,8 +102,6 @@ private struct ReaderReady: View {
     let content: ReaderContent
     let onBack: () -> Void
 
-    /// Started when the book is shown (`onAppear`): the bars' 3.5 s start then, not while it loads.
-    @State private var bars = ReaderBars()
     @State private var showDisplay = false
     @State private var showChapters = false
     @State private var showBookmarks = false
@@ -141,16 +139,16 @@ private struct ReaderReady: View {
             onPositionChanged: { viewModel.onReadingPositionChanged($0) },
             onBookEndChanged: { viewModel.bookEndChanged($0) },
             onVisibleRange: { translation?.visibleRange($0, $1) }, onDownload: { translation?.download($0) },
-            barsVisible: bars.visible,
+            barsVisible: viewModel.barsVisible,
             // The grip's ratio is stored as the Display sheet's slider stores it.
             onSplitRatio: { viewModel.updateAppearance(AppearanceControls.set(\.splitRatio, $0)) },
-            selection: ReaderSelectionChrome.listSelection(translation?.selection),
+            selection: viewModel.listSelection,
             wordHighlightEnabled: wordHighlight,
             onWordPressed: { translation?.selectWord(chapter: $0, paragraph: $1, utf16Offset: $2) },
             onSelectionDrag: { translation?.dragSelection(start: $0, end: $1) },
             onSelectionDragEnd: { translation?.selectionDragEnded() },
             chromeFrames: chromeFrames,
-            onTap: { ReaderSelectionChrome.tapped(translation, bars: bars) })
+            onTap: { viewModel.tapped() })
         .overlay {
             if let notice = EmptyBookNotice.of(content.book, showIllustrations: appearance.showIllustrations) {
                 EmptyBookNoticeView(notice: notice, palette: palette)
@@ -159,7 +157,7 @@ private struct ReaderReady: View {
         .overlay(alignment: .top) {
             // The banners hang under the top bar and move up when it hides.
             VStack(spacing: 0) {
-                if bars.visible {
+                if viewModel.barsVisible {
                     ReaderTopBar(
                         title: content.book.title, author: content.book.author, chapterIndex: viewModel.currentChapterIndex,
                         palette: palette, languages: translation.map(LanguageBadges.of),
@@ -175,25 +173,25 @@ private struct ReaderReady: View {
                 }
                 if let translation {
                     TranslationBanners(
-                        translation: translation, barsVisible: bars.visible, paneShown: appearance.showTranslation,
+                        translation: translation, barsVisible: viewModel.barsVisible, paneShown: appearance.showTranslation,
                         palette: palette, onSwitchTranslator: { showTranslatorPicker = true },
-                        onShowBars: { bars.show() }, onChooseLanguage: { languagePicker = .source })
+                        onShowBars: { viewModel.showBars() }, onChooseLanguage: { languagePicker = .source })
                 }
                 // Save's and Listen's notice (one per reader, a newer text replacing the older),
                 // under the banners (at the top safe area while the bars hide); it takes no touches,
                 // so it is not chrome.
-                if let text = noticeText {
+                if let text = viewModel.noticeText {
                     TransientNoticeView(text: text, palette: palette)
                         .padding(.top, 8)
                         .transition(.opacity)
                 }
             }
-            .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: noticeText)
+            .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: viewModel.noticeText)
         }
         .modifier(ReaderBottomChrome(
-            bubbleShown: bubble != nil, barsVisible: bars.visible,
+            bubbleShown: viewModel.bubble != nil, barsVisible: viewModel.barsVisible,
             bubble: { maxHeight in
-                if let bubble {
+                if let bubble = viewModel.bubble {
                     // Listen and Save keep the selection (Kotlin's `speak` and `onSaveWord` do not
                     // dismiss).
                     WordBubble(
@@ -201,7 +199,7 @@ private struct ReaderReady: View {
                         onListen: {
                             if let translation { viewModel.speech?.listen(from: translation) }
                         },
-                        onSave: { viewModel.wordSaver?.save(saveRequest) },
+                        onSave: { viewModel.wordSaver?.save(viewModel.saveRequest) },
                         onRetry: { translation?.retrySelection() }
                     ) {
                         translation?.clearSelection()
@@ -216,8 +214,8 @@ private struct ReaderReady: View {
                 .transition(barTransition(edge: .bottom))
             }))
         .onPreferenceChange(ReaderChromeFrames.self) { chromeFrames = $0 }
-        .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: bars.visible)
-        .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: bubble != nil)
+        .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: viewModel.barsVisible)
+        .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: viewModel.bubble != nil)
         .overlay(alignment: .topLeading) { positionProbe }
         .sheet(isPresented: $showDisplay) {
             DisplaySheet(appearance: appearance, wordHighlight: $wordHighlight) { viewModel.updateAppearance($0) }
@@ -258,7 +256,7 @@ private struct ReaderReady: View {
         // The key sheet is only ever over the picker: the picker's flag covers both.
         .onChange(of: showDisplay || showChapters || showBookmarks || languagePicker != nil || showTranslatorPicker) {
             _, open in
-            ReaderSelectionChrome.sheetChanged(open: open, translation, bars: bars)
+            viewModel.sheetOpenChanged(open)
         }
         // The button and the sheet's toggle read `viewModel.position`, which the list reports 300 ms
         // after it last moved: opening the sheet reports the place it shows now (as leaving does).
@@ -270,21 +268,6 @@ private struct ReaderReady: View {
             if open { translation?.clearSelection() }
         }
         .onChange(of: wordHighlight) { _, on in ReaderSelectionChrome.wordHighlightChanged(on, translation) }
-        .onChange(of: bubble != nil, initial: true) { _, shown in bars.bubbleChanged(shown: shown) }
-        .onChange(of: translation?.banner ?? .none, initial: true) { _, banner in bars.bannerChanged(banner) }
-        .onChange(of: bubble) { old, new in
-            // With VoiceOver: the bubble when it appears, its body when it becomes an answer.
-            if let text = WordBubbleContent.announcement(from: old, to: new) {
-                UIAccessibility.post(notification: .announcement, argument: text)
-            }
-        }
-        .onChange(of: translation?.banner) { old, new in
-            // With VoiceOver a new failure or needs-download banner is said once (a failure hidden
-            // after the background never becomes `.failed`).
-            if let text = TranslationBannerText.announcement(from: old, to: new) {
-                UIAccessibility.post(notification: .announcement, argument: text)
-            }
-        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushToken += 1 }
             switch phase {
@@ -298,7 +281,7 @@ private struct ReaderReady: View {
             }
         }
         .onAppear {
-            bars.start()
+            viewModel.shown()
             // The reading session runs while the book shows and the app is not in the background. The
             // tracker keeps these closures until the book's screen goes (`bookHidden`), so they hold
             // the view model weakly.
@@ -320,24 +303,6 @@ private struct ReaderReady: View {
             viewModel.sessions?.bookHidden()
             viewModel.didLeave()
         }
-    }
-
-    /// The reader's one notice's text (the word saver's and the speech's are the same object in
-    /// the app).
-    private var noticeText: String? {
-        (viewModel.wordSaver?.notice ?? viewModel.speech?.notice)?.text
-    }
-
-    /// The bubble for the model's selection, nil while none is shown.
-    private var bubble: WordBubbleContent? {
-        guard let translation, let selection = translation.selection else { return nil }
-        return WordBubbleContent.make(
-            selection, source: translation.source, target: translation.target, canSave: saveRequest != nil)
-    }
-
-    /// What Save would store now: nil unless the selection is a WORD with a `.ready` translation.
-    private var saveRequest: SaveWordRequest? {
-        translation.flatMap { viewModel.wordSaver?.request(from: $0, book: content.book) }
     }
 
     /// The model's request for iOS's download sheet; the sheet's host sets it back to nil.
@@ -367,9 +332,9 @@ private struct ReaderReady: View {
     }
 }
 
-/// The screen's part of the word selection (reader notes §7.1, §7.3): a tap closes a shown
-/// selection and otherwise toggles the bars, never both; a sheet opening and Display's "Word
-/// highlight on tap" turned off close it. The haptic is the list's, on the press itself.
+/// The screen's part of the word selection (reader notes §7.1, §7.3; a tap on the list is
+/// `ReaderViewModel.tapped`): a sheet opening and Display's "Word highlight on tap" turned off
+/// close it. The haptic is the list's, on the press itself.
 @MainActor
 enum ReaderSelectionChrome {
     /// "Word highlight on tap" when the reader opens: on.
@@ -378,15 +343,6 @@ enum ReaderSelectionChrome {
     /// The model's selection as the list draws it.
     static func listSelection(_ s: WordSelection?) -> ListSelection? {
         s.map { ListSelection(chapter: $0.chapter, paragraph: $0.paragraph, range: $0.start..<$0.end) }
-    }
-
-    /// A tap on the list.
-    static func tapped(_ translation: ReaderTranslationModel?, bars: ReaderBars) {
-        if let translation, translation.selection != nil {
-            translation.clearSelection()
-        } else {
-            bars.toggle()
-        }
     }
 
     /// A sheet over the reader opened (`true`) or every one closed.
@@ -499,7 +455,7 @@ struct TranslatorPickerHost: View {
 /// (`holdsBars`) they never hide by themselves either, however they came to be shown: its card (and
 /// its Switch translator) shows only with them (the user's answer of 2026-12-23); a tap still hides
 /// them, and when the failure goes the full delay starts again. The timer starts with `start`, not at
-/// init (SwiftUI builds a `@State` default on every pass of the view that holds it).
+/// init: `ReaderViewModel` holds the bars from the load on and starts them when the book is shown.
 @MainActor
 @Observable
 final class ReaderBars {

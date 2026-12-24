@@ -1,6 +1,7 @@
 import Foundation
 import MirrolitCore
 import Observation
+import UIKit
 
 /// The reader's state and actions for one book: a port of the reading-only part of
 /// `ReaderViewModel.kt` (`loadBook`, `handleBookLoaded`, `onReadingPositionChanged`, `markFinished`,
@@ -11,6 +12,14 @@ import Observation
 /// Settings (or by any other holder of the preferences) reaches an open reader; when
 /// "Show illustrations" changes, the rows are rebuilt and the list re-anchors on the paragraph being
 /// read, offset kept, through the one jump path.
+///
+/// It owns the bars (`ReaderBars`, timed by the injected clock) and their reactions: a tap on the
+/// list closes a shown selection or else toggles them (`tapped`); the bubble pauses them; a
+/// persistent failure holds them. Both reactions are heard synchronously from the translation model
+/// (every write of its `selection` and `banner`), never through an observation that may coalesce,
+/// and the state present when the book is shown (`shown`) counts at once. VoiceOver hears the
+/// bubble and the banner through the injected announcer, once per change, in order, from the
+/// moment the book is shown.
 @MainActor
 @Observable
 final class ReaderViewModel {
@@ -47,6 +56,29 @@ final class ReaderViewModel {
     /// model only holds it.
     @ObservationIgnored let sessions: ReaderSessionTracker?
 
+    /// The reader's bars are shown (`ReaderBars`).
+    var barsVisible: Bool { bars.visible }
+
+    /// The bubble for the model's selection, nil while none is shown.
+    var bubble: WordBubbleContent? {
+        guard let translation, let selection = translation.selection else { return nil }
+        return WordBubbleContent.make(
+            selection, source: translation.source, target: translation.target, canSave: saveRequest != nil)
+    }
+
+    /// What Save would store now: nil unless the selection is a WORD with a `.ready` translation.
+    var saveRequest: SaveWordRequest? {
+        guard case .ready(let content) = state else { return nil }
+        return translation.flatMap { wordSaver?.request(from: $0, book: content.book) }
+    }
+
+    /// The model's selection as the list draws it.
+    var listSelection: ListSelection? { ReaderSelectionChrome.listSelection(translation?.selection) }
+
+    /// The reader's one notice's text (the word saver's and the speech's are the same object in
+    /// the app).
+    var noticeText: String? { (wordSaver?.notice ?? speech?.notice)?.text }
+
     /// The reading appearance now (the app's one `LiveAppearance`).
     var appearance: ReadingAppearance { live.value }
 
@@ -56,6 +88,14 @@ final class ReaderViewModel {
     @ObservationIgnored private let preferences: any ReadingPreferences
     @ObservationIgnored private let live: LiveAppearance
     @ObservationIgnored private let pictureSizes: PictureSizes
+    /// Shown at open, hidden 3.5 s after the book is first shown (`shown`).
+    @ObservationIgnored private let bars: ReaderBars
+    /// Says a text with VoiceOver (the app: `UIAccessibility.post(.announcement)`).
+    @ObservationIgnored private let announce: @MainActor (String) -> Void
+    /// The bubble as last heard from the model: an announcement is the change from it.
+    @ObservationIgnored private var lastBubble: WordBubbleContent?
+    /// The book has been shown (`shown`): announcements are made from then on.
+    @ObservationIgnored private var hasShown = false
     /// A load is running or the book is shown: `load` does nothing.
     @ObservationIgnored private var loadStarted = false
     @ObservationIgnored private var following: Task<Void, Never>?
@@ -73,7 +113,12 @@ final class ReaderViewModel {
         makeBookmarks: ((String) -> ReaderBookmarks)? = nil,
         makeWordSaver: ((String) -> ReaderWordSaver)? = nil,
         makeSpeech: (() -> ReaderSpeech)? = nil,
-        makeSessions: ((String) -> ReaderSessionTracker)? = nil
+        makeSessions: ((String) -> ReaderSessionTracker)? = nil,
+        clock: any ReaderListClock = SystemReaderListClock(),
+        voiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning },
+        announce: @escaping @MainActor (String) -> Void = {
+            UIAccessibility.post(notification: .announcement, argument: $0)
+        }
     ) {
         self.uri = uri
         self.files = files
@@ -86,18 +131,71 @@ final class ReaderViewModel {
         wordSaver = makeWordSaver?(uri)
         speech = makeSpeech?()
         sessions = makeSessions?(uri)
+        bars = ReaderBars(clock: clock, voiceOverRunning: voiceOverRunning)
+        self.announce = announce
         following = Task { [weak self, live] in
             for await value in Observations({ live.value }) {
                 guard let self else { return }
                 showIllustrations(value.showIllustrations)
             }
         }
+        translation?.onSelectionChange = { [weak self] _, _ in self?.selectionChanged() }
+        translation?.onBannerChange = { [weak self] old, new in self?.bannerChanged(from: old, to: new) }
     }
 
     isolated deinit { following?.cancel() }
 
     /// The chapter of the paragraph at the top (Kotlin: `currentChapterIndex = position.chapter`).
     var currentChapterIndex: Int { position.chapter }
+
+    // MARK: - The bars
+
+    /// The book is on screen (`ReaderReady.onAppear`; again after a tab switch under the reader): the
+    /// bars take the bubble and the banner as they are now, then their first 3.5 s begin (once: a
+    /// later call does not restart them).
+    func shown() {
+        hasShown = true
+        bars.bubbleChanged(shown: translation?.selection != nil)
+        bars.bannerChanged(translation?.banner ?? .none)
+        bars.start()
+    }
+
+    /// A tap on the list: closes a shown selection, otherwise toggles the bars; never both.
+    func tapped() {
+        if let translation, translation.selection != nil {
+            translation.clearSelection()
+        } else {
+            bars.toggle()
+        }
+    }
+
+    /// A control shows the hidden bars (a compact pill), with the full delay.
+    func showBars() {
+        bars.show()
+    }
+
+    /// A sheet over the reader opened (`true`) or every one closed: an opening clears the selection,
+    /// then the bars' timer pauses; a closing starts the full delay again.
+    func sheetOpenChanged(_ open: Bool) {
+        ReaderSelectionChrome.sheetChanged(open: open, translation, bars: bars)
+    }
+
+    /// The model's selection was written: the bubble's pause, then its announcement.
+    private func selectionChanged() {
+        let bubble = bubble
+        bars.bubbleChanged(shown: bubble != nil)
+        // With VoiceOver: the bubble when it appears, its body when it becomes an answer.
+        if hasShown, let text = WordBubbleContent.announcement(from: lastBubble, to: bubble) { announce(text) }
+        lastBubble = bubble
+    }
+
+    /// The model's banner was written: the bars' hold, then its announcement.
+    private func bannerChanged(from old: ReaderTranslationModel.Banner, to new: ReaderTranslationModel.Banner) {
+        bars.bannerChanged(new)
+        // With VoiceOver a new failure or needs-download banner is said once (a failure hidden after
+        // the background never becomes `.failed`).
+        if hasShown, let text = TranslationBannerText.announcement(from: old, to: new) { announce(text) }
+    }
 
     /// The reader's screen has gone. `onLeft` runs now and again after each later save, so the order
     /// of the list's last report and the screen's going does not matter.
