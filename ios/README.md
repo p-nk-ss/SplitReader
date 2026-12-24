@@ -536,10 +536,16 @@ deleted", the empty list and "0 saved words").
 
 Plan 4D: the reader times how long a book is read. `ReaderSessionTracker` (`App/Reader`, on
 `viewModel.sessions`) runs a session exactly while the book is on screen and the app is not in the
-background: it starts when the book shows (`ReaderReady.onAppear`, unless the app is in the
-background) and when the scene becomes active again; it ends when the app enters the background
-(UIKit's did-enter-background, heard before SwiftUI's `.background` phase), when the app terminates
-(will-terminate) and when the book's screen goes (Back, another book). `.inactive` alone (Control
+background. `ReaderViewModel` drives it: it starts when the book shows (`shown()`, from
+`ReaderReady.onAppear`, unless the app is in the background) and when the app becomes active again;
+it ends when the app enters the background, when the app terminates and when the book's screen goes
+(`hidden()`: Back, another book, a tab switch). The view model hears the app's activity from one
+source, `AppActivity` (`App/AppActivity.swift`): `UIKitAppActivity`, built once by `AppContainer`,
+turns UIKit's will-resign-active, did-enter-background (heard about 40 ms before SwiftUI's
+`.background`), did-become-active and will-terminate into events delivered inside the notification;
+tests drive a `FakeAppActivity`. While the book shows, any phase but active also makes the list
+report its place, and the background / the return reach the translation (`backgrounded`,
+`foregrounded`). `.inactive` alone (Control
 Centre, a system alert, the app switcher's first moment), sheets, the word bubble and rotation leave
 it running; a kill while the app is only inactive — swiped away from the app switcher without
 will-terminate being delivered — can lose the running session. The end time is taken at the event

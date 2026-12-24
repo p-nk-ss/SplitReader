@@ -88,7 +88,8 @@ struct ReaderLifecycleFactsTests {
             let model = ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
                 pictureSizes: PictureSizes(), makeTranslation: rig.map { rig in { rig.model($0) } },
-                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) })
+                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
+                appActivity: FakeAppActivity())
             made.viewModel = model
             return model
         })
@@ -171,8 +172,8 @@ struct ReaderLifecycleFactsTests {
     @Test("F1: switching the tab under an open reader runs both onDisappears and closes its translation for good; the list is kept")
     func tabSwitchClosesTranslationForGood() async throws {
         let away = try await leaveByTabAndReturn(switchTabs: true)
-        // ReaderReady.onDisappear (didLeave) and ReaderScreen.onDisappear (the speech stop) both ran.
-        #expect(away.awayHasLeft, "ReaderReady.onDisappear did not run (didLeave)")
+        // ReaderReady.onDisappear (hidden) and ReaderScreen.onDisappear (the speech stop) both ran.
+        #expect(away.awayHasLeft, "ReaderReady.onDisappear did not run (hidden)")
         #expect(away.awayLeft == 1, "onLeave ran \(away.awayLeft) times")
         #expect(away.awaySpeech == [.stop], "ReaderScreen.onDisappear did not run (speech stop): \(away.awaySpeech)")
         #expect(away.awayClosed, "the translation is still open while the reader's tab is away")
@@ -254,7 +255,8 @@ struct ReaderLifecycleFactsTests {
             return ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
                 pictureSizes: PictureSizes(),
-                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) })
+                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
+                appActivity: FakeAppActivity())
         })
         try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
             opened.uri = "book-a"

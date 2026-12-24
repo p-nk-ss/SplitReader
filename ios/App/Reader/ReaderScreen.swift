@@ -5,8 +5,9 @@ import SwiftUI
 /// navigation bar, drawn in the reading palette. Loading shows a spinner and Back, a failure its message and
 /// "Go back", a book the row list with the top bar and the footer laid over it (they never resize
 /// the list). Leaving the screen or the app going to the background makes the list report its
-/// place at once (`flushPosition`). `onLeave` runs when the screen goes and again after every save
-/// that arrives later (`ReaderViewModel.didLeave`): the Library re-reads its cards whatever the order.
+/// place at once (`ReaderViewModel.flushToken`). `onLeave` runs when the screen goes and again after
+/// every save that arrives later (`ReaderViewModel.hidden`): the Library re-reads its cards whatever
+/// the order.
 /// Another `uri` makes another view model; the old book's list goes, reporting its place to the old
 /// book.
 struct ReaderScreen: View {
@@ -48,7 +49,7 @@ struct ReaderScreen: View {
         .navigationBarBackButtonHidden(true)
         .preferredColorScheme(palette.isDark ? .dark : .light)
         // Leaving from any state (a book, its loading, its failure) ends the book's translation
-        // and cuts its speech; `close` is idempotent, so the shown book's own `didLeave` may come
+        // and cuts its speech; `close` is idempotent, so the shown book's own `hidden` may come
         // first.
         .onDisappear {
             viewModel?.translation?.close()
@@ -104,7 +105,6 @@ private struct ReaderReady: View {
     /// The chrome over the list as it is laid out now (`ReaderChromeFrames`): the list ignores
     /// touches there.
     @State private var chromeFrames: [CGRect] = []
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var appearance: ReadingAppearance { viewModel.appearance }
@@ -215,41 +215,12 @@ private struct ReaderReady: View {
         .systemLanguageDownload(systemDownloadRequest) { request in
             Task { await translation?.systemDownloadFinished(request.source, request.target) }
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { viewModel.flushPosition() }
-            switch phase {
-            case .background:
-                translation?.backgrounded()
-                viewModel.sessions?.appActiveChanged(false)
-            case .active:
-                translation?.foregrounded()
-                viewModel.sessions?.appActiveChanged(true)
-            default: break  // `.inactive` leaves the session running (Plan 4D Differs 3)
-            }
-        }
-        .onAppear {
-            viewModel.shown()
-            // The reading session runs while the book shows and the app is not in the background. The
-            // tracker keeps these closures until the book's screen goes (`bookHidden`), so they hold
-            // the view model weakly.
-            viewModel.sessions?.bookShown(
-                content.book, appActive: scenePhase != .background,
-                position: { [weak viewModel] in viewModel?.position ?? .START },
-                language: { [weak viewModel] in
-                    let translation = viewModel?.translation
-                    return ReadingSession.languageCode(
-                        translatable: translation?.translatable ?? false, source: translation?.source,
-                        detection: translation?.detection ?? .unknown)
-                })
-        }
+        // The bars' timer and the reading session (the view model hears the app's activity itself).
+        .onAppear { viewModel.shown() }
         // The book's bookmarks from the moment it shows: the top bar's button is right before the
         // sheet first opens. Ends when the book's screen goes.
         .task { await bookmarks?.follow() }
-        .onDisappear {
-            viewModel.flushPosition()
-            viewModel.sessions?.bookHidden()
-            viewModel.didLeave()
-        }
+        .onDisappear { viewModel.hidden() }
     }
 
     /// The model's request for iOS's download sheet; the sheet's host sets it back to nil.

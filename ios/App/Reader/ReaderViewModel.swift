@@ -25,6 +25,14 @@ import UIKit
 /// the bars (Bookmarks also makes the list report its place now, `flushToken`); every sheet closed
 /// starts the bars' full delay again. iOS's own download sheet clears the selection without pausing
 /// the bars, and Display's "Word highlight on tap" turned off clears it too.
+///
+/// It drives the reading sessions and hears the app's activity from one injected source
+/// (`AppActivity`, delivered synchronously). While the book is shown (`shown` … `hidden`) any
+/// phase but active makes the list report its place (`flushToken`); entering the background then
+/// tells the translation (`backgrounded`) and ends the session; becoming active tells the
+/// translation (`foregrounded`) and starts the next session. Entering the background and
+/// terminating reach the sessions for the view model's whole life, so a write started at `hidden`
+/// is still awaited when the app is terminated.
 @MainActor
 @Observable
 final class ReaderViewModel {
@@ -57,9 +65,11 @@ final class ReaderViewModel {
     @ObservationIgnored let wordSaver: ReaderWordSaver?
     /// The bubble's Listen (nil only in tests that give none): the speech lives there.
     @ObservationIgnored let speech: ReaderSpeech?
-    /// The book's reading sessions (nil only in tests that give none): `ReaderReady` drives it; the view
-    /// model only holds it.
+    /// The book's reading sessions (nil only in tests that give none): the view model drives them
+    /// (`shown`, `hidden`, the app's activity).
     @ObservationIgnored let sessions: ReaderSessionTracker?
+    /// The app's activity (the app's one `UIKitAppActivity`).
+    @ObservationIgnored let appActivity: any AppActivity
 
     /// "Word highlight on tap" when the reader opens: on.
     nonisolated static let wordHighlightAtEntry = true
@@ -133,13 +143,17 @@ final class ReaderViewModel {
     @ObservationIgnored private var lastBubble: WordBubbleContent?
     /// The book has been shown (`shown`): announcements are made from then on.
     @ObservationIgnored private var hasShown = false
+    /// Between `shown` and `hidden`: the app's activity drives the flush, the translation and the
+    /// session's start.
+    @ObservationIgnored private var isShown = false
+    @ObservationIgnored private var activityObservation: AppActivityObservation?
     /// A load is running or the book is shown: `load` does nothing.
     @ObservationIgnored private var loadStarted = false
     @ObservationIgnored private var following: Task<Void, Never>?
-    /// The screen has gone (`didLeave`): from then on every save calls `onLeft` again.
+    /// The screen has gone (`hidden`): from then on every save calls `onLeft` again.
     @ObservationIgnored private(set) var hasLeft = false
 
-    /// Called when the screen leaves (`didLeave`) and after every save that arrives afterwards (the
+    /// Called when the screen leaves (`hidden`) and after every save that arrives afterwards (the
     /// list's last report may come after the screen has gone): the Library re-reads its cards.
     @ObservationIgnored var onLeft: (() -> Void)?
 
@@ -151,6 +165,7 @@ final class ReaderViewModel {
         makeWordSaver: ((String) -> ReaderWordSaver)? = nil,
         makeSpeech: (() -> ReaderSpeech)? = nil,
         makeSessions: ((String) -> ReaderSessionTracker)? = nil,
+        appActivity: any AppActivity,
         clock: any ReaderListClock = SystemReaderListClock(),
         voiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning },
         announce: @escaping @MainActor (String) -> Void = {
@@ -168,6 +183,7 @@ final class ReaderViewModel {
         wordSaver = makeWordSaver?(uri)
         speech = makeSpeech?()
         sessions = makeSessions?(uri)
+        self.appActivity = appActivity
         bars = ReaderBars(clock: clock, voiceOverRunning: voiceOverRunning)
         self.announce = announce
         following = Task { [weak self, live] in
@@ -187,6 +203,7 @@ final class ReaderViewModel {
             // iOS's own download sheet closes the selection; it does not pause the bars.
             if old == nil, new != nil { self?.translation?.clearSelection() }
         }
+        activityObservation = appActivity.observe { [weak self] in self?.activityChanged($0) }
     }
 
     isolated deinit { following?.cancel() }
@@ -197,12 +214,60 @@ final class ReaderViewModel {
     // MARK: - The bars
 
     /// The book is on screen (`ReaderReady.onAppear`; again after a tab switch under the reader):
-    /// the bars' first 3.5 s begin (once: a later call does not restart them). The bubble and the
-    /// banner present now count at once without being applied here: the listeners set in `init`
-    /// have kept the bars' pause and hold since the model was made.
+    /// the bars' first 3.5 s begin (once: a later call does not restart them), then the reading
+    /// session starts unless the app is in the background (then at the next became-active). The
+    /// bubble and the banner present now count at once without being applied here: the listeners
+    /// set in `init` have kept the bars' pause and hold since the model was made.
     func shown() {
         hasShown = true
+        isShown = true
         bars.start()
+        guard case .ready(let content) = state else { return }
+        // The tracker keeps these closures until `hidden`, so they hold the view model weakly.
+        sessions?.bookShown(
+            content.book, appActive: appActivity.phase != .background,
+            position: { [weak self] in self?.position ?? .START },
+            language: { [weak self] in
+                let translation = self?.translation
+                return ReadingSession.languageCode(
+                    translatable: translation?.translatable ?? false, source: translation?.source,
+                    detection: translation?.detection ?? .unknown)
+            })
+    }
+
+    /// The book's screen has gone (`ReaderReady.onDisappear`; also a tab switch under the reader,
+    /// which may show it again): the list reports its place, the session ends, then the reader
+    /// leaves — the translation closes and `onLeft` runs, now and again after each later save, so
+    /// the order of the list's last report and the screen's going does not matter.
+    func hidden() {
+        isShown = false
+        flushToken += 1
+        sessions?.bookHidden()
+        hasLeft = true
+        translation?.close()
+        onLeft?()
+    }
+
+    /// The app's activity. While shown: any phase but active flushes; the background also tells the
+    /// translation, then ends the session; active tells the translation, then starts the session.
+    /// The background and termination reach the sessions whether shown or not.
+    private func activityChanged(_ event: AppActivityEvent) {
+        switch event {
+        case .resignedActive:
+            if isShown { flushToken += 1 }
+        case .enteredBackground:
+            if isShown {
+                flushToken += 1
+                translation?.backgrounded()
+            }
+            sessions?.appActiveChanged(false)
+        case .becameActive:
+            guard isShown else { return }
+            translation?.foregrounded()
+            sessions?.appActiveChanged(true)
+        case .terminating:
+            sessions?.appTerminating()
+        }
     }
 
     /// A tap on the list: closes a shown selection, otherwise toggles the bars; never both.
@@ -225,11 +290,6 @@ final class ReaderViewModel {
     /// language chip).
     func open(_ sheet: ReaderSheet) {
         self.sheet = sheet
-    }
-
-    /// The list reports its place at once (the reader leaving, the app leaving the active state).
-    func flushPosition() {
-        flushToken += 1
     }
 
     /// The bubble's Listen: speaks the selection (it stays open).
@@ -283,14 +343,6 @@ final class ReaderViewModel {
         // With VoiceOver a new failure or needs-download banner is said once (a failure hidden after
         // the background never becomes `.failed`).
         if hasShown, let text = TranslationBannerText.announcement(from: old, to: new) { announce(text) }
-    }
-
-    /// The reader's screen has gone. `onLeft` runs now and again after each later save, so the order
-    /// of the list's last report and the screen's going does not matter.
-    func didLeave() {
-        hasLeft = true
-        translation?.close()
-        onLeft?()
     }
 
     /// After a save: the Library hears of it if the screen has already gone.
@@ -454,8 +506,8 @@ enum ReaderSheet: Identifiable, Hashable, CaseIterable {
 
     var id: Self { self }
 
-    /// Every sheet (the module's tests run each rule over all of them): a new case joins here.
-    static let allCases: [ReaderSheet] = [
-        .display, .chapters, .bookmarks, .translator, .languages(.source), .languages(.target),
-    ]
+    /// Every sheet (the module's tests run each rule over all of them): a new case joins here; a
+    /// new language tab joins by itself.
+    static let allCases: [ReaderSheet] =
+        [.display, .chapters, .bookmarks, .translator] + LanguagePickerTab.allCases.map { .languages($0) }
 }

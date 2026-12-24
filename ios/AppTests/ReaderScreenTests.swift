@@ -64,7 +64,8 @@ struct ReaderScreenTests {
             return ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
                 pictureSizes: PictureSizes(),
-                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) })
+                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
+                appActivity: FakeAppActivity())
         })
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -128,7 +129,8 @@ struct ReaderScreenTests {
             let model = ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
                 pictureSizes: PictureSizes(),
-                makeBookmarks: { ReaderBookmarks(uri: $0, repository: repository, crashReporter: .none) })
+                makeBookmarks: { ReaderBookmarks(uri: $0, repository: repository, crashReporter: .none) },
+                appActivity: FakeAppActivity())
             made = model
             return model
         })
@@ -177,7 +179,8 @@ struct ReaderScreenTests {
             let model = ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
                 pictureSizes: PictureSizes(),
-                makeBookmarks: { ReaderBookmarks(uri: $0, repository: repository, crashReporter: .none) })
+                makeBookmarks: { ReaderBookmarks(uri: $0, repository: repository, crashReporter: .none) },
+                appActivity: FakeAppActivity())
             made = model
             return model
         })
@@ -266,7 +269,8 @@ struct ReaderScreenTests {
             let made = ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
                 pictureSizes: PictureSizes(),
-                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) })
+                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
+                appActivity: FakeAppActivity())
             model = made
             return made
         })
@@ -321,7 +325,8 @@ struct ReaderScreenTests {
             ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
                 pictureSizes: PictureSizes(),
-                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) })
+                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
+                appActivity: FakeAppActivity())
         })
 
         try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
@@ -452,7 +457,8 @@ struct ReaderScreenSpeechTests {
             let model = ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
                 pictureSizes: PictureSizes(), makeTranslation: rig.map { rig in { rig.model($0) } },
-                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) })
+                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
+                appActivity: FakeAppActivity())
             made.viewModel = model
             return model
         })
@@ -463,18 +469,17 @@ struct ReaderScreenSpeechTests {
 
 // MARK: - Sessions
 
-/// The reader's session tracker on `ReaderReady`'s lifecycle (Plan 4D Differs 3): the hosted reader
-/// over a `ReaderHarness` whose tracker writes to `FakeReadingSessionRepository` on a `ManualMillis`
-/// clock; the host overrides the scene phase.
+/// The reader's session tracker wired to `ReaderReady`'s lifecycle (Plan 4D Differs 3): the hosted
+/// reader over a `ReaderHarness` whose tracker writes to `FakeReadingSessionRepository` on a
+/// `ManualMillis` clock. The rules themselves (the app's activity, shown and hidden) are
+/// `ReaderViewModelLifecycleTests`'; these pin only what the view triggers.
 extension ReaderScreenTests {
     private static let t0: Int64 = 1_700_000_000_000
 
     @Observable
     final class SessionModel {
-        var phase: ScenePhase
         var shown = true
         var left = 0
-        init(phase: ScenePhase) { self.phase = phase }
     }
 
     /// The reader under `model`: the harness's view model, taken by `ReaderScreen` when it first appears
@@ -500,7 +505,6 @@ extension ReaderScreenTests {
                 ) {
                     model.left += 1
                 }
-                .environment(\.scenePhase, model.phase)
             }
         }
 
@@ -514,7 +518,7 @@ extension ReaderScreenTests {
                 parse: ParseBookUseCase(
                     parsers: [], environment: ParserEnvironment(filesDir: root, cacheDir: root), crashReporter: .none),
                 preferences: preferences, appearance: LiveAppearance(preferences: preferences),
-                pictureSizes: PictureSizes())
+                pictureSizes: PictureSizes(), appActivity: FakeAppActivity())
         }
     }
 
@@ -529,8 +533,7 @@ extension ReaderScreenTests {
             let clock = clock
             return ReaderSessionTracker(
                 uri: uri, repository: repository, now: { clock.now },
-                background: RecordingBackgroundWork(log: EventLog()), crashReporter: .none,
-                notifications: NotificationCenter())
+                background: RecordingBackgroundWork(log: EventLog()), crashReporter: .none)
         }
 
         /// (startedAt, durationSeconds) of every stored session.
@@ -545,85 +548,6 @@ extension ReaderScreenTests {
         try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in try await body(host, tree) }
     }
 
-    @Test("a session runs while the book shows and the scene is not in the background: inactive changes nothing, background ends it, active starts the next, leaving ends that one", .timeLimit(.minutes(1)))
-    func sessionLifecycle() async throws {
-        let files = try ReaderTestFiles()
-        defer { files.close() }
-        let rig = SessionRig()
-        let harness = try ReaderHarness(
-            files: files, results: [.success(Self.book("book-a"))], makeSessions: { rig.make($0) })
-        let model = SessionModel(phase: .active)
-        let tracker = try #require(harness.viewModel.sessions)
-        try await Self.hostSessions(harness, model: model) { host, tree in
-            await tree.settle { _ in Self.controller(in: host) != nil && tracker.startedAt != nil }
-            #expect(tracker.startedAt == Self.t0)
-
-            rig.clock.now = Self.t0 + 20_000
-            model.phase = .inactive
-            await tree.settle(passes: 40)
-            #expect(tracker.startedAt == Self.t0)
-            #expect(rig.repository.calls.isEmpty)
-
-            rig.clock.now = Self.t0 + 40_000
-            model.phase = .background
-            await tree.settle { _ in !rig.repository.recorded.isEmpty }
-            // The overridden scene phase reaches ReaderReady (else this whole suite tests nothing).
-            try #require(rig.spans == [[Self.t0, 40]], "the scene phase override did not reach the reader")
-            #expect(tracker.startedAt == nil)
-
-            model.phase = .active
-            await tree.settle { _ in tracker.startedAt != nil }
-            #expect(tracker.startedAt == Self.t0 + 40_000)
-
-            rig.clock.now = Self.t0 + 100_000
-            model.shown = false
-            await tree.settle { _ in rig.repository.recorded.count == 2 }
-            #expect(rig.spans == [[Self.t0, 40], [Self.t0 + 40_000, 60]])
-            #expect(model.left == 1, "didLeave ran \(model.left) times")
-            #expect(harness.viewModel.hasLeft)
-        }
-    }
-
-    @Test("a book that becomes ready while the scene is in the background starts no session until it is active", .timeLimit(.minutes(1)))
-    func sessionReadyInBackground() async throws {
-        let files = try ReaderTestFiles()
-        defer { files.close() }
-        let rig = SessionRig()
-        let harness = try ReaderHarness(
-            files: files, results: [.success(Self.book("book-a"))], makeSessions: { rig.make($0) })
-        let model = SessionModel(phase: .background)
-        let tracker = try #require(harness.viewModel.sessions)
-        try await Self.hostSessions(harness, model: model) { host, tree in
-            await tree.settle { _ in Self.controller(in: host) != nil }
-            try #require(Self.controller(in: host) != nil, "precondition: the book is shown")
-            #expect(tracker.startedAt == nil)
-
-            rig.clock.now = Self.t0 + 5_000
-            model.phase = .active
-            await tree.settle { _ in tracker.startedAt != nil }
-            #expect(tracker.startedAt == Self.t0 + 5_000)
-        }
-    }
-
-    @Test("a reader with no translation model records the language \"und\"", .timeLimit(.minutes(1)))
-    func sessionLanguageWithoutTranslation() async throws {
-        let files = try ReaderTestFiles()
-        defer { files.close() }
-        let rig = SessionRig()
-        let harness = try ReaderHarness(
-            files: files, results: [.success(Self.book("book-a"))], makeSessions: { rig.make($0) })
-        let model = SessionModel(phase: .active)
-        let tracker = try #require(harness.viewModel.sessions)
-        try await Self.hostSessions(harness, model: model) { host, tree in
-            await tree.settle { _ in Self.controller(in: host) != nil && tracker.startedAt != nil }
-            rig.clock.now = Self.t0 + 20_000
-            model.shown = false
-            await tree.settle { _ in !rig.repository.recorded.isEmpty }
-            #expect(rig.repository.recorded.map(\.sourceLang) == ["und"])
-            #expect(rig.repository.recorded.map(\.bookTitle) == ["book-a"])
-        }
-    }
-
     @Test("the Bookmarks sheet over the reader keeps the session running", .timeLimit(.minutes(1)))
     func sessionRunsUnderASheet() async throws {
         let files = try ReaderTestFiles()
@@ -634,7 +558,7 @@ extension ReaderScreenTests {
             files: files, results: [.success(Self.book("book-a"))],
             makeBookmarks: { ReaderBookmarks(uri: $0, repository: bookmarks, crashReporter: .none) },
             makeSessions: { rig.make($0) })
-        let model = SessionModel(phase: .active)
+        let model = SessionModel()
         let tracker = try #require(harness.viewModel.sessions)
         try await Self.hostSessions(harness, model: model) { host, tree in
             await tree.settle { _ in
@@ -682,7 +606,7 @@ struct ReaderScreenSessionLanguageTests {
                 let harness = try ReaderHarness(
                     files: files, results: [.success(Self.runBook)], preferences: preferences, live: translationRig.live,
                     makeTranslation: { translationRig.model($0) }, makeSessions: { rig.make($0) })
-                let model = ReaderScreenTests.SessionModel(phase: .active)
+                let model = ReaderScreenTests.SessionModel()
                 let tracker = try #require(harness.viewModel.sessions)
                 made = harness.viewModel
                 let translation = try #require(harness.viewModel.translation)

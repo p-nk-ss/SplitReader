@@ -5,8 +5,9 @@ import Testing
 @testable import Mirrolit
 
 /// The open reader's lifecycle rules on `ReaderViewModel` itself (the reader-module design's rules
-/// 1–6 and the bars' part of 8): the bars and their reactions to the bubble, the banner and the
-/// sheets, the selection's closing, the VoiceOver announcements. No hosting: an injected `ManualClock`, VoiceOver probe and announcer.
+/// 1–9): the bars and their reactions to the bubble, the banner and the sheets, the selection's
+/// closing, the VoiceOver announcements, the app's activity, the sessions, shown and hidden. No
+/// hosting: an injected `ManualClock`, VoiceOver probe, announcer and `FakeAppActivity`.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ReaderViewModelLifecycleTests {
@@ -31,13 +32,16 @@ struct ReaderViewModelLifecycleTests {
 
     /// A view model over `rig`'s translation; `book` loaded through it unless nil (the bars need no
     /// book; a model never opened takes `receive`d states without an engine writing over them).
+    /// With `sessions`, its tracker writes there; the app's activity is `activity`.
     private static func reader(
         _ rig: TranslationRig, files: ReaderTestFiles, book: Book? = runBook, clock: ManualClock,
-        announcements: Announcements = Announcements(), voiceOver: @escaping @MainActor () -> Bool = { false }
+        announcements: Announcements = Announcements(), voiceOver: @escaping @MainActor () -> Bool = { false },
+        sessions: Sessions? = nil, activity: FakeAppActivity = FakeAppActivity()
     ) async throws -> ReaderViewModel {
         let h = try ReaderHarness(
             files: files, results: [.success(book ?? runBook)], preferences: rig.preferences, live: rig.live,
-            makeTranslation: { rig.model($0) }, clock: clock, voiceOverRunning: voiceOver,
+            makeTranslation: { rig.model($0) }, makeSessions: sessions.map { sessions in { sessions.make($0) } },
+            activity: activity, clock: clock, voiceOverRunning: voiceOver,
             announce: { announcements.texts.append($0) })
         if book != nil { await h.viewModel.load() }
         return h.viewModel
@@ -227,9 +231,9 @@ struct ReaderViewModelLifecycleTests {
     func everySheetIsListed() {
         let kinds = ReaderSheet.allCases.map(Self.kind)
         #expect(kinds.count == Set(kinds).count)
-        #expect(Set(kinds) == [
-            "display", "chapters", "bookmarks", "translator", "languages-source", "languages-target",
-        ])
+        #expect(Set(kinds) == Set(
+            ["display", "chapters", "bookmarks", "translator"]
+                + LanguagePickerTab.allCases.map { Self.kind(.languages($0)) }))
     }
 
     @Test("a sheet opening clears the selection and pauses the bars; every sheet closed starts the full 3.5 s; Bookmarks makes the list report its place", arguments: ReaderSheet.allCases)
@@ -343,8 +347,8 @@ struct ReaderViewModelLifecycleTests {
 
     // MARK: - The bubble's actions and the list's flush
 
-    @Test("the bubble's Close clears the selection; flushPosition makes the list report its place, once per call")
-    func closeSelectionAndFlush() async throws {
+    @Test("the bubble's Close clears the selection")
+    func closeSelection() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let files = try ReaderTestFiles()
             defer { files.close() }
@@ -355,11 +359,6 @@ struct ReaderViewModelLifecycleTests {
             try #require(translation.selection != nil)
             viewModel.closeSelection()
             #expect(translation.selection == nil)
-
-            #expect(viewModel.flushToken == 0)
-            viewModel.flushPosition()
-            viewModel.flushPosition()
-            #expect(viewModel.flushToken == 2)
         }
     }
 
@@ -413,6 +412,259 @@ struct ReaderViewModelLifecycleTests {
                 "Translation failed. No network",
             ])
         }
+    }
+
+    // MARK: - Rules 7–9: the app's activity, shown and hidden
+
+    nonisolated private static let t0: Int64 = 1_700_000_000_000
+
+    /// A clock that runs `onRead` on the main actor each time it is read: the tracker reads it once
+    /// when a session starts and once when it ends, so `onRead` sees the moment of each.
+    final class ProbedClock: @unchecked Sendable {
+        let millis = ManualMillis(ReaderViewModelLifecycleTests.t0)
+        /// Set and read on the main actor only.
+        var onRead: (@MainActor () -> Void)?
+
+        var now: Int64 {
+            MainActor.assumeIsolated { onRead?() }
+            return millis.now
+        }
+    }
+
+    /// The reader's sessions: their repository, their probed clock, the tracker factory.
+    final class Sessions: Sendable {
+        let repository = FakeReadingSessionRepository()
+        let clock = ProbedClock()
+
+        @MainActor
+        func make(_ uri: String) -> ReaderSessionTracker {
+            let clock = clock
+            return ReaderSessionTracker(
+                uri: uri, repository: repository, now: { clock.now },
+                background: RecordingBackgroundWork(log: EventLog()), crashReporter: .none)
+        }
+
+        func at(_ seconds: Int64) { clock.millis.now = ReaderViewModelLifecycleTests.t0 + seconds * 1000 }
+
+        /// (startedAt, durationSeconds) of every stored session.
+        var spans: [[Int64]] { repository.recorded.map { [$0.startedAt, Int64($0.durationSeconds)] } }
+    }
+
+    /// The translation has heard the background (ruling R7): a non-persistent failure arriving now is
+    /// not shown. A probe: it writes that failure.
+    private static func heardBackground(_ translation: ReaderTranslationModel) -> Bool {
+        translation.receive(TranslationUpdate(state: transient))
+        return translation.banner == .none
+    }
+
+    @Test("rule 7: while shown, will-resign-active only makes the list report its place: the session runs on, the translation does not hear the background")
+    func inactiveOnlyFlushes() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let sessions = Sessions()
+            let activity = FakeAppActivity()
+            let viewModel = try await Self.reader(
+                rig, files: files, clock: ManualClock(), sessions: sessions, activity: activity)
+            let translation = try #require(viewModel.translation)
+            let tracker = try #require(viewModel.sessions)
+            viewModel.shown()
+            try #require(tracker.startedAt == Self.t0, "precondition: the session runs")
+            sessions.at(20)
+
+            activity.send(.resignedActive)
+            #expect(viewModel.flushToken == 1)
+            #expect(tracker.startedAt == Self.t0, "inactive ended the session")
+            #expect(sessions.repository.calls.isEmpty)
+            #expect(!Self.heardBackground(translation), "inactive told the translation the app went to the background")
+        }
+    }
+
+    @Test("rule 7: while shown, entering the background makes the list report its place, tells the translation, then ends the session, in that order")
+    func backgroundFlushesThenBackgroundsThenEnds() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let sessions = Sessions()
+            let activity = FakeAppActivity()
+            let viewModel = try await Self.reader(
+                rig, files: files, clock: ManualClock(), sessions: sessions, activity: activity)
+            let translation = try #require(viewModel.translation)
+            let tracker = try #require(viewModel.sessions)
+            viewModel.shown()
+            sessions.at(30)
+            let log = EventLog()
+            sessions.clock.onRead = {
+                log.add("end flushes=\(viewModel.flushToken) backgrounded=\(Self.heardBackground(translation))")
+            }
+
+            activity.send(.enteredBackground)
+            sessions.clock.onRead = nil
+            #expect(log.all == ["end flushes=1 backgrounded=true"])
+            #expect(tracker.startedAt == nil)
+            #expect(viewModel.flushToken == 1)
+            await eventually { !sessions.repository.recorded.isEmpty }
+            #expect(sessions.spans == [[Self.t0, 30]])
+        }
+    }
+
+    @Test("rule 7: while shown, becoming active tells the translation, then starts the next session; nothing is flushed")
+    func activeForegroundsThenStarts() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let sessions = Sessions()
+            let activity = FakeAppActivity()
+            let viewModel = try await Self.reader(
+                rig, files: files, clock: ManualClock(), sessions: sessions, activity: activity)
+            let translation = try #require(viewModel.translation)
+            let tracker = try #require(viewModel.sessions)
+            viewModel.shown()
+            sessions.at(30)
+            activity.send(.resignedActive, .enteredBackground)
+            await eventually { !sessions.repository.recorded.isEmpty }
+            let flushes = viewModel.flushToken
+            let retries = translation.engineRetries
+            sessions.at(100)
+            let log = EventLog()
+            // Back from the background the translation asks its engine again (R7): that is how it heard.
+            sessions.clock.onRead = { log.add("start retries=\(translation.engineRetries - retries)") }
+
+            activity.send(.becameActive)
+            sessions.clock.onRead = nil
+            #expect(log.all == ["start retries=1"])
+            #expect(tracker.startedAt == Self.t0 + 100_000)
+            #expect(viewModel.flushToken == flushes, "becoming active made the list report its place")
+            sessions.at(160)
+            viewModel.hidden()
+            await eventually { sessions.repository.recorded.count == 2 }
+            #expect(sessions.spans == [[Self.t0, 30], [Self.t0 + 100_000, 60]])
+        }
+    }
+
+    @Test("rule 8: a book shown while the app is in the background starts no session until it is active")
+    func shownInBackgroundStartsWhenActive() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let sessions = Sessions()
+        let activity = FakeAppActivity(phase: .background)
+        let h = try ReaderHarness(
+            files: files, results: [.success(plainBook())], makeSessions: { sessions.make($0) }, activity: activity)
+        await h.viewModel.load()
+        let tracker = try #require(h.viewModel.sessions)
+        h.viewModel.shown()
+        #expect(tracker.startedAt == nil, "a session started in the background")
+
+        sessions.at(5)
+        activity.send(.becameActive)
+        #expect(tracker.startedAt == Self.t0 + 5_000)
+    }
+
+    @Test("rule 7: the app's activity before shown() and after hidden() makes no flush and reaches no translation")
+    func activityOutsideShown() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let activity = FakeAppActivity()
+            let viewModel = try await Self.reader(rig, files: files, clock: ManualClock(), activity: activity)
+            let translation = try #require(viewModel.translation)
+            let retries = translation.engineRetries
+
+            activity.send(.resignedActive, .enteredBackground, .becameActive)
+            #expect(viewModel.flushToken == 0, "flushed before the book was shown")
+            #expect(translation.engineRetries == retries, "the translation heard the return before the book was shown")
+            #expect(!Self.heardBackground(translation), "the translation heard the background before the book was shown")
+
+            viewModel.shown()
+            viewModel.hidden()
+            try #require(viewModel.flushToken == 1, "precondition: hidden() flushed once")
+            activity.send(.resignedActive, .enteredBackground, .becameActive)
+            #expect(viewModel.flushToken == 1, "flushed after the book was hidden")
+        }
+    }
+
+    @Test("rule 7: will-terminate after hidden() still waits for the session's write, held by the database")
+    func terminateAfterHiddenWaitsForTheWrite() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let sessions = Sessions()
+        let gate = Gate()
+        sessions.repository.recordGate = gate
+        let activity = FakeAppActivity()
+        let h = try ReaderHarness(
+            files: files, results: [.success(plainBook())], makeSessions: { sessions.make($0) }, activity: activity)
+        await h.viewModel.load()
+        h.viewModel.shown()
+        sessions.at(30)
+        h.viewModel.hidden()
+        await eventually { gate.reached }
+        try #require(sessions.repository.recorded.isEmpty, "precondition: the write waits at the gate")
+
+        // Let the write through 300 ms from now, from another thread: will-terminate is waiting by then
+        // (its bound is 2 s), and returns only after the row is stored.
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(300)) { gate.open() }
+        activity.send(.terminating)
+        #expect(sessions.spans == [[Self.t0, 30]], "will-terminate returned before the write in flight was stored")
+    }
+
+    @Test("rule 9: hidden() reports the place, ends the session, then closes the translation and calls onLeft; onLeft again after a later save")
+    func hiddenEndsSessionThenLeaves() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let sessions = Sessions()
+            let viewModel = try await Self.reader(rig, files: files, clock: ManualClock(), sessions: sessions)
+            let translation = try #require(viewModel.translation)
+            var left = 0
+            viewModel.onLeft = { left += 1 }
+            viewModel.shown()
+            sessions.at(40)
+            let log = EventLog()
+            sessions.clock.onRead = {
+                log.add("end flushes=\(viewModel.flushToken) closed=\(translation.isClosed) left=\(viewModel.hasLeft)")
+            }
+
+            viewModel.hidden()
+            sessions.clock.onRead = nil
+            #expect(log.all == ["end flushes=1 closed=false left=false"])
+            #expect(translation.isClosed)
+            #expect(viewModel.hasLeft)
+            #expect(left == 1)
+            await eventually { !sessions.repository.recorded.isEmpty }
+            #expect(sessions.spans == [[Self.t0, 40]])
+            #expect(sessions.repository.recorded.map(\.sourceLang) == ["en"])
+
+            viewModel.onReadingPositionChanged(ReadingPosition(chapter: 0, paragraph: 0, offset: 5))
+            #expect(left == 2, "a save after hidden() did not call onLeft again")
+        }
+    }
+
+    @Test("rule 8: the session reads the view model's own place and language (\"und\" without a translation); shown again after hidden(), a new session starts")
+    func sessionReadsTheViewModel() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let sessions = Sessions()
+        let h = try ReaderHarness(
+            files: files, results: [.success(plainBook())], makeSessions: { sessions.make($0) })
+        await h.viewModel.load()
+        let book = try #require(h.content?.book)
+        let tracker = try #require(h.viewModel.sessions)
+        let place = ReadingPosition(chapter: 1, paragraph: 2, offset: 0)
+        let advanced = book.paragraphsAdvanced(from: .START, to: place)
+        try #require(advanced > 0)
+        h.viewModel.shown()
+        h.viewModel.onReadingPositionChanged(place)
+        sessions.at(20)
+        h.viewModel.hidden()
+        await eventually { !sessions.repository.recorded.isEmpty }
+        #expect(sessions.repository.recorded.map(\.sourceLang) == ["und"])
+        #expect(sessions.repository.recorded.map(\.bookTitle) == [book.title])
+        #expect(sessions.repository.recorded.map(\.paragraphsRead) == [advanced])
+
+        // A tab switch under the reader: shown again on the same view model.
+        sessions.at(50)
+        h.viewModel.shown()
+        #expect(tracker.startedAt == Self.t0 + 50_000, "shown again started no session")
     }
 }
 #endif
