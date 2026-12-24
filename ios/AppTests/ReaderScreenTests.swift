@@ -4,13 +4,19 @@ import Testing
 import UIKit
 @testable import Mirrolit
 
-/// `ReaderScreen` in a SwiftUI host: another `uri` opens another book, and the old book's list
-/// reports its last place to the old book as it goes.
+/// `ReaderScreen` in a SwiftUI host: the wiring only. The ordering rules live in `ReaderViewModel`
+/// and are pinned there (`ReaderViewModelLifecycleTests`); these check that the view's triggers reach
+/// it — another item opens another book (the old book's list reports its last place to the old
+/// book as it goes), the bookmarks are followed before any sheet, opening Bookmarks reaches the
+/// list's flush, Back while loading closes, and the bubble's Listen / Close through the
+/// accessibility tree.
 @MainActor
 struct ReaderScreenTests {
     @Observable
     final class Model {
         var uri = "book-a"
+        /// The pushed reader's item (`PushedHost`).
+        var opened: String?
         var made: [String] = []
         var left = 0
     }
@@ -28,7 +34,30 @@ struct ReaderScreenTests {
             filePath: title)
     }
 
-    @Test("another uri opens another book; the old book's last place is saved under the old uri")
+    /// The Library's shape (and the Catalog's): one `NavigationStack` pushing the reader with
+    /// `navigationDestination(item:)`. Another item while the reader shows reuses the pushed
+    /// `ReaderScreen` (its `task(id:)` replaces the view model) rather than building another.
+    struct PushedHost: View {
+        @Bindable var model: Model
+        let live: LiveAppearance
+        let make: (String) -> ReaderViewModel
+
+        var body: some View {
+            NavigationStack {
+                Text("Shelf").navigationDestination(item: $model.opened) { uri in
+                    ReaderScreen(uri: uri, makeViewModel: make, appearance: live) { model.left += 1 }
+                }
+            }
+        }
+    }
+
+    private static func navigation(_ view: UIViewController) -> UINavigationController? {
+        if let c = view as? UINavigationController { return c }
+        for child in view.children { if let c = navigation(child) { return c } }
+        return nil
+    }
+
+    @Test("another item while the reader is pushed opens another book in the same screen: the old book's last place is saved under the old uri, and its speech stopped before the new view model is made")
     func uriChangeOpensOtherBook() async throws {
         let files = try ReaderTestFiles()
         defer { files.close() }
@@ -56,7 +85,7 @@ struct ReaderScreenTests {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
-        let host = UIHostingController(rootView: Host(model: model, live: live) { uri in
+        let host = UIHostingController(rootView: PushedHost(model: model, live: live) { uri in
             model.made.append(uri)
             if uri == "book-b" { oldSpeechBeforeNewBook = speeches["book-a"]?.calls }
             let synthesizer = FakeSpeechSynthesizer()
@@ -79,8 +108,10 @@ struct ReaderScreenTests {
         }
         func shownTitle() -> String? { Self.controller(in: host)?.content.book.title }
 
+        model.opened = "book-a"
         for _ in 0..<100 where shownTitle() == nil { await settle() }
         #expect(shownTitle() == "book-a")
+        try #require(Self.navigation(host)?.viewControllers.count == 2, "precondition: the reader is pushed")
         let list = try #require(Self.controller(in: host))
         list.scrollViewWillBeginDragging(list.collectionView)
         list.collectionView.contentOffset.y += 600
@@ -89,7 +120,7 @@ struct ReaderScreenTests {
         #expect(seen != .START)
         try #require(speeches["book-a"]?.calls == [], "precondition: nothing stopped the speech yet")
 
-        model.uri = "book-b"
+        model.opened = "book-b"
         for _ in 0..<100 where shownTitle() != "book-b" { await settle() }
 
         #expect(model.made == ["book-a", "book-b"])
@@ -97,7 +128,9 @@ struct ReaderScreenTests {
         #expect(preferences.getReadingPosition("book-a") == seen)
         #expect(preferences.getReadingPosition("book-b") == .START)
         #expect(model.left >= 1)  // the old book's screen part went: the Library hears of it
-        // The old book's speech was cut before the new book's view model was made.
+        // The old book's speech was cut before the new book's view model was made: by the same
+        // ReaderScreen's `.task(id:)` (its `viewModel` state kept A). A rebuilt screen (seen with
+        // `.id(uri)` on it) makes B first and stops A only in the old screen's `onDisappear`.
         #expect(oldSpeechBeforeNewBook == [.stop])
         #expect(speeches["book-b"]?.calls == [])
     }
@@ -433,8 +466,9 @@ struct ReaderScreenSpeechTests {
 
 /// The reader's session tracker wired to `ReaderReady`'s lifecycle (Plan 4D Differs 3): the hosted
 /// reader over a `ReaderHarness` whose tracker writes to `FakeReadingSessionRepository` on a
-/// `ManualMillis` clock. The rules themselves (the app's activity, shown and hidden) are
-/// `ReaderViewModelLifecycleTests`'; these pin only what the view triggers.
+/// `ManualMillis` clock. The rules themselves (the app's activity, shown and hidden, the session's
+/// place and language) are `ReaderViewModelLifecycleTests`'; this pins only the wiring no module
+/// test can: a sheet presented over the reader does not make SwiftUI hide it (no `hidden()`).
 extension ReaderScreenTests {
     private static let t0: Int64 = 1_700_000_000_000
 
@@ -497,9 +531,6 @@ extension ReaderScreenTests {
                 uri: uri, repository: repository, now: { clock.now },
                 background: RecordingBackgroundWork(log: EventLog()), crashReporter: .none)
         }
-
-        /// (startedAt, durationSeconds) of every stored session.
-        var spans: [[Int64]] { repository.recorded.map { [$0.startedAt, Int64($0.durationSeconds)] } }
     }
 
     /// `harness`'s reader hosted under `model` while `body` runs.
@@ -537,57 +568,3 @@ extension ReaderScreenTests {
         }
     }
 }
-
-#if DEBUG
-/// The session's language from the reader's real translation model (`TranslationRig`).
-@MainActor
-@Suite(.timeLimit(.minutes(1)))
-struct ReaderScreenSessionLanguageTests {
-    /// Kotlin's `runBook` (as `ReaderSelectionModelTests`): an English book.
-    private static let runBook = Book(
-        title: "T", author: "A",
-        chapters: [Chapter(index: 0, title: "C0", paragraphs: ["run fast now", "walk slowly home", "sit down here"])],
-        filePath: "book")
-
-    private static func controller(in view: UIViewController) -> ReaderListController? {
-        if let c = view as? ReaderListController { return c }
-        for child in view.children { if let c = controller(in: child) { return c } }
-        return nil
-    }
-
-    @Test("the session's language is the translation model's source at the end")
-    func sessionLanguageFromTheTranslation() async throws {
-        let preferences = FakeReadingPreferences()
-        preferences.setTargetLanguage(.german)
-        try await withTranslationRig(preferences: preferences) { translationRig in
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            weak var made: ReaderViewModel?
-            do {
-                let rig = ReaderScreenTests.SessionRig()
-                let harness = try ReaderHarness(
-                    files: files, results: [.success(Self.runBook)], preferences: preferences, live: translationRig.live,
-                    makeTranslation: { translationRig.model($0) }, makeSessions: { rig.make($0) })
-                let model = ReaderScreenTests.SessionModel()
-                let tracker = try #require(harness.viewModel.sessions)
-                made = harness.viewModel
-                let translation = try #require(harness.viewModel.translation)
-                let host = UIHostingController(rootView: ReaderScreenTests.SessionHost(model: model, harness: harness))
-                try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
-                    await tree.settle { _ in Self.controller(in: host) != nil && tracker.startedAt != nil }
-                    try #require(translation.translatable && translation.source == .english, "precondition: an English book")
-                    rig.clock.now += 20_000
-                    model.shown = false
-                    await tree.settle { _ in !rig.repository.recorded.isEmpty }
-                    #expect(rig.repository.recorded.map(\.sourceLang) == [translation.source?.code])
-                    #expect(rig.repository.recorded.map(\.sourceLang) == ["en"])
-                }
-            }
-            for _ in 0..<300 where made != nil { try? await Task.sleep(for: .milliseconds(10)) }
-            // Precondition of the rig's own check that its composition was let go.
-            try #require(made == nil, "precondition: the reader's view model outlived its screen")
-        }
-    }
-}
-#endif
-

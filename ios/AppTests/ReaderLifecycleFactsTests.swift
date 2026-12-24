@@ -7,7 +7,8 @@ import UIKit
 #if DEBUG
 /// Facts about how the open reader is left, pinned before its lifecycle moves into
 /// `ReaderViewModel` (Task 0 of the reader-module plan): the reader in a tab's navigation stack,
-/// the tab switched under it as `RootTabs.onOpenURL` does (`selection = .library`).
+/// the tab switched under it as `RootTabs.onOpenURL` does (`selection = .library`). F4 (another
+/// item reuses the pushed `ReaderScreen`) is pinned by `ReaderScreenTests.uriChangeOpensOtherBook`.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ReaderLifecycleFactsTests {
@@ -207,86 +208,42 @@ struct ReaderLifecycleFactsTests {
         #expect(stayed.requestsAfterReturn > 0)
     }
 
-    // MARK: - F4
-
-    @Observable
-    final class Opened {
-        var uri: String?
-    }
-
-    /// The Library's shape: one `NavigationStack` pushing the reader with `navigationDestination(item:)`.
-    struct StackHost: View {
-        @Bindable var opened: Opened
-        let live: LiveAppearance
-        let make: (String) -> ReaderViewModel
-
-        var body: some View {
-            NavigationStack {
-                Text("Shelf").navigationDestination(item: $opened.uri) { uri in
-                    ReaderScreen(uri: uri, makeViewModel: make, appearance: live)
-                }
-            }
-        }
-    }
-
-    static func navigation(_ view: UIViewController) -> UINavigationController? {
-        if let c = view as? UINavigationController { return c }
-        for child in view.children { if let c = navigation(child) { return c } }
-        return nil
-    }
-
-    @Test("F4: another item while the reader shows reuses the pushed ReaderScreen: its task(id:) replaces the view model")
-    func otherItemReusesReaderScreen() async throws {
-        let files = try ReaderTestFiles()
-        defer { files.close() }
+    /// V1: the tab flipped away and straight back, the return started the moment the first of the
+    /// two `onDisappear`s has run (their order, and whether the other lands after the return's
+    /// `onAppear`, is SwiftUI's). Whatever the order, the shown reader ends with an open translation.
+    @Test("V1: a fast tab flip (back at the first onDisappear) ends with the reader shown and its translation open")
+    func fastTabFlipEndsOpen() async throws {
         let preferences = FakeReadingPreferences()
-        let books = files.root.appendingPathComponent("books", isDirectory: true)
-        try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
-        for name in ["book-a", "book-b"] {
-            try Data("a book".utf8).write(to: books.appendingPathComponent("\(name).epub"))
-        }
-        func book(_ title: String) -> Book {
-            Book(title: title, author: "A", chapters: [Chapter(index: 0, title: "One", paragraphs: prose(40))], filePath: title)
-        }
-        let parse = ParseBookUseCase(
-            parsers: [ScriptedBookParser([.success(book("book-a")), .success(book("book-b"))])],
-            environment: ParserEnvironment(
-                filesDir: files.root.appendingPathComponent("files", isDirectory: true),
-                cacheDir: files.root.appendingPathComponent("cache", isDirectory: true)),
-            crashReporter: .none)
-        let live = LiveAppearance(preferences: preferences)
-        let bookFiles = FakeBookFiles(root: files.root)
-        let opened = Opened()
-        var made: [String] = []
-        var speeches: [String: FakeSpeechSynthesizer] = [:]
-        var oldSpeechWhenNewMade: [FakeSpeechSynthesizer.Call]?
-        let host = UIHostingController(rootView: StackHost(opened: opened, live: live) { uri in
-            made.append(uri)
-            if uri == "book-b" { oldSpeechWhenNewMade = speeches["book-a"]?.calls }
+        preferences.setTargetLanguage(.german)
+        try await withTranslationRig(preferences: preferences) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let files = try ReaderTestFiles()
+            defer { files.close() }
             let synthesizer = FakeSpeechSynthesizer()
-            speeches[uri] = synthesizer
-            return ReaderViewModel(
-                uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
-                pictureSizes: PictureSizes(),
-                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
-                appActivity: FakeAppActivity())
-        })
-        try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
-            opened.uri = "book-a"
-            await tree.settle { _ in Self.controller(in: host)?.content.book.title == "book-a" }
-            let navigation = try #require(Self.navigation(host))
-            try #require(navigation.viewControllers.count == 2, "precondition: the reader is pushed")
-            try #require(speeches["book-a"]?.calls == [], "precondition: nothing stopped A's speech yet")
+            let made = Made()
+            let tabs = Tabs()
+            try await Self.hosted(rig: rig, files: files, synthesizer: synthesizer, made: made, tabs: tabs) { host, tree in
+                tabs.opened = "book-a"
+                await tree.settle { _ in Self.controller(in: host) != nil && made.viewModel?.translation?.snapshot.text(0, 0) != "" }
+                let viewModel = try #require(made.viewModel)
+                let first = try #require(viewModel.translation)
+                let list = try #require(Self.controller(in: host))
 
-            opened.uri = "book-b"
-            await tree.settle { _ in Self.controller(in: host)?.content.book.title == "book-b" }
-            try #require(Self.controller(in: host)?.content.book.title == "book-b", "precondition: B is shown")
-            try #require(made == ["book-a", "book-b"], "precondition: one view model per book: \(made)")
+                tabs.selection = .library
+                let left = await tree.settle { _ in viewModel.hasLeft || !synthesizer.calls.isEmpty }
+                try #require(left, "precondition: an onDisappear ran")
+                tabs.selection = .catalog
+                await tree.settle { _ in
+                    list.viewIfLoaded?.window != nil && viewModel.translation !== first
+                        && viewModel.translation?.isClosed == false
+                }
+                await viewModel.lastReopen?.value
+                _ = await tree.settle(passes: 40)
 
-            // A's speech was stopped before B's view model was made: by the same ReaderScreen's
-            // `.task(id:)` (its `viewModel` state kept A). A rebuilt screen (seen with `.id(uri)` on
-            // it) makes B first and stops A only in the old screen's `onDisappear`, afterwards.
-            #expect(oldSpeechWhenNewMade == [.stop], "A's speech when B was made: \(String(describing: oldSpeechWhenNewMade))")
+                try #require(list.viewIfLoaded?.window != nil, "precondition: the reader is on screen again")
+                let current = try #require(viewModel.translation)
+                #expect(!current.isClosed, "the shown reader's translation is closed after a fast tab flip")
+            }
         }
     }
 }

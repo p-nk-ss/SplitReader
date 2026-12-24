@@ -152,6 +152,53 @@ place (`ReadingPosition`, per book in the `reading_progress` suite), and the rea
 the app-wide `LiveAppearance` (`App/Theme`), changed from the reader's Display sheet or Settings
 "Reading".
 
+**One module for the open reader.** `ReaderViewModel` owns every lifecycle and ordering rule of the
+open reader; the views forward SwiftUI's triggers and render its state (`ReaderScreen` has no
+`.onChange` and reads no `scenePhase`). Triggers: `shown()` (`ReaderReady.onAppear`), `whileShown()`
+(`ReaderReady.task`), `hidden()` (`ReaderReady.onDisappear`) and `close()` (`ReaderScreen.onDisappear`
+and `.task(id:)` before another book's view model is made). Intentions: `tapped()`, `showBars()`,
+`open(_:)`, `listen()`, `save()`, `retrySelection()`, `closeSelection()`. State: `barsVisible`
+(the bars, `ReaderBars`, held inside it), `flushToken`, `bubble`, `listSelection`, `noticeText`,
+`isCurrentBookmarked`, and two-way `sheet` and `wordHighlight`. Its rules, each with a test in
+`AppTests/ReaderViewModelLifecycleTests.swift` (no hosting: a `ManualClock`, a VoiceOver probe, an
+announcer recorder, `FakeAppActivity`):
+
+1. A tap closes a shown selection, otherwise toggles the bars; never both.
+2. `sheet` nil → a sheet: the selection is cleared, then the bars pause (`.bookmarks` also makes the
+   list report its place); → nil: the bars' full 3.5 s start again. At the write itself, so SwiftUI's
+   drag-dismiss counts too.
+3. iOS's own download sheet opening clears the selection and does not pause the bars.
+4. "Word highlight on tap" turned off clears the selection.
+5. The bubble shown pauses the bars; a persistent failure or System's needs-download card holds them.
+   Both are heard synchronously from the translation model (`onSelectionChange`, `onBannerChange`:
+   every write, in order), so the state present when the book is shown counts at once.
+6. VoiceOver hears the bubble and a new failure or needs-download banner through the injected
+   announcer, once per change, from the moment the book is shown.
+7. The app's activity comes from one source, `AppActivity` (see "Reading sessions"), delivered
+   synchronously. While shown: any phase but active makes the list report its place; the background
+   then tells the translation (`backgrounded`), then ends the session; becoming active tells the
+   translation (`foregrounded`), then starts the session. The background and terminate reach the
+   session tracker for the view model's whole life.
+8. `shown()` starts the bars (once), then the session (unless the app is in the background), with
+   the view model's own place and language.
+9. `hidden()` makes the list report its place (on a tab switch this is the only report: the list is
+   not dismantled), ends the session, then closes the translation and calls `onLeave`, again after
+   every later save.
+10. `close()` closes the translation, then stops the speech; idempotent, legal in any state.
+11. Leaving while the book loads or from its failure calls no `onLeave`.
+
+A new sheet is a new `ReaderSheet` case (presented by `ReaderReady`'s one `.sheet(item:)` and its
+exhaustive switch, listed in `ReaderSheet.allCases`): rule 2 then applies to it with nothing to
+remember; the module's tests run every case. Accepted differences from the view-driven reader of
+before: the translation hears the background from UIKit's did-enter-background, about 40 ms before
+SwiftUI's `.background`; VoiceOver announcements are made per write (where SwiftUI coalesced two
+changes in one frame, a rare double announcement now); the needs-download card holds the bars; on a
+return after a tab switch the bars show for the full delay and a persistent failure's card is
+announced again (the fresh translation meets it anew). The hosted `ReaderScreenTests` keep only the
+wiring (another item opening another book in the same pushed screen, the bookmarks followed before
+any sheet, Bookmarks reaching the list's report, Back while loading, a sheet not hiding the reader,
+the bubble's Listen and Close through the accessibility tree).
+
 **Leaving the reader.** `ReaderViewModel` owns the order; the view only forwards SwiftUI's triggers.
 `ReaderScreen`'s `onDisappear` calls `close()` (from any state: the book, its loading, its failure;
 also before `ReaderScreen` makes the view model of another book): the translation closes, then the
@@ -166,9 +213,10 @@ the bars show with the full delay, a new session starts, and a closed translatio
 fresh `ReaderTranslationModel` from the same factory loads the same book (the chosen source, the
 target and the translator come back from the preferences and the settings, translations already
 made from the cache) and replaces the closed one once loaded, starting from the place and the range
-the list shows. A reader never shown again reopens nothing, but until its tab's stack lets it go
-(Back, another book, the end of the process) it keeps its view model and what that holds for its
-whole life: the list, the closed translation (engine shut down, downloads cancelled), the session
+the list shows. A reader hidden by a tab switch and not shown again reopens nothing and keeps its
+view model, with what that holds, until the process ends — Back and another book opened in its
+place both need the reader shown again first (its tab selected), and that return reopens it before
+it can be left. Kept meanwhile: the list, the closed translation (engine shut down, downloads cancelled), the session
 tracker (no session running; a write still in flight is awaited at terminate), the speech
 (stopped), the appearance follower and the app-activity observer (it only passes the background and
 terminate on to the tracker). After Back all of it goes.

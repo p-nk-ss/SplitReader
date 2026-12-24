@@ -1073,8 +1073,10 @@ struct ReaderViewModelLifecycleTests {
             activity.send(.resignedActive, .enteredBackground)  // away: heard by no translation
 
             viewModel.shown()  // shown while the app is in the background
-            // Probed in the turn of the swap (`lastReopen`): a translation arriving later clears the
-            // background flag (R7), so a poll could read it cleared.
+            // Probed as soon as the swap's work ends (`lastReopen`; awaiting it resumes in a later
+            // main-actor job, not in the swap's turn): a translation arriving in between clears the
+            // background flag (R7), so a slow run could fail here falsely — never pass falsely. A
+            // poll would widen that window.
             await viewModel.lastReopen?.value
             let first = try #require(viewModel.translation)
             #expect(Self.heardBackground(first), "a return in the background was not heard by the fresh translation")
