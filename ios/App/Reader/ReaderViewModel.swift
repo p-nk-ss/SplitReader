@@ -20,6 +20,11 @@ import UIKit
 /// and the state present when the book is shown (`shown`) counts at once. VoiceOver hears the
 /// bubble and the banner through the injected announcer, once per change, in order, from the
 /// moment the book is shown.
+///
+/// It owns the one sheet over the reader (`sheet`): one opening clears the selection, then pauses
+/// the bars (Bookmarks also makes the list report its place now, `flushToken`); every sheet closed
+/// starts the bars' full delay again. iOS's own download sheet clears the selection without pausing
+/// the bars, and Display's "Word highlight on tap" turned off clears it too.
 @MainActor
 @Observable
 final class ReaderViewModel {
@@ -56,6 +61,33 @@ final class ReaderViewModel {
     /// model only holds it.
     @ObservationIgnored let sessions: ReaderSessionTracker?
 
+    /// "Word highlight on tap" when the reader opens: on.
+    nonisolated static let wordHighlightAtEntry = true
+
+    /// The one sheet over the reader, nil when none shows (SwiftUI's drag-dismiss writes nil). Every
+    /// write applies the rules at once: nil → a sheet clears the selection, then pauses the bars
+    /// (`.bookmarks` also bumps `flushToken`); a sheet → another changes neither again; → nil starts
+    /// the bars' full delay. A new case needs no rule of its own.
+    var sheet: ReaderSheet? {
+        didSet { sheetChanged(from: oldValue, to: sheet) }
+    }
+
+    /// Display's "Word highlight on tap": on at each reader entry, never stored (Kotlin
+    /// `remember { true }`). Turned off it closes an open selection (the list stops taking long
+    /// presses through `wordHighlightEnabled`).
+    var wordHighlight = ReaderViewModel.wordHighlightAtEntry {
+        didSet {
+            if oldValue, !wordHighlight { translation?.clearSelection() }
+        }
+    }
+
+    /// A command to the list: each change makes it report its place at once (the list's interface
+    /// keeps it a command-as-state).
+    private(set) var flushToken = 0
+
+    /// The paragraph on top is bookmarked (the top bar's button, the Bookmarks sheet's toggle).
+    var isCurrentBookmarked: Bool { bookmarks?.isBookmarked(position) ?? false }
+
     /// The reader's bars are shown (`ReaderBars`).
     var barsVisible: Bool { bars.visible }
 
@@ -73,7 +105,12 @@ final class ReaderViewModel {
     }
 
     /// The model's selection as the list draws it.
-    var listSelection: ListSelection? { ReaderSelectionChrome.listSelection(translation?.selection) }
+    var listSelection: ListSelection? { Self.listSelection(translation?.selection) }
+
+    /// A selection as the list draws it: its paragraph and UTF-16 range.
+    static func listSelection(_ s: WordSelection?) -> ListSelection? {
+        s.map { ListSelection(chapter: $0.chapter, paragraph: $0.paragraph, range: $0.start..<$0.end) }
+    }
 
     /// The reader's one notice's text (the word saver's and the speech's are the same object in
     /// the app).
@@ -139,8 +176,17 @@ final class ReaderViewModel {
                 showIllustrations(value.showIllustrations)
             }
         }
+        // One listener per slot: this view model's (the model's own doc says so).
+        assert(
+            translation?.onSelectionChange == nil && translation?.onBannerChange == nil
+                && translation?.onSystemDownloadRequestChange == nil,
+            "the translation model's listeners are set once, by ReaderViewModel.init")
         translation?.onSelectionChange = { [weak self] _, _ in self?.selectionChanged() }
         translation?.onBannerChange = { [weak self] old, new in self?.bannerChanged(from: old, to: new) }
+        translation?.onSystemDownloadRequestChange = { [weak self] old, new in
+            // iOS's own download sheet closes the selection; it does not pause the bars.
+            if old == nil, new != nil { self?.translation?.clearSelection() }
+        }
     }
 
     isolated deinit { following?.cancel() }
@@ -150,13 +196,12 @@ final class ReaderViewModel {
 
     // MARK: - The bars
 
-    /// The book is on screen (`ReaderReady.onAppear`; again after a tab switch under the reader): the
-    /// bars take the bubble and the banner as they are now, then their first 3.5 s begin (once: a
-    /// later call does not restart them).
+    /// The book is on screen (`ReaderReady.onAppear`; again after a tab switch under the reader):
+    /// the bars' first 3.5 s begin (once: a later call does not restart them). The bubble and the
+    /// banner present now count at once without being applied here: the listeners set in `init`
+    /// have kept the bars' pause and hold since the model was made.
     func shown() {
         hasShown = true
-        bars.bubbleChanged(shown: translation?.selection != nil)
-        bars.bannerChanged(translation?.banner ?? .none)
         bars.start()
     }
 
@@ -174,10 +219,53 @@ final class ReaderViewModel {
         bars.show()
     }
 
-    /// A sheet over the reader opened (`true`) or every one closed: an opening clears the selection,
-    /// then the bars' timer pauses; a closing starts the full delay again.
-    func sheetOpenChanged(_ open: Bool) {
-        ReaderSelectionChrome.sheetChanged(open: open, translation, bars: bars)
+    // MARK: - Sheets and the selection
+
+    /// Opens `sheet` over the reader (the top bar's buttons, the banners' Switch translator and
+    /// language chip).
+    func open(_ sheet: ReaderSheet) {
+        self.sheet = sheet
+    }
+
+    /// The list reports its place at once (the reader leaving, the app leaving the active state).
+    func flushPosition() {
+        flushToken += 1
+    }
+
+    /// The bubble's Listen: speaks the selection (it stays open).
+    func listen() {
+        if let translation { speech?.listen(from: translation) }
+    }
+
+    /// The bubble's Save: stores the selection's `.ready` text (it stays open).
+    func save() {
+        wordSaver?.save(saveRequest)
+    }
+
+    /// The bubble's Retry.
+    func retrySelection() {
+        translation?.retrySelection()
+    }
+
+    /// The bubble's Close (×).
+    func closeSelection() {
+        translation?.clearSelection()
+    }
+
+    private func sheetChanged(from old: ReaderSheet?, to new: ReaderSheet?) {
+        guard old != new else { return }
+        switch (old, new) {
+        case (nil, .some):
+            translation?.clearSelection()
+            bars.sheetChanged(open: true)
+        case (.some, nil):
+            bars.sheetChanged(open: false)
+        default:
+            break  // one sheet replaced by another: the selection is gone, the bars stay paused
+        }
+        // The button and the sheet's toggle read `position`, which the list reports 300 ms after it
+        // last moved: opening Bookmarks reports the place it shows now (as leaving does).
+        if new == .bookmarks { flushToken += 1 }
     }
 
     /// The model's selection was written: the bubble's pause, then its announcement.
@@ -351,4 +439,23 @@ extension Array {
     fileprivate subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
     }
+}
+
+/// A sheet over the reader. `ReaderViewModel.sheet` holds at most one; the view presents it with one
+/// `.sheet(item:)`.
+enum ReaderSheet: Identifiable, Hashable, CaseIterable {
+    case display
+    case chapters
+    case bookmarks
+    /// The translator picker (and the key sheet over it).
+    case translator
+    /// The language picker, open on this tab.
+    case languages(LanguagePickerTab)
+
+    var id: Self { self }
+
+    /// Every sheet (the module's tests run each rule over all of them): a new case joins here.
+    static let allCases: [ReaderSheet] = [
+        .display, .chapters, .bookmarks, .translator, .languages(.source), .languages(.target),
+    ]
 }

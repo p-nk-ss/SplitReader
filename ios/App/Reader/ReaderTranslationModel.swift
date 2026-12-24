@@ -153,7 +153,9 @@ final class ReaderTranslationModel {
     /// iOS's download sheet asked for System's languages (the needs-download banner's Download, a
     /// paragraph's "Download and translate" for a System note). The view's `systemLanguageDownload`
     /// shows the sheet and sets it back to nil when the sheet is done.
-    var systemDownloadRequest: SystemDownloadRequest?
+    var systemDownloadRequest: SystemDownloadRequest? {
+        didSet { onSystemDownloadRequestChange?(oldValue, systemDownloadRequest) }
+    }
     /// The reader's word selection and its translation, nil when there is none: the selection
     /// translator's state (`ReaderTranslationModel+Selection.swift`). Dropped at every clearing event
     /// listed there.
@@ -271,11 +273,18 @@ final class ReaderTranslationModel {
     @ObservationIgnored var didChangeBanner: ((Banner) -> Void)?
     /// The reader's view model hears every write of `banner` here (old, new), in the same turn and
     /// in order (`didChangeBanner` above is the tests' probe: it hears only a changed banner set
-    /// through `setBanner`). One listener: the view model that owns this model.
+    /// through `setBanner`). Set once, by `ReaderViewModel.init`; a listener must not write
+    /// `selection` or `banner` (it runs inside their `didSet`).
     @ObservationIgnored var onBannerChange: ((_ old: Banner, _ new: Banner) -> Void)?
     /// The reader's view model hears every write of `selection` here (old, new), in the same turn
-    /// and in order. One listener: the view model that owns this model.
+    /// and in order. Set once, by `ReaderViewModel.init`; a listener must not write `selection` or
+    /// `banner` (it runs inside their `didSet`).
     @ObservationIgnored var onSelectionChange: ((_ old: WordSelection?, _ new: WordSelection?) -> Void)?
+    /// The reader's view model hears every write of `systemDownloadRequest` here (old, new), in the
+    /// same turn. Set once, by `ReaderViewModel.init`; it may clear the selection (it runs inside
+    /// this property's `didSet`, not the selection's), and must not write `banner`.
+    @ObservationIgnored var onSystemDownloadRequestChange:
+        ((_ old: SystemDownloadRequest?, _ new: SystemDownloadRequest?) -> Void)?
     /// Called once a new provider of an open book has reached the engine and the snapshot (in the same
     /// main-actor turn: what is shown at that moment is what the reader sees with the new provider).
     @ObservationIgnored var didChangeProvider: ((TranslationProvider) -> Void)?

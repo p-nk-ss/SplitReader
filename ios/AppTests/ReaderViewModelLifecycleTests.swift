@@ -5,8 +5,8 @@ import Testing
 @testable import Mirrolit
 
 /// The open reader's lifecycle rules on `ReaderViewModel` itself (the reader-module design's rules
-/// 1, 5, 6 and the bars' part of 8): the bars and their reactions to the bubble and the banner, the
-/// VoiceOver announcements. No hosting: an injected `ManualClock`, VoiceOver probe and announcer.
+/// 1–6 and the bars' part of 8): the bars and their reactions to the bubble, the banner and the
+/// sheets, the selection's closing, the VoiceOver announcements. No hosting: an injected `ManualClock`, VoiceOver probe and announcer.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ReaderViewModelLifecycleTests {
@@ -209,6 +209,160 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
+    // MARK: - Rule 2: one sheet
+
+    /// The ids every `ReaderSheet` case maps to: exhaustive, so a new case does not compile here
+    /// until it has one, and `everySheetIsListed` then fails until `allCases` lists it.
+    private static func kind(_ sheet: ReaderSheet) -> String {
+        switch sheet {
+        case .display: "display"
+        case .chapters: "chapters"
+        case .bookmarks: "bookmarks"
+        case .translator: "translator"
+        case .languages(let tab): "languages-\(tab.rawValue)"
+        }
+    }
+
+    @Test("every sheet is listed in ReaderSheet.allCases, once")
+    func everySheetIsListed() {
+        let kinds = ReaderSheet.allCases.map(Self.kind)
+        #expect(kinds.count == Set(kinds).count)
+        #expect(Set(kinds) == [
+            "display", "chapters", "bookmarks", "translator", "languages-source", "languages-target",
+        ])
+    }
+
+    @Test("a sheet opening clears the selection and pauses the bars; every sheet closed starts the full 3.5 s; Bookmarks makes the list report its place", arguments: ReaderSheet.allCases)
+    func sheetOpensAndCloses(_ sheet: ReaderSheet) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let clock = ManualClock()
+            let viewModel = try await Self.reader(rig, files: files, clock: clock)
+            let translation = try #require(viewModel.translation)
+            viewModel.shown()
+            #expect(viewModel.sheet == nil)
+            clock.advance(3)
+            translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            try #require(translation.selection != nil)
+
+            viewModel.open(sheet)
+            #expect(viewModel.sheet == sheet)
+            #expect(translation.selection == nil, "\(sheet): the selection stayed under the sheet")
+            #expect(viewModel.flushToken == (sheet == .bookmarks ? 1 : 0))
+            clock.advance(60)
+            #expect(viewModel.barsVisible, "\(sheet): the bars hid under the sheet")
+
+            viewModel.sheet = nil  // SwiftUI's drag-dismiss writes nil
+            clock.advance(3.4)
+            #expect(viewModel.barsVisible, "\(sheet): the sheet's closing hid the bars before the full delay")
+            clock.advance(0.1)
+            #expect(!viewModel.barsVisible)
+            #expect(viewModel.flushToken == (sheet == .bookmarks ? 1 : 0), "closing reported the place")
+        }
+    }
+
+    @Test("a sheet replaced by another (or written again) clears no selection made under it and keeps the bars paused", arguments: ReaderSheet.allCases, ReaderSheet.allCases)
+    func sheetReplaced(_ first: ReaderSheet, _ second: ReaderSheet) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let clock = ManualClock()
+            let viewModel = try await Self.reader(rig, files: files, clock: clock)
+            let translation = try #require(viewModel.translation)
+            viewModel.shown()
+            viewModel.open(first)
+            let flushes = viewModel.flushToken
+            translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            try #require(translation.selection != nil)
+
+            viewModel.open(second)
+            #expect(translation.selection != nil, "\(first) → \(second) cleared the selection again")
+            let bumped = second == .bookmarks && first != .bookmarks
+            #expect(viewModel.flushToken == flushes + (bumped ? 1 : 0), "\(first) → \(second)")
+            translation.clearSelection()  // the bubble's own pause goes: only the sheet's is left
+            clock.advance(60)
+            #expect(viewModel.barsVisible, "\(first) → \(second): the bars hid under the second sheet")
+        }
+    }
+
+    // MARK: - Rule 3: iOS's download sheet
+
+    @Test("iOS's download sheet opening clears the selection and does not pause the bars; another request or its end clears nothing")
+    func systemDownloadClosesSelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let clock = ManualClock()
+            let viewModel = try await Self.reader(rig, files: files, clock: clock)
+            let translation = try #require(viewModel.translation)
+            viewModel.shown()
+            translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            try #require(translation.selection != nil)
+
+            translation.systemDownloadRequest = SystemDownloadRequest(source: .english, target: .german)
+            #expect(translation.selection == nil, "the selection stayed under iOS's sheet")
+            clock.advance(3.4)
+            #expect(viewModel.barsVisible)
+            clock.advance(0.1)
+            #expect(!viewModel.barsVisible, "iOS's sheet paused the bars")
+            #expect(viewModel.flushToken == 0)
+
+            translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            translation.systemDownloadRequest = SystemDownloadRequest(source: .english, target: .french)
+            #expect(translation.selection != nil, "a second request while the sheet shows cleared the selection")
+            translation.systemDownloadRequest = nil
+            #expect(translation.selection != nil, "the sheet's end cleared the selection")
+        }
+    }
+
+    // MARK: - Rule 4: Word highlight on tap
+
+    @Test("Word highlight is on at entry; turned off it clears the selection; turned on, or off again, it clears nothing")
+    func wordHighlightOffClosesSelection() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let viewModel = try await Self.reader(rig, files: files, clock: ManualClock())
+            let translation = try #require(viewModel.translation)
+            #expect(viewModel.wordHighlight)
+            viewModel.shown()
+            translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            viewModel.wordHighlight = true
+            #expect(translation.selection != nil, "turned on (again) cleared the selection")
+
+            viewModel.wordHighlight = false
+            #expect(translation.selection == nil)
+            translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            viewModel.wordHighlight = false
+            #expect(translation.selection != nil, "written off again cleared the selection")
+            viewModel.wordHighlight = true
+            #expect(translation.selection != nil)
+        }
+    }
+
+    // MARK: - The bubble's actions and the list's flush
+
+    @Test("the bubble's Close clears the selection; flushPosition makes the list report its place, once per call")
+    func closeSelectionAndFlush() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let viewModel = try await Self.reader(rig, files: files, clock: ManualClock())
+            let translation = try #require(viewModel.translation)
+            viewModel.shown()
+            translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            try #require(translation.selection != nil)
+            viewModel.closeSelection()
+            #expect(translation.selection == nil)
+
+            #expect(viewModel.flushToken == 0)
+            viewModel.flushPosition()
+            viewModel.flushPosition()
+            #expect(viewModel.flushToken == 2)
+        }
+    }
+
     // MARK: - Rule 6: VoiceOver's announcements
 
     @Test("the bubble is announced when it appears and again when its answer arrives, once each, in order")
@@ -223,8 +377,8 @@ struct ReaderViewModelLifecycleTests {
             viewModel.shown()
 
             translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            // The announcement is made in the same turn as the selection's write.
             await eventually { translation.selection?.translation == .ready(text: "[DEEPL] run", notice: nil) }
-            await settle(.milliseconds(100))
             #expect(announcements.texts == ["WORD: run. Translating…", "[DEEPL] run"])
 
             translation.clearSelection()

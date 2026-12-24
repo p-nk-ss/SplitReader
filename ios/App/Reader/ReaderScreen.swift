@@ -98,22 +98,9 @@ private struct ReaderFailure: View {
 
 /// A shown book: the list, the bars over it, the sheets.
 private struct ReaderReady: View {
-    let viewModel: ReaderViewModel
+    @Bindable var viewModel: ReaderViewModel
     let content: ReaderContent
     let onBack: () -> Void
-
-    @State private var showDisplay = false
-    @State private var showChapters = false
-    @State private var showBookmarks = false
-    /// The language picker, open on this tab.
-    @State private var languagePicker: LanguagePickerTab?
-    /// The translator picker: set by the top bar's Translator and the banners' Switch translator;
-    /// set back by the sheet's dismissal.
-    @State private var showTranslatorPicker = false
-    @State private var flushToken = 0
-    /// Display's "Word highlight on tap": on at each reader entry, never stored (Kotlin
-    /// `remember { true }`).
-    @State private var wordHighlight = ReaderSelectionChrome.wordHighlightAtEntry
     /// The chrome over the list as it is laid out now (`ReaderChromeFrames`): the list ignores
     /// touches there.
     @State private var chromeFrames: [CGRect] = []
@@ -134,7 +121,7 @@ private struct ReaderReady: View {
                 OriginalLanguage.code(translatable: $0.translatable, source: $0.source, detection: $0.detection)
             },
             pendingJump: viewModel.pendingJump,
-            startsAtTop: viewModel.startsAtTop, flushToken: flushToken,
+            startsAtTop: viewModel.startsAtTop, flushToken: viewModel.flushToken,
             onJumpConsumed: { viewModel.consumePendingJump() },
             onPositionChanged: { viewModel.onReadingPositionChanged($0) },
             onBookEndChanged: { viewModel.bookEndChanged($0) },
@@ -143,7 +130,7 @@ private struct ReaderReady: View {
             // The grip's ratio is stored as the Display sheet's slider stores it.
             onSplitRatio: { viewModel.updateAppearance(AppearanceControls.set(\.splitRatio, $0)) },
             selection: viewModel.listSelection,
-            wordHighlightEnabled: wordHighlight,
+            wordHighlightEnabled: viewModel.wordHighlight,
             onWordPressed: { translation?.selectWord(chapter: $0, paragraph: $1, utf16Offset: $2) },
             onSelectionDrag: { translation?.dragSelection(start: $0, end: $1) },
             onSelectionDragEnd: { translation?.selectionDragEnded() },
@@ -162,20 +149,22 @@ private struct ReaderReady: View {
                         title: content.book.title, author: content.book.author, chapterIndex: viewModel.currentChapterIndex,
                         palette: palette, languages: translation.map(LanguageBadges.of),
                         onLanguages: {
-                            languagePicker = LanguageBadges.pickerTab(translatable: translation?.translatable ?? true)
+                            viewModel.open(
+                                .languages(LanguageBadges.pickerTab(translatable: translation?.translatable ?? true)))
                         },
-                        onTranslator: { showTranslatorPicker = true },
-                        onBack: onBack, onDisplay: { showDisplay = true }, onChapters: { showChapters = true },
-                        isBookmarked: bookmarks?.isBookmarked(viewModel.position) ?? false,
-                        onBookmarks: { showBookmarks = true })
+                        onTranslator: { viewModel.open(.translator) },
+                        onBack: onBack, onDisplay: { viewModel.open(.display) },
+                        onChapters: { viewModel.open(.chapters) },
+                        isBookmarked: viewModel.isCurrentBookmarked,
+                        onBookmarks: { viewModel.open(.bookmarks) })
                     .readerChrome()
                     .transition(barTransition(edge: .top))
                 }
                 if let translation {
                     TranslationBanners(
                         translation: translation, barsVisible: viewModel.barsVisible, paneShown: appearance.showTranslation,
-                        palette: palette, onSwitchTranslator: { showTranslatorPicker = true },
-                        onShowBars: { viewModel.showBars() }, onChooseLanguage: { languagePicker = .source })
+                        palette: palette, onSwitchTranslator: { viewModel.open(.translator) },
+                        onShowBars: { viewModel.showBars() }, onChooseLanguage: { viewModel.open(.languages(.source)) })
                 }
                 // Save's and Listen's notice (one per reader, a newer text replacing the older),
                 // under the banners (at the top safe area while the bars hide); it takes no touches,
@@ -196,13 +185,11 @@ private struct ReaderReady: View {
                     // dismiss).
                     WordBubble(
                         content: bubble, palette: palette, maxHeight: maxHeight,
-                        onListen: {
-                            if let translation { viewModel.speech?.listen(from: translation) }
-                        },
-                        onSave: { viewModel.wordSaver?.save(viewModel.saveRequest) },
-                        onRetry: { translation?.retrySelection() }
+                        onListen: { viewModel.listen() },
+                        onSave: { viewModel.save() },
+                        onRetry: { viewModel.retrySelection() }
                     ) {
-                        translation?.clearSelection()
+                        viewModel.closeSelection()
                     }
                 }
             },
@@ -217,59 +204,19 @@ private struct ReaderReady: View {
         .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: viewModel.barsVisible)
         .animation(.easeInOut(duration: ReaderBars.animationSeconds), value: viewModel.bubble != nil)
         .overlay(alignment: .topLeading) { positionProbe }
-        .sheet(isPresented: $showDisplay) {
-            DisplaySheet(appearance: appearance, wordHighlight: $wordHighlight) { viewModel.updateAppearance($0) }
-        }
-        .sheet(isPresented: $showChapters) {
-            ChapterPickerSheet(
-                book: content.book, current: viewModel.currentChapterIndex, palette: palette,
-                onSelect: { viewModel.selectChapter($0) })
-            .presentationDetents([.large])
-        }
-        .sheet(isPresented: $showBookmarks) {
-            if let bookmarks {
-                BookmarksSheet(
-                    bookTitle: content.book.title, rows: BookmarkRow.rows(bookmarks.bookmarks, in: content.book),
-                    isCurrentBookmarked: bookmarks.isBookmarked(viewModel.position), palette: palette,
-                    onToggle: { _ = bookmarks.toggle(at: viewModel.position) },
-                    onRemove: { _ = bookmarks.remove(chapter: $0, paragraph: $1) },
-                    onJump: { viewModel.jumpToBookmark(chapter: $0, paragraph: $1) })
-                .presentationDetents([.medium, .large])
-            }
-        }
-        .sheet(item: $languagePicker) { tab in
-            if let translation {
-                LanguagePickerHost(translation: translation, tab: tab, palette: palette)
-            }
+        // One sheet at a time, owned by the view model: its writes (a button, SwiftUI's
+        // drag-dismiss) apply the selection's and the bars' rules there.
+        .sheet(item: $viewModel.sheet) { sheet in
+            ReaderSheetContent(sheet: sheet, viewModel: viewModel, book: content.book, palette: palette)
         }
         // iOS's own sheet for System's languages, asked for by a tap (the paragraph's "Download and
-        // translate", the banner's Download); when it is done the model asks again.
+        // translate", the banner's Download); when it is done the model asks again. Its opening
+        // closes the selection (the view model hears the request).
         .systemLanguageDownload(systemDownloadRequest) { request in
             Task { await translation?.systemDownloadFinished(request.source, request.target) }
         }
-        // The translator picker (and the key sheet over it).
-        .sheet(isPresented: $showTranslatorPicker) {
-            if let translation {
-                TranslatorPickerHost(translation: translation, palette: palette)
-            }
-        }
-        // The key sheet is only ever over the picker: the picker's flag covers both.
-        .onChange(of: showDisplay || showChapters || showBookmarks || languagePicker != nil || showTranslatorPicker) {
-            _, open in
-            viewModel.sheetOpenChanged(open)
-        }
-        // The button and the sheet's toggle read `viewModel.position`, which the list reports 300 ms
-        // after it last moved: opening the sheet reports the place it shows now (as leaving does).
-        .onChange(of: showBookmarks) { _, open in
-            if open { flushToken += 1 }
-        }
-        // iOS's own download sheet closes the selection too (it does not pause the bars, as before).
-        .onChange(of: translation?.systemDownloadRequest != nil) { _, open in
-            if open { translation?.clearSelection() }
-        }
-        .onChange(of: wordHighlight) { _, on in ReaderSelectionChrome.wordHighlightChanged(on, translation) }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { flushToken += 1 }
+            if phase != .active { viewModel.flushPosition() }
             switch phase {
             case .background:
                 translation?.backgrounded()
@@ -299,7 +246,7 @@ private struct ReaderReady: View {
         // sheet first opens. Ends when the book's screen goes.
         .task { await bookmarks?.follow() }
         .onDisappear {
-            flushToken += 1
+            viewModel.flushPosition()
             viewModel.sessions?.bookHidden()
             viewModel.didLeave()
         }
@@ -332,29 +279,44 @@ private struct ReaderReady: View {
     }
 }
 
-/// The screen's part of the word selection (reader notes §7.1, §7.3; a tap on the list is
-/// `ReaderViewModel.tapped`): a sheet opening and Display's "Word highlight on tap" turned off
-/// close it. The haptic is the list's, on the press itself.
-@MainActor
-enum ReaderSelectionChrome {
-    /// "Word highlight on tap" when the reader opens: on.
-    nonisolated static let wordHighlightAtEntry = true
+/// The sheet `ReaderViewModel.sheet` holds, with its detents: one exhaustive switch.
+private struct ReaderSheetContent: View {
+    let sheet: ReaderSheet
+    @Bindable var viewModel: ReaderViewModel
+    let book: Book
+    let palette: ReaderPalette
 
-    /// The model's selection as the list draws it.
-    static func listSelection(_ s: WordSelection?) -> ListSelection? {
-        s.map { ListSelection(chapter: $0.chapter, paragraph: $0.paragraph, range: $0.start..<$0.end) }
-    }
-
-    /// A sheet over the reader opened (`true`) or every one closed.
-    static func sheetChanged(open: Bool, _ translation: ReaderTranslationModel?, bars: ReaderBars) {
-        if open { translation?.clearSelection() }
-        bars.sheetChanged(open: open)
-    }
-
-    /// Display's "Word highlight on tap" changed: off closes an open selection (the list stops
-    /// taking long presses through `wordHighlightEnabled`).
-    static func wordHighlightChanged(_ on: Bool, _ translation: ReaderTranslationModel?) {
-        if !on { translation?.clearSelection() }
+    var body: some View {
+        switch sheet {
+        case .display:
+            DisplaySheet(appearance: viewModel.appearance, wordHighlight: $viewModel.wordHighlight) {
+                viewModel.updateAppearance($0)
+            }
+        case .chapters:
+            ChapterPickerSheet(
+                book: book, current: viewModel.currentChapterIndex, palette: palette,
+                onSelect: { viewModel.selectChapter($0) })
+            .presentationDetents([.large])
+        case .bookmarks:
+            if let bookmarks = viewModel.bookmarks {
+                BookmarksSheet(
+                    bookTitle: book.title, rows: BookmarkRow.rows(bookmarks.bookmarks, in: book),
+                    isCurrentBookmarked: viewModel.isCurrentBookmarked, palette: palette,
+                    onToggle: { _ = bookmarks.toggle(at: viewModel.position) },
+                    onRemove: { _ = bookmarks.remove(chapter: $0, paragraph: $1) },
+                    onJump: { viewModel.jumpToBookmark(chapter: $0, paragraph: $1) })
+                .presentationDetents([.medium, .large])
+            }
+        case .languages(let tab):
+            if let translation = viewModel.translation {
+                LanguagePickerHost(translation: translation, tab: tab, palette: palette)
+            }
+        case .translator:
+            // The translator picker (and the key sheet over it).
+            if let translation = viewModel.translation {
+                TranslatorPickerHost(translation: translation, palette: palette)
+            }
+        }
     }
 }
 
@@ -475,10 +437,7 @@ final class ReaderBars {
     @ObservationIgnored private var timer: (any ReaderListTimer)?
     @ObservationIgnored private var started = false
 
-    init(
-        clock: any ReaderListClock = SystemReaderListClock(),
-        voiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning }
-    ) {
+    init(clock: any ReaderListClock, voiceOverRunning: @escaping @MainActor () -> Bool) {
         self.clock = clock
         self.voiceOverRunning = voiceOverRunning
     }

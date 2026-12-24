@@ -640,10 +640,9 @@ extension ReaderScreenTests {
             await tree.settle { _ in
                 Self.controller(in: host) != nil && tracker.startedAt != nil && tree.element("reader:bookmarksButton") != nil
             }
-            let button = try #require(tree.element("reader:bookmarksButton"))
             rig.clock.now = Self.t0 + 30_000
 
-            _ = button.node.accessibilityActivate()
+            harness.viewModel.open(.bookmarks)
             await tree.settle { _ in tree.element("bookmarks_toggle") != nil }
 
             try #require(tree.element("bookmarks_toggle") != nil, "precondition: the Bookmarks sheet is open")
