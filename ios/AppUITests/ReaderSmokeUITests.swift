@@ -643,7 +643,10 @@ final class ReaderSmokeUITests: XCTestCase {
         // the tree, so this is the place the search can reach them.
         assertNothingShows(app, "bad", "the persistent failure")
         screenshot(app, "translator-invalid-key")
-        showBars(app)  // afresh: the bars the pill showed may have hidden by themselves by now
+        // The bars do not hide by themselves while the persistent failure's card shows (past their
+        // 3.5 s).
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertTrue(back(app).exists, "the bars stay while the persistent failure's card shows")
         app.buttons["translation_switch"].firstMatch.tap()
         XCTAssertTrue(translatorRow(app, "deepl").waitForExistence(timeout: 5), "Switch translator opens the picker")
         XCTAssertTrue(translatorRow(app, "deepl").isSelected, "DeepL is current")
@@ -1387,6 +1390,12 @@ final class ReaderSmokeUITests: XCTestCase {
         return read
     }
 
+    /// Whether a session begun at `started` less the 300 s head start began on today's local date (the
+    /// app counts "today" from local midnight in the device's calendar, as here).
+    static func sessionsStartedToday(since started: Date, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        calendar.isDate(started.addingTimeInterval(-300), inSameDayAs: now)
+    }
+
     /// Reading sessions and the Almanac (Plan 4D) on `en-novel.epub`, no pack. `-debugSessionHeadStart
     /// 300` makes every session 300 s plus the real time it lasted, so k sessions show N minutes with
     /// 5k ≤ N ≤ 5k + ⌊E / 60⌋, E the test's own time from the first open to the last leave: a lost
@@ -1395,12 +1404,6 @@ final class ReaderSmokeUITests: XCTestCase {
     /// today; across midnight it may be absent or smaller (`sessionsStartedToday`). Nothing else depends
     /// on the date (no streak, no day count, no week bars). Existence, labels and values only: no
     /// frames, no sizes.
-    /// Whether a session begun at `started` less the 300 s head start began on today's local date (the
-    /// app counts "today" from local midnight in the device's calendar, as here).
-    static func sessionsStartedToday(since started: Date, now: Date = Date(), calendar: Calendar = .current) -> Bool {
-        calendar.isDate(started.addingTimeInterval(-300), inSameDayAs: now)
-    }
-
     func testAlmanac() {
         XCUIDevice.shared.orientation = .portrait
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }

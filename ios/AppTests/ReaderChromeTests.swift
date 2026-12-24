@@ -409,6 +409,83 @@ struct ReaderChromeTests {
         #expect(!bars.visible)
     }
 
+    static let persistentFailure = ReaderTranslationModel.Banner.failed(
+        message: "Invalid DeepL API key — tap Switch translator to update it", short: "Invalid DeepL API key",
+        persistent: true)
+    static let transientFailure = ReaderTranslationModel.Banner.failed(
+        message: "No internet connection. Connect to the internet and try again.", short: "No internet",
+        persistent: false)
+
+    @Test("while a persistent failure is the banner the shown bars never hide by themselves; when it goes the full 3.5 s start again")
+    func persistentFailureHoldsBars() {
+        let clock = ManualClock()
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
+        bars.start()
+        clock.advance(3)
+        bars.bannerChanged(Self.persistentFailure)
+        clock.advance(60)
+        #expect(bars.visible, "the card stays with the bars")
+
+        // Another persistent failure (another text) holds them as well; it does not start a timer.
+        bars.bannerChanged(.failed(message: "DeepL quota is used up", short: "q", persistent: true))
+        clock.advance(60)
+        #expect(bars.visible)
+
+        // The failure goes (a translation starts): the full delay, not an instant hide.
+        bars.bannerChanged(.translating(0))
+        #expect(bars.visible)
+        clock.advance(3.4)
+        #expect(bars.visible)
+        clock.advance(0.1)
+        #expect(!bars.visible)
+    }
+
+    @Test("with a persistent failure a tap still hides the bars; shown again by the pill or a tap they stay")
+    func persistentFailureManualToggle() {
+        let clock = ManualClock()
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
+        bars.start()
+        bars.bannerChanged(Self.persistentFailure)
+        bars.toggle()
+        #expect(!bars.visible, "a tap hides them")
+        clock.advance(60)
+        #expect(!bars.visible, "nothing shows them again by itself")
+
+        bars.show()  // the pill
+        clock.advance(60)
+        #expect(bars.visible, "shown by the pill they stay")
+        bars.toggle()
+        bars.toggle()  // a tap on the page
+        clock.advance(60)
+        #expect(bars.visible, "shown by a tap they stay")
+
+        // Cleared while the bars are hidden: nothing shows them; the next tap's 3.5 s run as before.
+        bars.toggle()
+        bars.bannerChanged(.none)
+        clock.advance(60)
+        #expect(!bars.visible)
+        bars.toggle()
+        clock.advance(3.5)
+        #expect(!bars.visible)
+    }
+
+    @Test("a failure Retry may cure, and System's needs-download card, leave the 3.5 s as they were")
+    func otherBannersDoNotHoldBars() {
+        #expect(ReaderBars.holdsBars(Self.persistentFailure))
+        for banner: ReaderTranslationModel.Banner in [
+            Self.transientFailure, .needsDownload(message: "m"), .none, .preparing(nil), .translating(40),
+        ] {
+            #expect(!ReaderBars.holdsBars(banner), "\(banner)")
+            let clock = ManualClock()
+            let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
+            bars.start()
+            clock.advance(2)
+            bars.bannerChanged(banner)
+            clock.advance(1.5)
+            #expect(!bars.visible, "\(banner): the bars hide 3.5 s after opening, the banner restarts nothing")
+        }
+    }
+
     @Test("a sheet opening closes the selection and pauses the bars; Word highlight turned off closes it, turned on leaves it")
     func sheetsAndSwitchCloseSelection() async throws {
         try await withTranslationRig { rig in
