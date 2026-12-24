@@ -137,9 +137,10 @@ struct ReaderLifecycleFactsTests {
                     outcome.awayLeft = tabs.left
 
                     tabs.selection = .catalog
-                    let back = await tree.settle { _ in Self.controller(in: host)?.viewIfLoaded?.window != nil }
-                    try #require(back, "precondition: the reader is on screen again")
-                    await viewModel.lastReopen?.value
+                    let back = await tree.settle { _ in
+                        Self.controller(in: host)?.viewIfLoaded?.window != nil && viewModel.translation !== translation
+                    }
+                    try #require(back, "precondition: the reader is on screen again, its translation reopened")
                 }
                 outcome.sameList = Self.controller(in: host) === list
                 outcome.sameViewModel = made.viewModel === viewModel

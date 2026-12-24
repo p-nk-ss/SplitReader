@@ -273,16 +273,19 @@ final class ReaderTranslationModel {
     @ObservationIgnored var didChangeBanner: ((Banner) -> Void)?
     /// The reader's view model hears every write of `banner` here (old, new), in the same turn and
     /// in order (`didChangeBanner` above is the tests' probe: it hears only a changed banner set
-    /// through `setBanner`). Set once, by `ReaderViewModel.init`; a listener must not write
-    /// `selection` or `banner` (it runs inside their `didSet`).
+    /// through `setBanner`). Set once per model, by the reader's view model
+    /// (`ReaderViewModel.listen(to:)`: for the model it makes at init, and for a fresh one it makes
+    /// on a return); a listener must not write `selection` or `banner` (it runs inside their
+    /// `didSet`).
     @ObservationIgnored var onBannerChange: ((_ old: Banner, _ new: Banner) -> Void)?
     /// The reader's view model hears every write of `selection` here (old, new), in the same turn
-    /// and in order. Set once, by `ReaderViewModel.init`; a listener must not write `selection` or
-    /// `banner` (it runs inside their `didSet`).
+    /// and in order. Set once per model, by the reader's view model (`ReaderViewModel.listen(to:)`);
+    /// a listener must not write `selection` or `banner` (it runs inside their `didSet`).
     @ObservationIgnored var onSelectionChange: ((_ old: WordSelection?, _ new: WordSelection?) -> Void)?
     /// The reader's view model hears every write of `systemDownloadRequest` here (old, new), in the
-    /// same turn. Set once, by `ReaderViewModel.init`; it may clear the selection (it runs inside
-    /// this property's `didSet`, not the selection's), and must not write `banner`.
+    /// same turn. Set once per model, by the reader's view model (`ReaderViewModel.listen(to:)`); it
+    /// may clear the selection (it runs inside this property's `didSet`, not the selection's), and
+    /// must not write `banner`.
     @ObservationIgnored var onSystemDownloadRequestChange:
         ((_ old: SystemDownloadRequest?, _ new: SystemDownloadRequest?) -> Void)?
     /// Called once a new provider of an open book has reached the engine and the snapshot (in the same

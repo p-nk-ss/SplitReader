@@ -166,9 +166,12 @@ the bars show with the full delay, a new session starts, and a closed translatio
 fresh `ReaderTranslationModel` from the same factory loads the same book (the chosen source, the
 target and the translator come back from the preferences and the settings, translations already
 made from the cache) and replaces the closed one once loaded, starting from the place and the range
-the list shows. A reader never shown again reopens nothing: until its tab's stack lets it go it
-holds only its view model, the list and the closed translation (engine shut down, downloads
-cancelled), as after Back.
+the list shows. A reader never shown again reopens nothing, but until its tab's stack lets it go
+(Back, another book, the end of the process) it keeps its view model and what that holds for its
+whole life: the list, the closed translation (engine shut down, downloads cancelled), the session
+tracker (no session running; a write still in flight is awaited at terminate), the speech
+(stopped), the appearance follower and the app-activity observer (it only passes the background and
+terminate on to the tracker). After Back all of it goes.
 
 **Fonts.** The reading and chrome fonts are the Android app's own files, bundled by reference from
 `app/src/main/res/font/` (listed in `project.yml`, registered through `UIAppFonts`), never copied

@@ -157,11 +157,13 @@ final class ReaderViewModel {
     /// A fresh translation loading the book after a return (`shown`); it becomes `translation` once
     /// loaded, so the closed one's text stays on screen meanwhile. Closed with the reader.
     @ObservationIgnored private var reopening: (model: ReaderTranslationModel, task: Task<Void, Never>)?
+    #if DEBUG
     /// For tests: the last reopen's work (it ends once the fresh translation has loaded the book, or
     /// was closed meanwhile).
     @ObservationIgnored private(set) var lastReopen: Task<Void, Never>?
+    #endif
     /// The range the list reported last: a reopened translation starts from it.
-    @ObservationIgnored private var visible: (start: ReadingPosition, end: ReadingPosition)?
+    @ObservationIgnored private var lastVisibleRange: (start: ReadingPosition, end: ReadingPosition)?
     /// The reader was hidden or closed since it was last shown: the next `shown` is a return.
     @ObservationIgnored private var away = false
     /// The screen has gone (`hidden`): from then on every save calls `onLeft` again.
@@ -213,6 +215,7 @@ final class ReaderViewModel {
 
     isolated deinit {
         following?.cancel()
+        // A fresh translation still loading closes now, not once its load ends (its task holds it).
         reopening?.task.cancel()
         reopening?.model.close()
     }
@@ -287,7 +290,7 @@ final class ReaderViewModel {
 
     /// The list's visible range: to the translation, and kept for a reopened one.
     func visibleRange(_ start: ReadingPosition, _ end: ReadingPosition) {
-        visible = (start, end)
+        lastVisibleRange = (start, end)
         translation?.visibleRange(start, end)
     }
 
@@ -316,7 +319,9 @@ final class ReaderViewModel {
             self?.reopened(fresh)
         }
         reopening = (fresh, task)
+        #if DEBUG
         lastReopen = task
+        #endif
     }
 
     /// The fresh translation has loaded the book: it is the shown one from now on, starting from the
@@ -325,15 +330,15 @@ final class ReaderViewModel {
         guard reopening?.model === fresh else { return }
         reopening = nil
         translation = fresh
-        if let visible { fresh.visibleRange(visible.start, visible.end) }
+        if let range = lastVisibleRange { fresh.visibleRange(range.start, range.end) }
     }
 
     /// The reader closes (`ReaderScreen.onDisappear`, from any state, and before `ReaderScreen` makes
     /// the view model of another book): the translation closes (with a fresh one still loading; a
-    /// return reopens it), then the speech stops. Legal in any
-    /// state and any number of times (a closed translation stays closed; a stop with nothing spoken
-    /// does nothing). It calls no `onLeft`: leaving while the book loads or from its failure changed
-    /// nothing, and the shown book's `hidden` has its own.
+    /// return reopens it), then the speech stops. Legal in any state and any number of times (a
+    /// closed translation stays closed; a stop with nothing spoken does nothing). It calls no
+    /// `onLeft`: leaving while the book loads or from its failure changed nothing, and the shown
+    /// book's `hidden` has its own.
     func close() {
         away = true
         closeTranslation()
