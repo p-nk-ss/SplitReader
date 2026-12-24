@@ -5,9 +5,9 @@ import Testing
 @testable import Mirrolit
 
 /// The open reader's lifecycle rules on `ReaderViewModel` itself (the reader-module design's rules
-/// 1–9): the bars and their reactions to the bubble, the banner and the sheets, the selection's
-/// closing, the VoiceOver announcements, the app's activity, the sessions, shown and hidden. No
-/// hosting: an injected `ManualClock`, VoiceOver probe, announcer and `FakeAppActivity`.
+/// 1–11): the bars and their reactions to the bubble, the banner and the sheets, the selection's
+/// closing, the VoiceOver announcements, the app's activity, the sessions, shown, hidden, close and
+/// whileShown. No hosting: an injected `ManualClock`, VoiceOver probe, announcer and `FakeAppActivity`.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ReaderViewModelLifecycleTests {
@@ -36,15 +36,22 @@ struct ReaderViewModelLifecycleTests {
     private static func reader(
         _ rig: TranslationRig, files: ReaderTestFiles, book: Book? = runBook, clock: ManualClock,
         announcements: Announcements = Announcements(), voiceOver: @escaping @MainActor () -> Bool = { false },
-        sessions: Sessions? = nil, activity: FakeAppActivity = FakeAppActivity()
+        sessions: Sessions? = nil, activity: FakeAppActivity = FakeAppActivity(),
+        speech: FakeSpeechSynthesizer? = nil
     ) async throws -> ReaderViewModel {
         let h = try ReaderHarness(
             files: files, results: [.success(book ?? runBook)], preferences: rig.preferences, live: rig.live,
-            makeTranslation: { rig.model($0) }, makeSessions: sessions.map { sessions in { sessions.make($0) } },
+            makeTranslation: { rig.model($0) }, makeSpeech: speech.map { speech in { Self.speech(speech) } },
+            makeSessions: sessions.map { sessions in { sessions.make($0) } },
             activity: activity, clock: clock, voiceOverRunning: voiceOver,
             announce: { announcements.texts.append($0) })
         if book != nil { await h.viewModel.load() }
         return h.viewModel
+    }
+
+    /// The reader's Listen over `synthesizer`.
+    private static func speech(_ synthesizer: FakeSpeechSynthesizer) -> ReaderSpeech {
+        ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in }))
     }
 
     // MARK: - The bars' timer
@@ -601,7 +608,8 @@ struct ReaderViewModelLifecycleTests {
         try #require(sessions.repository.recorded.isEmpty, "precondition: the write waits at the gate")
 
         // Let the write through 300 ms from now, from another thread: will-terminate is waiting by then
-        // (its bound is 2 s), and returns only after the row is stored.
+        // (its bound is 2 s), and returns only after the row is stored. Without the gate the write is
+        // stored before the check even when will-terminate does not reach the sessions (seen green so).
         DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(300)) { gate.open() }
         activity.send(.terminating)
         #expect(sessions.spans == [[Self.t0, 30]], "will-terminate returned before the write in flight was stored")
@@ -665,6 +673,126 @@ struct ReaderViewModelLifecycleTests {
         sessions.at(50)
         h.viewModel.shown()
         #expect(tracker.startedAt == Self.t0 + 50_000, "shown again started no session")
+    }
+
+    // MARK: - Rules 10 and 11: close, whileShown
+
+    @Test("rule 10: close() closes the translation, then stops the speech; a second close() is harmless")
+    func closeClosesTranslationThenStopsSpeech() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let synthesizer = FakeSpeechSynthesizer()
+            let viewModel = try await Self.reader(rig, files: files, clock: ManualClock(), speech: synthesizer)
+            let translation = try #require(viewModel.translation)
+            var left = 0
+            viewModel.onLeft = { left += 1 }
+            viewModel.shown()
+            let log = EventLog()
+            synthesizer.onStop = { log.add("stop closed=\(translation.isClosed)") }
+
+            viewModel.close()
+            #expect(log.all == ["stop closed=true"])
+            viewModel.close()
+            #expect(log.all == ["stop closed=true", "stop closed=true"])
+            #expect(translation.isClosed)
+            #expect(left == 0, "close() called onLeft")
+            guard case .ready = viewModel.state else {
+                Issue.record("close() changed the state: \(viewModel.state)")
+                return
+            }
+        }
+    }
+
+    @Test("rule 11: close() while the book loads calls no onLeft, and the cancelled load changes nothing")
+    func closeWhileLoading() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let gate = Gate()
+            let synthesizer = FakeSpeechSynthesizer()
+            let h = try ReaderHarness(
+                files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
+                live: rig.live, makeTranslation: { rig.model($0) }, makeSpeech: { Self.speech(synthesizer) })
+            var left = 0
+            h.viewModel.onLeft = { left += 1 }
+            let load = Task { await h.viewModel.load() }
+            await eventually { gate.reached }
+
+            h.viewModel.close()  // ReaderScreen.onDisappear, then SwiftUI cancels the `.task`
+            load.cancel()
+            gate.open()
+            await load.value
+
+            #expect(left == 0, "leaving while loading called onLeft")
+            #expect(!h.viewModel.hasLeft)
+            #expect(synthesizer.calls == [.stop])
+            #expect(try #require(h.viewModel.translation).isClosed)
+            guard case .loading = h.viewModel.state else {
+                Issue.record("the cancelled load changed the state: \(h.viewModel.state)")
+                return
+            }
+        }
+    }
+
+    @Test("rule 11: close() from the failure screen calls no onLeft and keeps the failure")
+    func closeAfterFailure() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let synthesizer = FakeSpeechSynthesizer()
+        let h = try ReaderHarness(
+            files: files, results: [.failure(FakeFailure("Broken book"))], makeSpeech: { Self.speech(synthesizer) })
+        var left = 0
+        h.viewModel.onLeft = { left += 1 }
+        await h.viewModel.load()
+        try #require(h.failure == "Broken book")
+
+        h.viewModel.close()
+        #expect(left == 0, "leaving from the failure called onLeft")
+        #expect(!h.viewModel.hasLeft)
+        #expect(synthesizer.calls == [.stop])
+        #expect(h.failure == "Broken book")
+    }
+
+    @Test("whileShown() follows the book's bookmarks until its task is cancelled")
+    func whileShownFollowsBookmarks() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let repository = FakeBookmarkRepository()
+        repository.seed([bookmark(1, 0, 3)])
+        let h = try ReaderHarness(
+            files: files, results: [.success(plainBook())],
+            makeBookmarks: { ReaderBookmarks(uri: $0, repository: repository, crashReporter: .none) })
+        await h.viewModel.load()
+        let bookmarks = try #require(h.viewModel.bookmarks)
+        try #require(bookmarks.bookmarks.isEmpty, "precondition: nothing followed before whileShown()")
+
+        let shown = Task { await h.viewModel.whileShown() }
+        await eventually { bookmarks.bookmarks == [bookmark(1, 0, 3)] }
+        #expect(bookmarks.bookmarks == [bookmark(1, 0, 3)])
+        repository.seed([bookmark(1, 0, 3), bookmark(2, 1, 4)])
+        await eventually { bookmarks.bookmarks.count == 2 }
+        #expect(bookmarks.bookmarks == [bookmark(1, 0, 3), bookmark(2, 1, 4)])
+
+        try #require(repository.streamsTerminated == 0, "precondition: the stream runs")
+        shown.cancel()
+        await shown.value  // returns once cancelled
+        #expect(repository.streamsTerminated == 1, "the bookmarks' stream outlived whileShown()")
+    }
+
+    @Test("a released view model unregisters from the app's activity")
+    func releasedViewModelUnregisters() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let activity = FakeAppActivity()
+        do {
+            let h = try ReaderHarness(files: files, results: [.success(plainBook())], activity: activity)
+            await h.viewModel.load()
+            h.viewModel.shown()
+            try #require(activity.observerCount == 1, "precondition: the view model observes the activity")
+        }
+        await eventually { activity.observerCount == 0 }
+        #expect(activity.observerCount == 0)
     }
 }
 #endif

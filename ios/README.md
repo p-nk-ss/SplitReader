@@ -152,6 +152,16 @@ place (`ReadingPosition`, per book in the `reading_progress` suite), and the rea
 the app-wide `LiveAppearance` (`App/Theme`), changed from the reader's Display sheet or Settings
 "Reading".
 
+**Leaving the reader.** `ReaderViewModel` owns the order; the view only forwards SwiftUI's triggers.
+`ReaderScreen`'s `onDisappear` calls `close()` (from any state: the book, its loading, its failure;
+also before `ReaderScreen` makes the view model of another book): the translation closes, then the
+speech stops; it is idempotent and calls no `onLeave` (leaving while loading or from the failure
+changed nothing). The shown book's `ReaderReady` calls `shown()` (`onAppear`), `whileShown()`
+(`.task`: it follows the bookmarks until cancelled) and `hidden()` (`onDisappear`: the list reports
+its place, the session ends, the translation closes and `onLeave` runs, again after every later
+save). SwiftUI gives no order between the two `onDisappear`s, nor a sign of a real leave: a tab
+switch under the reader runs both too.
+
 **Fonts.** The reading and chrome fonts are the Android app's own files, bundled by reference from
 `app/src/main/res/font/` (listed in `project.yml`, registered through `UIAppFonts`), never copied
 into `ios/`. They are under the SIL Open Font License 1.1: `App/Resources/OFL.txt`, and the "Fonts"

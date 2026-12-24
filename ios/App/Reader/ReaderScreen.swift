@@ -48,18 +48,13 @@ struct ReaderScreen: View {
         .toolbar(.hidden, for: .tabBar)
         .navigationBarBackButtonHidden(true)
         .preferredColorScheme(palette.isDark ? .dark : .light)
-        // Leaving from any state (a book, its loading, its failure) ends the book's translation
-        // and cuts its speech; `close` is idempotent, so the shown book's own `hidden` may come
-        // first.
-        .onDisappear {
-            viewModel?.translation?.close()
-            viewModel?.speech?.stop()
-        }
+        // Leaving from any state (a book, its loading, its failure) closes the reader; `close` is
+        // idempotent, so the shown book's own `hidden` may come first.
+        .onDisappear { viewModel?.close() }
         .task(id: uri) {
             if viewModel?.uri != uri {
-                // Another book: nothing of the old one's translation or speech runs on.
-                viewModel?.translation?.close()
-                viewModel?.speech?.stop()
+                // Another book: nothing of the old one runs on once the new one is made.
+                viewModel?.close()
                 let model = makeViewModel(uri)
                 model.onLeft = onLeave
                 viewModel = model
@@ -109,7 +104,6 @@ private struct ReaderReady: View {
 
     private var appearance: ReadingAppearance { viewModel.appearance }
     private var translation: ReaderTranslationModel? { viewModel.translation }
-    private var bookmarks: ReaderBookmarks? { viewModel.bookmarks }
     private var palette: ReaderPalette { ReaderPalette.of(appearance.theme) }
 
     var body: some View {
@@ -219,7 +213,7 @@ private struct ReaderReady: View {
         .onAppear { viewModel.shown() }
         // The book's bookmarks from the moment it shows: the top bar's button is right before the
         // sheet first opens. Ends when the book's screen goes.
-        .task { await bookmarks?.follow() }
+        .task { await viewModel.whileShown() }
         .onDisappear { viewModel.hidden() }
     }
 

@@ -303,44 +303,6 @@ struct ReaderScreenTests {
         }
     }
 
-    @Test("leaving the reader with its book shown cuts its speech")
-    func leavingTheShownBookStopsSpeech() async throws {
-        let files = try ReaderTestFiles()
-        defer { files.close() }
-        let preferences = FakeReadingPreferences()
-        let books = files.root.appendingPathComponent("books", isDirectory: true)
-        try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
-        try Data("a book".utf8).write(to: books.appendingPathComponent("book-a.epub"))
-        let parse = ParseBookUseCase(
-            parsers: [ScriptedBookParser([.success(Self.book("book-a"))])],
-            environment: ParserEnvironment(
-                filesDir: files.root.appendingPathComponent("files", isDirectory: true),
-                cacheDir: files.root.appendingPathComponent("cache", isDirectory: true)),
-            crashReporter: .none)
-        let live = LiveAppearance(preferences: preferences)
-        let bookFiles = FakeBookFiles(root: files.root)
-        let stack = Stack()
-        let synthesizer = FakeSpeechSynthesizer()
-        let host = UIHostingController(rootView: StackHost(stack: stack, live: live) { uri in
-            ReaderViewModel(
-                uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
-                pictureSizes: PictureSizes(),
-                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
-                appActivity: FakeAppActivity())
-        })
-
-        try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
-            await tree.settle { _ in Self.controller(in: host) != nil }
-            try #require(Self.controller(in: host) != nil, "precondition: the book is shown")
-            try #require(synthesizer.calls == [], "precondition: nothing stopped the speech yet")
-
-            stack.path.removeAll()
-            await tree.settle { _ in !synthesizer.calls.isEmpty }
-
-            #expect(synthesizer.calls == [.stop])
-        }
-    }
-
     @Test("speech stops when the app goes to the background, not when it is inactive or active")
     func speechLifecycle() {
         #expect(SpeechLifecycle.stops(at: .background))

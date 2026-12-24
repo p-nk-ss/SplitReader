@@ -6,7 +6,8 @@ import Foundation
 @MainActor
 final class FakeAppActivity: AppActivity {
     private(set) var phase: AppPhase
-    private var handlers: [UUID: @MainActor (AppActivityEvent) -> Void] = [:]
+    /// In registration order, as `UIKitAppActivity` delivers.
+    private var handlers: [(id: UUID, handler: @MainActor (AppActivityEvent) -> Void)] = []
 
     init(phase: AppPhase = .active) {
         self.phase = phase
@@ -17,15 +18,15 @@ final class FakeAppActivity: AppActivity {
 
     func observe(_ handler: @escaping @MainActor (AppActivityEvent) -> Void) -> AppActivityObservation {
         let id = UUID()
-        handlers[id] = handler
-        return AppActivityObservation { [weak self] in self?.handlers[id] = nil }
+        handlers.append((id, handler))
+        return AppActivityObservation { [weak self] in self?.handlers.removeAll { $0.id == id } }
     }
 
     /// The app's activity changed: each event in turn.
     func send(_ events: AppActivityEvent...) {
         for event in events {
             phase = UIKitAppActivity.phase(after: event)
-            for handler in handlers.values { handler(event) }
+            for (_, handler) in handlers { handler(event) }
         }
     }
 }

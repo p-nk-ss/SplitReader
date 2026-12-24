@@ -646,7 +646,8 @@ final class ReaderTranslationModel {
         modelStatus = ready ? .downloaded : .notDownloaded
     }
 
-    /// The scene went to the background: a download the system cuts meanwhile is asked again.
+    /// The app went to the background (did-enter-background from the app's `AppActivity`, forwarded
+    /// by the reader's view model): a download the system cuts meanwhile is asked again.
     func backgrounded() {
         appActive = false
         cutByBackground = true

@@ -220,9 +220,9 @@ final class ReaderViewModel {
     /// set in `init` have kept the bars' pause and hold since the model was made.
     func shown() {
         hasShown = true
-        isShown = true
         bars.start()
         guard case .ready(let content) = state else { return }
+        isShown = true
         // The tracker keeps these closures until `hidden`, so they hold the view model weakly.
         sessions?.bookShown(
             content.book, appActive: appActivity.phase != .background,
@@ -246,6 +246,22 @@ final class ReaderViewModel {
         hasLeft = true
         translation?.close()
         onLeft?()
+    }
+
+    /// The reader closes (`ReaderScreen.onDisappear`, from any state, and before `ReaderScreen` makes
+    /// the view model of another book): the translation closes, then the speech stops. Legal in any
+    /// state and any number of times (a closed translation stays closed; a stop with nothing spoken
+    /// does nothing). It calls no `onLeft`: leaving while the book loads or from its failure changed
+    /// nothing, and the shown book's `hidden` has its own.
+    func close() {
+        translation?.close()
+        speech?.stop()
+    }
+
+    /// While the book's screen is shown (`ReaderReady.task`): follows the book's bookmarks, so the top
+    /// bar's button is right before the sheet first opens. Returns when its task is cancelled.
+    func whileShown() async {
+        await bookmarks?.follow()
     }
 
     /// The app's activity. While shown: any phase but active flushes; the background also tells the

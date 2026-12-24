@@ -61,12 +61,15 @@ final class UIKitAppActivity: AppActivity {
     private(set) var phase: AppPhase
     private let notifications: NotificationCenter
     private var observers: [any NSObjectProtocol] = []
-    private var handlers: [UUID: @MainActor (AppActivityEvent) -> Void] = [:]
+    /// In registration order: every event reaches the handlers in the order they were registered.
+    private var handlers: [(id: UUID, handler: @MainActor (AppActivityEvent) -> Void)] = []
 
     /// `notifications`: where UIKit's notifications are heard (tests give their own). `phase`: the
     /// phase at start; nil reads `UIApplication.shared.applicationState`.
     init(notifications: NotificationCenter = .default, phase: AppPhase? = nil) {
         self.notifications = notifications
+        // Only a starting value (the container is built before the scene is active): the first
+        // notification corrects it.
         self.phase = phase ?? Self.phase(of: UIApplication.shared.applicationState)
         let events: [(Notification.Name, AppActivityEvent)] = [
             (UIApplication.willResignActiveNotification, .resignedActive),
@@ -92,13 +95,13 @@ final class UIKitAppActivity: AppActivity {
 
     func observe(_ handler: @escaping @MainActor (AppActivityEvent) -> Void) -> AppActivityObservation {
         let id = UUID()
-        handlers[id] = handler
-        return AppActivityObservation { [weak self] in self?.handlers[id] = nil }
+        handlers.append((id, handler))
+        return AppActivityObservation { [weak self] in self?.handlers.removeAll { $0.id == id } }
     }
 
     private func deliver(_ event: AppActivityEvent) {
         phase = Self.phase(after: event)
-        for handler in handlers.values { handler(event) }
+        for (_, handler) in handlers { handler(event) }
     }
 
     /// The phase an event leaves the app in.

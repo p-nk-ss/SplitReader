@@ -40,6 +40,18 @@ struct AppActivityTests {
         withExtendedLifetime(observation) {}
     }
 
+    @Test("every event reaches the observers in the order they registered")
+    func registrationOrder() {
+        let center = NotificationCenter()
+        let activity = UIKitAppActivity(notifications: center, phase: .active)
+        let heard = Heard()
+        let observations = (0..<12).map { i in activity.observe { _ in heard.all.append("\(i)") } }
+
+        Self.post(UIApplication.willResignActiveNotification, center)
+        #expect(heard.all == (0..<12).map { "\($0)" })
+        withExtendedLifetime(observations) {}
+    }
+
     @Test("a cancelled or released observation hears nothing more; the phase still moves")
     func observationEnds() {
         let center = NotificationCenter()
