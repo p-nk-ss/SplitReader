@@ -27,8 +27,9 @@ import UIKit
 /// the bars, and Display's "Word highlight on tap" turned off clears it too.
 ///
 /// It drives the reading sessions and hears the app's activity from one injected source
-/// (`AppActivity`, delivered synchronously). While the book is shown (`shown` … `hidden`) any
-/// phase but active makes the list report its place (`flushToken`); entering the background then
+/// (`AppActivity`, delivered synchronously). While the book is shown (`shown` … `hidden`)
+/// will-resign-active and did-enter-background make the list report its place (`flushToken`;
+/// becoming active does not); entering the background then
 /// tells the translation (`backgrounded`) and ends the session; becoming active tells the
 /// translation (`foregrounded`) and starts the next session. Entering the background and
 /// terminating reach the sessions for the view model's whole life, so a write started at `hidden`
@@ -58,7 +59,8 @@ final class ReaderViewModel {
     /// The book's translation (nil only in tests that build no composition): the view model owns it,
     /// forwards to it and closes it when the reader leaves; it keeps no translation state of its own.
     /// A reader shown again after it was closed (a tab switch under it) gets a fresh one, made by the
-    /// same factory for the same book (`shown`); the closed one is let go.
+    /// same factory for the same book (`shown`; or `load`, when it was closed while the book loaded);
+    /// the closed one is let go.
     private(set) var translation: ReaderTranslationModel?
     /// The book's bookmarks (nil only in tests that give none): their state and writes live there;
     /// the view model only jumps to one (`jumpToBookmark`).
@@ -324,6 +326,17 @@ final class ReaderViewModel {
         #endif
     }
 
+    /// Before the book loads: a translation closed meanwhile (a tab switch during the load) is
+    /// replaced at once by a fresh one from the same factory, which the load then gives the book.
+    private func replaceClosedTranslation() {
+        guard let makeTranslation, let closed = translation, closed.isClosed else { return }
+        let fresh = makeTranslation(uri)
+        listen(to: fresh)
+        // R7: a load finished while the app is in the background is heard at the next became-active.
+        if appActivity.phase == .background { fresh.backgrounded() }
+        translation = fresh
+    }
+
     /// The fresh translation has loaded the book: it is the shown one from now on, starting from the
     /// range the list shows. Nothing when it was closed meanwhile (`closeTranslation` dropped it).
     private func reopened(_ fresh: ReaderTranslationModel) {
@@ -351,8 +364,9 @@ final class ReaderViewModel {
         await bookmarks?.follow()
     }
 
-    /// The app's activity. While shown: any phase but active flushes; the background also tells the
-    /// translation, then ends the session; active tells the translation, then starts the session.
+    /// The app's activity. While shown: will-resign-active and did-enter-background flush; the
+    /// background also tells the translation, then ends the session; active tells the translation,
+    /// then starts the session.
     /// The background and termination reach the sessions whether shown or not.
     private func activityChanged(_ event: AppActivityEvent) {
         switch event {
@@ -488,6 +502,9 @@ final class ReaderViewModel {
                 return
             }
             let saved = preferences.getReadingPosition(uri).coercedTo(content.book)
+            // A tab switch while the book loaded closed the translation: the book gets a fresh one
+            // here (then `shown` reopens nothing), so the language is known on this path too.
+            replaceClosedTranslation()
             // The language is known before the list first shows: no one-column flash, no re-layout.
             await translation?.bookLoaded(content.book, at: saved)
             if Task.isCancelled {

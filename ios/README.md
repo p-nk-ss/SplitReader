@@ -175,9 +175,10 @@ announcer recorder, `FakeAppActivity`):
 6. VoiceOver hears the bubble and a new failure or needs-download banner through the injected
    announcer, once per change, from the moment the book is shown.
 7. The app's activity comes from one source, `AppActivity` (see "Reading sessions"), delivered
-   synchronously. While shown: any phase but active makes the list report its place; the background
-   then tells the translation (`backgrounded`), then ends the session; becoming active tells the
-   translation (`foregrounded`), then starts the session. The background and terminate reach the
+   synchronously. While shown: will-resign-active and did-enter-background make the list report its
+   place (the way back does not: nothing moved meanwhile); the background then tells the translation
+   (`backgrounded`), then ends the session; becoming active tells the translation (`foregrounded`),
+   then starts the session. The background and terminate reach the
    session tracker for the view model's whole life.
 8. `shown()` starts the bars (once), then the session (unless the app is in the background), with
    the view model's own place and language.
@@ -213,7 +214,11 @@ the bars show with the full delay, a new session starts, and a closed translatio
 fresh `ReaderTranslationModel` from the same factory loads the same book (the chosen source, the
 target and the translator come back from the preferences and the settings, translations already
 made from the cache) and replaces the closed one once loaded, starting from the place and the range
-the list shows. A reader hidden by a tab switch and not shown again reopens nothing and keeps its
+the list shows. That the two `onDisappear`s land before the return's `onAppear` even on a fast flip
+is an observed fact (a sweep of 81 hosted runs at flip delays from 0 to 3 s never saw otherwise;
+`ReaderLifecycleFactsTests.fastTabFlipEndsOpen` keeps one case), not a guarantee: the module has no
+defence against a `hidden()` landing after the return's `shown()`, which would leave a shown reader
+with a closed translation, no session and no flush. A reader hidden by a tab switch and not shown again reopens nothing and keeps its
 view model, with what that holds, until the process ends — Back and another book opened in its
 place both need the reader shown again first (its tab selected), and that return reopens it before
 it can be left. Kept meanwhile: the list, the closed translation (engine shut down, downloads cancelled), the session
@@ -613,9 +618,9 @@ it ends when the app enters the background, when the app terminates and when the
 source, `AppActivity` (`App/AppActivity.swift`): `UIKitAppActivity`, built once by `AppContainer`,
 turns UIKit's will-resign-active, did-enter-background (heard about 40 ms before SwiftUI's
 `.background`), did-become-active and will-terminate into events delivered inside the notification;
-tests drive a `FakeAppActivity`. While the book shows, any phase but active also makes the list
-report its place, and the background / the return reach the translation (`backgrounded`,
-`foregrounded`). `.inactive` alone (Control
+tests drive a `FakeAppActivity`. While the book shows, will-resign-active and did-enter-background
+also make the list report its place (becoming active does not), and the background / the return
+reach the translation (`backgrounded`, `foregrounded`). `.inactive` alone (Control
 Centre, a system alert, the app switcher's first moment), sheets, the word bubble and rotation leave
 it running; a kill while the app is only inactive — swiped away from the app switcher without
 will-terminate being delivered — can lose the running session. The end time is taken at the event

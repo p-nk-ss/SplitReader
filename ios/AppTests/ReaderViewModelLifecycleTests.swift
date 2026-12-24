@@ -844,6 +844,8 @@ struct ReaderViewModelLifecycleTests {
             viewModel.hidden()
             try #require(first.isClosed && left == 1)
             await eventually { sessions.repository.recorded.count == 1 }
+            // The language is read at the session's end, from a translation close() has already closed.
+            #expect(sessions.repository.recorded.map(\.sourceLang) == ["en"])
             clock.advance(2)  // time away
 
             sessions.at(100)
@@ -957,7 +959,7 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
-    @Test("a tab switch while the book loads (close, the load cancelled), then the return (load again, shown): a fresh translation loads the book and translates")
+    @Test("a tab switch while the book loads (close, the load cancelled), then the return (load again, shown): the load gives the book a fresh translation, two columns from the first show, and shown() reopens nothing")
     func closedWhileLoadingThenReturn() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
@@ -989,13 +991,18 @@ struct ReaderViewModelLifecycleTests {
                 Issue.record("precondition: the book loaded on return: \(viewModel.state)")
                 return
             }
-            viewModel.shown()
-            viewModel.visibleRange(Self.at(0), Self.at(2))
-            await eventually { viewModel.translation !== first }
+            // The book is ready: its translation is already a fresh, loaded one, so the list's first
+            // layout has both columns (no one column, then a re-lay at a swap).
             let again = try #require(viewModel.translation)
-            #expect(again !== first, "the translation closed during the load is still the reader's")
+            #expect(again !== first, "the load gave the book the translation closed during the switch")
             #expect(!again.isClosed)
             #expect(again.translatable && again.source == .english && again.target == .german)
+            #expect(again.snapshot.shown, "the book is ready with one column")
+            #expect(made.count == 2)
+
+            viewModel.shown()
+            #expect(made.count == 2, "shown() reopened a translation that was open")
+            viewModel.visibleRange(Self.at(0), Self.at(2))
             await eventually { again.snapshot.text(0, 1) == "[DEEPL] p1 run fast now" }
             #expect(again.snapshot.text(0, 1) == "[DEEPL] p1 run fast now")
         }

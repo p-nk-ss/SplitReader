@@ -208,9 +208,11 @@ struct ReaderLifecycleFactsTests {
         #expect(stayed.requestsAfterReturn > 0)
     }
 
-    /// V1: the tab flipped away and straight back, the return started the moment the first of the
-    /// two `onDisappear`s has run (their order, and whether the other lands after the return's
-    /// `onAppear`, is SwiftUI's). Whatever the order, the shown reader ends with an open translation.
+    /// V1, an observed fact, not a guarantee: the tab flipped away and straight back, the return
+    /// started the moment an `onDisappear` has been seen (polled between frames, so SwiftUI has most
+    /// likely run both by then; the run prints which it saw). In the runs seen the shown reader ends
+    /// with an open translation. The module has no defence against a `hidden()` landing after the
+    /// return's `shown()`; this test does not reach that order.
     @Test("V1: a fast tab flip (back at the first onDisappear) ends with the reader shown and its translation open")
     func fastTabFlipEndsOpen() async throws {
         let preferences = FakeReadingPreferences()
@@ -232,6 +234,14 @@ struct ReaderLifecycleFactsTests {
                 tabs.selection = .library
                 let left = await tree.settle { _ in viewModel.hasLeft || !synthesizer.calls.isEmpty }
                 try #require(left, "precondition: an onDisappear ran")
+                // Which interleaving this run saw at the flip (SwiftUI guarantees none): both
+                // onDisappears already, or only ReaderReady's (hidden) or only ReaderScreen's (close).
+                let seen = switch (viewModel.hasLeft, !synthesizer.calls.isEmpty) {
+                case (true, true): "both onDisappears before the return"
+                case (true, false): "only hidden() before the return"
+                default: "only close() before the return"
+                }
+                print("V1 observed: \(seen)")
                 tabs.selection = .catalog
                 await tree.settle { _ in
                     list.viewIfLoaded?.window != nil && viewModel.translation !== first
@@ -242,7 +252,7 @@ struct ReaderLifecycleFactsTests {
 
                 try #require(list.viewIfLoaded?.window != nil, "precondition: the reader is on screen again")
                 let current = try #require(viewModel.translation)
-                #expect(!current.isClosed, "the shown reader's translation is closed after a fast tab flip")
+                #expect(!current.isClosed, "the shown reader's translation is closed after a fast tab flip (\(seen))")
             }
         }
     }
