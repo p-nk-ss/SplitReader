@@ -215,10 +215,17 @@ fresh `ReaderTranslationModel` from the same factory loads the same book (the ch
 target and the translator come back from the preferences and the settings, translations already
 made from the cache) and replaces the closed one once loaded, starting from the place and the range
 the list shows. That the two `onDisappear`s land before the return's `onAppear` even on a fast flip
-is an observed fact (a sweep of 81 hosted runs at flip delays from 0 to 3 s never saw otherwise;
+is an observed fact (a sweep of 81 hosted runs — single flips with gaps of 0 to 100 ms, double and
+triple flips with gaps of 10 to 30 ms — never saw otherwise;
 `ReaderLifecycleFactsTests.fastTabFlipEndsOpen` keeps one case), not a guarantee: the module has no
 defence against a `hidden()` landing after the return's `shown()`, which would leave a shown reader
-with a closed translation, no session and no flush. A reader hidden by a tab switch and not shown again reopens nothing and keeps its
+with a closed translation, no session and no flush. A tab switch while the book loads cancels the
+load and closes the translation; the return's `load()` waits for the cancelled one to end (it may
+still be parsing), then replaces the closed translation with a fresh one before the book's
+language is detected, so the book shows in two columns at once and `shown()` reopens nothing. Only
+a translation already closed when that `load()` began is replaced: a `close()` during a load ends
+it closed. The fresh one, like the one made at init, hears no app activity before the book is
+shown. A reader hidden by a tab switch and not shown again reopens nothing and keeps its
 view model, with what that holds, until the process ends — Back and another book opened in its
 place both need the reader shown again first (its tab selected), and that return reopens it before
 it can be left. Kept meanwhile: the list, the closed translation (engine shut down, downloads cancelled), the session

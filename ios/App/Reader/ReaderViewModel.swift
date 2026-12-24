@@ -153,6 +153,10 @@ final class ReaderViewModel {
     @ObservationIgnored private var activityObservation: AppActivityObservation?
     /// A load is running or the book is shown: `load` does nothing.
     @ObservationIgnored private var loadStarted = false
+    /// A `load` call is inside its body (possibly cancelled, not yet at a cancellation point):
+    /// another call waits for it to end before deciding (`loadWaiters`).
+    @ObservationIgnored private var loadRunning = false
+    @ObservationIgnored private var loadWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var following: Task<Void, Never>?
     /// Makes the book's translation (at init, and again when a closed one is reopened).
     @ObservationIgnored private let makeTranslation: ((String) -> ReaderTranslationModel)?
@@ -326,14 +330,13 @@ final class ReaderViewModel {
         #endif
     }
 
-    /// Before the book loads: a translation closed meanwhile (a tab switch during the load) is
+    /// Before the book loads: a translation closed by a tab switch during an earlier load is
     /// replaced at once by a fresh one from the same factory, which the load then gives the book.
     private func replaceClosedTranslation() {
         guard let makeTranslation, let closed = translation, closed.isClosed else { return }
         let fresh = makeTranslation(uri)
+        // Like the model made at init: it hears no app activity before the book is shown.
         listen(to: fresh)
-        // R7: a load finished while the app is in the background is heard at the next became-active.
-        if appActivity.phase == .background { fresh.backgrounded() }
         translation = fresh
     }
 
@@ -475,10 +478,26 @@ final class ReaderViewModel {
     }
 
     /// Opens the book: once (a repeat call for a book loaded or loading does nothing); a failed load
-    /// can be retried. A cancelled parse changes nothing.
+    /// can be retried. A cancelled parse changes nothing. A call made while another is still inside
+    /// its body waits for it first: a fast tab flip during the load cancels the first call's task
+    /// and starts the return's before the first has reached a cancellation point; deciding at once
+    /// would leave the return with nothing to do and the cancelled load with the spinner for good.
     func load() async {
+        while loadRunning {
+            await withCheckedContinuation { loadWaiters.append($0) }
+        }
         guard !loadStarted else { return }
         loadStarted = true
+        loadRunning = true
+        defer {
+            loadRunning = false
+            let waiters = loadWaiters
+            loadWaiters = []
+            waiters.forEach { $0.resume() }
+        }
+        // Only a translation already closed when this call began is replaced (a tab switch during
+        // an earlier, cancelled load): a close() arriving during this load still ends it closed.
+        let closedAtStart = translation?.isClosed == true
         state = .loading
         guard let file = await files.bookFile(for: uri) else {
             fail(Self.fileAccessMessage)
@@ -502,9 +521,9 @@ final class ReaderViewModel {
                 return
             }
             let saved = preferences.getReadingPosition(uri).coercedTo(content.book)
-            // A tab switch while the book loaded closed the translation: the book gets a fresh one
+            // A tab switch during an earlier load closed the translation: the book gets a fresh one
             // here (then `shown` reopens nothing), so the language is known on this path too.
-            replaceClosedTranslation()
+            if closedAtStart { replaceClosedTranslation() }
             // The language is known before the list first shows: no one-column flash, no re-layout.
             await translation?.bookLoaded(content.book, at: saved)
             if Task.isCancelled {

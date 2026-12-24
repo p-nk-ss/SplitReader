@@ -1008,6 +1008,92 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
+    @Test("a translation replaced during the load hears no app activity before the book is shown: loaded in the background, active again before shown(), it is not left cut by the background")
+    func replacedDuringLoadHearsNoActivityBeforeShown() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let gate = Gate()
+            let activity = FakeAppActivity()
+            let h = try ReaderHarness(
+                files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
+                live: rig.live, makeTranslation: { rig.model($0) }, activity: activity)
+            let viewModel = h.viewModel
+            let first = try #require(viewModel.translation)
+            let load = Task { await viewModel.load() }
+            await eventually { gate.reached }
+            viewModel.close()  // a tab switch during the load
+            load.cancel()
+            gate.open()
+            await load.value
+
+            activity.send(.resignedActive, .enteredBackground)
+            await viewModel.load()  // the return's load ends while the app is in the background
+            let fresh = try #require(viewModel.translation)
+            try #require(fresh !== first && !fresh.isClosed, "precondition: the load replaced the closed translation")
+            activity.send(.becameActive)  // active again before the book is shown
+            viewModel.shown()
+
+            #expect(!Self.heardBackground(fresh), "the shown reader's translation is still cut by a background it never saw end")
+        }
+    }
+
+    @Test("close() during a load whose task runs on: the load ends with the closed translation and makes no fresh one")
+    func closeDuringAnUncancelledLoad() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let gate = Gate()
+            var made: [ReaderTranslationModel] = []
+            let h = try ReaderHarness(
+                files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
+                live: rig.live,
+                makeTranslation: { uri in
+                    let model = rig.model(uri)
+                    made.append(model)
+                    return model
+                })
+            let viewModel = h.viewModel
+            let first = try #require(viewModel.translation)
+            let load = Task { await viewModel.load() }
+            await eventually { gate.reached }
+            viewModel.close()  // the load's task is not cancelled
+            gate.open()
+            await load.value
+
+            #expect(made.count == 1, "the load made a fresh translation after close()")
+            #expect(viewModel.translation === first && first.isClosed)
+        }
+    }
+
+    @Test("a return's load that starts before the cancelled load has ended waits for it, then loads the book")
+    func returnLoadWaitsForTheCancelledOne() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let gate = Gate()
+            let h = try ReaderHarness(
+                files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
+                live: rig.live, makeTranslation: { rig.model($0) })
+            let viewModel = h.viewModel
+            let first = Task { await viewModel.load() }
+            await eventually { gate.reached }
+            viewModel.close()  // a fast tab flip: the first load's task is cancelled …
+            first.cancel()
+            let second = Task { await viewModel.load() }  // … and the return's starts while it still parses
+            for _ in 0..<20 { await Task.yield() }
+            gate.open()
+            await first.value
+            await second.value
+
+            guard case .ready = viewModel.state else {
+                Issue.record("the book never loaded: \(viewModel.state)")
+                return
+            }
+            #expect(viewModel.translation?.isClosed == false)
+        }
+    }
+
     @Test("a selection showing when the tab switches goes with the closed translation, and the bars' pause with it; on return none is back")
     func selectionAtTabSwitch() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
