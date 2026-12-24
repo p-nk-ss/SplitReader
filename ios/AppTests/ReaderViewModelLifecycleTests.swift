@@ -794,5 +794,163 @@ struct ReaderViewModelLifecycleTests {
         await eventually { activity.observerCount == 0 }
         #expect(activity.observerCount == 0)
     }
+
+    // MARK: - A return after a tab switch (F1)
+
+    /// "p<i> run fast now" × 60: DeepL answers "[DEEPL] p<i> run fast now".
+    private static let longBook = Book(
+        title: "T", author: "A",
+        chapters: [Chapter(index: 0, title: "C0", paragraphs: (0..<60).map { "p\($0) run fast now" })], filePath: "book")
+
+    private static func at(_ paragraph: Int) -> ReadingPosition {
+        ReadingPosition(chapter: 0, paragraph: paragraph, offset: 0)
+    }
+
+    @Test("shown again after a tab switch (close, hidden, shown): a fresh translation for the same book, the same languages and translator, cached paragraphs not asked again, new ones translated; a new session; the bars as at a first show; Listen speaks; Back then closes it")
+    func returnReopensTheTranslation() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let clock = ManualClock()
+            let sessions = Sessions()
+            let synthesizer = FakeSpeechSynthesizer()
+            var made: [ReaderTranslationModel] = []
+            let h = try ReaderHarness(
+                files: files, results: [.success(Self.longBook)], preferences: rig.preferences, live: rig.live,
+                makeTranslation: { uri in
+                    let model = rig.model(uri)
+                    made.append(model)
+                    return model
+                },
+                makeSpeech: { Self.speech(synthesizer) }, makeSessions: { sessions.make($0) }, clock: clock)
+            let viewModel = h.viewModel
+            await viewModel.load()
+            let first = try #require(viewModel.translation)
+            let tracker = try #require(viewModel.sessions)
+            var left = 0
+            viewModel.onLeft = { left += 1 }
+            viewModel.shown()
+            viewModel.visibleRange(Self.at(0), Self.at(2))
+            await eventually { first.snapshot.text(0, 2) != "" }
+            let before = (source: first.source, target: first.target, provider: first.provider, banner: first.banner)
+            try #require(before.provider == .deepl && first.snapshot.text(0, 40) == "", "precondition")
+            clock.advance(3.5)
+            try #require(!viewModel.barsVisible, "precondition: the bars hid before the switch")
+            sessions.at(20)
+
+            // The tab switch: ReaderScreen's onDisappear, then ReaderReady's.
+            viewModel.close()
+            viewModel.hidden()
+            try #require(first.isClosed && left == 1)
+            await eventually { sessions.repository.recorded.count == 1 }
+            clock.advance(2)  // time away
+
+            sessions.at(100)
+            viewModel.shown()
+            #expect(viewModel.barsVisible, "the bars did not show on return")
+            #expect(!viewModel.hasLeft)
+            #expect(tracker.startedAt == Self.t0 + 100_000, "no new session on return")
+            // The list scrolls before the fresh translation has loaded: it starts from that range.
+            viewModel.visibleRange(Self.at(40), Self.at(42))
+            await viewModel.lastReopen?.value
+            let again = try #require(viewModel.translation)
+            #expect(again !== first, "the closed translation is still the reader's")
+            #expect(made.count == 2)
+            #expect(!again.isClosed)
+            #expect(again.source == before.source && again.target == before.target)
+            #expect(again.provider == before.provider)
+            await eventually { again.snapshot.text(0, 41) == "[DEEPL] p41 run fast now" }
+            #expect(again.snapshot.text(0, 41) == "[DEEPL] p41 run fast now", "the range shown on return was not translated")
+            // Back where it was: what was translated before the switch comes from the cache.
+            viewModel.visibleRange(Self.at(0), Self.at(2))
+            await eventually { again.snapshot.text(0, 2) == "[DEEPL] p2 run fast now" }
+            #expect(again.snapshot.text(0, 2) == "[DEEPL] p2 run fast now")
+            #expect(again.banner == before.banner)
+            let asked = rig.transport.deeplRequests.map(\.text)
+            #expect(Set(asked).count == asked.count, "a paragraph was asked twice (not from the cache): \(asked)")
+
+            clock.advance(3.4)
+            #expect(viewModel.barsVisible, "the bars hid before the full delay after the return")
+            clock.advance(0.1)
+            #expect(!viewModel.barsVisible)
+
+            again.selectWord(chapter: 0, paragraph: 2, utf16Offset: 4)
+            try #require(again.selection != nil && viewModel.bubble != nil, "precondition: a selection on return")
+            viewModel.listen()
+            #expect(synthesizer.calls.last == .speak(text: "run", code: "en"))
+
+            // Back: a real leave closes the fresh one too, and reopens nothing.
+            viewModel.close()
+            viewModel.hidden()
+            #expect(again.isClosed)
+            #expect(left == 2)
+        }
+    }
+
+    @Test("closed while its fresh translation loads, the reader keeps the closed one and nothing runs on; a reader never shown again reopens nothing")
+    func closedWhileReopening() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let activity = FakeAppActivity()
+            var made: [ReaderTranslationModel] = []
+            let h = try ReaderHarness(
+                files: files, results: [.success(Self.runBook)], preferences: rig.preferences, live: rig.live,
+                makeTranslation: { uri in
+                    let model = rig.model(uri)
+                    made.append(model)
+                    return model
+                },
+                activity: activity)
+            let viewModel = h.viewModel
+            await viewModel.load()
+            let first = try #require(viewModel.translation)
+            viewModel.shown()
+            viewModel.close()
+            viewModel.hidden()
+            viewModel.shown()  // back, and away again before the fresh one has loaded
+            try #require(made.count == 2, "precondition: a reopen started")
+            viewModel.close()
+            viewModel.hidden()
+            #expect(made[1].isClosed, "the loading translation was not closed")
+            await viewModel.lastReopen?.value
+            #expect(viewModel.translation === first, "a translation closed while loading became the reader's")
+
+            // Never shown again: the app's activity reopens nothing.
+            activity.send(.resignedActive, .enteredBackground, .becameActive)
+            #expect(made.count == 2)
+            #expect(made.map(\.isClosed) == [true, true])
+        }
+    }
+
+    @Test("R7 on a reopened translation: a return while the app is in the background, and a background while it loads, reach the fresh one")
+    func reopenedTranslationHearsTheBackground() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let activity = FakeAppActivity()
+            let viewModel = try await Self.reader(rig, files: files, clock: ManualClock(), activity: activity)
+            viewModel.shown()
+            viewModel.close()
+            viewModel.hidden()
+            activity.send(.resignedActive, .enteredBackground)  // away: heard by no translation
+
+            viewModel.shown()  // shown while the app is in the background
+            await viewModel.lastReopen?.value
+            let first = try #require(viewModel.translation)
+            #expect(Self.heardBackground(first), "a return in the background was not heard by the fresh translation")
+
+            activity.send(.becameActive)
+            viewModel.close()
+            viewModel.hidden()
+            viewModel.shown()
+            activity.send(.resignedActive, .enteredBackground)  // while the fresh one loads
+            await viewModel.lastReopen?.value
+            let second = try #require(viewModel.translation)
+            try #require(second !== first, "precondition: reopened again")
+            #expect(Self.heardBackground(second), "the background during the reopen did not reach the fresh translation")
+        }
+    }
 }
 #endif

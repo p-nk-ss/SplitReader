@@ -119,7 +119,7 @@ private struct ReaderReady: View {
             onJumpConsumed: { viewModel.consumePendingJump() },
             onPositionChanged: { viewModel.onReadingPositionChanged($0) },
             onBookEndChanged: { viewModel.bookEndChanged($0) },
-            onVisibleRange: { translation?.visibleRange($0, $1) }, onDownload: { translation?.download($0) },
+            onVisibleRange: { viewModel.visibleRange($0, $1) }, onDownload: { translation?.download($0) },
             barsVisible: viewModel.barsVisible,
             // The grip's ratio is stored as the Display sheet's slider stores it.
             onSplitRatio: { viewModel.updateAppearance(AppearanceControls.set(\.splitRatio, $0)) },
@@ -411,6 +411,13 @@ final class ReaderBars {
     func start() {
         guard !started else { return }
         started = true
+        restartTimer()
+    }
+
+    /// The book is on screen again after it was hidden (a tab switch under the reader): shown, with
+    /// the full delay, as at the first show.
+    func reshow() {
+        visible = true
         restartTimer()
     }
 

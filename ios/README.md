@@ -160,7 +160,15 @@ changed nothing). The shown book's `ReaderReady` calls `shown()` (`onAppear`), `
 (`.task`: it follows the bookmarks until cancelled) and `hidden()` (`onDisappear`: the list reports
 its place, the session ends, the translation closes and `onLeave` runs, again after every later
 save). SwiftUI gives no order between the two `onDisappear`s, nor a sign of a real leave: a tab
-switch under the reader runs both too.
+switch under the reader (an "Open in" while a Catalog book is open) runs both too, and keeps the
+list. So a hidden reader keeps no engine, and a return is a `shown()` after `hidden()` or `close()`:
+the bars show with the full delay, a new session starts, and a closed translation is reopened — a
+fresh `ReaderTranslationModel` from the same factory loads the same book (the chosen source, the
+target and the translator come back from the preferences and the settings, translations already
+made from the cache) and replaces the closed one once loaded, starting from the place and the range
+the list shows. A reader never shown again reopens nothing: until its tab's stack lets it go it
+holds only its view model, the list and the closed translation (engine shut down, downloads
+cancelled), as after Back.
 
 **Fonts.** The reading and chrome fonts are the Android app's own files, bundled by reference from
 `app/src/main/res/font/` (listed in `project.yml`, registered through `UIAppFonts`), never copied

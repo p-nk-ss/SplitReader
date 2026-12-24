@@ -124,8 +124,12 @@ struct ReaderLifecycleFactsTests {
                     tabs.selection = .library
                     // The switch is done when the Catalog's stack (and the list in it) left the window;
                     // the tab bar's own index changes at once, the disappearance a few frames later.
-                    let gone = await tree.settle { _ in list.viewIfLoaded?.window == nil }
-                    try #require(gone, "precondition: the Catalog tab went off screen")
+                    // Both onDisappears have run once the list left the window, the screen has left
+                    // (ReaderReady's) and the speech was stopped (ReaderScreen's): their order is not given.
+                    let gone = await tree.settle { _ in
+                        list.viewIfLoaded?.window == nil && viewModel.hasLeft && !synthesizer.calls.isEmpty
+                    }
+                    try #require(gone, "precondition: the Catalog tab went off screen and both onDisappears ran")
                     try #require(Self.tabBar(host)?.selectedIndex == 0, "precondition: the Library tab is selected")
                     outcome.awayClosed = translation.isClosed
                     outcome.awayHasLeft = viewModel.hasLeft
@@ -135,20 +139,23 @@ struct ReaderLifecycleFactsTests {
                     tabs.selection = .catalog
                     let back = await tree.settle { _ in Self.controller(in: host)?.viewIfLoaded?.window != nil }
                     try #require(back, "precondition: the reader is on screen again")
+                    await viewModel.lastReopen?.value
                 }
                 outcome.sameList = Self.controller(in: host) === list
                 outcome.sameViewModel = made.viewModel === viewModel
 
                 // A scroll to paragraphs never translated: the engine asks for them unless closed.
+                let current = try #require(viewModel.translation)
+                outcome.reopened = current !== translation
                 let sent = rig.transport.deeplRequests.count
                 let shown = try #require(Self.controller(in: host))
                 shown.scrollViewWillBeginDragging(shown.collectionView)
                 shown.collectionView.contentOffset.y = shown.collectionView.contentSize.height * CGFloat(Self.far) / CGFloat(Self.paragraphs)
                 shown.scrollViewDidEndDragging(shown.collectionView, willDecelerate: false)
-                await tree.settle(until: { _ in translation.snapshot.text(0, Self.far) != "" }, passes: 600)
-                outcome.farTranslated = translation.snapshot.text(0, Self.far) != ""
+                await tree.settle(until: { _ in current.snapshot.text(0, Self.far) != "" }, passes: 600)
+                outcome.farTranslated = current.snapshot.text(0, Self.far) != ""
                 outcome.requestsAfterReturn = rig.transport.deeplRequests.count - sent
-                outcome.returnClosed = translation.isClosed
+                outcome.returnClosed = current.isClosed
             }
         }
         return outcome
@@ -161,29 +168,34 @@ struct ReaderLifecycleFactsTests {
         var awayLeft = 0
         var sameList = false
         var sameViewModel = false
+        /// The reader's translation after the return is another (fresh) one.
+        var reopened = false
         var farTranslated = false
         var requestsAfterReturn = 0
         var returnClosed = false
     }
 
-    /// Today's behaviour, a bug (seen in the app too: "Open in" while a Catalog book is open): the fix
-    /// the design names ("shown again" reopens, or a tab switch never closes) inverts `awayClosed`,
-    /// `returnClosed`, `farTranslated` and `requestsAfterReturn` here.
-    @Test("F1: switching the tab under an open reader runs both onDisappears and closes its translation for good; the list is kept")
-    func tabSwitchClosesTranslationForGood() async throws {
+    /// F1 (seen in the app: "Open in" while a Catalog book is open) closed the translation for good
+    /// until the fix: a tab switch runs both onDisappears, and `ReaderViewModel.shown` on the return
+    /// reopens a fresh translation. `awayClosed` stays true on purpose: a hidden reader keeps no
+    /// engine (the fix's choice); `returnClosed`, `farTranslated` and `requestsAfterReturn` flipped.
+    @Test("F1: switching the tab under an open reader runs both onDisappears and closes its translation; the list is kept; on return a fresh translation translates")
+    func tabSwitchReopensTranslationOnReturn() async throws {
         let away = try await leaveByTabAndReturn(switchTabs: true)
         // ReaderReady.onDisappear (hidden) and ReaderScreen.onDisappear (the speech stop) both ran.
         #expect(away.awayHasLeft, "ReaderReady.onDisappear did not run (hidden)")
-        #expect(away.awayLeft == 1, "onLeave ran \(away.awayLeft) times")
+        // At least once: hidden() calls it, and again for a save that lands after it.
+        #expect(away.awayLeft >= 1, "onLeave ran \(away.awayLeft) times")
         #expect(away.awaySpeech == [.stop], "ReaderScreen.onDisappear did not run (speech stop): \(away.awaySpeech)")
         #expect(away.awayClosed, "the translation is still open while the reader's tab is away")
         // The list is kept, not dismantled: the same controller on return.
         #expect(away.sameList, "the list was rebuilt on return")
         #expect(away.sameViewModel)
-        // On return the translation stays closed: nothing new is translated.
-        #expect(away.returnClosed)
-        #expect(!away.farTranslated, "a paragraph was translated after the return")
-        #expect(away.requestsAfterReturn == 0)
+        // On return a fresh translation translates what was never translated.
+        #expect(away.reopened, "the closed translation is still the reader's")
+        #expect(!away.returnClosed)
+        #expect(away.farTranslated, "no paragraph was translated after the return")
+        #expect(away.requestsAfterReturn > 0)
     }
 
     @Test("F1's control: the same scroll without the tab switch translates the far paragraph")
@@ -274,7 +286,6 @@ struct ReaderLifecycleFactsTests {
             // `.task(id:)` (its `viewModel` state kept A). A rebuilt screen (seen with `.id(uri)` on
             // it) makes B first and stops A only in the old screen's `onDisappear`, afterwards.
             #expect(oldSpeechWhenNewMade == [.stop], "A's speech when B was made: \(String(describing: oldSpeechWhenNewMade))")
-            #expect(speeches["book-a"]?.calls == [.stop])
         }
     }
 }

@@ -57,7 +57,9 @@ final class ReaderViewModel {
 
     /// The book's translation (nil only in tests that build no composition): the view model owns it,
     /// forwards to it and closes it when the reader leaves; it keeps no translation state of its own.
-    @ObservationIgnored let translation: ReaderTranslationModel?
+    /// A reader shown again after it was closed (a tab switch under it) gets a fresh one, made by the
+    /// same factory for the same book (`shown`); the closed one is let go.
+    private(set) var translation: ReaderTranslationModel?
     /// The book's bookmarks (nil only in tests that give none): their state and writes live there;
     /// the view model only jumps to one (`jumpToBookmark`).
     @ObservationIgnored let bookmarks: ReaderBookmarks?
@@ -150,6 +152,18 @@ final class ReaderViewModel {
     /// A load is running or the book is shown: `load` does nothing.
     @ObservationIgnored private var loadStarted = false
     @ObservationIgnored private var following: Task<Void, Never>?
+    /// Makes the book's translation (at init, and again when a closed one is reopened).
+    @ObservationIgnored private let makeTranslation: ((String) -> ReaderTranslationModel)?
+    /// A fresh translation loading the book after a return (`shown`); it becomes `translation` once
+    /// loaded, so the closed one's text stays on screen meanwhile. Closed with the reader.
+    @ObservationIgnored private var reopening: (model: ReaderTranslationModel, task: Task<Void, Never>)?
+    /// For tests: the last reopen's work (it ends once the fresh translation has loaded the book, or
+    /// was closed meanwhile).
+    @ObservationIgnored private(set) var lastReopen: Task<Void, Never>?
+    /// The range the list reported last: a reopened translation starts from it.
+    @ObservationIgnored private var visible: (start: ReadingPosition, end: ReadingPosition)?
+    /// The reader was hidden or closed since it was last shown: the next `shown` is a return.
+    @ObservationIgnored private var away = false
     /// The screen has gone (`hidden`): from then on every save calls `onLeft` again.
     @ObservationIgnored private(set) var hasLeft = false
 
@@ -178,6 +192,7 @@ final class ReaderViewModel {
         self.preferences = preferences
         live = appearance
         self.pictureSizes = pictureSizes
+        self.makeTranslation = makeTranslation
         translation = makeTranslation?(uri)
         bookmarks = makeBookmarks?(uri)
         wordSaver = makeWordSaver?(uri)
@@ -192,21 +207,31 @@ final class ReaderViewModel {
                 showIllustrations(value.showIllustrations)
             }
         }
-        // One listener per slot: this view model's (the model's own doc says so).
-        assert(
-            translation?.onSelectionChange == nil && translation?.onBannerChange == nil
-                && translation?.onSystemDownloadRequestChange == nil,
-            "the translation model's listeners are set once, by ReaderViewModel.init")
-        translation?.onSelectionChange = { [weak self] _, _ in self?.selectionChanged() }
-        translation?.onBannerChange = { [weak self] old, new in self?.bannerChanged(from: old, to: new) }
-        translation?.onSystemDownloadRequestChange = { [weak self] old, new in
-            // iOS's own download sheet closes the selection; it does not pause the bars.
-            if old == nil, new != nil { self?.translation?.clearSelection() }
-        }
+        if let translation { listen(to: translation) }
         activityObservation = appActivity.observe { [weak self] in self?.activityChanged($0) }
     }
 
-    isolated deinit { following?.cancel() }
+    isolated deinit {
+        following?.cancel()
+        reopening?.task.cancel()
+        reopening?.model.close()
+    }
+
+    /// Sets `model`'s listeners (once per model, made by this view model: the model's own doc says
+    /// so). A fresh model is heard from the moment it is made (`reopenTranslation`): what it writes
+    /// while it loads is the reader's next state (the closed one shows no banner and no selection).
+    private func listen(to model: ReaderTranslationModel) {
+        assert(
+            model.onSelectionChange == nil && model.onBannerChange == nil
+                && model.onSystemDownloadRequestChange == nil,
+            "the translation model's listeners are set once, by ReaderViewModel")
+        model.onSelectionChange = { [weak self] _, _ in self?.selectionChanged() }
+        model.onBannerChange = { [weak self] old, new in self?.bannerChanged(from: old, to: new) }
+        model.onSystemDownloadRequestChange = { [weak model] old, new in
+            // iOS's own download sheet closes the selection; it does not pause the bars.
+            if old == nil, new != nil { model?.clearSelection() }
+        }
+    }
 
     /// The chapter of the paragraph at the top (Kotlin: `currentChapterIndex = position.chapter`).
     var currentChapterIndex: Int { position.chapter }
@@ -214,15 +239,25 @@ final class ReaderViewModel {
     // MARK: - The bars
 
     /// The book is on screen (`ReaderReady.onAppear`; again after a tab switch under the reader):
-    /// the bars' first 3.5 s begin (once: a later call does not restart them), then the reading
-    /// session starts unless the app is in the background (then at the next became-active). The
-    /// bubble and the banner present now count at once without being applied here: the listeners
-    /// set in `init` have kept the bars' pause and hold since the model was made.
+    /// the bars' first 3.5 s begin (once: a second call without a leave between does not restart
+    /// them), then the reading session starts unless the app is in the background (then at the next
+    /// became-active). The bubble and the banner present now count at once without being applied
+    /// here: the listeners have kept the bars' pause and hold since the model was made. Shown again
+    /// after `hidden` or `close` (a tab switch: both run, and the list is kept) is a return: the bars
+    /// show with the full delay, the screen counts as not left, and a closed translation is reopened
+    /// (`reopenTranslation`).
     func shown() {
         hasShown = true
         bars.start()
         guard case .ready(let content) = state else { return }
         isShown = true
+        if away {
+            // A return (a tab switch under the reader): as at a first show.
+            away = false
+            hasLeft = false
+            bars.reshow()
+        }
+        reopenTranslation(content.book)
         // The tracker keeps these closures until `hidden`, so they hold the view model weakly.
         sessions?.bookShown(
             content.book, appActive: appActivity.phase != .background,
@@ -237,24 +272,71 @@ final class ReaderViewModel {
 
     /// The book's screen has gone (`ReaderReady.onDisappear`; also a tab switch under the reader,
     /// which may show it again): the list reports its place, the session ends, then the reader
-    /// leaves — the translation closes and `onLeft` runs, now and again after each later save, so
-    /// the order of the list's last report and the screen's going does not matter.
+    /// leaves — the translation closes (a return reopens it) and `onLeft` runs, now and again after
+    /// each later save, so the order of the list's last report and the screen's going does not
+    /// matter.
     func hidden() {
         isShown = false
+        away = true
         flushToken += 1
         sessions?.bookHidden()
         hasLeft = true
-        translation?.close()
+        closeTranslation()
         onLeft?()
     }
 
+    /// The list's visible range: to the translation, and kept for a reopened one.
+    func visibleRange(_ start: ReadingPosition, _ end: ReadingPosition) {
+        visible = (start, end)
+        translation?.visibleRange(start, end)
+    }
+
+    /// Closes the shown translation and a fresh one still loading.
+    private func closeTranslation() {
+        translation?.close()
+        reopening?.task.cancel()
+        reopening?.model.close()
+        reopening = nil
+    }
+
+    /// Shown again after the translation was closed (a tab switch under the reader closes it: SwiftUI
+    /// gives no sign that it is not a leave): a fresh translation from the same factory loads the same
+    /// book (its language, the chosen source, the target and the translator come back from the
+    /// preferences and the settings, the translations from the cache), starting from the place and
+    /// the range shown now; it replaces the closed one once loaded. Nothing while one is loading.
+    private func reopenTranslation(_ book: Book) {
+        guard let makeTranslation, let closed = translation, closed.isClosed, reopening == nil else { return }
+        let fresh = makeTranslation(uri)
+        listen(to: fresh)
+        // R7: a return while the app is in the background is heard at the next became-active.
+        if appActivity.phase == .background { fresh.backgrounded() }
+        let place = position
+        let task = Task { [weak self, fresh] in
+            await fresh.bookLoaded(book, at: place)
+            self?.reopened(fresh)
+        }
+        reopening = (fresh, task)
+        lastReopen = task
+    }
+
+    /// The fresh translation has loaded the book: it is the shown one from now on, starting from the
+    /// range the list shows. Nothing when it was closed meanwhile (`closeTranslation` dropped it).
+    private func reopened(_ fresh: ReaderTranslationModel) {
+        guard reopening?.model === fresh else { return }
+        reopening = nil
+        translation = fresh
+        if let visible { fresh.visibleRange(visible.start, visible.end) }
+    }
+
     /// The reader closes (`ReaderScreen.onDisappear`, from any state, and before `ReaderScreen` makes
-    /// the view model of another book): the translation closes, then the speech stops. Legal in any
+    /// the view model of another book): the translation closes (with a fresh one still loading; a
+    /// return reopens it), then the speech stops. Legal in any
     /// state and any number of times (a closed translation stays closed; a stop with nothing spoken
     /// does nothing). It calls no `onLeft`: leaving while the book loads or from its failure changed
     /// nothing, and the shown book's `hidden` has its own.
     func close() {
-        translation?.close()
+        away = true
+        closeTranslation()
         speech?.stop()
     }
 
@@ -274,12 +356,12 @@ final class ReaderViewModel {
         case .enteredBackground:
             if isShown {
                 flushToken += 1
-                translation?.backgrounded()
+                (reopening?.model ?? translation)?.backgrounded()
             }
             sessions?.appActiveChanged(false)
         case .becameActive:
             guard isShown else { return }
-            translation?.foregrounded()
+            (reopening?.model ?? translation)?.foregrounded()
             sessions?.appActiveChanged(true)
         case .terminating:
             sessions?.appTerminating()
