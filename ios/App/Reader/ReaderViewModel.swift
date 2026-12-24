@@ -15,7 +15,7 @@ import UIKit
 ///
 /// It owns the bars (`ReaderBars`, timed by the injected clock) and their reactions: a tap on the
 /// list closes a shown selection or else toggles them (`tapped`); the bubble pauses them; a
-/// persistent failure holds them. Both reactions are heard synchronously from the translation model
+/// persistent failure or System's needs-download card holds them. Both reactions are heard synchronously from the translation model
 /// (every write of its `selection` and `banner`), never through an observation that may coalesce,
 /// and the state present when the book is shown (`shown`) counts at once. VoiceOver hears the
 /// bubble and the banner through the injected announcer, once per change, in order, from the

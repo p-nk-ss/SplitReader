@@ -293,11 +293,12 @@ so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — tap Switch tr
 "DeepL quota is used up"; iOS only, Android shows "DeepL error (456): "): the card's Switch translator opens the
 picker; while the bars are hidden the compact pill (its short text and a chevron) shows the bars and
 with them that card — it never retries (the user's answer of 2026-12-23; before, the pill opened the
-picker itself). While a persistent failure's card shows, the bars do not hide by themselves, however
-they came to be shown (the pill or a tap on the page; a tap still hides them); when the failure goes
-(another translator, a successful retry, another language) their 3.5 s start again
-(`ReaderBars.holdsBars`; the user's answer of 2026-12-23). A failure Retry may cure and System's
-needs-download card leave the 3.5 s as before. System languages are never downloaded by the app: when they are missing, the card says so
+picker itself). While a persistent failure's card or System's needs-download card shows (both
+`Banner.isPersistent`: a Retry brings the same answer back), the bars do not hide by themselves,
+however they came to be shown (the pill or a tap on the page; a tap still hides them); when the card
+goes (another translator, a successful retry, the languages downloaded, another language) their
+3.5 s start again (`ReaderBars.holdsBars`; the user's answers of 2026-12-23 and 2026-12-24 for the
+needs-download card). A failure Retry may cure leaves the 3.5 s as before. System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
 paragraphs are translated with no second tap. When another engine answered than the one chosen, a
 strip under the top bar says so, and the language picker's TO strip names the engine that answers
@@ -314,7 +315,7 @@ listed, Offline HQ selected, the bars kept); Quick Translate's canned text with 
 DeepL with the key `bad` (both sheets close, the key is never an element's value or label, the
 persistent failure; its pill shows the bars and the card, which are still there 5 s later), then Switch translator → the pencil → `good-key:fx` (DeepL's text, "KEY
 CONFIGURED", the usage line, no key text in the reopened picker); Clear (Offline HQ's own text again,
-no strip); System's needs-download card and Download (System's text with no second tap); Settings
+no strip); System's needs-download card (still there with the bars 5 s later) and Download (System's text with no second tap); Settings
 (the translator row, the en→de pack, the cache count, Clear → 0 after a tab switch, Delete the pack,
 "Preparing translation…" in the reader and the translation back, Settings still live); and a key
 saved in Settings gone after a relaunch that keeps the data (the keys are in memory only).

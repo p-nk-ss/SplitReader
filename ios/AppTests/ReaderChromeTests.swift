@@ -411,6 +411,42 @@ struct ReaderChromeTests {
         #expect(!bars.visible)
     }
 
+    static let needsDownload = ReaderTranslationModel.Banner.needsDownload(
+        message: "System translation needs the English and German languages — tap Download")
+
+    @Test("System's needs-download card holds the bars as a persistent failure does: shown they never hide by themselves; a tap still hides them; when it goes the full 3.5 s start again")
+    func needsDownloadHoldsBars() {
+        let clock = ManualClock()
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
+        bars.start()
+        clock.advance(3)
+        bars.bannerChanged(Self.needsDownload)
+        clock.advance(60)
+        #expect(bars.visible, "the needs-download card stays with the bars")
+
+        bars.toggle()  // a tap on the page
+        #expect(!bars.visible, "a tap hides them")
+        clock.advance(60)
+        #expect(!bars.visible, "nothing shows them again by itself")
+        bars.show()  // the pill
+        clock.advance(60)
+        #expect(bars.visible, "shown by the pill they stay")
+
+        // From the card to a persistent failure and back: held throughout, no timer started.
+        bars.bannerChanged(Self.persistentFailure)
+        bars.bannerChanged(Self.needsDownload)
+        clock.advance(60)
+        #expect(bars.visible)
+
+        // The languages are downloaded (a translation starts): the full delay, not an instant hide.
+        bars.bannerChanged(.translating(0))
+        #expect(bars.visible)
+        clock.advance(3.4)
+        #expect(bars.visible)
+        clock.advance(0.1)
+        #expect(!bars.visible)
+    }
+
     @Test("with a persistent failure a tap still hides the bars; shown again by the pill or a tap they stay")
     func persistentFailureManualToggle() {
         let clock = ManualClock()
@@ -440,12 +476,11 @@ struct ReaderChromeTests {
         #expect(!bars.visible)
     }
 
-    @Test("a failure Retry may cure, and System's needs-download card, leave the 3.5 s as they were")
+    @Test("a failure Retry may cure, and the banners that are no failure, leave the 3.5 s as they were")
     func otherBannersDoNotHoldBars() {
         #expect(ReaderBars.holdsBars(Self.persistentFailure))
-        for banner: ReaderTranslationModel.Banner in [
-            Self.transientFailure, .needsDownload(message: "m"), .none, .preparing(nil), .translating(40),
-        ] {
+        #expect(ReaderBars.holdsBars(Self.needsDownload))
+        for banner: ReaderTranslationModel.Banner in [Self.transientFailure, .none, .preparing(nil), .translating(40)] {
             #expect(!ReaderBars.holdsBars(banner), "\(banner)")
             let clock = ManualClock()
             let bars = ReaderBars(clock: clock, voiceOverRunning: { false })

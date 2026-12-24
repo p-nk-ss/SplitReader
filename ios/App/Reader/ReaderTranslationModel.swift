@@ -64,7 +64,9 @@ final class ReaderTranslationModel {
         /// iOS's own sheet downloads them.
         case needsDownload(message: String)
 
-        /// A Retry brings the same answer back.
+        /// A Retry brings the same answer back: a persistent failure or the needs-download card. While
+        /// one is the banner the reader's bars do not hide by themselves (`ReaderBars.holdsBars` is
+        /// this, under the bars' name).
         var isPersistent: Bool {
             switch self {
             case .failed(_, _, let persistent): persistent

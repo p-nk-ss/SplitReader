@@ -690,6 +690,9 @@ final class ReaderSmokeUITests: XCTestCase {
         let needs = "System translation needs the English and German languages — tap Download"
         XCTAssertTrue(app.staticTexts[needs].waitForExistence(timeout: 5), "the needs-download card: \(needs)")
         screenshot(app, "translator-system-download")
+        // The bars do not hide by themselves while the needs-download card shows (past their 3.5 s).
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertTrue(back(app).exists, "the bars stay while the needs-download card shows")
         app.buttons["translation_system_download"].tap()
         XCTAssertTrue(waitUntil(timeout: 30) { topTranslation.label == "[SYSTEM] \(original)" },
                       "System's text on top: \(topTranslation.label.prefix(80))")
