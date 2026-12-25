@@ -139,7 +139,7 @@ struct ReaderLifecycleFactsTests {
 
                     tabs.selection = .catalog
                     let back = await tree.settle { _ in
-                        Self.controller(in: host)?.viewIfLoaded?.window != nil && viewModel.translation !== translation
+                        Self.controller(in: host)?.viewIfLoaded?.window != nil && translation.opens == 2
                     }
                     try #require(back, "precondition: the reader is on screen again, its translation reopened")
                 }
@@ -148,7 +148,7 @@ struct ReaderLifecycleFactsTests {
 
                 // A scroll to paragraphs never translated: the engine asks for them unless closed.
                 let current = try #require(viewModel.translation)
-                outcome.reopened = current !== translation
+                outcome.reopened = current === translation && translation.opens == 2
                 let sent = rig.transport.deeplRequests.count
                 let shown = try #require(Self.controller(in: host))
                 shown.scrollViewWillBeginDragging(shown.collectionView)
@@ -170,7 +170,7 @@ struct ReaderLifecycleFactsTests {
         var awayLeft = 0
         var sameList = false
         var sameViewModel = false
-        /// The reader's translation after the return is another (fresh) one.
+        /// The reader's translation after the return is the same one, opened a second time.
         var reopened = false
         var farTranslated = false
         var requestsAfterReturn = 0
@@ -179,9 +179,9 @@ struct ReaderLifecycleFactsTests {
 
     /// F1 (seen in the app: "Open in" while a Catalog book is open) closed the translation for good
     /// until the fix: a tab switch runs both onDisappears, and `ReaderViewModel.shown` on the return
-    /// reopens a fresh translation. `awayClosed` stays true on purpose: a hidden reader keeps no
+    /// opens the same translation again. `awayClosed` stays true on purpose: a hidden reader keeps no
     /// engine (the fix's choice); `returnClosed`, `farTranslated` and `requestsAfterReturn` flipped.
-    @Test("F1: switching the tab under an open reader runs both onDisappears and closes its translation; the list is kept; on return a fresh translation translates")
+    @Test("F1: switching the tab under an open reader runs both onDisappears and closes its translation; the list is kept; on return the translation opens again and translates")
     func tabSwitchReopensTranslationOnReturn() async throws {
         let away = try await leaveByTabAndReturn(switchTabs: true)
         // ReaderReady.onDisappear (hidden) and ReaderScreen.onDisappear (the speech stop) both ran.
@@ -193,8 +193,8 @@ struct ReaderLifecycleFactsTests {
         // The list is kept, not dismantled: the same controller on return.
         #expect(away.sameList, "the list was rebuilt on return")
         #expect(away.sameViewModel)
-        // On return a fresh translation translates what was never translated.
-        #expect(away.reopened, "the closed translation is still the reader's")
+        // On return the same translation opens again and translates what was never translated.
+        #expect(away.reopened, "the translation did not open again")
         #expect(!away.returnClosed)
         #expect(away.farTranslated, "no paragraph was translated after the return")
         #expect(away.requestsAfterReturn > 0)
@@ -244,10 +244,9 @@ struct ReaderLifecycleFactsTests {
                 print("V1 observed: \(seen)")
                 tabs.selection = .catalog
                 await tree.settle { _ in
-                    list.viewIfLoaded?.window != nil && viewModel.translation !== first
-                        && viewModel.translation?.isClosed == false
+                    list.viewIfLoaded?.window != nil && first.opens == 2 && !first.isClosed
                 }
-                await viewModel.lastReopen?.value
+                await first.untilOpened()
                 _ = await tree.settle(passes: 40)
 
                 try #require(list.viewIfLoaded?.window != nil, "precondition: the reader is on screen again")
