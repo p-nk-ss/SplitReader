@@ -265,44 +265,79 @@ struct BookLibraryRepositoryTests {
         }
     }
 
-    @Test("a failed library read is reported and ends the stream")
-    func failedReadIsReported() async throws {
+    @Test("a failed library read is reported once, pauses 2 s, and the healed library is observed again",
+          arguments: Storage.allCases)
+    func failedReadObservesAgain(storage: Storage) async throws {
         try await withTempDir { root in
             let crashes = FakeCrashReporter()
-            let f = try LibraryFixture(root: root, crashReporter: crashes)
+            let pauses = PauseRecorder()
+            let f = try LibraryFixture(
+                root: root, database: storage.open(in: root), crashReporter: crashes, pauses: pauses)
+            let other = String(repeating: "cd", count: 32)
             try await f.library.saveBook(libraryBook(uri))
             let collector = StreamCollector(f.library.getAllBooks())
             defer { collector.stop() }
             await collector.waitFor(count: 1)
 
-            // The library's query no longer runs: `books` comes back without its columns.
-            try await f.database.writer.write { db in
-                try db.execute(sql: "DROP TABLE books")
-                try db.execute(sql: "CREATE TABLE books (uri TEXT NOT NULL PRIMARY KEY)")
-                try db.execute(sql: "INSERT INTO books (uri) VALUES ('x')")
-            }
+            try await setTableAside("books", in: f.database)
 
-            await collector.waitForEnd()
+            await poll { pauses.requested.count == 1 }
+            #expect(pauses.requested == [.seconds(2)])
+            #expect(!collector.finished)
             #expect(collector.values.count == 1)
             #expect(crashes.calls.count == 1)
             #expect(crashes.calls.first?.message == "Library read failed")
             #expect(crashes.calls.first?.error is DatabaseError)
+
+            try await restoreTable("books", in: f.database)
+            pauses.release()
+            try await f.library.saveBook(libraryBook(other))
+            await collector.waitFor(count: 2)
+
+            #expect(collector.values.map { $0.map(\.uri) } == [[uri], [other, uri]])
+            #expect(crashes.calls.count == 1)
         }
     }
 
-    /// A real observation cannot be made to fail with `CancellationError`, so the handler every
-    /// observation error goes through is called directly.
-    @Test("a cancelled library read is not reported, and ends the stream")
-    func cancelledReadIsNotReported() async {
-        let crashes = FakeCrashReporter()
-        let (stream, continuation) = AsyncStream.makeStream(of: [LibraryBook].self)
-        let collector = StreamCollector(stream)
-        defer { collector.stop() }
+    /// The read count on the in-memory queue (`reads`): a save before the stop re-reads, one after it
+    /// does not.
+    @Test("the library stream ends when its consumer stops, and its observation with it")
+    func endsWhenConsumerStops() async throws {
+        try await withTempDir { root in
+            let f = try LibraryFixture(root: root)
+            let log = StatementLog(f.database)
+            let query = "SELECT * FROM books WHERE removedAt IS NULL"
+            let collector = StreamCollector(f.library.getAllBooks())
+            await collector.waitFor(count: 1)
+            try await f.library.saveBook(libraryBook(uri))
+            await collector.waitFor(count: 2)
 
-        BookLibraryRepositoryImpl.libraryReadFailed(CancellationError(), crashReporter: crashes, continuation: continuation)
+            collector.stop()
+            await collector.waitForEnd()
+            let before = reads(log, query)
+            try await f.library.saveBook(libraryBook(String(repeating: "cd", count: 32)))
 
-        await collector.waitForEnd()
-        #expect(crashes.calls.isEmpty)
+            #expect(before >= 2)
+            #expect(reads(log, query) == before)
+        }
+    }
+
+    @Test("a write that leaves the library list unchanged delivers nothing", arguments: Storage.allCases)
+    func equalListIsNotDeliveredAgain(storage: Storage) async throws {
+        try await withTempDir { root in
+            let f = try LibraryFixture(root: root, database: storage.open(in: root))
+            let other = String(repeating: "cd", count: 32)
+            try await f.library.saveBook(libraryBook(uri))
+            let collector = StreamCollector(f.library.getAllBooks())
+            defer { collector.stop() }
+            await collector.waitFor(count: 1)
+
+            try await f.database.writer.write { db in try db.execute(sql: "UPDATE books SET title = title") }
+            try await f.library.saveBook(libraryBook(other))
+            await collector.waitFor(count: 2)
+
+            #expect(collector.values.map { $0.map(\.uri) } == [[uri], [other, uri]])
+        }
     }
 
     @Test("getAllBooks emits the current list first and again after a save, a touch and a removal",

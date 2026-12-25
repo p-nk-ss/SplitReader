@@ -13,6 +13,7 @@ public struct TranslationCacheStore: TranslationCache {
     private let database: AppDatabase
     private let crashReporter: any CrashReporter
     private let now: @Sendable () -> Int64
+    private let pause: @Sendable (Duration) async throws -> Void
 
     public init(database: AppDatabase, crashReporter: any CrashReporter = .none) {
         self.init(
@@ -20,13 +21,16 @@ public struct TranslationCacheStore: TranslationCache {
             now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
     }
 
+    /// `pause`: the wait between a failed count read and the next observation (tests inject it).
     init(
         database: AppDatabase, crashReporter: any CrashReporter = .none,
-        now: @escaping @Sendable () -> Int64
+        now: @escaping @Sendable () -> Int64,
+        pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.database = database
         self.crashReporter = crashReporter
         self.now = now
+        self.pause = pause
     }
 
     /// Records a database error (a cancellation is not one).
@@ -70,32 +74,17 @@ public struct TranslationCacheStore: TranslationCache {
         }
     }
 
-    /// The row count now, then whenever a change of the table changes it. The observation is
-    /// cancelled when the stream ends: the consumer's task is cancelled or the stream value is
-    /// released. A failed read is recorded and ends the stream. Only the newest count is kept for a
-    /// slow consumer.
-    public func count() -> AsyncStream<Int> { count(didCancel: {}) }
-
-    /// `count()`, telling `didCancel` when the observation is cancelled (tests).
-    func count(didCancel: @escaping @Sendable () -> Void) -> AsyncStream<Int> {
-        let observation = ValueObservation
-            .tracking { db in
-                try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM translation_cache") ?? 0
-            }
-            .removeDuplicates()
-            .handleEvents(didCancel: didCancel)
-        let (stream, continuation) = AsyncStream.makeStream(
-            of: Int.self, bufferingPolicy: .bufferingNewest(1))
-        let cancellable = observation.start(
-            in: database.writer,
-            scheduling: .async(onQueue: DispatchQueue(label: "TranslationCacheStore.count")),
-            onError: { error in
-                report(error, "Translation cache count failed")
-                continuation.finish()
-            },
-            onChange: { continuation.yield($0) })
-        continuation.onTermination = { _ in cancellable.cancel() }
-        return stream
+    /// The row count now, then whenever a change of the table changes it. Never ends by itself
+    /// (`ObservedValues`): a failed read is reported once per outage as "Translation cache count
+    /// failed" and observed again; the observation is cancelled when the consumer's task is cancelled
+    /// or the stream value is released. Only the newest count is kept for a slow consumer.
+    public func count() -> AsyncStream<Int> {
+        let crashReporter = crashReporter
+        return ObservedValues.stream(
+            in: database.writer, queueLabel: "TranslationCacheStore.count",
+            bufferingPolicy: .bufferingNewest(1), pause: pause,
+            report: { crashReporter.recordNonFatal($0, message: "Translation cache count failed") },
+            fetch: { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM translation_cache") ?? 0 })
     }
 
     public func clearAll() async {

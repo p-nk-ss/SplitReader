@@ -36,7 +36,8 @@ import Testing
     }
 
     /// No list, no sweep: with an empty list every book's files would count as orphans. (iOS: the
-    /// library stream ends without a value; it cannot throw.)
+    /// library stream ends without a value only when the sweeping task is cancelled — a failed read
+    /// is observed again — and it cannot throw; the fake ends at once.)
     @Test("a library that can not be read sweeps nothing")
     func unreadableLibrary() async {
         library.unreadable = true

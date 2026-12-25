@@ -15,7 +15,7 @@ struct BookmarkRepositoryTests {
     /// A library and a bookmark repository on one database, the book `uri` saved. The repository's
     /// clock ticks from 5_000 (its first add is 5_001).
     private func withBook(
-        on storage: Storage, crashReporter: any CrashReporter = .none,
+        on storage: Storage, crashReporter: any CrashReporter = .none, pauses: PauseRecorder = PauseRecorder(),
         _ body: (LibraryFixture, BookmarkRepositoryImpl) async throws -> Void
     ) async throws {
         try await withTempDir { root in
@@ -23,7 +23,8 @@ struct BookmarkRepositoryTests {
             try await fixture.library.saveBook(libraryBook(uri))
             let clock = TickingClock(start: 5_000)
             let repository = BookmarkRepositoryImpl(
-                database: fixture.database, crashReporter: crashReporter, now: { clock.now() })
+                database: fixture.database, crashReporter: crashReporter, now: { clock.now() },
+                pause: { try await pauses.pause($0) })
             try await body(fixture, repository)
         }
     }
@@ -169,88 +170,56 @@ struct BookmarkRepositoryTests {
         }
     }
 
-    /// Stopping the collector cancels the observation: after it, a read that would fail is never
-    /// made. Proved on the in-memory queue, where a live observation re-reads inside the write that
-    /// changed the table and so queues its report before the second observation even starts; the
-    /// second observation's report is the event the test waits for.
+    /// The read count on the in-memory queue (`reads`): an add before the stop re-reads, one after it
+    /// does not.
     @Test("the stream ends when its collector stops, and the observation with it")
     func endsWhenCollectorStops() async throws {
-        let crashes = FakeCrashReporter()
-        try await withBook(on: .inMemory, crashReporter: crashes) { f, repo in
-            try f.addBookmark(uri)
-            let first = StreamCollector(repo.observeForBook(uri))
-            await first.waitFor(count: 1)
-            first.stop()
-            await first.waitForEnd()
-            #expect(crashes.calls.isEmpty)
+        try await withBook(on: .inMemory) { f, repo in
+            let log = StatementLog(f.database)
+            let query = "SELECT * FROM bookmarks WHERE bookUri"
+            let collector = StreamCollector(repo.observeForBook(uri))
+            await collector.waitFor(count: 1)
+            try await repo.add(uri, chapterIndex: 0, paragraphIndex: 1)
+            await collector.waitFor(count: 2)
 
-            // A live observation of the first stream would now fail its re-read and report.
-            try await breakBookmarksTable(f)
-            let second = StreamCollector(repo.observeForBook(uri))
-            defer { second.stop() }
-            await second.waitForEnd()
+            collector.stop()
+            await collector.waitForEnd()
+            let before = reads(log, query)
+            try await repo.add(uri, chapterIndex: 0, paragraphIndex: 2)
 
-            #expect(crashes.calls.count == 1)
+            #expect(before >= 2)
+            #expect(reads(log, query) == before)
         }
     }
 
-    @Test("a failed read is reported once and ends the stream", arguments: Storage.allCases)
-    func failedReadIsReported(storage: Storage) async throws {
+    @Test("a failed read is reported once, pauses 2 s, and the healed table is observed again",
+          arguments: Storage.allCases)
+    func failedReadObservesAgain(storage: Storage) async throws {
         let crashes = FakeCrashReporter()
-        try await withBook(on: storage, crashReporter: crashes) { f, repo in
+        let pauses = PauseRecorder()
+        try await withBook(on: storage, crashReporter: crashes, pauses: pauses) { f, repo in
             let collector = StreamCollector(repo.observeForBook(uri))
             defer { collector.stop() }
             await collector.waitFor(count: 1)
 
-            try await breakBookmarksTable(f)
+            try await setTableAside("bookmarks", in: f.database)
 
-            await collector.waitForEnd()
+            await poll { pauses.requested.count == 1 }
+            #expect(pauses.requested == [.seconds(2)])
+            #expect(!collector.finished)
             #expect(collector.values.count == 1)
             #expect(crashes.calls.count == 1)
             #expect(crashes.calls.first?.message == "Bookmarks read failed")
-            // A `DatabaseError` because `breakBookmarksTable` leaves a table the query cannot read.
             #expect(crashes.calls.first?.error is DatabaseError)
+
+            try await restoreTable("bookmarks", in: f.database)
+            pauses.release()
+            try await repo.add(uri, chapterIndex: 3, paragraphIndex: 1)
+            await collector.waitFor(count: 2)
+
+            #expect(collector.values.map(coordinates) == [[], [[3, 1]]])
+            #expect(crashes.calls.count == 1)
         }
-    }
-
-    /// The query no longer runs: `bookmarks` comes back without its columns.
-    private func breakBookmarksTable(_ f: LibraryFixture) async throws {
-        try await f.database.writer.write { db in
-            try db.execute(sql: "DROP TABLE bookmarks")
-            try db.execute(sql: "CREATE TABLE bookmarks (bookUri TEXT NOT NULL)")
-            try db.execute(sql: "INSERT INTO bookmarks (bookUri) VALUES (?)", arguments: [uri])
-        }
-    }
-
-    /// A real observation cannot be made to fail with `CancellationError`, so the handler every
-    /// observation error goes through is called directly.
-    @Test("a cancelled bookmarks read is not reported, and ends the stream")
-    func cancelledReadIsNotReported() async {
-        let crashes = FakeCrashReporter()
-        let (stream, continuation) = AsyncStream.makeStream(of: [Bookmark].self)
-        let collector = StreamCollector(stream)
-        defer { collector.stop() }
-
-        BookmarkRepositoryImpl.readFailed(CancellationError(), crashReporter: crashes, continuation: continuation)
-
-        await collector.waitForEnd()
-        #expect(crashes.calls.isEmpty)
-    }
-
-    @Test("any other read error is reported once as \"Bookmarks read failed\", and ends the stream")
-    func otherReadErrorIsReported() async {
-        struct Broken: Error {}
-        let crashes = FakeCrashReporter()
-        let (stream, continuation) = AsyncStream.makeStream(of: [Bookmark].self)
-        let collector = StreamCollector(stream)
-        defer { collector.stop() }
-
-        BookmarkRepositoryImpl.readFailed(Broken(), crashReporter: crashes, continuation: continuation)
-
-        await collector.waitForEnd()
-        #expect(crashes.calls.count == 1)
-        #expect(crashes.calls.first?.message == "Bookmarks read failed")
-        #expect(crashes.calls.first?.error is Broken)
     }
 
     // MARK: Review Focus 1: the book under the bookmarks changes

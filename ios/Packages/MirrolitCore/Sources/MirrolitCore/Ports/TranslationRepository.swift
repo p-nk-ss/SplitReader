@@ -27,7 +27,8 @@ public protocol TranslationCache: Sendable {
     func cached(_ id: String) async -> (original: String, translated: String)?
     /// Stores a row, replacing one with the same id.
     func insert(id: String, original: String, translated: String, target: String) async
-    /// The number of rows now, then after every change.
+    /// The number of rows now, then after every change that alters it. Never ends by itself: a failed
+    /// read is reported and observed again after a pause; it ends only when the iteration stops.
     func count() -> AsyncStream<Int>
     func clearAll() async
 }

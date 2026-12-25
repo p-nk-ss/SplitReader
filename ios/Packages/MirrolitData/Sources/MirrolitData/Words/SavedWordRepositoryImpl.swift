@@ -12,22 +12,16 @@ import MirrolitCore
 public final class SavedWordRepositoryImpl: SavedWordRepository {
     private let database: AppDatabase
     private let crashReporter: any CrashReporter
+    private let pause: @Sendable (Duration) async throws -> Void
 
-    public init(database: AppDatabase, crashReporter: any CrashReporter = .none) {
+    /// `pause`: the wait between a failed read and the next observation (tests inject it).
+    public init(
+        database: AppDatabase, crashReporter: any CrashReporter = .none,
+        pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.database = database
         self.crashReporter = crashReporter
-    }
-
-    /// Where every observation error goes: a failed read is reported, a cancellation is not; either
-    /// way the stream ends.
-    static func readFailed(
-        _ error: any Error, crashReporter: any CrashReporter,
-        continuation: AsyncStream<[SavedWord]>.Continuation
-    ) {
-        if !(error is CancellationError) {
-            crashReporter.recordNonFatal(error, message: "Saved words read failed")
-        }
-        continuation.finish()
+        self.pause = pause
     }
 
     /// A `LIKE … ESCAPE '\'` pattern matching every text that starts with `query` literally.
@@ -60,20 +54,17 @@ public final class SavedWordRepositoryImpl: SavedWordRepository {
             arguments: [pattern, pattern])
     }
 
-    /// Every observed query: the current list, then each change that alters it.
+    /// Every observed query: the current list, then each change that alters it. Never ends by itself
+    /// (`ObservedValues`): a failed read is reported once per outage as "Saved words read failed" and
+    /// observed again.
     private func observe(sql: String, arguments: StatementArguments) -> AsyncStream<[SavedWord]> {
         let crashReporter = crashReporter
-        let observation = ValueObservation.tracking { db in
-            try SavedWordRecord.fetchAll(db, sql: sql, arguments: arguments).map { $0.toDomain() }
-        }.removeDuplicates()
-        let (stream, continuation) = AsyncStream.makeStream(of: [SavedWord].self)
-        let cancellable = observation.start(
-            in: database.writer,
-            scheduling: .async(onQueue: DispatchQueue(label: "SavedWordRepositoryImpl.observe")),
-            onError: { Self.readFailed($0, crashReporter: crashReporter, continuation: continuation) },
-            onChange: { continuation.yield($0) })
-        continuation.onTermination = { _ in cancellable.cancel() }
-        return stream
+        return ObservedValues.stream(
+            in: database.writer, queueLabel: "SavedWordRepositoryImpl.observe", pause: pause,
+            report: { crashReporter.recordNonFatal($0, message: "Saved words read failed") },
+            fetch: { db in
+                try SavedWordRecord.fetchAll(db, sql: sql, arguments: arguments).map { $0.toDomain() }
+            })
     }
 
     /// Throws (a foreign-key failure) when `bookUri` names no book row; then nothing is written.
