@@ -43,6 +43,8 @@ final class AppContainer {
     let speechSynthesizer: any SpeechSynthesizer
     /// The reading sessions on the app database: each reader's `ReaderSessionTracker` writes through it.
     let readingSessionRepository: any ReadingSessionRepository
+    /// The app's activity from UIKit's notifications: one for the app's life; every reader hears it.
+    let appActivity: any AppActivity = UIKitAppActivity()
     private let catalog: any CatalogRepository
     /// Where pack downloads, catalog book downloads and reading-session writes run.
     private let background: any BackgroundWork
@@ -191,7 +193,7 @@ final class AppContainer {
 
     /// The reader's view model for the book `uri`: one per opened reader, with one notice that its
     /// Save and its Listen share (one notice under the top bar, a newer text replacing the older), and
-    /// its session tracker over the container's sessions.
+    /// its session tracker over the container's sessions, hearing the container's one `appActivity`.
     func makeReaderViewModel(uri: String) -> ReaderViewModel {
         let notice = TransientNotice()
         return ReaderViewModel(
@@ -216,7 +218,8 @@ final class AppContainer {
                     now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) },
                     headStart: Self.milliseconds(sessionHeadStart), background: background,
                     crashReporter: crashReporter)
-            })
+            },
+            appActivity: appActivity)
     }
 
     /// `duration` in whole milliseconds.

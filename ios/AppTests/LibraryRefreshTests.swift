@@ -42,7 +42,7 @@ struct LibraryRefreshTests {
         await eventually { h.viewModel.books.count == 1 }
 
         // The screen goes first; the list's last report arrives afterwards.
-        reader.viewModel.didLeave()
+        reader.viewModel.hidden()
         #expect(h.viewModel.books.first?.progress == 0)
         reader.viewModel.onReadingPositionChanged(ReadingPosition(chapter: 1, paragraph: 5, offset: 0))
 

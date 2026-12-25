@@ -64,7 +64,9 @@ final class ReaderTranslationModel {
         /// iOS's own sheet downloads them.
         case needsDownload(message: String)
 
-        /// A Retry brings the same answer back.
+        /// A Retry brings the same answer back: a persistent failure or the needs-download card. While
+        /// one is the banner the reader's bars do not hide by themselves (`ReaderBars.holdsBars` is
+        /// this, under the bars' name).
         var isPersistent: Bool {
             switch self {
             case .failed(_, _, let persistent): persistent
@@ -131,7 +133,9 @@ final class ReaderTranslationModel {
     private(set) var source: Language?
     private(set) var target: Language
     private(set) var snapshot: TranslationSnapshot = .off
-    private(set) var banner: Banner = .none
+    private(set) var banner: Banner = .none {
+        didSet { onBannerChange?(oldValue, banner) }
+    }
     /// The state of `answering`'s model (Offline HQ's pack, System's languages) for the pair, as
     /// `checkModel` last found it.
     private(set) var modelStatus: ModelStatus = .unknown
@@ -151,11 +155,15 @@ final class ReaderTranslationModel {
     /// iOS's download sheet asked for System's languages (the needs-download banner's Download, a
     /// paragraph's "Download and translate" for a System note). The view's `systemLanguageDownload`
     /// shows the sheet and sets it back to nil when the sheet is done.
-    var systemDownloadRequest: SystemDownloadRequest?
+    var systemDownloadRequest: SystemDownloadRequest? {
+        didSet { onSystemDownloadRequestChange?(oldValue, systemDownloadRequest) }
+    }
     /// The reader's word selection and its translation, nil when there is none: the selection
     /// translator's state (`ReaderTranslationModel+Selection.swift`). Dropped at every clearing event
     /// listed there.
-    private(set) var selection: WordSelection?
+    private(set) var selection: WordSelection? {
+        didSet { onSelectionChange?(oldValue, selection) }
+    }
     /// `appearance.showTranslation`, as last sent to the engine.
     private var paneVisible: Bool
 
@@ -265,6 +273,23 @@ final class ReaderTranslationModel {
     @ObservationIgnored var didPublish: ((TranslationSnapshot) -> Void)?
     /// Called with every banner set.
     @ObservationIgnored var didChangeBanner: ((Banner) -> Void)?
+    /// The reader's view model hears every write of `banner` here (old, new), in the same turn and
+    /// in order (`didChangeBanner` above is the tests' probe: it hears only a changed banner set
+    /// through `setBanner`). Set once per model, by the reader's view model
+    /// (`ReaderViewModel.listen(to:)`: for the model it makes at init, and for a fresh one it makes
+    /// on a return); a listener must not write `selection` or `banner` (it runs inside their
+    /// `didSet`).
+    @ObservationIgnored var onBannerChange: ((_ old: Banner, _ new: Banner) -> Void)?
+    /// The reader's view model hears every write of `selection` here (old, new), in the same turn
+    /// and in order. Set once per model, by the reader's view model (`ReaderViewModel.listen(to:)`);
+    /// a listener must not write `selection` or `banner` (it runs inside their `didSet`).
+    @ObservationIgnored var onSelectionChange: ((_ old: WordSelection?, _ new: WordSelection?) -> Void)?
+    /// The reader's view model hears every write of `systemDownloadRequest` here (old, new), in the
+    /// same turn. Set once per model, by the reader's view model (`ReaderViewModel.listen(to:)`); it
+    /// may clear the selection (it runs inside this property's `didSet`, not the selection's), and
+    /// must not write `banner`.
+    @ObservationIgnored var onSystemDownloadRequestChange:
+        ((_ old: SystemDownloadRequest?, _ new: SystemDownloadRequest?) -> Void)?
     /// Called once a new provider of an open book has reached the engine and the snapshot (in the same
     /// main-actor turn: what is shown at that moment is what the reader sees with the new provider).
     @ObservationIgnored var didChangeProvider: ((TranslationProvider) -> Void)?
@@ -626,7 +651,8 @@ final class ReaderTranslationModel {
         modelStatus = ready ? .downloaded : .notDownloaded
     }
 
-    /// The scene went to the background: a download the system cuts meanwhile is asked again.
+    /// The app went to the background (did-enter-background from the app's `AppActivity`, forwarded
+    /// by the reader's view model): a download the system cuts meanwhile is asked again.
     func backgrounded() {
         appActive = false
         cutByBackground = true

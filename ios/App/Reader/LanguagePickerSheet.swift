@@ -2,7 +2,7 @@ import MirrolitCore
 import SwiftUI
 
 /// The picker's two tabs: the book's language ("FROM") and the translation's ("TO").
-enum LanguagePickerTab: String, Identifiable {
+enum LanguagePickerTab: String, Identifiable, CaseIterable {
     case source, target
 
     var id: String { rawValue }

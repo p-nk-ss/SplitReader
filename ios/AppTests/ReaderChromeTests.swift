@@ -348,35 +348,6 @@ struct ReaderChromeTests {
 
     // MARK: The word selection (Plan 2D Task 7)
 
-    /// "run fast now": a long press on "run" selects it.
-    private static let runBook = Book(
-        title: "T", author: "A", chapters: [Chapter(index: 0, title: "C0", paragraphs: ["run fast now"])], filePath: "book")
-
-    @Test("a tap with a selection shown closes it and leaves the bars as they were; a tap without one toggles them")
-    func tapClosesSelectionOrToggles() async throws {
-        try await withTranslationRig { rig in
-            let model = await rig.opened(Self.runBook)
-            let bars = ReaderBars(clock: ManualClock(), voiceOverRunning: { false })
-            bars.start()
-            for shown in [true, false] {
-                if bars.visible != shown { bars.toggle() }
-                model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
-                #expect(model.selection != nil)
-
-                ReaderSelectionChrome.tapped(model, bars: bars)
-                #expect(model.selection == nil)
-                #expect(bars.visible == shown, "the tap that closed the selection left the bars alone")
-            }
-
-            ReaderSelectionChrome.tapped(model, bars: bars)
-            #expect(bars.visible)
-            ReaderSelectionChrome.tapped(model, bars: bars)
-            #expect(!bars.visible)
-            ReaderSelectionChrome.tapped(nil, bars: bars)  // a reader with no translation model
-            #expect(bars.visible)
-        }
-    }
-
     @Test("while the bubble shows the bars never hide by themselves; when it goes the full 3.5 s start again; its pause and a sheet's are apart")
     func bubblePausesTimer() {
         let clock = ManualClock()
@@ -440,6 +411,42 @@ struct ReaderChromeTests {
         #expect(!bars.visible)
     }
 
+    static let needsDownload = ReaderTranslationModel.Banner.needsDownload(
+        message: "System translation needs the English and German languages — tap Download")
+
+    @Test("System's needs-download card holds the bars as a persistent failure does: shown they never hide by themselves; a tap still hides them; when it goes the full 3.5 s start again")
+    func needsDownloadHoldsBars() {
+        let clock = ManualClock()
+        let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
+        bars.start()
+        clock.advance(3)
+        bars.bannerChanged(Self.needsDownload)
+        clock.advance(60)
+        #expect(bars.visible, "the needs-download card stays with the bars")
+
+        bars.toggle()  // a tap on the page
+        #expect(!bars.visible, "a tap hides them")
+        clock.advance(60)
+        #expect(!bars.visible, "nothing shows them again by itself")
+        bars.show()  // the pill
+        clock.advance(60)
+        #expect(bars.visible, "shown by the pill they stay")
+
+        // From the card to a persistent failure and back: held throughout, no timer started.
+        bars.bannerChanged(Self.persistentFailure)
+        bars.bannerChanged(Self.needsDownload)
+        clock.advance(60)
+        #expect(bars.visible)
+
+        // The languages are downloaded (a translation starts): the full delay, not an instant hide.
+        bars.bannerChanged(.translating(0))
+        #expect(bars.visible)
+        clock.advance(3.4)
+        #expect(bars.visible)
+        clock.advance(0.1)
+        #expect(!bars.visible)
+    }
+
     @Test("with a persistent failure a tap still hides the bars; shown again by the pill or a tap they stay")
     func persistentFailureManualToggle() {
         let clock = ManualClock()
@@ -469,12 +476,11 @@ struct ReaderChromeTests {
         #expect(!bars.visible)
     }
 
-    @Test("a failure Retry may cure, and System's needs-download card, leave the 3.5 s as they were")
+    @Test("a failure Retry may cure, and the banners that are no failure, leave the 3.5 s as they were")
     func otherBannersDoNotHoldBars() {
         #expect(ReaderBars.holdsBars(Self.persistentFailure))
-        for banner: ReaderTranslationModel.Banner in [
-            Self.transientFailure, .needsDownload(message: "m"), .none, .preparing(nil), .translating(40),
-        ] {
+        #expect(ReaderBars.holdsBars(Self.needsDownload))
+        for banner: ReaderTranslationModel.Banner in [Self.transientFailure, .none, .preparing(nil), .translating(40)] {
             #expect(!ReaderBars.holdsBars(banner), "\(banner)")
             let clock = ManualClock()
             let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
@@ -486,36 +492,10 @@ struct ReaderChromeTests {
         }
     }
 
-    @Test("a sheet opening closes the selection and pauses the bars; Word highlight turned off closes it, turned on leaves it")
-    func sheetsAndSwitchCloseSelection() async throws {
-        try await withTranslationRig { rig in
-            let model = await rig.opened(Self.runBook)
-            let clock = ManualClock()
-            let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
-            bars.start()
-
-            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
-            #expect(model.selection != nil)
-            ReaderSelectionChrome.sheetChanged(open: true, model, bars: bars)
-            #expect(model.selection == nil)
-            clock.advance(60)
-            #expect(bars.visible, "the sheet pauses the bars")
-
-            model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
-            ReaderSelectionChrome.sheetChanged(open: false, model, bars: bars)
-            #expect(model.selection != nil, "a sheet closing leaves a selection alone")
-
-            ReaderSelectionChrome.wordHighlightChanged(true, model)
-            #expect(model.selection != nil)
-            ReaderSelectionChrome.wordHighlightChanged(false, model)
-            #expect(model.selection == nil)
-        }
-    }
-
     @Test("the list draws the model's selection: its paragraph and UTF-16 range")
     func listSelectionOfModel() {
         let s = WordSelection(word: "fast now", chapter: 2, paragraph: 7, start: 4, end: 12, type: .sentence, translation: .pending)
-        #expect(ReaderSelectionChrome.listSelection(s) == ListSelection(chapter: 2, paragraph: 7, range: 4..<12))
-        #expect(ReaderSelectionChrome.listSelection(nil) == nil)
+        #expect(ReaderViewModel.listSelection(s) == ListSelection(chapter: 2, paragraph: 7, range: 4..<12))
+        #expect(ReaderViewModel.listSelection(nil) == nil)
     }
 }

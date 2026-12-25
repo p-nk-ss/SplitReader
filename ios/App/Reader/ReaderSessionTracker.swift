@@ -1,24 +1,24 @@
 import Foundation
 import MirrolitCore
 import Observation
-import UIKit
 
 /// The reader's reading-time sessions (ReaderViewModel.kt's session part + ReaderScreen.kt's lifecycle
 /// observer, as its own unit). A session runs exactly while the book is shown and the app is not in the
 /// background (Differs 3). Ending clears the start before the write, so every end after the first does
 /// nothing; the write runs inside `background` and is never cancelled by the tracker.
 ///
-/// The app leaving is heard as early as it can be: `UIApplication.didEnterBackgroundNotification`
-/// (measured about 40 ms before SwiftUI's `.background` reaches the reader; both arriving end the
-/// session once) and `willTerminateNotification` (the app switcher's swipe while the app still runs).
-/// `willResignActive` / `.inactive` alone end nothing (Control Centre, a banner pulled down). The end
-/// time is taken at the event and the repository write starts at once, off the main actor; background
-/// work ("Reading session") holds the app up until it is done and cancels it on the system's expiry.
-/// Background work begins its task on the main actor, which is busy for about 260 ms after
-/// did-enter-background (measured in the simulator), so the write does not wait for that begin. On
+/// `ReaderViewModel` drives it from the app's one `AppActivity`: did-enter-background
+/// (`appActiveChanged(false)`, about 40 ms before SwiftUI's `.background`) and will-terminate
+/// (`appTerminating`, the app switcher's swipe while the app still runs) for the view model's whole
+/// life, became-active while the book is shown. Will-resign-active alone ends nothing (Control
+/// Centre, a banner pulled down). The end time is taken at the event and the repository write starts
+/// at once, off the main actor; background work ("Reading session") holds the app up until it is
+/// done and cancels it on the system's expiry. Background work begins its task on the main actor,
+/// which is busy for about 260 ms after did-enter-background (measured in the simulator), so the
+/// write does not wait for that begin. On
 /// termination the event waits for every write still in flight (did-enter-background's, which the
 /// app-switcher swipe follows at once) and for its own, at most `terminationWait` in all, outside
-/// background work: the process ends when the notification returns, and a background task would need
+/// background work: the process ends when the delivery returns, and a background task would need
 /// the main actor that is waiting.
 ///
 /// Differs 5: a failed write is reported ("Reading session write failed"), never shown. Background
@@ -30,7 +30,7 @@ import UIKit
 final class ReaderSessionTracker {
     nonisolated static let writeFailedMessage = "Reading session write failed"
     static let backgroundTaskName = "Reading session"
-    /// How long `willTerminateNotification` waits for the session's write (the system gives about 5 s).
+    /// How long will-terminate (`appTerminating`) waits for the session's write (the system gives about 5 s).
     static let terminationWait = Duration.seconds(2)
 
     let uri: String
@@ -42,8 +42,6 @@ final class ReaderSessionTracker {
     @ObservationIgnored private let headStart: Int64
     @ObservationIgnored private let background: any BackgroundWork
     @ObservationIgnored private let crashReporter: any CrashReporter
-    @ObservationIgnored private let notifications: NotificationCenter
-    @ObservationIgnored private var observers: [any NSObjectProtocol] = []
     /// Every write still running: entered when a write starts, left when it ends; will-terminate waits on it.
     @ObservationIgnored private let writes = DispatchGroup()
     /// The shown book; nil while it is not on screen.
@@ -56,12 +54,10 @@ final class ReaderSessionTracker {
     @ObservationIgnored private var startPosition = ReadingPosition.START
 
     /// `now`: the wall clock in epoch ms (a session's start and end). `headStart` (ms): every session
-    /// starts that much earlier (Debug: `-debugSessionHeadStart`). `notifications`: where UIKit's
-    /// did-enter-background and will-terminate are heard (tests give their own center).
+    /// starts that much earlier (Debug: `-debugSessionHeadStart`).
     init(
         uri: String, repository: any ReadingSessionRepository, now: @escaping @Sendable () -> Int64, headStart: Int64 = 0,
-        background: any BackgroundWork, crashReporter: any CrashReporter,
-        notifications: NotificationCenter = .default
+        background: any BackgroundWork, crashReporter: any CrashReporter
     ) {
         self.uri = uri
         self.repository = repository
@@ -69,27 +65,9 @@ final class ReaderSessionTracker {
         self.headStart = headStart
         self.background = background
         self.crashReporter = crashReporter
-        self.notifications = notifications
-        // Delivered synchronously on the posting thread: UIKit posts both on the main thread.
-        observers = [
-            notifications.addObserver(
-                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { _ = self?.appActiveChanged(false) }
-            },
-            notifications.addObserver(
-                forName: UIApplication.willTerminateNotification, object: nil, queue: nil
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.appTerminating() }
-            },
-        ]
     }
 
-    isolated deinit {
-        observers.forEach { notifications.removeObserver($0) }
-    }
-
-    /// The book is on screen (`ReaderReady.onAppear`). `position` and `language` are read when a session
+    /// The book is on screen (`ReaderViewModel.shown`). `position` and `language` are read when a session
     /// starts (position) and ends (both). A session starts now when `appActive`. A second call while shown
     /// only replaces the closures.
     func bookShown(
@@ -104,7 +82,7 @@ final class ReaderSessionTracker {
         startIfDue()
     }
 
-    /// The book's screen has gone (`ReaderReady.onDisappear`): the running session ends; the book and the
+    /// The book's screen has gone (`ReaderViewModel.hidden`): the running session ends; the book and the
     /// closures are dropped. Returns the write, nil when no session ended.
     @discardableResult
     func bookHidden() -> Task<Void, Never>? {
@@ -115,7 +93,7 @@ final class ReaderSessionTracker {
         return write
     }
 
-    /// `.background` or did-enter-background (false), `.active` (true); `.inactive` is never reported.
+    /// Did-enter-background (false), did-become-active (true); will-resign-active is never reported.
     /// Returns the write when a session ended, else nil.
     @discardableResult
     func appActiveChanged(_ active: Bool) -> Task<Void, Never>? {
@@ -129,7 +107,7 @@ final class ReaderSessionTracker {
 
     /// Will-terminate: the running session ends, and this waits for its write and for every write already
     /// in flight, at most `terminationWait`.
-    private func appTerminating() {
+    func appTerminating() {
         appActive = false
         if let ending = ending() {
             let (crashReporter, writes) = (crashReporter, writes)

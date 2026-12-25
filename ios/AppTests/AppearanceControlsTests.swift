@@ -103,7 +103,7 @@ struct AppearanceControlsTests {
         #expect(AppearanceControls.wordHighlightLabel == "Word highlight on tap")
         #expect(AppearanceControls.wordHighlightSub == "Show definition popover when long-pressing a word")
         #expect(AppearanceControls.wordHighlightID == "word_highlight_switch")
-        #expect(ReaderSelectionChrome.wordHighlightAtEntry == true)
+        #expect(ReaderViewModel.wordHighlightAtEntry == true)
         #expect(AppearanceControls.Place.display.showsWordHighlight == true)
         #expect(AppearanceControls.Place.settings.showsWordHighlight == false)
     }

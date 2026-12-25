@@ -138,6 +138,17 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the container builds one app activity from UIKit's notifications, and every reader hears it")
+    func readerAppActivity() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            #expect(container.appActivity is UIKitAppActivity)
+            let first = container.makeReaderViewModel(uri: "book-a")
+            let second = container.makeReaderViewModel(uri: "book-b")
+            #expect(first.appActivity === container.appActivity)
+            #expect(second.appActivity === container.appActivity)
+        }
+    }
+
     @Test("with a session head start of 300 s a session shown and hidden at once is stored on the container's database with at least 300 s", .timeLimit(.minutes(1)))
     func sessionHeadStart() async throws {
         let log = EventLog()

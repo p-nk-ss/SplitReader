@@ -152,6 +152,87 @@ place (`ReadingPosition`, per book in the `reading_progress` suite), and the rea
 the app-wide `LiveAppearance` (`App/Theme`), changed from the reader's Display sheet or Settings
 "Reading".
 
+**One module for the open reader.** `ReaderViewModel` owns every lifecycle and ordering rule of the
+open reader; the views forward SwiftUI's triggers and render its state (`ReaderScreen` has no
+`.onChange` and reads no `scenePhase`). Triggers: `shown()` (`ReaderReady.onAppear`), `whileShown()`
+(`ReaderReady.task`), `hidden()` (`ReaderReady.onDisappear`) and `close()` (`ReaderScreen.onDisappear`
+and `.task(id:)` before another book's view model is made). Intentions: `tapped()`, `showBars()`,
+`open(_:)`, `listen()`, `save()`, `retrySelection()`, `closeSelection()`. State: `barsVisible`
+(the bars, `ReaderBars`, held inside it), `flushToken`, `bubble`, `listSelection`, `noticeText`,
+`isCurrentBookmarked`, and two-way `sheet` and `wordHighlight`. Its rules, each with a test in
+`AppTests/ReaderViewModelLifecycleTests.swift` (no hosting: a `ManualClock`, a VoiceOver probe, an
+announcer recorder, `FakeAppActivity`):
+
+1. A tap closes a shown selection, otherwise toggles the bars; never both.
+2. `sheet` nil → a sheet: the selection is cleared, then the bars pause (`.bookmarks` also makes the
+   list report its place); → nil: the bars' full 3.5 s start again. At the write itself, so SwiftUI's
+   drag-dismiss counts too.
+3. iOS's own download sheet opening clears the selection and does not pause the bars.
+4. "Word highlight on tap" turned off clears the selection.
+5. The bubble shown pauses the bars; a persistent failure or System's needs-download card holds them.
+   Both are heard synchronously from the translation model (`onSelectionChange`, `onBannerChange`:
+   every write, in order), so the state present when the book is shown counts at once.
+6. VoiceOver hears the bubble and a new failure or needs-download banner through the injected
+   announcer, once per change, from the moment the book is shown.
+7. The app's activity comes from one source, `AppActivity` (see "Reading sessions"), delivered
+   synchronously. While shown: will-resign-active and did-enter-background make the list report its
+   place (the way back does not: nothing moved meanwhile); the background then tells the translation
+   (`backgrounded`), then ends the session; becoming active tells the translation (`foregrounded`),
+   then starts the session. The background and terminate reach the
+   session tracker for the view model's whole life.
+8. `shown()` starts the bars (once), then the session (unless the app is in the background), with
+   the view model's own place and language.
+9. `hidden()` makes the list report its place (on a tab switch this is the only report: the list is
+   not dismantled), ends the session, then closes the translation and calls `onLeave`, again after
+   every later save.
+10. `close()` closes the translation, then stops the speech; idempotent, legal in any state.
+11. Leaving while the book loads or from its failure calls no `onLeave`.
+
+A new sheet is a new `ReaderSheet` case (presented by `ReaderReady`'s one `.sheet(item:)` and its
+exhaustive switch, listed in `ReaderSheet.allCases`): rule 2 then applies to it with nothing to
+remember; the module's tests run every case. Accepted differences from the view-driven reader of
+before: the translation hears the background from UIKit's did-enter-background, about 40 ms before
+SwiftUI's `.background`; VoiceOver announcements are made per write (where SwiftUI coalesced two
+changes in one frame, a rare double announcement now); the needs-download card holds the bars; on a
+return after a tab switch the bars show for the full delay and a persistent failure's card is
+announced again (the fresh translation meets it anew). The hosted `ReaderScreenTests` keep only the
+wiring (another item opening another book in the same pushed screen, the bookmarks followed before
+any sheet, Bookmarks reaching the list's report, Back while loading, a sheet not hiding the reader,
+the bubble's Listen and Close through the accessibility tree).
+
+**Leaving the reader.** `ReaderViewModel` owns the order; the view only forwards SwiftUI's triggers.
+`ReaderScreen`'s `onDisappear` calls `close()` (from any state: the book, its loading, its failure;
+also before `ReaderScreen` makes the view model of another book): the translation closes, then the
+speech stops; it is idempotent and calls no `onLeave` (leaving while loading or from the failure
+changed nothing). The shown book's `ReaderReady` calls `shown()` (`onAppear`), `whileShown()`
+(`.task`: it follows the bookmarks until cancelled) and `hidden()` (`onDisappear`: the list reports
+its place, the session ends, the translation closes and `onLeave` runs, again after every later
+save). SwiftUI gives no order between the two `onDisappear`s, nor a sign of a real leave: a tab
+switch under the reader (an "Open in" while a Catalog book is open) runs both too, and keeps the
+list. So a hidden reader keeps no engine, and a return is a `shown()` after `hidden()` or `close()`:
+the bars show with the full delay, a new session starts, and a closed translation is reopened — a
+fresh `ReaderTranslationModel` from the same factory loads the same book (the chosen source, the
+target and the translator come back from the preferences and the settings, translations already
+made from the cache) and replaces the closed one once loaded, starting from the place and the range
+the list shows. That the two `onDisappear`s land before the return's `onAppear` even on a fast flip
+is an observed fact (a sweep of 81 hosted runs — single flips with gaps of 0 to 100 ms, double and
+triple flips with gaps of 10 to 30 ms — never saw otherwise;
+`ReaderLifecycleFactsTests.fastTabFlipEndsOpen` keeps one case), not a guarantee: the module has no
+defence against a `hidden()` landing after the return's `shown()`, which would leave a shown reader
+with a closed translation, no session and no flush. A tab switch while the book loads cancels the
+load and closes the translation; the return's `load()` waits for the cancelled one to end (it may
+still be parsing), then replaces the closed translation with a fresh one before the book's
+language is detected, so the book shows in two columns at once and `shown()` reopens nothing. Only
+a translation already closed when that `load()` began is replaced: a `close()` during a load ends
+it closed. The fresh one, like the one made at init, hears no app activity before the book is
+shown. A reader hidden by a tab switch and not shown again reopens nothing and keeps its
+view model, with what that holds, until the process ends — Back and another book opened in its
+place both need the reader shown again first (its tab selected), and that return reopens it before
+it can be left. Kept meanwhile: the list, the closed translation (engine shut down, downloads cancelled), the session
+tracker (no session running; a write still in flight is awaited at terminate), the speech
+(stopped), the appearance follower and the app-activity observer (it only passes the background and
+terminate on to the tracker). After Back all of it goes.
+
 **Fonts.** The reading and chrome fonts are the Android app's own files, bundled by reference from
 `app/src/main/res/font/` (listed in `project.yml`, registered through `UIAppFonts`), never copied
 into `ios/`. They are under the SIL Open Font License 1.1: `App/Resources/OFL.txt`, and the "Fonts"
@@ -272,11 +353,12 @@ so is DeepL's used-up quota, HTTP 456 ("DeepL quota is used up — tap Switch tr
 "DeepL quota is used up"; iOS only, Android shows "DeepL error (456): "): the card's Switch translator opens the
 picker; while the bars are hidden the compact pill (its short text and a chevron) shows the bars and
 with them that card — it never retries (the user's answer of 2026-12-23; before, the pill opened the
-picker itself). While a persistent failure's card shows, the bars do not hide by themselves, however
-they came to be shown (the pill or a tap on the page; a tap still hides them); when the failure goes
-(another translator, a successful retry, another language) their 3.5 s start again
-(`ReaderBars.holdsBars`; the user's answer of 2026-12-23). A failure Retry may cure and System's
-needs-download card leave the 3.5 s as before. System languages are never downloaded by the app: when they are missing, the card says so
+picker itself). While a persistent failure's card or System's needs-download card shows (both
+`Banner.isPersistent`: a Retry brings the same answer back), the bars do not hide by themselves,
+however they came to be shown (the pill or a tap on the page; a tap still hides them); when the card
+goes (another translator, a successful retry, the languages downloaded, another language) their
+3.5 s start again (`ReaderBars.holdsBars`; the user's answers of 2026-12-23 and 2026-12-24 for the
+needs-download card). A failure Retry may cure leaves the 3.5 s as before. System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
 paragraphs are translated with no second tap. When another engine answered than the one chosen, a
 strip under the top bar says so, and the language picker's TO strip names the engine that answers
@@ -293,7 +375,7 @@ listed, Offline HQ selected, the bars kept); Quick Translate's canned text with 
 DeepL with the key `bad` (both sheets close, the key is never an element's value or label, the
 persistent failure; its pill shows the bars and the card, which are still there 5 s later), then Switch translator → the pencil → `good-key:fx` (DeepL's text, "KEY
 CONFIGURED", the usage line, no key text in the reopened picker); Clear (Offline HQ's own text again,
-no strip); System's needs-download card and Download (System's text with no second tap); Settings
+no strip); System's needs-download card (still there with the bars 5 s later) and Download (System's text with no second tap); Settings
 (the translator row, the en→de pack, the cache count, Clear → 0 after a tab switch, Delete the pack,
 "Preparing translation…" in the reader and the translation back, Settings still live); and a key
 saved in Settings gone after a relaunch that keeps the data (the keys are in memory only).
@@ -536,10 +618,16 @@ deleted", the empty list and "0 saved words").
 
 Plan 4D: the reader times how long a book is read. `ReaderSessionTracker` (`App/Reader`, on
 `viewModel.sessions`) runs a session exactly while the book is on screen and the app is not in the
-background: it starts when the book shows (`ReaderReady.onAppear`, unless the app is in the
-background) and when the scene becomes active again; it ends when the app enters the background
-(UIKit's did-enter-background, heard before SwiftUI's `.background` phase), when the app terminates
-(will-terminate) and when the book's screen goes (Back, another book). `.inactive` alone (Control
+background. `ReaderViewModel` drives it: it starts when the book shows (`shown()`, from
+`ReaderReady.onAppear`, unless the app is in the background) and when the app becomes active again;
+it ends when the app enters the background, when the app terminates and when the book's screen goes
+(`hidden()`: Back, another book, a tab switch). The view model hears the app's activity from one
+source, `AppActivity` (`App/AppActivity.swift`): `UIKitAppActivity`, built once by `AppContainer`,
+turns UIKit's will-resign-active, did-enter-background (heard about 40 ms before SwiftUI's
+`.background`), did-become-active and will-terminate into events delivered inside the notification;
+tests drive a `FakeAppActivity`. While the book shows, will-resign-active and did-enter-background
+also make the list report its place (becoming active does not), and the background / the return
+reach the translation (`backgrounded`, `foregrounded`). `.inactive` alone (Control
 Centre, a system alert, the app switcher's first moment), sheets, the word bubble and rotation leave
 it running; a kill while the app is only inactive — swiped away from the app switcher without
 will-terminate being delivered — can lose the running session. The end time is taken at the event

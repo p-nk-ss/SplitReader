@@ -194,7 +194,7 @@ struct ReaderTranslationModelTests {
             harness.viewModel.selectChapter(2)
             await eventually { model.snapshot.text(2, 0) == "[en-de]c2p0" }
 
-            harness.viewModel.didLeave()
+            harness.viewModel.hidden()
             #expect(model.isClosed)
         }
     }
@@ -648,7 +648,7 @@ struct ReaderTranslationModelTests {
         }
     }
 
-    /// Leaving while the book loads or after its failure: `ReaderReady`'s `didLeave` never runs.
+    /// Leaving while the book loads or after its failure: `ReaderReady`'s `hidden` never runs.
     @Test("leaving the reader while its book loads, or after it failed, closes the book's translation", arguments: [false, true])
     func leavingWithoutABookCloses(failed: Bool) async throws {
         let files = try ReaderTestFiles()
@@ -675,7 +675,7 @@ struct ReaderTranslationModelTests {
             let host = UIHostingController(rootView: ReaderScreenTests.StackHost(stack: stack, live: rig.live) { uri in
                 let viewModel = ReaderViewModel(
                     uri: uri, files: bookFiles, parse: parse, preferences: rig.preferences, appearance: rig.live,
-                    pictureSizes: PictureSizes(), makeTranslation: { rig.model($0) })
+                    pictureSizes: PictureSizes(), makeTranslation: { rig.model($0) }, appActivity: FakeAppActivity())
                 made = viewModel
                 return viewModel
             })

@@ -333,6 +333,36 @@ final class GatedDetector: LanguageDetector {
     func identifyConfident(_ text: String) async -> String? { await MarkerDetector().identifyConfident(text) }
 }
 
+/// A `MarkerDetector` whose `identify` waits at `hold` once the test sets one (after saying it
+/// `arrived`); before that it answers at once: a later detection (a reopened translation's) the
+/// test holds while the first one ran freely.
+final class HeldDetector: LanguageDetector {
+    private struct State {
+        var hold: AsyncGate?
+        var arrived = false
+    }
+
+    private let state = Mutex(State())
+
+    var hold: AsyncGate? {
+        get { state.withLock { $0.hold } }
+        set { state.withLock { $0.hold = newValue } }
+    }
+
+    var arrived: Bool { state.withLock { $0.arrived } }
+
+    func identify(_ text: String) async -> String? {
+        let hold = state.withLock { state -> AsyncGate? in
+            if state.hold != nil { state.arrived = true }
+            return state.hold
+        }
+        await hold?.wait()
+        return await MarkerDetector().identify(text)
+    }
+
+    func identifyConfident(_ text: String) async -> String? { await MarkerDetector().identifyConfident(text) }
+}
+
 /// The local pack folder's fetcher with switches: `offline` fails every fetch as the network does;
 /// `hold` makes a model fetch wait after each chunk. Logs "fetch <file> @<offset>" and "chunk <file>".
 final class ControlledFetcher: PackFetcher, Sendable {

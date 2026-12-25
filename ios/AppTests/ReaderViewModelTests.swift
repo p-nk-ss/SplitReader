@@ -343,7 +343,7 @@ struct ReaderViewModelTests {
         var seen: [ReadingPosition] = []
         h.viewModel.onLeft = { seen.append(h.preferences.getReadingPosition(ReaderHarness.uri)) }
 
-        h.viewModel.didLeave()
+        h.viewModel.hidden()
         h.viewModel.onReadingPositionChanged(ReadingPosition(chapter: 1, paragraph: 2, offset: 0))
 
         #expect(seen == [.START, ReadingPosition(chapter: 1, paragraph: 2, offset: 0)])
@@ -357,7 +357,7 @@ struct ReaderViewModelTests {
         var finishedSeen: [Bool] = []
         h.viewModel.onLeft = { finishedSeen.append(h.preferences.isFinished(ReaderHarness.uri)) }
 
-        h.viewModel.didLeave()
+        h.viewModel.hidden()
         h.viewModel.bookEndChanged(true)
 
         #expect(finishedSeen == [false, true])

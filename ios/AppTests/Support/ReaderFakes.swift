@@ -35,7 +35,10 @@ final class ScriptedBookParser: BookParser, @unchecked Sendable {
 
 /// A `ReaderViewModel` for the book `test-book` over the fakes: the book file exists (unless
 /// `fileExists` is off) and parses into `results` in turn. Pictures and files live in `files`'
-/// per-test folder (removed by `close`).
+/// per-test folder (removed by `close`). The bars run on `clock` (a `ManualClock` unless given),
+/// VoiceOver is off unless `voiceOverRunning` says otherwise, and announcements go to `announce`
+/// (dropped unless given): no test makes a sound. The app's activity is `activity` (active unless
+/// given), driven by the test.
 @MainActor
 final class ReaderHarness {
     static let uri = "test-book"
@@ -45,6 +48,7 @@ final class ReaderHarness {
     let preferences: FakeReadingPreferences
     let parser: ScriptedBookParser
     let live: LiveAppearance
+    let activity: FakeAppActivity
     let viewModel: ReaderViewModel
 
     init(
@@ -54,7 +58,11 @@ final class ReaderHarness {
         makeBookmarks: ((String) -> ReaderBookmarks)? = nil,
         makeWordSaver: ((String) -> ReaderWordSaver)? = nil,
         makeSpeech: (() -> ReaderSpeech)? = nil,
-        makeSessions: ((String) -> ReaderSessionTracker)? = nil
+        makeSessions: ((String) -> ReaderSessionTracker)? = nil,
+        activity: FakeAppActivity = FakeAppActivity(),
+        clock: any ReaderListClock = ManualClock(),
+        voiceOverRunning: @escaping @MainActor () -> Bool = { false },
+        announce: @escaping @MainActor (String) -> Void = { _ in }
     ) throws {
         self.files = files
         self.preferences = preferences
@@ -69,12 +77,14 @@ final class ReaderHarness {
             filesDir: files.root.appendingPathComponent("files", isDirectory: true),
             cacheDir: files.root.appendingPathComponent("cache", isDirectory: true))
         self.live = live ?? LiveAppearance(preferences: preferences)
+        self.activity = activity
         viewModel = ReaderViewModel(
             uri: Self.uri, files: bookFiles,
             parse: ParseBookUseCase(parsers: [parser], environment: environment, crashReporter: .none),
             preferences: preferences, appearance: self.live, pictureSizes: PictureSizes(),
             makeTranslation: makeTranslation, makeBookmarks: makeBookmarks, makeWordSaver: makeWordSaver,
-            makeSpeech: makeSpeech, makeSessions: makeSessions)
+            makeSpeech: makeSpeech, makeSessions: makeSessions, appActivity: activity,
+            clock: clock, voiceOverRunning: voiceOverRunning, announce: announce)
     }
 
     convenience init(files: ReaderTestFiles, book: Book) throws {

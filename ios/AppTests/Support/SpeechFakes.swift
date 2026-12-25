@@ -12,6 +12,8 @@ final class FakeSpeechSynthesizer: SpeechSynthesizer {
 
     private(set) var calls: [Call] = []
     var noVoice: Set<String>
+    /// Runs at every `stop`, after it is recorded (a probe of what holds at that moment).
+    var onStop: (() -> Void)?
 
     init(noVoice: Set<String> = []) {
         self.noVoice = noVoice
@@ -30,5 +32,6 @@ final class FakeSpeechSynthesizer: SpeechSynthesizer {
 
     func stop() {
         calls.append(.stop)
+        onStop?()
     }
 }
