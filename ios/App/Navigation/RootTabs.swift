@@ -54,8 +54,6 @@ struct RootTabs: View {
         .tint(Color(container.appearance.palette.accent))
         .preferredColorScheme(container.appearance.palette.isDark ? .dark : .light)
         .onChange(of: scenePhase) { _, phase in
-            // A catalog download the system cut in the background starts again on the return.
-            container.catalogViewModel.scenePhaseChanged(active: phase == .active)
             // Speech stops when the app goes to the background (Android never stops).
             if SpeechLifecycle.stops(at: phase) { container.speechSynthesizer.stop() }
         }

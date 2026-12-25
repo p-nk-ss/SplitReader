@@ -291,6 +291,8 @@ final class CatalogHarness {
     let entitlement: FakeEntitlement
     let crashReporter = FakeCrashReporter()
     let sleeper: FakeSleeper
+    /// The app's activity the view model hears (active at start).
+    let appActivity = FakeAppActivity()
     /// The use case the view model calls (over `wrap(catalog)`).
     let openBook: OpenCatalogBookUseCase
     let viewModel: CatalogViewModel
@@ -324,7 +326,7 @@ final class CatalogHarness {
         self.openBook = openBook
         let sleeper = sleeper
         viewModel = CatalogViewModel(
-            catalog: seen, openBook: openBook, startupSweep: startupSweep,
+            catalog: seen, openBook: openBook, startupSweep: startupSweep, appActivity: appActivity,
             sleep: { try await sleeper.sleep($0) })
     }
 

@@ -166,9 +166,10 @@ final class AppContainer {
 
     /// The Catalog screen's view model: one for the app's life (it is never torn down, so its
     /// search and download are never cancelled by leaving the tab). Its first search runs when the
-    /// Catalog first appears, not here.
+    /// Catalog first appears, not here. It hears the container's one `appActivity` (a cut download's
+    /// return).
     private(set) lazy var catalogViewModel = CatalogViewModel(
-        catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep)
+        catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep, appActivity: appActivity)
 
     /// The Words screen's view model: one for the app's life (its streams are followed only while
     /// the screen shows).

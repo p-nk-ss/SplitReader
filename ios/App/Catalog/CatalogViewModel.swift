@@ -9,11 +9,15 @@ import Observation
 /// the crash report are its rules); `downloadingKey` is the book's `listKey`, so the same id in two
 /// sources is two books.
 ///
-/// A download the system cut in the background (`.cut`) starts again by itself, once, when the app
-/// returns to the foreground (`scenePhaseChanged(active: true)`, from `RootTabs`; the user's answer
-/// of 2026-12-19): the only download the app starts without a tap — the user asked for this one.
-/// The restart's own cut, a failure, the caller's cancel, or any Read tap in between ends it (a
-/// tap drops it, so it never runs beside the tapped download).
+/// A download the system cut (`.cut`) starts again by itself (the user's answer of 2026-12-19): the
+/// only download the app starts without a tap — the user asked for this one. Core's
+/// `CutDownloadRule` decides, as for the reader's paragraph downloads: cut while the app is away (in
+/// the background, asked of `appActivity` when the cut arrives) it waits, and every return
+/// (`appActivity`'s became-active) starts it again; a cut that arrives while the app is not away
+/// starts it again at once, once per tap, and the next such cut ends it. Waiting, its row is idle
+/// and enabled, with no message. A failure or the caller's cancel never starts it again; any Read
+/// tap drops it (so it never runs beside the tapped download). The view model hears `appActivity`
+/// for its whole life (one for the app's life, made by `AppContainer`).
 ///
 /// One search at a time: a newer one (typing, Retry, another source) cancels the one running, and
 /// a superseded search writes nothing — neither its list nor its error (Kotlin's `ensureActive()`)
@@ -52,10 +56,11 @@ final class CatalogViewModel {
     /// Counts the searches asked for: only the latest one writes.
     @ObservationIgnored private var searchGeneration = 0
     @ObservationIgnored private var started = false
-    /// The scene is in the foreground (the app starts there); told by `scenePhaseChanged`.
-    @ObservationIgnored private var appActive = true
-    /// A book whose download the system cut, waiting for the app's return to be started again.
-    @ObservationIgnored private(set) var cutDownload: CatalogBook?
+    /// Whether a download the system cut starts again (keyed by book).
+    @ObservationIgnored private var cutRule = CutDownloadRule<CatalogBook>()
+    /// The app's activity: "away" at a cut, the return that starts a waiting cut download again.
+    @ObservationIgnored private let appActivity: any AppActivity
+    @ObservationIgnored private var activityObservation: AppActivityObservation?
     /// The download running or last run (read by the tests: the automatic restart has no caller).
     @ObservationIgnored private(set) var downloadTask: Task<Void, Never>?
 
@@ -76,18 +81,26 @@ final class CatalogViewModel {
     @ObservationIgnored private let startupSweep: Task<Void, Never>
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
 
-    /// `startupSweep`: the app start's orphan sweep; every download waits for it. `sleep`: the
-    /// debounce's wait.
+    /// `startupSweep`: the app start's orphan sweep; every download waits for it. `appActivity`: the
+    /// container's one (heard until the view model is released). `sleep`: the debounce's wait.
     init(
         catalog: any CatalogRepository,
         openBook: OpenCatalogBookUseCase,
         startupSweep: Task<Void, Never>,
+        appActivity: any AppActivity,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.catalog = catalog
         self.openBook = openBook
         self.startupSweep = startupSweep
+        self.appActivity = appActivity
         self.sleep = sleep
+        activityObservation = appActivity.observe { [weak self] event in
+            // Only a cut while in the background waits, so a return from inactive (no trip to the
+            // background) finds nothing to start.
+            guard let self, event == .becameActive else { return }
+            carryOut(cutRule.handle(.returned))
+        }
     }
 
     /// The first search, the popular list (Kotlin's `init`); a second call does nothing.
@@ -168,32 +181,26 @@ final class CatalogViewModel {
 
     /// Fetches `book` into the library and opens it, after the app start's sweep. Returns nil, and
     /// does nothing, while another download runs. A tap drops a cut download still waiting for the
-    /// app's return (the reader has chosen again).
+    /// app's return (the reader has chosen again) and starts `book`'s count afresh.
     @discardableResult
     func downloadAndOpen(_ book: CatalogBook) -> Task<Void, Never>? {
         guard downloadingKey == nil else { return nil }
-        cutDownload = nil
-        return download(book, restartsWhenCut: true)
+        cutRule.handle(.forgottenAll)
+        cutRule.handle(.tapped(book))
+        return download(book)
     }
 
-    /// The scene's phase: on the return to the foreground a download the system cut starts again
-    /// (its row shows the downloading state). Returns that download's task, nil when none starts.
+    /// Carries out `cutRule`'s decision. Started again, the row shows the downloading state; waiting
+    /// or given up, the row stays idle (as a cancel). No download runs when one starts again: a book
+    /// waits only after its own download's `downloadingKey` was cleared, every Read tap (the only
+    /// other way a download starts) drops what waits, and a cut not away starts at once.
+    private func carryOut(_ decision: CutDownloadRule<CatalogBook>.Decision) {
+        guard case .startAgain(let books) = decision else { return }
+        books.forEach { download($0) }
+    }
+
     @discardableResult
-    func scenePhaseChanged(active: Bool) -> Task<Void, Never>? {
-        appActive = active
-        return restartCutDownload()
-    }
-
-    /// Starts the cut download again, once, in the foreground. No download runs then: `cutDownload`
-    /// is set only after the cut one's `downloadingKey` is cleared, and every Read tap (the only
-    /// other way a download starts) clears it.
-    private func restartCutDownload() -> Task<Void, Never>? {
-        guard appActive, let book = cutDownload else { return nil }
-        cutDownload = nil
-        return download(book, restartsWhenCut: false)
-    }
-
-    private func download(_ book: CatalogBook, restartsWhenCut: Bool) -> Task<Void, Never> {
+    private func download(_ book: CatalogBook) -> Task<Void, Never> {
         downloadingKey = book.listKey
         errorMessage = nil
         searchFailed = false
@@ -219,12 +226,9 @@ final class CatalogViewModel {
                 errorMessage = message
                 searchFailed = false
             case .cut:
-                // As a cancel: the row enabled again, no message. Started again once on the
-                // return (at once if the app is already back); a restart's own cut ends here.
-                if restartsWhenCut {
-                    cutDownload = book
-                    _ = restartCutDownload()
-                }
+                // As a cancel: the row enabled again, no message. `cutRule` decides whether and
+                // when it starts again; "away" is the app's phase now.
+                carryOut(cutRule.handle(.cut(book, away: appActivity.phase == .background)))
             }
         }
         downloadTask = task
