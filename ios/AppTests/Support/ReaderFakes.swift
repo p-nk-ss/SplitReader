@@ -54,7 +54,7 @@ final class ReaderHarness {
     init(
         files: ReaderTestFiles, results: [Result<Book, FakeFailure>], fileExists: Bool = true, parseGate: Gate? = nil,
         preferences: FakeReadingPreferences = FakeReadingPreferences(),
-        live: LiveAppearance? = nil, makeTranslation: ((String) -> ReaderTranslationModel)? = nil,
+        live: LiveAppearance? = nil, makeTranslation: ((String, any AppActivity) -> ReaderTranslationModel)? = nil,
         makeBookmarks: ((String) -> ReaderBookmarks)? = nil,
         makeWordSaver: ((String) -> ReaderWordSaver)? = nil,
         makeSpeech: (() -> ReaderSpeech)? = nil,

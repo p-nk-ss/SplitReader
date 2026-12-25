@@ -41,7 +41,7 @@ struct ReaderViewModelLifecycleTests {
     ) async throws -> ReaderViewModel {
         let h = try ReaderHarness(
             files: files, results: [.success(book ?? runBook)], preferences: rig.preferences, live: rig.live,
-            makeTranslation: { rig.model($0) }, makeSpeech: speech.map { speech in { Self.speech(speech) } },
+            makeTranslation: { rig.model($0, activity: $1) }, makeSpeech: speech.map { speech in { Self.speech(speech) } },
             makeSessions: sessions.map { sessions in { sessions.make($0) } },
             activity: activity, clock: clock, voiceOverRunning: voiceOver,
             announce: { announcements.texts.append($0) })
@@ -739,7 +739,7 @@ struct ReaderViewModelLifecycleTests {
             let synthesizer = FakeSpeechSynthesizer()
             let h = try ReaderHarness(
                 files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
-                live: rig.live, makeTranslation: { rig.model($0) }, makeSpeech: { Self.speech(synthesizer) })
+                live: rig.live, makeTranslation: { rig.model($0, activity: $1) }, makeSpeech: { Self.speech(synthesizer) })
             var left = 0
             h.viewModel.onLeft = { left += 1 }
             let load = Task { await h.viewModel.load() }
@@ -844,8 +844,8 @@ struct ReaderViewModelLifecycleTests {
             var made: [ReaderTranslationModel] = []
             let h = try ReaderHarness(
                 files: files, results: [.success(Self.longBook)], preferences: rig.preferences, live: rig.live,
-                makeTranslation: { uri in
-                    let model = rig.model(uri)
+                makeTranslation: { uri, activity in
+                    let model = rig.model(uri, activity: activity)
                     made.append(model)
                     return model
                 },
@@ -956,7 +956,7 @@ struct ReaderViewModelLifecycleTests {
             do {
                 let h = try ReaderHarness(
                     files: files, results: [.success(Self.runBook)], preferences: rig.preferences, live: rig.live,
-                    makeTranslation: { rig.model($0) })
+                    makeTranslation: { rig.model($0, activity: $1) })
                 let viewModel = h.viewModel
                 await viewModel.load()
                 translation = viewModel.translation
@@ -985,8 +985,8 @@ struct ReaderViewModelLifecycleTests {
             let h = try ReaderHarness(
                 files: files, results: [.success(Self.longBook)], parseGate: gate, preferences: rig.preferences,
                 live: rig.live,
-                makeTranslation: { uri in
-                    let model = rig.model(uri)
+                makeTranslation: { uri, activity in
+                    let model = rig.model(uri, activity: activity)
                     made.append(model)
                     return model
                 })
@@ -1033,7 +1033,7 @@ struct ReaderViewModelLifecycleTests {
             let activity = FakeAppActivity()
             let h = try ReaderHarness(
                 files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
-                live: rig.live, makeTranslation: { rig.model($0) }, activity: activity)
+                live: rig.live, makeTranslation: { rig.model($0, activity: $1) }, activity: activity)
             let viewModel = h.viewModel
             let first = try #require(viewModel.translation)
             let load = Task { await viewModel.load() }
@@ -1064,8 +1064,8 @@ struct ReaderViewModelLifecycleTests {
             let h = try ReaderHarness(
                 files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
                 live: rig.live,
-                makeTranslation: { uri in
-                    let model = rig.model(uri)
+                makeTranslation: { uri, activity in
+                    let model = rig.model(uri, activity: activity)
                     made.append(model)
                     return model
                 })
@@ -1091,7 +1091,7 @@ struct ReaderViewModelLifecycleTests {
             let gate = Gate()
             let h = try ReaderHarness(
                 files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
-                live: rig.live, makeTranslation: { rig.model($0) })
+                live: rig.live, makeTranslation: { rig.model($0, activity: $1) })
             let viewModel = h.viewModel
             let first = Task { await viewModel.load() }
             await eventually { gate.reached }
@@ -1175,6 +1175,45 @@ struct ReaderViewModelLifecycleTests {
             #expect(viewModel.barsVisible, "the reopened translation's failure does not hold the bars")
             #expect(announcements.texts.filter { $0 == said }.count == 2,
                     "the failure met again on return was not said once more: \(announcements.texts)")
+        }
+    }
+
+    /// Spec D6 (2026-12-25-ios-app-activity): as the session tracker is told at `shown()` (rule 8),
+    /// so is the translation — for a book first shown while the app is in the background, and for one
+    /// whose closed translation the load opened again in the background.
+    @Test("a book shown while the app is in the background: its translation hears the background, then the return", arguments: [false, true])
+    func shownInBackgroundTellsTheTranslation(openedByLoad: Bool) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let gate = Gate()
+            let activity = FakeAppActivity(phase: openedByLoad ? .active : .background)
+            let h = try ReaderHarness(
+                files: files, results: [.success(Self.runBook)], parseGate: openedByLoad ? gate : nil,
+                preferences: rig.preferences, live: rig.live, makeTranslation: { rig.model($0, activity: $1) },
+                activity: activity)
+            let viewModel = h.viewModel
+            let translation = try #require(viewModel.translation)
+            if openedByLoad {
+                let load = Task { await viewModel.load() }
+                await eventually { gate.reached }
+                viewModel.close()  // a tab switch during the load
+                load.cancel()
+                gate.open()
+                await load.value
+                activity.send(.resignedActive, .enteredBackground)
+            }
+            gate.open()
+            await viewModel.load()
+            try #require(!translation.isClosed, "precondition: the load opened the translation")
+            try #require(activity.phase == .background, "precondition: in the background")
+            let retries = translation.engineRetries
+
+            viewModel.shown()
+            #expect(Self.heardBackground(translation), "the translation of a book shown in the background did not hear it")
+
+            activity.send(.becameActive)
+            #expect(translation.engineRetries == retries + 1, "the return was not heard as a return from the background")
         }
     }
 

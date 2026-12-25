@@ -451,7 +451,7 @@ struct ReaderScreenSpeechTests {
             [weak rig] uri in
             let model = ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
-                pictureSizes: PictureSizes(), makeTranslation: rig.map { rig in { rig.model($0) } },
+                pictureSizes: PictureSizes(), makeTranslation: rig.map { rig in { rig.model($0, activity: $1) } },
                 makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
                 appActivity: FakeAppActivity())
             made.viewModel = model

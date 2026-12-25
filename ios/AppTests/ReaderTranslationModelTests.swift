@@ -127,7 +127,7 @@ struct ReaderTranslationModelTests {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let harness = try ReaderHarness(
                 files: files, results: [.success(TranslationBooks.numbered(20))], preferences: rig.preferences,
-                live: rig.live, makeTranslation: { rig.model($0) })
+                live: rig.live, makeTranslation: { rig.model($0, activity: $1) })
             await harness.viewModel.load()
             let model = try #require(harness.viewModel.translation)
             model.visibleRange(Self.at(0, 0), Self.at(0, 4))
@@ -184,7 +184,7 @@ struct ReaderTranslationModelTests {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let harness = try ReaderHarness(
                 files: files, results: [.success(TranslationBooks.numbered(10, 10, 10))], preferences: rig.preferences,
-                live: rig.live, makeTranslation: { rig.model($0) })
+                live: rig.live, makeTranslation: { rig.model($0, activity: $1) })
             let model = try #require(harness.viewModel.translation)
             #expect(model.uri == ReaderHarness.uri)
             await harness.viewModel.load()
@@ -206,7 +206,7 @@ struct ReaderTranslationModelTests {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let harness = try ReaderHarness(
                 files: files, results: [.success(TranslationBooks.numbered(10, 10, 10))], preferences: rig.preferences,
-                live: rig.live, makeTranslation: { rig.model($0) })
+                live: rig.live, makeTranslation: { rig.model($0, activity: $1) })
             let model = try #require(harness.viewModel.translation)
             await harness.viewModel.load()
 
@@ -474,7 +474,7 @@ struct ReaderTranslationModelTests {
 
             model.download(.german)
             await eventually { rig.log.all.contains("chunk model.deen.intgemm.alphas.bin.gz") && host.expirations.count == expirations + 1 }
-            model.backgrounded()
+            rig.toBackground(model)
             rig.fetcher.hold = nil
             host.expirations.last?()
             gate.open()
@@ -483,12 +483,46 @@ struct ReaderTranslationModelTests {
             #expect(model.snapshot.downloads[.german] != nil)
             #expect(rig.modelFetches.filter { $0.contains("deen") }.count == 1, "started again while away")
 
-            model.foregrounded()
+            rig.toForeground(model)
 
             await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
             #expect(model.snapshot.downloads.isEmpty)
             let deen = rig.modelFetches.filter { $0.contains("deen") }
             #expect(deen.count >= 2 && deen.dropFirst().allSatisfy { !$0.hasSuffix(" @0") }, "the download did not resume: \(rig.modelFetches)")
+        }
+    }
+
+    /// No limit across trips (spec D3): each trip that cuts it again parks it, each return resumes it.
+    @Test("a Download and translate cut on two trips to the background in a row resumes after each return")
+    func paragraphDownloadCutOnTwoTrips() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: Self.preferences(.french), appBackground: true) { rig in
+            let host = try #require(rig.host)
+            let model = await rig.opened(Self.germanBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 1))
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .bergamot) }
+            let gate = AsyncGate()
+            rig.fetcher.hold = gate
+            let expirations = host.expirations.count
+            @MainActor func deenFetches() -> Int { rig.modelFetches.filter { $0.contains("deen") }.count }
+
+            model.download(.german)
+            for trip in 1...2 {
+                await eventually { deenFetches() == trip && host.expirations.count == expirations + trip }
+                rig.toBackground(model)
+                host.expirations.last?()
+                await settle()
+                #expect(deenFetches() == trip, "trip \(trip): started again while away")
+                #expect(model.snapshot.downloads[.german] != .failed, "trip \(trip): the cut shown as a failure")
+                #expect(model.snapshot.downloads[.german] != nil, "trip \(trip): the button left Downloading…")
+                rig.toForeground(model)
+            }
+
+            await eventually { deenFetches() == 3 }
+            rig.fetcher.hold = nil
+            gate.open()
+            await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
+            #expect(model.snapshot.downloads.isEmpty)
+            #expect(deenFetches() == 3)
         }
     }
 
@@ -548,7 +582,7 @@ struct ReaderTranslationModelTests {
         try await withTranslationRig(detector: detector, preferences: Self.preferences()) { rig in
             let harness = try ReaderHarness(
                 files: files, results: [.success(TranslationBooks.numbered(5))], preferences: rig.preferences,
-                live: rig.live, makeTranslation: { rig.model($0) })
+                live: rig.live, makeTranslation: { rig.model($0, activity: $1) })
             let model = try #require(harness.viewModel.translation)
             let load = Task { await harness.viewModel.load() }
             await eventually { detector.arrived }
@@ -594,7 +628,7 @@ struct ReaderTranslationModelTests {
             let host = UIHostingController(rootView: ReaderScreenTests.StackHost(stack: stack, live: rig.live) { uri in
                 let viewModel = ReaderViewModel(
                     uri: uri, files: bookFiles, parse: parse, preferences: rig.preferences, appearance: rig.live,
-                    pictureSizes: PictureSizes(), makeTranslation: { rig.model($0) }, appActivity: FakeAppActivity())
+                    pictureSizes: PictureSizes(), makeTranslation: { rig.model($0, activity: $1) }, appActivity: FakeAppActivity())
                 made = viewModel
                 return viewModel
             })

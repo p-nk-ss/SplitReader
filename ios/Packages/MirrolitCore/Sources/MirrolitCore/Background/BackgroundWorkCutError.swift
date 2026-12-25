@@ -4,7 +4,7 @@
 ///
 /// Not a failure: nothing is shown and nothing is reported. `TranslateTextUseCase` ends a request
 /// whose pack download was cut as it ends a cancelled one; a download the reader or the Catalog asked
-/// for is started again by its caller.
+/// for is started again as `CutDownloadRule` decides.
 public struct BackgroundWorkCutError: Error, Equatable, Sendable {
     public init() {}
 }

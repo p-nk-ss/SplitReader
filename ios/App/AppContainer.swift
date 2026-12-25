@@ -199,9 +199,10 @@ final class AppContainer {
         return ReaderViewModel(
             uri: uri, files: files, parse: parse, preferences: preferences, appearance: appearance,
             pictureSizes: pictureSizes,
-            makeTranslation: { [translation, preferences, appearance] uri in
+            makeTranslation: { [translation, preferences, appearance] uri, appActivity in
                 ReaderTranslationModel(
-                    uri: uri, composition: translation, preferences: preferences, appearance: appearance)
+                    uri: uri, composition: translation, preferences: preferences, appearance: appearance,
+                    appActivity: appActivity)
             },
             makeBookmarks: { [bookmarkRepository, crashReporter] uri in
                 ReaderBookmarks(uri: uri, repository: bookmarkRepository, crashReporter: crashReporter)
