@@ -87,11 +87,11 @@ struct TranslationCacheStoreTests {
         let log = StatementLog(database)
         let query = "SELECT COUNT(*) FROM translation_cache"
         let stream = store.count()
-        await poll { reads(log, query) == 1 }
+        await waitUntil { reads(log, query) == 1 }
         for id in ["a", "b", "c"] {
             await store.insert(id: id, original: "x", translated: "y", target: "ru")
         }
-        await poll { reads(log, query) == 4 }
+        await waitUntil { reads(log, query) == 4 }
         try await Task.sleep(for: .milliseconds(200))
 
         let collector = StreamCollector(stream)
@@ -167,7 +167,7 @@ struct TranslationCacheStoreTests {
         let collector = StreamCollector(store.count())
         defer { collector.stop() }
 
-        await poll { pauses.requested.count == 1 }
+        await waitUntil { pauses.requested.count == 1 }
         #expect(pauses.requested == [.seconds(2)])
         #expect(!collector.finished)
         #expect(crashes.calls.map(\.message) == ["Translation cache count failed"])

@@ -33,7 +33,10 @@ enum ObservedValues {
     ///     stream, kept across restarts).
     ///   - bufferingPolicy: what the stream keeps for a slow consumer.
     ///   - pause: waits between a failed read and the next observation; must throw (or return) at once
-    ///     when its task is cancelled.
+    ///     when its task is cancelled. Any other throw ends only that pause: the stream observes again.
+    ///     A pause that ends at once while reads keep failing is a busy loop (failure, pause,
+    ///     observation, failure …): tests inject a pause they release, never `{ _ in }` with a
+    ///     failing read.
     ///   - report: called with the error once per outage, on the private queue.
     static func stream<Value: Equatable & Sendable>(
         in writer: any DatabaseWriter,
@@ -55,8 +58,9 @@ enum ObservedValues {
     /// The pause after `restarts` restarts that read nothing since the last successful read:
     /// 2, 4, 8, 16, 32, 60, 60 … seconds.
     static func nextPause(after restarts: Int) -> Duration {
-        let restarts = max(0, restarts)
-        return restarts >= 5 ? .seconds(60) : .seconds(min(60, 2 << restarts))
+        // The doubling stops at 2 << 5 = 64 s, so the 60 s cap below is the only cap.
+        let doublings = min(max(0, restarts), 5)
+        return .seconds(min(60, 2 << doublings))
     }
 }
 
@@ -113,15 +117,19 @@ private final class Observer<Value: Equatable & Sendable>: Sendable {
         if stale { cancellable.cancel() }
     }
 
+    /// Yielded outside the lock (the lock is shared with `onTermination`); every callback of one
+    /// stream runs on its one serial queue, so the order is kept, and a yield after the consumer
+    /// stopped is a no-op on the finished stream.
     private func changed(_ value: Value, generation: Int) {
-        state.withLock { state in
-            guard !state.stopped, state.generation == generation else { return }
+        let deliver = state.withLock { state -> Bool in
+            guard !state.stopped, state.generation == generation else { return false }
             state.restartsWithoutRead = 0
             state.outageReported = false
-            guard value != state.lastDelivered else { return }
+            guard value != state.lastDelivered else { return false }
             state.lastDelivered = value
-            continuation.yield(value)
+            return true
         }
+        if deliver { continuation.yield(value) }
     }
 
     /// The observation is over (GRDB stops it after an error). Reported outside the lock; the pause
@@ -145,8 +153,10 @@ private final class Observer<Value: Equatable & Sendable>: Sendable {
         }
     }
 
+    /// A pause that throws because the consumer stopped (its task cancelled) observes nothing again;
+    /// one that throws anything else while the consumer is there ends only the pause.
     private func restart(after delay: Duration) async {
-        do { try await pause(delay) } catch { return }
+        do { try await pause(delay) } catch { if Task.isCancelled { return } }
         let go = state.withLock { state in
             state.pauseTask = nil
             return !state.stopped

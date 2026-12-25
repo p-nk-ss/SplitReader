@@ -248,6 +248,25 @@ struct ObservedValuesTests {
         }
     }
 
+    /// The pause throws something other than a cancellation while the consumer is still there: that
+    /// ends the pause, not the stream.
+    @Test("a pause that throws another error observes again", arguments: Engine.allCases)
+    func pauseThrowingObservesAgain(engine: Engine) async throws {
+        struct PauseBroke: Error {}
+        try await withHarness(engine) { h in
+            await h.collector.waitFor(count: 1)
+            try h.breakTable()
+            await waitUntil { h.pauses.requested.count == 1 }
+            try h.heal(["b"])
+
+            h.pauses.release(throwing: PauseBroke())
+            await h.collector.waitFor(count: 2)
+
+            #expect(h.values == [["a"], ["b"]])
+            #expect(!h.collector.finished)
+        }
+    }
+
     @Test("nothing is observed before the pause returns")
     func noRestartBeforePauseReturns() async throws {
         try await withHarness(.pool) { h in
@@ -379,97 +398,21 @@ struct ObservedValuesTests {
     }
 }
 
-// MARK: Support
+// MARK: The test pause itself
 
-/// Every error reported, in order.
-final class ReportLog: Sendable {
-    private let recorded = Mutex<[any Error]>([])
-    var errors: [any Error] { recorded.withLock { $0 } }
-    func append(_ error: any Error) { recorded.withLock { $0.append(error) } }
-}
-
-/// Counts the reads a fetch attempted and the ones that returned.
-final class ReadCounter: Sendable {
-    private let counts = Mutex((attempts: 0, successes: 0))
-    var attempts: Int { counts.withLock { $0.attempts } }
-    var successes: Int { counts.withLock { $0.successes } }
-    func attempted() { counts.withLock { $0.attempts += 1 } }
-    func succeeded() { counts.withLock { $0.successes += 1 } }
-}
-
-/// An injected pause: records each duration asked and waits until `release()` (oldest first). A
-/// cancelled pause throws at once (counted in `cancelled`), unless `ignoresCancellation`: then it waits
-/// for `release()` and returns normally.
-final class PauseRecorder: Sendable {
-    private struct State {
-        var requested: [Duration] = []
-        var waiting: [(id: Int, continuation: CheckedContinuation<Void, any Error>)] = []
-        var cancelledIds: Set<Int> = []
-        var returned = 0
-    }
-
-    private let state = Mutex(State())
-    private let ignoresCancellation: Bool
-
-    init(ignoresCancellation: Bool = false) { self.ignoresCancellation = ignoresCancellation }
-
-    var requested: [Duration] { state.withLock { $0.requested } }
-    var cancelled: Int { state.withLock { $0.cancelledIds.count } }
-    var returned: Int { state.withLock { $0.returned } }
-
-    func pause(_ duration: Duration) async throws {
-        let id = state.withLock { state in
-            state.requested.append(duration)
-            return state.requested.count
-        }
-        if ignoresCancellation {
-            try await wait(id)
-        } else {
-            try await withTaskCancellationHandler {
-                try await wait(id)
-            } onCancel: {
-                let continuation = state.withLock { state -> CheckedContinuation<Void, any Error>? in
-                    state.cancelledIds.insert(id)
-                    guard let index = state.waiting.firstIndex(where: { $0.id == id }) else { return nil }
-                    return state.waiting.remove(at: index).continuation
-                }
-                continuation?.resume(throwing: CancellationError())
-            }
-        }
-        state.withLock { $0.returned += 1 }
-    }
-
-    private func wait(_ id: Int) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            let cancelledAlready = state.withLock { state in
-                if !ignoresCancellation, state.cancelledIds.contains(id) { return true }
-                state.waiting.append((id, continuation))
-                return false
-            }
-            if cancelledAlready { continuation.resume(throwing: CancellationError()) }
+struct PauseRecorderTests {
+    /// The window between publishing a duration and registering its waiter must not exist: a
+    /// `release()` made the moment `requested` shows the pause has to end that pause.
+    @Test("a release made as soon as the pause is requested is never lost")
+    func releaseRightAfterRequestIsKept() async {
+        for _ in 0..<20 {
+            let pauses = PauseRecorder()
+            let paused = Task { try await pauses.pause(.seconds(2)) }
+            await waitUntil { pauses.requested.count == 1 }
+            pauses.release()
+            let result = await settled(paused, within: 2)
+            #expect(result != nil, "the release was lost: the pause still waits")
+            if result == nil { paused.cancel(); return }
         }
     }
-
-    /// Ends the oldest pause still waiting, if any.
-    func release() {
-        let continuation = state.withLock { state in
-            state.waiting.isEmpty ? nil : state.waiting.removeFirst().continuation
-        }
-        continuation?.resume()
-    }
-}
-
-/// Polls `condition` (bounded, about 5 s); a timeout is recorded.
-private func waitUntil(
-    sourceLocation: SourceLocation = #_sourceLocation, _ condition: @Sendable () -> Bool
-) async {
-    for _ in 0..<5_000 where !condition() {
-        try? await Task.sleep(for: .milliseconds(1))
-    }
-    if !condition() { Issue.record("the condition never held", sourceLocation: sourceLocation) }
-}
-
-/// A short bounded wait before checking that something did not happen.
-private func settle() async {
-    try? await Task.sleep(for: .milliseconds(150))
 }

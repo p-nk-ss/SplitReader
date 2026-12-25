@@ -200,7 +200,7 @@ struct ReadingSessionRepositoryTests {
 
             try await setTableAside("reading_sessions", in: f.database)
 
-            await poll { pauses.requested.count == 1 }
+            await waitUntil { pauses.requested.count == 1 }
             #expect(pauses.requested == [.seconds(2)])
             #expect(!collector.finished)
             #expect(collector.values.count == 1)

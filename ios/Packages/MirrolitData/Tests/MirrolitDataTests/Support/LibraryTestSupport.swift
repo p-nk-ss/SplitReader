@@ -225,11 +225,3 @@ func restoreTable(_ table: String, in database: AppDatabase) async throws {
 func reads(_ log: StatementLog, _ prefix: String) -> Int {
     log.statements.filter { $0.hasPrefix(prefix) }.count
 }
-
-/// Polls `condition` (bounded, about 5 s); a timeout is recorded.
-func poll(sourceLocation: SourceLocation = #_sourceLocation, until condition: @Sendable () -> Bool) async {
-    for _ in 0..<5_000 where !condition() {
-        try? await Task.sleep(for: .milliseconds(1))
-    }
-    if !condition() { Issue.record("the condition never held", sourceLocation: sourceLocation) }
-}

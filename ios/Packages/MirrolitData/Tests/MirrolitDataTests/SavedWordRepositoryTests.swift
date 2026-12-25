@@ -374,7 +374,7 @@ struct SavedWordRepositoryTests {
 
             try await setTableAside("saved_words", in: f.database)
 
-            await poll { pauses.requested.count == 1 }
+            await waitUntil { pauses.requested.count == 1 }
             #expect(pauses.requested == [.seconds(2)])
             #expect(!collector.finished)
             #expect(collector.values.count == 1)
