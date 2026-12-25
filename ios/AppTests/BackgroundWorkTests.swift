@@ -107,6 +107,24 @@ struct BackgroundWorkTests {
         #expect(try await caller.value == 5)
     }
 
+    @Test("a body that fails with its own error although the time ran out: that error, not a cut")
+    func ownErrorDespiteExpiry() async throws {
+        let host = FakeHost()
+        let work = ApplicationBackgroundWork(host: { host })
+        let expired = AsyncGate()
+        let caller = Task {
+            try await work.run("pack") { () async throws -> Int in
+                await expired.wait()
+                throw FakeFailure("disk full")
+            }
+        }
+        await eventually { host.expirations.count == 1 }
+        host.expirations[0]()
+        expired.open()
+        await #expect(throws: FakeFailure("disk full")) { try await caller.value }
+        #expect(host.ended == [UIBackgroundTaskIdentifier(rawValue: 1)])
+    }
+
     @Test("no background time granted: the body still runs and nothing is ended")
     func notGranted() async throws {
         let host = FakeHost()

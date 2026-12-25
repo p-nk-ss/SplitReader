@@ -167,8 +167,6 @@ final class ReaderSessionTracker {
                 }
             } catch is BackgroundWorkCutError {
                 write.cancel()
-            } catch is CancellationError {
-                write.cancel()
             } catch {
                 crashReporter.recordNonFatal(error, message: Self.writeFailedMessage)
             }

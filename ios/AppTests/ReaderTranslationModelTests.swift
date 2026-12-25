@@ -526,6 +526,70 @@ struct ReaderTranslationModelTests {
         }
     }
 
+    /// Nothing is downloaded silently: a forget (a target change, a close) drops a cut download that
+    /// waits for the return.
+    @Test("a Download and translate cut while away, then forgotten, is not started again by the return",
+          arguments: [false, true])
+    func forgottenCutNotResumed(byClose: Bool) async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: Self.preferences(.french), appBackground: true) { rig in
+            let host = try #require(rig.host)
+            let model = await rig.opened(Self.germanBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 1))
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .bergamot) }
+            let gate = AsyncGate()
+            rig.fetcher.hold = gate
+            let expirations = host.expirations.count
+            @MainActor func deenFetches() -> Int { rig.modelFetches.filter { $0.contains("deen") }.count }
+
+            model.download(.german)
+            await eventually { deenFetches() == 1 && host.expirations.count == expirations + 1 }
+            rig.toBackground(model)
+            host.expirations.last?()
+            await settle()
+            try #require(model.snapshot.downloads[.german] != nil, "precondition: the cut download waits")
+
+            if byClose {
+                model.close()
+                await model.bookLoaded(Self.germanBook, at: .START)
+                model.backgrounded()  // what the view model does on a return in the background
+            } else {
+                model.setTargetLanguage(.spanish)
+            }
+            rig.toForeground(model)
+            await settle()
+
+            #expect(deenFetches() == 1, "the forgotten download started again by itself: \(rig.modelFetches)")
+            #expect(model.snapshot.downloads[.german] == nil, "\(model.snapshot.downloads)")
+            rig.fetcher.hold = nil
+            gate.open()
+        }
+    }
+
+    /// "Away" is the background only (spec D4): a cut reported while the app is inactive (on the way
+    /// back, or under a system sheet) starts again at once.
+    @Test("a Download and translate cut while the app is only inactive starts again at once")
+    func paragraphDownloadCutWhileInactive() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: Self.preferences(.french), appBackground: true) { rig in
+            let host = try #require(rig.host)
+            let model = await rig.opened(Self.germanBook)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 1))
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .bergamot) }
+            let gate = AsyncGate()
+            rig.fetcher.hold = gate
+            let expirations = host.expirations.count
+            @MainActor func deenFetches() -> Int { rig.modelFetches.filter { $0.contains("deen") }.count }
+
+            model.download(.german)
+            await eventually { deenFetches() == 1 && host.expirations.count == expirations + 1 }
+            rig.activity.send(.resignedActive)
+            host.expirations.last?()
+            // Started again with no return: an inactive app is not away.
+            await eventually { deenFetches() == 2 }
+            rig.fetcher.hold = nil
+            gate.open()
+        }
+    }
+
     @Test("a Download and translate cut while the app is active starts again once per tap, then fails")
     func paragraphDownloadCutWhileActive() async throws {
         try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: Self.preferences(.french), appBackground: true) { rig in

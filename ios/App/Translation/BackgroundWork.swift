@@ -33,7 +33,9 @@ extension UIApplication: BackgroundTaskHost {}
 ///
 /// What the caller gets: the body's value when it returned one (even after an expiry: the work was
 /// done). When the body threw: the body's error (a `CancellationError`) if the caller was cancelled,
-/// the expiry or not; else `BackgroundWorkCutError` if the expiry fired; else the body's error.
+/// the expiry or not; else `BackgroundWorkCutError` if the expiry fired and the body threw a
+/// `CancellationError` (the cancel the expiry caused; the transports and the pack store turn a
+/// cancelled call into one); else the body's error (a real failure after the expiry stays itself).
 struct ApplicationBackgroundWork: BackgroundWork {
     private let host: @MainActor @Sendable () -> any BackgroundTaskHost
 
@@ -52,7 +54,8 @@ struct ApplicationBackgroundWork: BackgroundWork {
             return value
         } catch {
             await task.end()
-            if !Task.isCancelled, expiry.hasFired { throw BackgroundWorkCutError() }
+            // Only the cancellation the expiry caused is the cut: any other error is the body's own.
+            if !Task.isCancelled, expiry.hasFired, error is CancellationError { throw BackgroundWorkCutError() }
             throw error
         }
     }

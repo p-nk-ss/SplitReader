@@ -10,7 +10,10 @@
 ///   once per tap; the next such cut gives up (the reader's button shows the failure, the Catalog's
 ///   row is idle).
 /// - A tap and a forget (a close, a target change, another Read) clear the key: its count and its
-///   wait. A return starts nothing that was forgotten, and nothing when nothing waits.
+///   wait. A return starts nothing that was forgotten, and nothing when nothing waits. The rule does
+///   not remember forgotten keys: a caller never reports a cut for a download it dropped (the reader
+///   checks its job is current; the Catalog's use case turns a cancelled caller's error into the
+///   cancel), or the rule would park it.
 ///
 /// What is shown while a download waits is the caller's ("Downloading…" kept in the reader, an idle
 /// row in the Catalog). A cut is `BackgroundWorkCutError`, which background work reports itself.
