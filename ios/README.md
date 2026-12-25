@@ -912,7 +912,8 @@ a cut while the app is away (`AppActivity.phase == .background` at the cut) wait
 and every return to active (heard by `CatalogViewModel` for its life, whichever tab shows) starts it
 again, its row showing the downloading state, with no limit across trips. A cut that arrives while
 the app is not away (inactive counts as not away) starts it again at once, once per tap; the next such
-cut gives up (idle row, no message). A real failure (a server error, offline) shows its banner and
+cut gives up (idle row, no message); a cut while away is not counted, so a download started again
+by a return still has that one restart. A real failure (a server error, offline) shows its banner and
 never restarts, nor does a download its caller cancelled. A Read tap in between drops what waits (the
 reader chose again), so it never runs beside another download; a book that is in the library by then
 opens without a download.
