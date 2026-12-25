@@ -4,8 +4,9 @@ import Foundation
 /// `insertIfAbsent` (Phase 4B "Differs from Android" 2), and its `update` writes only the note
 /// (Differs 8).
 public protocol SavedWordRepository: Sendable {
-    /// Each: the current list ordered by savedAt DESC, id DESC, then every change. Ends on a read
-    /// failure (reported) or when the iteration stops.
+    /// Each: the current list ordered by savedAt DESC, id DESC, then every change (an equal list is not
+    /// delivered again). Never ends by itself: a failed read is reported and observed again after a
+    /// pause; it ends only when the iteration stops.
     func observeAll() -> AsyncStream<[SavedWord]>
     func observeByLang(_ code: String) -> AsyncStream<[SavedWord]>
     /// Prefix match on word or translation; `query` is used as given (the caller trims).

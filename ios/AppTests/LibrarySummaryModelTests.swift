@@ -5,7 +5,8 @@ import Testing
 
 /// `LibrarySummaryModel` over `FakeReadingSessionRepository` and `FakeSavedWordRepository`
 /// (HomeViewModel.kt `statsFlow`; Android has no test for it): the two streams, the clock (Differs 10)
-/// and AlmanacViewModel's rules for a stream that ends by itself and for one caller (Review Focus 4).
+/// and AlmanacViewModel's rules for one caller (Review Focus 4). The streams never end by themselves (Data
+/// observes a failed read again), and the fakes' do not either.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct LibrarySummaryModelTests {
@@ -42,39 +43,11 @@ struct LibrarySummaryModelTests {
     ]
     private static let words = [word(1, savedAt: now - day), word(2, savedAt: now - 8 * day)]
 
-    /// `follow`'s restart pause: counts the pauses as they begin and holds each until `open()`, or until
-    /// the waiting task is cancelled.
-    @MainActor final class Pauses {
-        private(set) var begun = 0
-        private var opened = false
-        private var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
-
-        func pause() async {
-            begun += 1
-            let id = UUID()
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    if opened || Task.isCancelled { continuation.resume() } else { waiting[id] = continuation }
-                }
-            } onCancel: {
-                Task { @MainActor in self.waiting.removeValue(forKey: id)?.resume() }
-            }
-        }
-
-        func open() {
-            opened = true
-            let held = waiting.values
-            waiting = [:]
-            held.forEach { $0.resume() }
-        }
-    }
-
     private struct Harness {
         let model: LibrarySummaryModel
         let sessions: FakeReadingSessionRepository
         let words: FakeSavedWordRepository
         let clock: ManualMillis
-        let pauses: Pauses
 
         var expected: LibrarySummary {
             LibrarySummary.make(sessions: sessions.recorded, words: words.stored, now: clock.now, calendar: utcCalendar)
@@ -89,11 +62,9 @@ struct LibrarySummaryModelTests {
         let wordRepository = FakeSavedWordRepository()
         wordRepository.seed(words)
         let clock = ManualMillis(now)
-        let pauses = Pauses()
         let model = LibrarySummaryModel(
-            sessions: sessionRepository, words: wordRepository, now: { clock.now }, calendar: { utcCalendar },
-            restartPause: { await pauses.pause() })
-        return Harness(model: model, sessions: sessionRepository, words: wordRepository, clock: clock, pauses: pauses)
+            sessions: sessionRepository, words: wordRepository, now: { clock.now }, calendar: { utcCalendar })
+        return Harness(model: model, sessions: sessionRepository, words: wordRepository, clock: clock)
     }
 
     /// Starts `follow` and waits until both lists have reached the summary.
@@ -133,26 +104,6 @@ struct LibrarySummaryModelTests {
         #expect(model.hasLoaded, "a refresh after follow ended forgot the lists")
     }
 
-    @Test("a words stream that ends before its first list counts as arrived empty; a later list replaces it")
-    func wordsEndBeforeTheirFirstList() async throws {
-        let h = Self.harness()
-        h.words.endsAtOnceWhen = { _ in true }
-        let model = h.model
-        let task = Task { await model.follow() }
-        defer { task.cancel() }
-        await eventually { h.pauses.begun == 1 && model.summary.weeklyMinutes == 40 }
-        #expect(model.hasLoaded, "a stream that ended without a list kept the summary hidden")
-        #expect(
-            model.summary
-                == LibrarySummary.make(sessions: Self.sessions, words: [], now: Self.now, calendar: utcCalendar))
-
-        h.words.endsAtOnceWhen = { _ in false }
-        h.pauses.open()
-        await eventually { model.summary.savedWordsThisWeek == 1 }
-        #expect(model.summary == h.expected)
-        await Self.stop(task)
-    }
-
     @Test("a stream that has not answered yet shows nothing, even when the other one has")
     func unansweredStreamStaysUnloaded() async throws {
         let h = Self.harness()
@@ -163,7 +114,6 @@ struct LibrarySummaryModelTests {
         await eventually { model.summary.weeklyMinutes == 40 }
         await settle(.milliseconds(50))
         #expect(!model.hasLoaded)
-        #expect(h.pauses.begun == 0)
         await Self.stop(task)
     }
 
@@ -218,47 +168,6 @@ struct LibrarySummaryModelTests {
 
     // MARK: - Review Focus 4
 
-    @Test("streams that end by themselves keep the last summary; after the pause they are made again, since from the new now")
-    func streamsEndedAreObservedAgain() async throws {
-        let h = Self.harness()
-        let task = await Self.following(h)
-        defer { task.cancel() }
-        let before = h.model.summary
-
-        h.sessions.finishStreams()
-        h.words.endStreams()
-        await eventually { h.pauses.begun == 2 }
-        #expect(h.model.summary == before)
-        #expect(h.sessions.calls == [.observe(since: Self.horizon)])
-        #expect(h.words.calls == [.observeAll])
-
-        let later = Self.now + Self.day
-        h.clock.now = later
-        h.sessions.seed(Self.sessions + [Self.session(9, at: later - 60_000, seconds: 300)])
-        h.words.seed(Self.words + [Self.word(9, savedAt: later - 60_000)])
-        h.pauses.open()
-
-        await eventually { h.model.summary.weeklyMinutes == 45 && h.model.summary.savedWordsThisWeek == 2 }
-        #expect(h.sessions.calls == [.observe(since: Self.horizon), .observe(since: Self.horizon + Self.day)])
-        #expect(h.words.calls == [.observeAll, .observeAll])
-        #expect(h.model.summary == h.expected)
-        await Self.stop(task)
-    }
-
-    @Test("a cancellation during the pause ends follow without observing again")
-    func cancelledDuringThePause() async throws {
-        let h = Self.harness()
-        let task = await Self.following(h)
-        h.sessions.finishStreams()
-        await eventually { h.pauses.begun == 1 }
-
-        task.cancel()
-        await task.value
-
-        #expect(h.sessions.calls == [.observe(since: Self.horizon)])
-        #expect(h.words.calls == [.observeAll])
-    }
-
     @Test("cancelling follow's task ends both streams")
     func cancellingEndsStreams() async throws {
         let h = Self.harness()
@@ -270,7 +179,9 @@ struct LibrarySummaryModelTests {
         #expect(h.streamsTerminated == 2)
     }
 
-    @Test("a second follow while the first runs makes no call until the first is cancelled")
+    /// `since` is computed when a follow starts (after its wait), not once for the view model: the
+    /// second call, started a day later, asks a day later.
+    @Test("a second follow while the first runs makes no call until the first is cancelled, then asks from its own start")
     func secondFollowWaits() async throws {
         let h = Self.harness()
         let first = await Self.following(h)
@@ -283,8 +194,14 @@ struct LibrarySummaryModelTests {
         #expect(h.sessions.calls.count == 1)
         #expect(h.words.calls.count == 1)
 
+        h.clock.now = Self.now + Self.day
         await Self.stop(first)
         await eventually { h.sessions.calls.count == 2 && h.words.calls.count == 2 }
+        if case let .observe(since: firstSince) = try #require(h.sessions.calls.first) {
+            #expect(h.sessions.calls.last == .observe(since: firstSince + Self.day))
+        } else {
+            Issue.record("the first call is not an observe")
+        }
         try await h.sessions.record(Self.session(9, at: Self.now - Self.hour, seconds: 300))
         await eventually { model.summary.weeklyMinutes == 45 }
         await Self.stop(second)

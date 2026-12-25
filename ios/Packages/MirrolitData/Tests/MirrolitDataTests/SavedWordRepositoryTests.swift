@@ -14,13 +14,14 @@ struct SavedWordRepositoryTests {
 
     /// A library and a saved-word repository on one database, the book `uri` saved.
     private func withRepository(
-        on storage: Storage, crashReporter: any CrashReporter = .none,
+        on storage: Storage, crashReporter: any CrashReporter = .none, pauses: PauseRecorder = PauseRecorder(),
         _ body: (LibraryFixture, SavedWordRepositoryImpl) async throws -> Void
     ) async throws {
         try await withTempDir { root in
             let fixture = try LibraryFixture(root: root, database: storage.open(in: root))
             try await fixture.library.saveBook(libraryBook(uri))
-            let repository = SavedWordRepositoryImpl(database: fixture.database, crashReporter: crashReporter)
+            let repository = SavedWordRepositoryImpl(
+                database: fixture.database, crashReporter: crashReporter, pause: { try await pauses.pause($0) })
             try await body(fixture, repository)
         }
     }
@@ -325,7 +326,7 @@ struct SavedWordRepositoryTests {
             #expect(collector.values.last?.map(\.word) == ["b"])
 
             // A refused insert and a note set to the note it already has deliver nothing (the update
-            // re-reads the table, and `removeDuplicates` drops the equal list); the insert after them
+            // re-reads the table, and an equal list is not delivered again); the insert after them
             // is what is awaited.
             let b = try #require(try rows(f).first).id
             try await repo.updateNote(id: b, note: "m")
@@ -339,90 +340,56 @@ struct SavedWordRepositoryTests {
         }
     }
 
-    /// Stopping the collector cancels the observation, so a replaced stream (a search the user typed
-    /// past) reads nothing more: after it, a read that would fail is never made. Run on the in-memory
-    /// queue, where a live observation re-reads inside the write that changed the table. Its report is
-    /// then very likely queued before the second observation's, but each observation has its own
-    /// queue, so the order is not guaranteed. The second observation's report is the event the test
-    /// waits for, so a leaked observation can rarely go unseen; correct code never fails the test.
+    /// The read count on the in-memory queue (`reads`): an insert before the stop re-reads, one after
+    /// it does not.
     @Test("a stream ends when its collector stops, and its observation with it")
     func endsWhenCollectorStops() async throws {
-        let crashes = FakeCrashReporter()
-        try await withRepository(on: .inMemory, crashReporter: crashes) { f, repo in
+        try await withRepository(on: .inMemory) { f, repo in
+            let log = StatementLog(f.database)
+            let query = "SELECT * FROM saved_words WHERE word LIKE"
+            let collector = StreamCollector(repo.search("r"))
+            defer { collector.stop() }
+            await collector.waitFor(count: 1)
             _ = try await repo.insertIfAbsent(sample("ru", savedAt: 1))
-            let first = StreamCollector(repo.search("r"))
-            await first.waitFor(count: 1)
-            first.stop()
-            await first.waitForEnd()
-            #expect(crashes.calls.isEmpty)
+            await collector.waitFor(count: 2)
 
-            // A live observation of the first stream would now fail its re-read and report.
-            try await breakSavedWordsTable(f)
-            let second = StreamCollector(repo.observeAll())
-            defer { second.stop() }
-            await second.waitForEnd()
+            collector.stop()
+            await collector.waitForEnd()
+            let before = reads(log, query)
+            _ = try await repo.insertIfAbsent(sample("rx", savedAt: 2))
 
-            #expect(crashes.calls.count == 1)
+            #expect(before >= 2)
+            #expect(reads(log, query) == before)
         }
     }
 
-    @Test("a failed read is reported once and ends the stream", arguments: Storage.allCases)
-    func failedReadIsReported(storage: Storage) async throws {
+    @Test("a failed read is reported once, pauses 2 s, and the healed table is observed again",
+          arguments: Storage.allCases)
+    func failedReadObservesAgain(storage: Storage) async throws {
         let crashes = FakeCrashReporter()
-        try await withRepository(on: storage, crashReporter: crashes) { f, repo in
+        let pauses = PauseRecorder()
+        try await withRepository(on: storage, crashReporter: crashes, pauses: pauses) { f, repo in
             let collector = StreamCollector(repo.observeByLang("en"))
             defer { collector.stop() }
             await collector.waitFor(count: 1)
 
-            try await breakSavedWordsTable(f)
+            try await setTableAside("saved_words", in: f.database)
 
-            await collector.waitForEnd()
-            #expect(collector.values.count == 1)
+            await waitUntil { pauses.requested.count == 1 }
+            #expect(pauses.requested == [.seconds(2)])
+            #expect(!collector.finished)
             #expect(crashes.calls.count == 1)
             #expect(crashes.calls.first?.message == "Saved words read failed")
-            // A `DatabaseError` because `breakSavedWordsTable` leaves a table the query cannot read.
             #expect(crashes.calls.first?.error is DatabaseError)
+
+            try await restoreTable("saved_words", in: f.database)
+            pauses.release()
+            _ = try await repo.insertIfAbsent(sample("w", savedAt: 1))
+            await collector.waitFor(count: 2)
+
+            #expect(collector.values.map { $0.map(\.word) } == [[], ["w"]])
+            #expect(crashes.calls.count == 1)
         }
-    }
-
-    /// The query no longer runs: `saved_words` comes back without its columns.
-    private func breakSavedWordsTable(_ f: LibraryFixture) async throws {
-        try await f.database.writer.write { db in
-            try db.execute(sql: "DROP TABLE saved_words")
-            try db.execute(sql: "CREATE TABLE saved_words (word TEXT NOT NULL)")
-            try db.execute(sql: "INSERT INTO saved_words (word) VALUES ('w')")
-        }
-    }
-
-    /// A real observation cannot be made to fail with `CancellationError`, so the handler every
-    /// observation error goes through is called directly.
-    @Test("a cancelled saved-words read is not reported, and ends the stream")
-    func cancelledReadIsNotReported() async {
-        let crashes = FakeCrashReporter()
-        let (stream, continuation) = AsyncStream.makeStream(of: [SavedWord].self)
-        let collector = StreamCollector(stream)
-        defer { collector.stop() }
-
-        SavedWordRepositoryImpl.readFailed(CancellationError(), crashReporter: crashes, continuation: continuation)
-
-        await collector.waitForEnd()
-        #expect(crashes.calls.isEmpty)
-    }
-
-    @Test("any other read error is reported once as \"Saved words read failed\", and ends the stream")
-    func otherReadErrorIsReported() async {
-        struct Broken: Error {}
-        let crashes = FakeCrashReporter()
-        let (stream, continuation) = AsyncStream.makeStream(of: [SavedWord].self)
-        let collector = StreamCollector(stream)
-        defer { collector.stop() }
-
-        SavedWordRepositoryImpl.readFailed(Broken(), crashReporter: crashes, continuation: continuation)
-
-        await collector.waitForEnd()
-        #expect(crashes.calls.count == 1)
-        #expect(crashes.calls.first?.message == "Saved words read failed")
-        #expect(crashes.calls.first?.error is Broken)
     }
 
     // MARK: Review Focus 5: the book under the words changes

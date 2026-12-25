@@ -3,7 +3,8 @@ import Foundation
 
 /// An in-memory session store. `record` appends the session as given (every call is kept in
 /// `recorded`); `failure` is thrown before anything changes. `observeSessions` yields the stored
-/// sessions with `startedAt >= since` (ordered by startedAt, then id) once and finishes.
+/// sessions with `startedAt >= since` (ordered by startedAt, then id) once and never ends by itself
+/// (as Data's; its consumer stopping ends it).
 final class FakeReadingSessionRepository: ReadingSessionRepository, @unchecked Sendable {
     private let lock = NSLock()
     private var rows: [ReadingSession] = []
@@ -33,7 +34,6 @@ final class FakeReadingSessionRepository: ReadingSessionRepository, @unchecked S
         }
         return AsyncStream { continuation in
             continuation.yield(list)
-            continuation.finish()
         }
     }
 }

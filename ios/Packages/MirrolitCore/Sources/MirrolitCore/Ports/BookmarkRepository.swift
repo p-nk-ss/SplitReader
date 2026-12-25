@@ -5,7 +5,8 @@ import Foundation
 /// `replaceForBook` (the legacy migration, a spec non-goal).
 public protocol BookmarkRepository: Sendable {
     /// The book's bookmarks ordered by chapter, then paragraph: the current list first, then every
-    /// change. Ends on a read failure (reported) or when the iteration stops.
+    /// change (an equal list is not delivered again). Never ends by itself: a failed read is reported
+    /// and observed again after a pause; it ends only when the iteration stops.
     func observeForBook(_ uri: String) -> AsyncStream<[Bookmark]>
 
     /// Adds a bookmark at (chapter, paragraph) unless one is already there: check and insert are

@@ -15,7 +15,9 @@ public protocol TranslationRepository: Sendable {
     func prepare(_ s: Language, _ t: Language, _ p: TranslationProvider) -> AsyncThrowingStream<Float, any Error>
     /// `p` can translate the pair without downloading anything.
     func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool
-    /// The number of cached translations now, then after every change.
+    /// The number of cached translations now, then after every change (an equal count is not
+    /// delivered again). Never ends by itself: a failed read is reported and observed again after a
+    /// pause; it ends only when the iteration stops.
     func cachedCount() -> AsyncStream<Int>
     func clearCache() async
 }
@@ -27,7 +29,8 @@ public protocol TranslationCache: Sendable {
     func cached(_ id: String) async -> (original: String, translated: String)?
     /// Stores a row, replacing one with the same id.
     func insert(id: String, original: String, translated: String, target: String) async
-    /// The number of rows now, then after every change.
+    /// The number of rows now, then after every change that alters it. Never ends by itself: a failed
+    /// read is reported and observed again after a pause; it ends only when the iteration stops.
     func count() -> AsyncStream<Int>
     func clearAll() async
 }

@@ -396,8 +396,10 @@ struct LibraryViewModelTests {
 
     // ── Shelves and search ──────────────────────────────────────────────────
 
-    @Test("nothing is shown until the library's first list arrives")
-    func noEmptyFlashAtLaunch() async throws {
+    /// A database still opening, or one whose first read failed (Data observes it again): no list
+    /// yet is "still loading", never "empty" (the user's answer of 2026-12-25, Q5).
+    @Test("no list yet: still loading, neither the empty state nor the grid, until the first list arrives")
+    func noListYetIsLoading() async throws {
         let library = FakeBookLibraryRepository(quietUntilPut: true)
         let h = try LibraryHarness(library: library)
         defer { h.close() }
@@ -407,15 +409,6 @@ struct LibraryViewModelTests {
         library.put(key(1))
         await eventually { h.viewModel.hasLoaded }
         #expect(h.viewModel.books.count == 1)
-    }
-
-    @Test("a library stream that ends before its first list shows the empty state, not a blank screen")
-    func streamEndsBeforeFirstList() async throws {
-        let h = try LibraryHarness(library: FakeBookLibraryRepository(endsAtOnce: true))
-        defer { h.close() }
-
-        await eventually { h.viewModel.hasLoaded }
-        #expect(h.viewModel.books.isEmpty)
     }
 
     @Test("an empty shelf says so; a search with no match says no books match")

@@ -7,7 +7,12 @@ import Testing
 struct TranslationCacheStoreTests {
     private func makeStore() throws -> (TranslationCacheStore, AppDatabase) {
         let database = try AppDatabase.inMemory()
-        return (TranslationCacheStore(database: database), database)
+        // An injected pause: a test never waits on the real sleep after a failed read.
+        let pauses = PauseRecorder()
+        return (
+            TranslationCacheStore(database: database, now: { 1 }, pause: { try await pauses.pause($0) }),
+            database
+        )
     }
 
     @Test("insert then cached returns both texts")
@@ -52,22 +57,47 @@ struct TranslationCacheStoreTests {
         #expect(collector.values == [0, 1, 0])
     }
 
+    /// The read count on the in-memory queue (`reads`): an insert before the stop re-reads, one after
+    /// it does not.
     @Test("count cancels its observation when its consumer stops")
     func countEndsWithConsumer() async throws {
-        final class Flag: @unchecked Sendable {
-            private let lock = NSLock()
-            private var set = false
-            var isSet: Bool { lock.withLock { set } }
-            func raise() { lock.withLock { set = true } }
-        }
-        let (store, _) = try makeStore()
-        let cancelled = Flag()
-        let stream = store.count(didCancel: { cancelled.raise() })
-        let collector = StreamCollector(stream)
+        let (store, database) = try makeStore()
+        let log = StatementLog(database)
+        let query = "SELECT COUNT(*) FROM translation_cache"
+        let collector = StreamCollector(store.count())
         await collector.waitFor(count: 1)
+        await store.insert(id: "a", original: "x", translated: "y", target: "ru")
+        await collector.waitFor(count: 2)
+
         collector.stop()
-        for _ in 0..<2_000 where !cancelled.isSet { try await Task.sleep(for: .milliseconds(1)) }
-        #expect(cancelled.isSet)
+        await collector.waitForEnd()
+        let before = reads(log, query)
+        await store.insert(id: "b", original: "x", translated: "y", target: "ru")
+
+        #expect(before >= 2)
+        #expect(reads(log, query) == before)
+    }
+
+    /// Nobody iterates while three inserts land, so the stream holds only the newest count. The
+    /// statement log shows when the observation has read all four counts; the short wait after it
+    /// covers the hop from the read to the yield on the observation's queue.
+    @Test("a slow consumer of count gets only the newest count")
+    func slowConsumerGetsNewestCount() async throws {
+        let (store, database) = try makeStore()
+        let log = StatementLog(database)
+        let query = "SELECT COUNT(*) FROM translation_cache"
+        let stream = store.count()
+        await waitUntil { reads(log, query) == 1 }
+        for id in ["a", "b", "c"] {
+            await store.insert(id: id, original: "x", translated: "y", target: "ru")
+        }
+        await waitUntil { reads(log, query) == 4 }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let collector = StreamCollector(stream)
+        defer { collector.stop() }
+        await collector.waitFor(count: 1)
+        #expect(collector.values == [3])
     }
 
     @Test("an apostrophe, emoji and 100,000 characters round-trip exactly")
@@ -125,18 +155,32 @@ struct TranslationCacheStoreTests {
         #expect(crashes.calls.allSatisfy { $0.error is DatabaseError })
     }
 
-    @Test("a failed count read is reported and ends the stream")
-    func failedCountIsReported() async throws {
+    @Test("a failed count read is reported once, pauses 2 s, and the healed table is counted")
+    func failedCountObservesAgain() async throws {
         let database = try AppDatabase.inMemory()
         let crashes = FakeCrashReporter()
-        let store = TranslationCacheStore(database: database, crashReporter: crashes)
+        let pauses = PauseRecorder()
+        let store = TranslationCacheStore(
+            database: database, crashReporter: crashes, now: { 1 }, pause: { try await pauses.pause($0) })
         // The count's very first read cannot run: the table is not there.
-        try await database.writer.write { try $0.execute(sql: "DROP TABLE translation_cache") }
+        try await setTableAside("translation_cache", in: database, stub: false)
         let collector = StreamCollector(store.count())
         defer { collector.stop() }
-        await collector.waitForEnd()
-        #expect(collector.values.isEmpty)
+
+        await waitUntil { pauses.requested.count == 1 }
+        #expect(pauses.requested == [.seconds(2)])
+        #expect(!collector.finished)
         #expect(crashes.calls.map(\.message) == ["Translation cache count failed"])
+        #expect(crashes.calls.first?.error is DatabaseError)
+
+        try await restoreTable("translation_cache", in: database)
+        pauses.release()
+        await collector.waitFor(count: 1)
+        await store.insert(id: "a", original: "x", translated: "y", target: "ru")
+        await collector.waitFor(count: 2)
+
+        #expect(collector.values == [0, 1])
+        #expect(crashes.calls.count == 1)
     }
 
     @Test("a write that leaves the count unchanged is not emitted again")

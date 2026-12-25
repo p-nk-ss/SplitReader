@@ -4,8 +4,14 @@ import Foundation
 /// `BookLibraryRepository.kt` without the Same book moves: on iOS a book's uri is its content key,
 /// so the same file is the same row by construction.
 public protocol BookLibraryRepository: Sendable {
-    /// The library, most recently opened first: the current value first, then every change.
+    /// The library, most recently opened first: the current value first, then every change (an equal
+    /// list is not delivered again). Never ends by itself: a failed read is reported and observed again
+    /// after a pause; it ends only when the iteration stops.
     func getAllBooks() -> AsyncStream<[LibraryBook]>
+
+    /// The library as `getAllBooks` shows it now (the same rows in the same order), read once.
+    /// Throws when the read fails.
+    func allBooks() async throws -> [LibraryBook]
 
     /// Writes `book`'s row (an update in place), taking a Removed book back into the library. A
     /// stored cover is kept when `book` has none.

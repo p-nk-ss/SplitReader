@@ -15,21 +15,16 @@ public final class ReadingSessionRepositoryImpl: ReadingSessionRepository {
     /// The observed statement; `startedAt >= ?` is served by `index_reading_sessions_startedAt`.
     static let observeSQL = "SELECT * FROM reading_sessions WHERE startedAt >= ? ORDER BY startedAt, id"
 
-    public init(database: AppDatabase, crashReporter: any CrashReporter = .none) {
+    private let pause: @Sendable (Duration) async throws -> Void
+
+    /// `pause`: the wait between a failed read and the next observation (tests inject it).
+    public init(
+        database: AppDatabase, crashReporter: any CrashReporter = .none,
+        pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.database = database
         self.crashReporter = crashReporter
-    }
-
-    /// Every observation error: reported as "Reading sessions read failed" unless a cancellation; the
-    /// stream ends.
-    static func readFailed(
-        _ error: any Error, crashReporter: any CrashReporter,
-        continuation: AsyncStream<[ReadingSession]>.Continuation
-    ) {
-        if !(error is CancellationError) {
-            crashReporter.recordNonFatal(error, message: "Reading sessions read failed")
-        }
-        continuation.finish()
+        self.pause = pause
     }
 
     public func record(_ session: ReadingSession) async throws {
@@ -47,18 +42,15 @@ public final class ReadingSessionRepositoryImpl: ReadingSessionRepository {
         }
     }
 
+    /// Never ends by itself (`ObservedValues`): a failed read is reported once per outage as "Reading
+    /// sessions read failed" and observed again.
     public func observeSessions(since: Int64) -> AsyncStream<[ReadingSession]> {
         let crashReporter = crashReporter
-        let observation = ValueObservation.tracking { db in
-            try ReadingSessionRecord.fetchAll(db, sql: Self.observeSQL, arguments: [since]).map { $0.toDomain() }
-        }.removeDuplicates()
-        let (stream, continuation) = AsyncStream.makeStream(of: [ReadingSession].self)
-        let cancellable = observation.start(
-            in: database.writer,
-            scheduling: .async(onQueue: DispatchQueue(label: "ReadingSessionRepositoryImpl.observe")),
-            onError: { Self.readFailed($0, crashReporter: crashReporter, continuation: continuation) },
-            onChange: { continuation.yield($0) })
-        continuation.onTermination = { _ in cancellable.cancel() }
-        return stream
+        return ObservedValues.stream(
+            in: database.writer, queueLabel: "ReadingSessionRepositoryImpl.observe", pause: pause,
+            report: { crashReporter.recordNonFatal($0, message: "Reading sessions read failed") },
+            fetch: { db in
+                try ReadingSessionRecord.fetchAll(db, sql: Self.observeSQL, arguments: [since]).map { $0.toDomain() }
+            })
     }
 }

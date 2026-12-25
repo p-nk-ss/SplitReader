@@ -13,46 +13,35 @@ public final class BookmarkRepositoryImpl: BookmarkRepository {
     private let database: AppDatabase
     private let crashReporter: any CrashReporter
     private let now: @Sendable () -> Int64
+    private let pause: @Sendable (Duration) async throws -> Void
 
+    /// `pause`: the wait between a failed read and the next observation (tests inject it).
     public init(
         database: AppDatabase,
         crashReporter: any CrashReporter = .none,
-        now: @escaping @Sendable () -> Int64 = { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) }
+        now: @escaping @Sendable () -> Int64 = { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) },
+        pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.database = database
         self.crashReporter = crashReporter
         self.now = now
+        self.pause = pause
     }
 
-    /// Where every observation error of `observeForBook` goes: a failed read is reported, a
-    /// cancellation is not; either way the stream ends.
-    static func readFailed(
-        _ error: any Error, crashReporter: any CrashReporter,
-        continuation: AsyncStream<[Bookmark]>.Continuation
-    ) {
-        if !(error is CancellationError) {
-            crashReporter.recordNonFatal(error, message: "Bookmarks read failed")
-        }
-        continuation.finish()
-    }
-
+    /// Never ends by itself (`ObservedValues`): a failed read is reported once per outage as
+    /// "Bookmarks read failed" and observed again; an equal list is not delivered again.
     public func observeForBook(_ uri: String) -> AsyncStream<[Bookmark]> {
         let crashReporter = crashReporter
-        let observation = ValueObservation.tracking { db in
-            try BookmarkRecord
-                .fetchAll(
-                    db, sql: "SELECT * FROM bookmarks WHERE bookUri = ? ORDER BY chapterIndex, paragraphIndex",
-                    arguments: [uri])
-                .map { $0.toDomain() }
-        }.removeDuplicates()
-        let (stream, continuation) = AsyncStream.makeStream(of: [Bookmark].self)
-        let cancellable = observation.start(
-            in: database.writer,
-            scheduling: .async(onQueue: DispatchQueue(label: "BookmarkRepositoryImpl.observeForBook")),
-            onError: { Self.readFailed($0, crashReporter: crashReporter, continuation: continuation) },
-            onChange: { continuation.yield($0) })
-        continuation.onTermination = { _ in cancellable.cancel() }
-        return stream
+        return ObservedValues.stream(
+            in: database.writer, queueLabel: "BookmarkRepositoryImpl.observeForBook", pause: pause,
+            report: { crashReporter.recordNonFatal($0, message: "Bookmarks read failed") },
+            fetch: { db in
+                try BookmarkRecord
+                    .fetchAll(
+                        db, sql: "SELECT * FROM bookmarks WHERE bookUri = ? ORDER BY chapterIndex, paragraphIndex",
+                        arguments: [uri])
+                    .map { $0.toDomain() }
+            })
     }
 
     /// Throws (a foreign-key failure) when the book has no row; then nothing is written.

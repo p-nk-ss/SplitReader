@@ -6,14 +6,15 @@ import Observation
 /// stats (streak, minutes, words: later phases); its import is `ImportBookUseCase` (iOS owns a copy
 /// of every book, see there).
 ///
-/// The library list comes from `getAllBooks`; if that stream ends (a database that cannot be read)
-/// the last list stays on screen, or the empty state if no list ever came.
+/// The library list comes from `getAllBooks`, which never ends by itself (a failed read is observed
+/// again in Data); until its first list the screen is still loading.
 @MainActor
 @Observable
 final class LibraryViewModel {
     /// The library, most recently opened first.
     private(set) var books: [BookItem] = []
-    /// The first list has arrived: until then the screen shows neither the empty state nor the grid.
+    /// The first list has arrived: until then the screen is still loading (neither the empty state
+    /// nor the grid), however long that takes.
     private(set) var hasLoaded = false
     /// An error to show under `errorTitle`; `dismissError` clears it.
     private(set) var errorMessage: String?
@@ -76,9 +77,6 @@ final class LibraryViewModel {
                 guard let self else { return }
                 self.show(list)
             }
-            // Ended (or never started): what has been shown stays, and a blank screen becomes
-            // the empty state.
-            self?.hasLoaded = true
         }
     }
 

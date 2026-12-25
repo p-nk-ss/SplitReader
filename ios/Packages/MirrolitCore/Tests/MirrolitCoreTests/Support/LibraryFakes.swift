@@ -75,7 +75,7 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
     private var _failDelete: (any Error)?
     private var _failSave: (any Error)?
     private var _failExists: (any Error)?
-    private var _unreadable = false
+    private var _failRead: (any Error)?
 
     init(log: CallLog? = nil) { self.log = log }
 
@@ -97,10 +97,11 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
         set { lock.withLock { _failExists = newValue } }
     }
 
-    /// `getAllBooks` ends without a value (the iOS shape of Kotlin's failing flow).
-    var unreadable: Bool {
-        get { lock.withLock { _unreadable } }
-        set { lock.withLock { _unreadable = newValue } }
+    /// A database that cannot be read: `allBooks` throws it, and a new `getAllBooks` stream delivers
+    /// nothing (it waits, as Data's observes again; no stream of this fake ends by itself).
+    var failRead: (any Error)? {
+        get { lock.withLock { _failRead } }
+        set { lock.withLock { _failRead = newValue } }
     }
 
     private var _cancellable = false
@@ -146,17 +147,19 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
 
     func getAllBooks() -> AsyncStream<[LibraryBook]> {
         let (stream, continuation) = AsyncStream.makeStream(of: [LibraryBook].self)
-        if unreadable {
-            continuation.finish()
-            return stream
-        }
         let id = UUID()
         continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
         lock.withLock {
             subscribers[id] = continuation
-            continuation.yield(shown)
+            if _failRead == nil { continuation.yield(shown) }
         }
         return stream
+    }
+
+    func allBooks() async throws -> [LibraryBook] {
+        try checkCancellation()
+        if let failRead { throw failRead }
+        return books
     }
 
     func saveBook(_ book: Book) async throws {

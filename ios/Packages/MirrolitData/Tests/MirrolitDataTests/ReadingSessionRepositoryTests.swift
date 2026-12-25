@@ -13,13 +13,14 @@ struct ReadingSessionRepositoryTests {
 
     /// A library and a session repository on one database, the book `uri` saved.
     private func withRepository(
-        on storage: Storage, crashReporter: any CrashReporter = .none,
+        on storage: Storage, crashReporter: any CrashReporter = .none, pauses: PauseRecorder = PauseRecorder(),
         _ body: (LibraryFixture, ReadingSessionRepositoryImpl) async throws -> Void
     ) async throws {
         try await withTempDir { root in
             let fixture = try LibraryFixture(root: root, database: storage.open(in: root))
             try await fixture.library.saveBook(libraryBook(uri, title: "Book"))
-            let repository = ReadingSessionRepositoryImpl(database: fixture.database, crashReporter: crashReporter)
+            let repository = ReadingSessionRepositoryImpl(
+                database: fixture.database, crashReporter: crashReporter, pause: { try await pauses.pause($0) })
             try await body(fixture, repository)
         }
     }
@@ -148,67 +149,73 @@ struct ReadingSessionRepositoryTests {
         }
     }
 
-    /// Stopping the collector cancels the observation: after it, a read that would fail is never made
-    /// (the second observation's failure is the only report). As `SavedWordRepositoryTests`.
-    @Test("a stopped stream ends and reports nothing; only the observation still running reports the broken table")
+    /// A session before `since` changes the table (the observation re-reads) but not the list.
+    @Test("a record that leaves the list unchanged delivers nothing", arguments: Storage.allCases)
+    func equalListIsNotDeliveredAgain(storage: Storage) async throws {
+        try await withRepository(on: storage) { _, repo in
+            try await repo.record(session(bookUri: uri, startedAt: 100))
+            let collector = StreamCollector(repo.observeSessions(since: 50))
+            defer { collector.stop() }
+            await collector.waitFor(count: 1)
+
+            try await repo.record(session(bookUri: uri, startedAt: 10))
+            try await repo.record(session(bookUri: uri, startedAt: 200))
+            await collector.waitFor(count: 2)
+
+            #expect(collector.values.map { $0.map(\.startedAt) } == [[100], [100, 200]])
+        }
+    }
+
+    /// The read count on the in-memory queue (`reads`): a record before the stop re-reads, one after
+    /// it does not.
+    @Test("the stream ends when its collector stops, and the observation with it")
     func endsWhenCollectorStops() async throws {
+        try await withRepository(on: .inMemory) { f, repo in
+            let log = StatementLog(f.database)
+            let collector = StreamCollector(repo.observeSessions(since: 0))
+            defer { collector.stop() }
+            await collector.waitFor(count: 1)
+            try await repo.record(session(bookUri: uri, startedAt: 100))
+            await collector.waitFor(count: 2)
+
+            collector.stop()
+            await collector.waitForEnd()
+            let before = reads(log, ReadingSessionRepositoryImpl.observeSQL)
+            try await repo.record(session(bookUri: uri, startedAt: 200))
+
+            #expect(before >= 2)
+            #expect(reads(log, ReadingSessionRepositoryImpl.observeSQL) == before)
+        }
+    }
+
+    @Test("a failed read is reported once, pauses 2 s, and the healed table is observed again",
+          arguments: Storage.allCases)
+    func failedReadObservesAgain(storage: Storage) async throws {
         let crashes = FakeCrashReporter()
-        try await withRepository(on: .inMemory, crashReporter: crashes) { f, repo in
-            try await repo.record(session(bookUri: uri))
-            let first = StreamCollector(repo.observeSessions(since: 0))
-            await first.waitFor(count: 1)
-            first.stop()
-            await first.waitForEnd()
-            #expect(crashes.calls.isEmpty)
+        let pauses = PauseRecorder()
+        try await withRepository(on: storage, crashReporter: crashes, pauses: pauses) { f, repo in
+            try await repo.record(session(bookUri: uri, startedAt: 100))
+            let collector = StreamCollector(repo.observeSessions(since: 0))
+            defer { collector.stop() }
+            await collector.waitFor(count: 1)
 
-            try await breakSessionsTable(f)
-            let second = StreamCollector(repo.observeSessions(since: 0))
-            defer { second.stop() }
-            await second.waitForEnd()
+            try await setTableAside("reading_sessions", in: f.database)
 
+            await waitUntil { pauses.requested.count == 1 }
+            #expect(pauses.requested == [.seconds(2)])
+            #expect(!collector.finished)
             #expect(crashes.calls.count == 1)
             #expect(crashes.calls.first?.message == "Reading sessions read failed")
+            #expect(crashes.calls.first?.error is DatabaseError)
+
+            try await restoreTable("reading_sessions", in: f.database)
+            pauses.release()
+            try await repo.record(session(bookUri: uri, startedAt: 200))
+            await collector.waitFor(count: 2)
+
+            #expect(collector.values.map { $0.map(\.startedAt) } == [[100], [100, 200]])
+            #expect(crashes.calls.count == 1)
         }
-    }
-
-    /// The query no longer runs: `reading_sessions` comes back without its columns.
-    private func breakSessionsTable(_ f: LibraryFixture) async throws {
-        try await f.database.writer.write { db in
-            try db.execute(sql: "DROP TABLE reading_sessions")
-            try db.execute(sql: "CREATE TABLE reading_sessions (bookTitle TEXT NOT NULL)")
-            // A row change, so a live observation of the table re-reads (DROP and CREATE alone fire no
-            // update hook).
-            try db.execute(sql: "INSERT INTO reading_sessions (bookTitle) VALUES ('t')")
-        }
-    }
-
-    @Test("a cancelled reading-sessions read is not reported, and ends the stream")
-    func cancelledReadIsNotReported() async {
-        let crashes = FakeCrashReporter()
-        let (stream, continuation) = AsyncStream.makeStream(of: [ReadingSession].self)
-        let collector = StreamCollector(stream)
-        defer { collector.stop() }
-
-        ReadingSessionRepositoryImpl.readFailed(CancellationError(), crashReporter: crashes, continuation: continuation)
-
-        await collector.waitForEnd()
-        #expect(crashes.calls.isEmpty)
-    }
-
-    @Test("any other read error is reported once as \"Reading sessions read failed\", and ends the stream")
-    func otherReadErrorIsReported() async {
-        struct Broken: Error {}
-        let crashes = FakeCrashReporter()
-        let (stream, continuation) = AsyncStream.makeStream(of: [ReadingSession].self)
-        let collector = StreamCollector(stream)
-        defer { collector.stop() }
-
-        ReadingSessionRepositoryImpl.readFailed(Broken(), crashReporter: crashes, continuation: continuation)
-
-        await collector.waitForEnd()
-        #expect(crashes.calls.count == 1)
-        #expect(crashes.calls.first?.message == "Reading sessions read failed")
-        #expect(crashes.calls.first?.error is Broken)
     }
 
     // MARK: Review Focus 4: the book under the sessions changes

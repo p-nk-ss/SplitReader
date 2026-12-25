@@ -14,9 +14,6 @@ import Observation
 @MainActor
 @Observable
 final class AlmanacViewModel {
-    /// How long `follow` waits before it observes again a stream that ended by itself (as WordsViewModel's
-    /// first pause).
-    nonisolated static let restartDelay: Duration = .seconds(2)
     /// The sessions followed reach back this far: the longest range (All time).
     static let horizonDays = TimeRange.all.daysBack
 
@@ -25,34 +22,31 @@ final class AlmanacViewModel {
     }
     private(set) var figures: AlmanacFigures = .empty(.week)
     /// Both streams have delivered once: until then `figures` is a placeholder the screen does not show (no
-    /// empty state flashes before the first lists of a reader with data).
+    /// empty state flashes before the first lists of a reader with data), however long that takes.
     private(set) var hasLoaded = false
 
     @ObservationIgnored private let now: () -> Int64
     /// The calendar days are counted in (the device's current one, its time zone included).
     @ObservationIgnored private let calendar: () -> Calendar
-    /// The two streams and their last lists (`ReadingStatsFollower`: the Words rules, one caller).
+    /// The two streams and their last lists (`ReadingStatsFollower`: one caller).
     @ObservationIgnored private let streams: ReadingStatsFollower
 
     init(
         sessions: any ReadingSessionRepository, words: any SavedWordRepository, now: @escaping () -> Int64,
-        calendar: @escaping () -> Calendar = { .current },
-        restartPause: @escaping () async -> Void = { try? await Task.sleep(for: AlmanacViewModel.restartDelay) }
+        calendar: @escaping () -> Calendar = { .current }
     ) {
         self.now = now
         self.calendar = calendar
         streams = ReadingStatsFollower(
-            sessions: sessions, words: words, horizonDays: Self.horizonDays, now: now, calendar: calendar,
-            restartPause: restartPause)
+            sessions: sessions, words: words, horizonDays: Self.horizonDays, now: now, calendar: calendar)
     }
 
     /// Follows observeSessions(since: ReadingStats.since(daysBack: horizonDays, now: now(), calendar:
     /// calendar()).queryBound) and
     /// observeAll() until the calling task is cancelled, refreshing on each value. Each stream is
-    /// followed in its own child task; one that ends by itself (a database read failure) keeps its last
-    /// value and, after `restartPause`, is made again (`since` recomputed) — never at once; a
-    /// cancellation during the pause ends it (the user's answer of 2026-12-19, as Words). A list taken
-    /// after the calling task was cancelled is dropped. Every stream it made has ended when it returns.
+    /// followed in its own child task; neither ends by itself (a failed read is observed again in Data,
+    /// the last value stays meanwhile). A list taken after the calling task was cancelled is dropped.
+    /// Every stream it made has ended when it returns.
     /// A second call while one runs waits until that one ends (or its own task is cancelled), then
     /// follows: the screen's `.task` is the one caller, and re-entering the tab can start the next call
     /// before the cancelled one has left.

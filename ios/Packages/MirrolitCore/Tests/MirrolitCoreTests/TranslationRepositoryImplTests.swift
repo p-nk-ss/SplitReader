@@ -239,9 +239,9 @@ import Testing
         #expect(await repo.isReady(.english, .russian, .bergamot))
 
         _ = try await repo.translate("a", .english, .russian, .deepl)
-        var counts: [Int] = []
-        for await n in repo.cachedCount() { counts.append(n) }
-        #expect(counts == [1])
+        // The count's stream never ends by itself (as Data's): its first value is the count now.
+        var counts = repo.cachedCount().makeAsyncIterator()
+        #expect(await counts.next() == 1)
         await repo.clearCache()
         #expect(cache.rows.isEmpty)
     }

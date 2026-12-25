@@ -8,8 +8,9 @@ import Foundation
 /// A Removed book is not in the library: its files went when it was removed, so whatever carries
 /// its id now is an orphan too.
 ///
-/// Run once per app start, off the main actor. Best-effort: a start that cannot read the library
-/// (the stream ends without a value) sweeps nothing, and the next start tries again.
+/// Run once per app start, off the main actor. The library is read once (`allBooks`, not the stream,
+/// which waits through a failed read): imports and catalog downloads wait for this sweep, so a start
+/// whose library read fails (or is cancelled) sweeps nothing and ends, and the next start tries again.
 public struct SweepOrphanBookFilesUseCase: Sendable {
     private let library: any BookLibraryRepository
     private let files: any BookFiles
@@ -21,8 +22,7 @@ public struct SweepOrphanBookFilesUseCase: Sendable {
 
     public func callAsFunction() async {
         // No list, no sweep: with an empty list every book's files would count as orphans.
-        var books = library.getAllBooks().makeAsyncIterator()
-        guard let current = await books.next() else { return }
+        guard let current = try? await library.allBooks() else { return }
         await files.sweepOrphans(current.map(\.uri))
     }
 }

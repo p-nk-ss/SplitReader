@@ -521,7 +521,9 @@ struct LibraryStack {
         try FileManager.default.createDirectory(at: paths.cacheDir, withIntermediateDirectories: true)
         self.clock = clock
         database = try AppDatabase(path: paths.databaseFile)
-        library = BookLibraryRepositoryImpl(database: database, filesDir: paths.filesDir, crashReporter: .none)
+        let pauses = PauseRecorder() // never the real sleep after a failed read in a test
+        library = BookLibraryRepositoryImpl(
+            database: database, filesDir: paths.filesDir, crashReporter: .none, pause: { try await pauses.pause($0) })
         files = AppPrivateBookFiles(filesDir: paths.filesDir, now: { clock.now() })
         preferences = ReadingProgressManager(store: store)
         entitlement = EntitlementRepositoryImpl(store: store)

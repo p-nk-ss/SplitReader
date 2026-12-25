@@ -177,6 +177,7 @@ private final class CancellingLibrary: BookLibraryRepository, @unchecked Sendabl
     func put(_ uri: String) { inner.put(uri) }
 
     func getAllBooks() -> AsyncStream<[LibraryBook]> { inner.getAllBooks() }
+    func allBooks() async throws -> [LibraryBook] { try await inner.allBooks() }
     func saveBook(_ book: Book) async throws { try await inner.saveBook(book) }
     func touchBook(_ uri: String) async throws { try await inner.touchBook(uri) }
     func removeBook(_ uri: String) async throws { try await inner.removeBook(uri) }

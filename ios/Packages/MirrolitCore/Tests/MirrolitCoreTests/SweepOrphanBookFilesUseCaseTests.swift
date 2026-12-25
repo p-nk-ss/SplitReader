@@ -35,12 +35,19 @@ import Testing
         #expect(files.sweeps == [])
     }
 
-    /// No list, no sweep: with an empty list every book's files would count as orphans. (iOS: the
-    /// library stream ends without a value; it cannot throw.)
-    @Test("a library that can not be read sweeps nothing")
+    /// No list, no sweep: with an empty list every book's files would count as orphans. The sweep
+    /// reads the library once and does not wait for a database that cannot be read: the imports and
+    /// the catalog downloads wait for the sweep.
+    @Test("a library that can not be read sweeps nothing, and the sweep ends")
     func unreadableLibrary() async {
-        library.unreadable = true
-        await sweep()
+        library.failRead = FakeFailure("disk I/O error")
+        let ended = CallLog()
+        let task = Task { [sweep] in
+            await sweep()
+            ended.add("ended")
+        }
+        defer { task.cancel() }
+        await eventually { ended.entries == ["ended"] }
         #expect(files.sweeps == [])
     }
 }

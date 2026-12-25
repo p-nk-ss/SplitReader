@@ -4,7 +4,7 @@ import Foundation
 /// An in-memory vocabulary. `insertIfAbsent` writes unless a row with the same `word` and
 /// `sourceLang` exists (as MirrolitData's), giving the row the next id; every call is counted, and
 /// `failInsert` is thrown before anything changes. The three streams yield the current list
-/// (savedAt DESC, id DESC) once and finish.
+/// (savedAt DESC, id DESC) once and never end by itself (as Data's; the consumer stopping ends them).
 final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
     private let lock = NSLock()
     private var rows: [SavedWord] = []
@@ -71,7 +71,6 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
         }
         return AsyncStream { continuation in
             continuation.yield(list)
-            continuation.finish()
         }
     }
 }

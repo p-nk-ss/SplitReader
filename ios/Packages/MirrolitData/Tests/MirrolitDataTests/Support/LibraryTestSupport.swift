@@ -22,21 +22,26 @@ struct LibraryFixture {
     let database: AppDatabase
     let library: BookLibraryRepositoryImpl
 
-    /// With `systemClock` the repository runs on its default clock instead of a ticking one.
+    /// With `systemClock` the repository runs on its default clock instead of a ticking one. `pauses`
+    /// is the library stream's pause after a failed read (never the real sleep in a test).
     init(
         root: URL, database: AppDatabase? = nil, filesDir: URL? = nil,
-        crashReporter: any CrashReporter = .none, systemClock: Bool = false
+        crashReporter: any CrashReporter = .none, systemClock: Bool = false,
+        pauses: PauseRecorder = PauseRecorder()
     ) throws {
         self.root = root
         self.filesDir = filesDir ?? root.appendingPathComponent("files", isDirectory: true)
         try FileManager.default.createDirectory(at: self.filesDir, withIntermediateDirectories: true)
         self.database = try database ?? AppDatabase.inMemory()
+        let pause: @Sendable (Duration) async throws -> Void = { try await pauses.pause($0) }
         if systemClock {
-            library = BookLibraryRepositoryImpl(database: self.database, filesDir: self.filesDir, crashReporter: crashReporter)
+            library = BookLibraryRepositoryImpl(
+                database: self.database, filesDir: self.filesDir, crashReporter: crashReporter, pause: pause)
         } else {
             let clock = TickingClock()
             library = BookLibraryRepositoryImpl(
-                database: self.database, filesDir: self.filesDir, crashReporter: crashReporter, now: { clock.now() })
+                database: self.database, filesDir: self.filesDir, crashReporter: crashReporter, now: { clock.now() },
+                pause: pause)
         }
     }
 
@@ -189,4 +194,34 @@ final class StreamCollector<Element: Sendable>: @unchecked Sendable {
             Issue.record("only \(values.count) of \(count) values arrived", sourceLocation: sourceLocation)
         }
     }
+}
+
+// MARK: Stored-data streams after a failed read
+
+/// `table` set aside (renamed `<table>_aside`, its indexes and the references to it follow) and, with
+/// `stub`, replaced by a one-column table no adapter's query can read. The stub's row is a change of
+/// `table`, so a live observation re-reads and fails (DROP, CREATE and RENAME alone fire no update hook).
+func setTableAside(_ table: String, in database: AppDatabase, stub: Bool = true) async throws {
+    try await database.writer.write { db in
+        try db.execute(sql: "ALTER TABLE \(table) RENAME TO \(table)_aside")
+        if stub {
+            try db.execute(sql: "CREATE TABLE \(table) (stub TEXT)")
+            try db.execute(sql: "INSERT INTO \(table) (stub) VALUES ('x')")
+        }
+    }
+}
+
+/// Undoes `setTableAside`: the stub dropped, the production table back under its name with its rows.
+func restoreTable(_ table: String, in database: AppDatabase) async throws {
+    try await database.writer.write { db in
+        try db.execute(sql: "DROP TABLE IF EXISTS \(table)")
+        try db.execute(sql: "ALTER TABLE \(table)_aside RENAME TO \(table)")
+    }
+}
+
+/// How many statements in `log` start with `prefix` (an observation's reads): on the in-memory
+/// queue a live observation re-reads inside the write that changed its table, so a count unchanged
+/// after such a write proves the observation is gone.
+func reads(_ log: StatementLog, _ prefix: String) -> Int {
+    log.statements.filter { $0.hasPrefix(prefix) }.count
 }

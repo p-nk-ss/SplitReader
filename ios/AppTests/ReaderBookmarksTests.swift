@@ -54,18 +54,6 @@ struct ReaderBookmarksTests {
         #expect(repository.streamsTerminated == 1)
     }
 
-    @Test("a stream that ends keeps the last list")
-    func endedStreamKeepsTheList() async throws {
-        let repository = FakeBookmarkRepository()
-        let (bookmarks, task) = await following(repository, seeded: [bookmark(1, 1, 2)])
-
-        repository.endStreams()
-        await task.value
-
-        #expect(bookmarks.bookmarks == [bookmark(1, 1, 2)])
-        #expect(bookmarks.isBookmarked(at(1, 2)))
-    }
-
     // ── Toggle and remove ───────────────────────────────────────────────────
 
     @Test("toggle adds at a paragraph with no bookmark and removes at a bookmarked one")

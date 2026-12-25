@@ -52,8 +52,7 @@ struct LibrarySummaryViewTests {
         let wordRepository = FakeSavedWordRepository()
         wordRepository.seed(words)
         return LibrarySummaryModel(
-            sessions: sessionRepository, words: wordRepository, now: { now }, calendar: { utcCalendar },
-            restartPause: {})
+            sessions: sessionRepository, words: wordRepository, now: { now }, calendar: { utcCalendar })
     }
 
     /// A Library of `books` books (the first started when `started`), hosted at `size`.
@@ -107,7 +106,7 @@ struct LibrarySummaryViewTests {
         h.preferences.saveProgress(key(1), 0.3)
         await eventually { h.viewModel.hasLoaded && h.viewModel.books.count == 1 }
         let summary = LibrarySummaryModel(
-            sessions: sessions, words: words, now: { clock.now }, calendar: { utcCalendar }, restartPause: {})
+            sessions: sessions, words: words, now: { clock.now }, calendar: { utcCalendar })
         let screen = LibraryScreen(
             viewModel: h.viewModel, summary: summary, appearance: LiveAppearance(preferences: FakeReadingPreferences()),
             makeReader: { _ in fatalError("no reader in these tests") })

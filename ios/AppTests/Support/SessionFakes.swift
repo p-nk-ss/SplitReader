@@ -10,8 +10,8 @@ import MirrolitCore
 /// for it; with `recordFailure`, a record throws it and stores nothing. A stream gets the current list
 /// first, then each change to its list (Data's `removeDuplicates`: a record outside its window sends it
 /// nothing); with `deferStreams` on when it is made, it yields nothing until `flush()`, which sends each
-/// held stream its current list and lets it run on as any other. `finishStreams()` ends every open
-/// stream by itself, as a read failure ends an observation.
+/// held stream its current list and lets it run on as any other. A stream never ends by itself (as
+/// Data's).
 final class FakeReadingSessionRepository: ReadingSessionRepository, @unchecked Sendable {
     enum Call: Equatable {
         case record(ReadingSession)
@@ -52,7 +52,7 @@ final class FakeReadingSessionRepository: ReadingSessionRepository, @unchecked S
         get { lock.withLock { deferring } }
         set { lock.withLock { deferring = newValue } }
     }
-    /// How many streams have ended (cancelled or finished).
+    /// How many streams have ended (their consumer stopped).
     var streamsTerminated: Int { lock.withLock { terminated } }
 
     /// Puts `sessions` in place of what is stored (their ids kept) and tells every stream.
@@ -77,12 +77,6 @@ final class FakeReadingSessionRepository: ReadingSessionRepository, @unchecked S
             return updates
         }
         updates.forEach { $0.0.yield($0.1) }
-    }
-
-    /// Ends every open stream now.
-    func finishStreams() {
-        let continuations = lock.withLock { subscribers.values.map(\.continuation) }
-        continuations.forEach { $0.finish() }
     }
 
     func record(_ session: ReadingSession) async throws {

@@ -203,7 +203,7 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
         return answer
     }
 
-    func cachedCount() -> AsyncStream<Int> { AsyncStream { $0.yield(0); $0.finish() } }
+    func cachedCount() -> AsyncStream<Int> { AsyncStream { $0.yield(0) } }
 
     func clearCache() async {}
 }

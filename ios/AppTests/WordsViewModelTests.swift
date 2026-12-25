@@ -5,7 +5,8 @@ import Testing
 
 /// `WordsViewModel` over `FakeSavedWordRepository`: WordsViewModel.kt's displayed list (filter, or
 /// search with the filter ignored; a change replaces the stream, Kotlin `flatMapLatest`), its note and
-/// delete writes, with the plan's "Differs from Android" 1, 5, 6 and 9 and Review Focus 3 and 5.
+/// delete writes, with the plan's "Differs from Android" 1, 5, 6 and 9 and Review Focus 3 and 5. The
+/// streams never end by themselves (Data observes a failed read again), and the fake's do not either.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct WordsViewModelTests {
@@ -39,42 +40,7 @@ struct WordsViewModelTests {
         let repository: FakeSavedWordRepository
         let crashReporter: FakeCrashReporter
         let announced: Announced
-        let pauses: Pauses
         let speech: FakeSpeechSynthesizer
-    }
-
-    /// `follow`'s restart pause: records each pause's duration as it begins and holds it until
-    /// `release()` (the pauses waiting now) or `open()` (every pause from now on), or until the waiting
-    /// task is cancelled.
-    @MainActor final class Pauses {
-        private(set) var durations: [Duration] = []
-        private var opened = false
-        private var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
-
-        var begun: Int { durations.count }
-
-        func pause(_ duration: Duration) async {
-            durations.append(duration)
-            let id = UUID()
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    if opened || Task.isCancelled { continuation.resume() } else { waiting[id] = continuation }
-                }
-            } onCancel: {
-                Task { @MainActor in self.waiting.removeValue(forKey: id)?.resume() }
-            }
-        }
-
-        func release() {
-            let held = waiting.values
-            waiting = [:]
-            held.forEach { $0.resume() }
-        }
-
-        func open() {
-            opened = true
-            release()
-        }
     }
 
     private static func harness(_ words: [SavedWord] = seeded) -> Harness {
@@ -82,15 +48,14 @@ struct WordsViewModelTests {
         repository.seed(words)
         let crashReporter = FakeCrashReporter()
         let announced = Announced()
-        let pauses = Pauses()
         let notice = TransientNotice(clock: TestClock(), announce: { announced.texts.append($0) })
         let speech = FakeSpeechSynthesizer()
         let viewModel = WordsViewModel(
             repository: repository, crashReporter: crashReporter, notice: notice, synthesizer: speech, now: { now },
-            calendar: { utcCalendar }, restartPause: { await pauses.pause($0) })
+            calendar: { utcCalendar })
         return Harness(
             viewModel: viewModel, repository: repository, crashReporter: crashReporter, announced: announced,
-            pauses: pauses, speech: speech)
+            speech: speech)
     }
 
     /// Starts `follow` and waits for both lists.
@@ -401,6 +366,9 @@ struct WordsViewModelTests {
         // Cleared by the list without the word (ruling T9-2), which follows the delete.
         await eventually { h.viewModel.allWords.map(\.id) == [Self.haus.id, Self.run.id] }
         #expect(h.viewModel.selectedID == nil)
+        // The displayed list and its groups lose it too: "Word deleted" never shows over a word that stayed.
+        await eventually { h.viewModel.words.map(\.id) == [Self.haus.id, Self.run.id] }
+        #expect(!h.viewModel.groups.contains { $0.words.contains(Self.rufen) })
         await Self.stop(task)
     }
 
@@ -506,7 +474,7 @@ struct WordsViewModelTests {
         #expect(WordsViewModel.writeFailedMessage == "Saved word write failed")
     }
 
-    // MARK: - Failures and the end
+    // MARK: - Failures and one caller
 
     /// Differs 9.
     @Test("a failed delete or note write is reported once each and shows no notice")
@@ -585,179 +553,56 @@ struct WordsViewModelTests {
         #expect(h.repository.calls == calls)
     }
 
-    // MARK: - A stream that ends by itself (the user's answer of 2026-12-19)
-
-    @Test("every word's stream ends by itself: nothing until the pause ends, then a new observation's list reaches groups and a delete leaves the list")
-    func streamEndedIsObservedAgain() async throws {
-        let h = Self.harness()
-        let task = await Self.following(h)
-        defer { task.cancel() }
-        let viewModel = h.viewModel
-        try #require(h.repository.calls == [.observeAll, .observeAll])
-
-        h.repository.endStreams()
-        await eventually { h.pauses.begun == 1 }
-        // The lists keep their last value; nothing is observed again during the pause.
-        #expect(viewModel.words == Self.newestFirst)
-        #expect(h.repository.calls == [.observeAll, .observeAll])
-        let walk = Self.word(4, "walk", "en", savedAt: Self.now - 60_000)
-        h.repository.seed(Self.seeded + [walk])
-
-        h.pauses.open()
-
-        await eventually { viewModel.groups.first?.words.first == walk }
-        #expect(viewModel.allWords.first == walk)
-        #expect(h.repository.calls == [.observeAll, .observeAll, .observeAll, .observeAll])
-        // The bug the answer names: "Word deleted" while the word stayed.
-        viewModel.requestDelete(walk)
-        await viewModel.confirmDelete()?.value
-        await eventually { viewModel.words == Self.newestFirst }
-        #expect(!viewModel.groups.contains { $0.words.contains(walk) })
-        await Self.stop(task)
-    }
-
-    @Test("a stream that ends at once is asked again once per pause, never in a loop")
-    func streamEndingAtOnceWaitsForThePause() async throws {
-        let h = Self.harness()
-        h.repository.endsAtOnceWhen = { _ in true }
-        let viewModel = h.viewModel
-        let task = Task { await viewModel.follow() }
-        defer { task.cancel() }
-
-        await eventually { h.pauses.begun == 1 }
-        #expect(h.repository.calls == [.observeAll, .observeAll])
-
-        h.repository.endsAtOnceWhen = { _ in false }
-        h.pauses.open()
-        await eventually { viewModel.words == Self.newestFirst }
-        #expect(h.repository.calls == [.observeAll, .observeAll, .observeAll, .observeAll])
-        await Self.stop(task)
-    }
-
-    @Test("a cancellation during the pause ends follow without observing again")
-    func cancelledDuringThePause() async throws {
-        let h = Self.harness()
-        let task = await Self.following(h)
-        h.repository.endStreams()
-        await eventually { h.pauses.begun == 1 }
-
-        task.cancel()
-        await task.value
-
-        #expect(h.repository.calls == [.observeAll, .observeAll])
-        // After follow has ended, a change is only stored.
-        h.viewModel.query = "ru"
-        #expect(h.repository.calls == [.observeAll, .observeAll])
-    }
-
-    @Test("a second follow during the pause waits for the first, which then follows on")
-    func secondFollowDuringThePauseWaits() async throws {
+    @Test("a second follow while the first runs makes no call and waits; the first follows on; the second ends with its own task")
+    func secondFollowWaits() async throws {
         let h = Self.harness()
         let viewModel = h.viewModel
         let ended = Announced()
-        let task = Task { await viewModel.follow(); ended.texts.append("first ended") }
+        let task = Task { await viewModel.follow() }
         defer { task.cancel() }
         await eventually { !viewModel.allWords.isEmpty && !viewModel.words.isEmpty }
-        h.repository.endStreams()
-        await eventually { h.pauses.begun == 1 }
 
         let second = Task.immediate { await viewModel.follow(); ended.texts.append("second ended") }
         defer { second.cancel() }
+        await settle()
 
         #expect(h.repository.calls == [.observeAll, .observeAll])
         #expect(ended.texts.isEmpty)
-        h.pauses.open()
-        await eventually { h.repository.calls.count == 4 }
-        #expect(h.repository.calls == [.observeAll, .observeAll, .observeAll, .observeAll])
-        // The first call observes again and still runs; the second still waits.
-        #expect(ended.texts.isEmpty)
+        // The first call still follows.
+        let walk = Self.word(4, "walk", "en", savedAt: Self.now - 60_000)
+        h.repository.seed(Self.seeded + [walk])
+        await eventually { viewModel.words.first == walk }
+        // Cancelled, the waiting call returns (a hang would be the time limit) and has made no call.
         second.cancel()
         await second.value
-        #expect(ended.texts == ["second ended"])
-        #expect(h.repository.calls.count == 4)
+        #expect(h.repository.calls == [.observeAll, .observeAll])
         await Self.stop(task)
-        #expect(ended.texts == ["second ended", "first ended"])
     }
 
-    /// Fix round 1, item 2: the displayed stream is a stream of its own and can end alone.
-    @Test("the search's stream ends alone: after the pause only it is observed again, and a new list reaches groups")
-    func displayedStreamEndsAlone() async throws {
+    /// The review of Tasks 2–4 (M1): a call cancelled before it ran used to start its streams anyway,
+    /// and its cancel handler (run later, on the main actor) resumed the next call's wait for
+    /// cancellation, so that live call returned and the tab followed nothing. Main-actor tasks run in
+    /// the order they were made: the cancelled call runs first, then the live one registers its wait,
+    /// then the stale handler would run.
+    @Test("a follow cancelled before it runs follows nothing and does not end the next, live follow")
+    func cancelledBeforeItRuns() async throws {
         let h = Self.harness()
-        let task = await Self.following(h)
-        defer { task.cancel() }
         let viewModel = h.viewModel
-        viewModel.query = "ru"
-        await eventually { viewModel.words == [Self.rufen, Self.run] }
-        let before = h.repository.calls
+        let ended = Announced()
+        let cancelled = Task { await viewModel.follow() }
+        cancelled.cancel()
+        let live = Task { await viewModel.follow(); ended.texts.append("live ended") }
+        defer { live.cancel() }
+        await cancelled.value
+        await eventually { !viewModel.allWords.isEmpty && !viewModel.words.isEmpty }
+        await settle()
 
-        h.repository.endStreams { call, _ in call == .search("ru") }
-        await eventually { h.pauses.begun == 1 }
-        #expect(h.repository.calls == before)
-        let rug = Self.word(4, "rug", "en", savedAt: Self.now - 60_000)
-        h.repository.seed(Self.seeded + [rug])
-        await eventually { viewModel.allWords.first == rug }
-        // Every word's stream still runs; the search's list is the old one until it is asked again.
-        #expect(viewModel.words == [Self.rufen, Self.run])
-
-        h.pauses.release()
-
-        await eventually { viewModel.groups.first?.words.first == rug }
-        #expect(viewModel.groups.first?.words.map(\.word) == ["rug"])
-        #expect(h.repository.calls == before + [.search("ru")])
-        await Self.stop(task)
-    }
-
-    /// Fix round 1, item 3.
-    @Test("a stream that keeps ending at once pauses 2, 4, 8, 16, 32, 60, 60 s; a list delivered puts it back to 2 s")
-    func restartPauseGrows() async throws {
-        let h = Self.harness()
-        let task = await Self.following(h)
-        defer { task.cancel() }
-        let viewModel = h.viewModel
-        h.repository.endsAtOnceWhen = { if case .search = $0 { true } else { false } }
-        viewModel.query = "ru"
-
-        for round in 1...7 {
-            await eventually { h.pauses.begun == round }
-            if round < 7 { h.pauses.release() }
-        }
-        #expect(h.pauses.durations == [2, 4, 8, 16, 32, 60, 60].map { Duration.seconds($0) })
-
-        h.repository.endsAtOnceWhen = { _ in false }
-        h.pauses.release()
-        await eventually { viewModel.words == [Self.rufen, Self.run] }
-        h.repository.endStreams { call, _ in call == .search("ru") }
-        await eventually { h.pauses.begun == 8 }
-        #expect(h.pauses.durations.last == .seconds(2))
-        await Self.stop(task)
-    }
-
-    /// Fix round 2, item 2.
-    @Test("a search showing no match keeps it while its stream is observed again, before the new list arrives")
-    func noMatchKeptAcrossRestart() async throws {
-        let h = Self.harness()
-        let task = await Self.following(h)
-        defer { task.cancel() }
-        let viewModel = h.viewModel
-        viewModel.query = "zz"
-        await eventually { viewModel.content == .noMatch }
-
-        h.repository.endStreams { call, _ in call == .search("zz") }
-        await eventually { h.pauses.begun == 1 }
-        // The restarted search's stream (the next call) yields nothing until flushed.
-        let restart = h.repository.calls.count
-        h.repository.hold(callAt: restart)
-        h.pauses.release()
-        await eventually { h.repository.calls.count == restart + 1 }
-
-        #expect(viewModel.content == .noMatch)
-        h.repository.flush()
-        await Self.stop(task)
-    }
-
-    @Test("the restart delay: 2 s doubled per restart that delivered nothing, at most 60 s")
-    func restartDelays() {
-        #expect((0...7).map { WordsViewModel.restartDelay(after: $0) } == [2, 4, 8, 16, 32, 60, 60, 60].map { Duration.seconds($0) })
+        #expect(ended.texts.isEmpty)
+        #expect(h.repository.calls == [.observeAll, .observeAll])
+        let walk = Self.word(4, "walk", "en", savedAt: Self.now - 60_000)
+        h.repository.seed(Self.seeded + [walk])
+        await eventually { viewModel.words.first == walk }
+        await Self.stop(live)
     }
 
     // MARK: - No flash of "No words match" (fix round 1, item 4)

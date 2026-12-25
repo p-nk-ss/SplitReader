@@ -19,7 +19,7 @@ let utcCalendar: Calendar = {
 /// list first, then each change that alters its list (Data's `removeDuplicates`: a write that changes
 /// nothing, or nothing a stream lists, sends that stream nothing); with `deferStreams` on when it is
 /// made, it yields nothing until `flush()`, which sends each held stream its current list and lets it
-/// run on as any other.
+/// run on as any other. A stream never ends by itself (as Data's).
 final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
     enum Call: Equatable {
         case observeAll
@@ -55,7 +55,6 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
     private var gate: Gate?
     private var failure: (any Error)?
     private var deferring = false
-    private var endingAtOnce: (Call) -> Bool = { _ in false }
     private var heldIndices: Set<Int> = []
 
     var calls: [Call] { lock.withLock { recorded } }
@@ -74,7 +73,7 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
     }
     /// Every row, in insertion order.
     var stored: [SavedWord] { lock.withLock { rows } }
-    /// How many streams have ended (cancelled or finished).
+    /// How many streams have ended (their consumer stopped).
     var streamsTerminated: Int { lock.withLock { terminated } }
 
     /// Puts `words` in place of what is stored (their ids kept) and tells every stream.
@@ -86,13 +85,6 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
         publish()
     }
 
-    /// Streams asked for with a call this returns true for end at once, before any list (a database
-    /// that cannot be read); `{ _ in true }` for every stream.
-    var endsAtOnceWhen: (Call) -> Bool {
-        get { lock.withLock { endingAtOnce } }
-        set { lock.withLock { endingAtOnce = newValue } }
-    }
-
     /// The stream asked for with the call at `index` of `calls` (0 = the first) yields nothing until
     /// `flush()`: the one made then is held from the start; one already made stops hearing of changes.
     func hold(callAt index: Int) {
@@ -102,17 +94,6 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
                 subscribers[id]?.held = true
             }
         }
-    }
-
-    /// Ends every stream now, as a read failure ends an observation; with `where`, only the streams
-    /// asked for with a call it returns true for (their place in `calls` given too).
-    func endStreams(where condition: ((Call, Int) -> Bool)? = nil) {
-        let continuations = lock.withLock {
-            subscribers.values
-                .filter { condition?(recorded[$0.index], $0.index) ?? true }
-                .map(\.continuation)
-        }
-        continuations.forEach { $0.finish() }
     }
 
     /// Sends every held stream its current list; from then on it gets every change.
@@ -173,19 +154,14 @@ final class FakeSavedWordRepository: SavedWordRepository, @unchecked Sendable {
                 terminated += 1
             }
         }
-        let (current, endNow) = lock.withLock { () -> ([SavedWord]?, Bool) in
+        let current = lock.withLock { () -> [SavedWord]? in
             let index = recorded.count
             recorded.append(call)
-            if endingAtOnce(call) { return (nil, true) }
             let held = deferring || heldIndices.contains(index)
             let current = held ? nil : list(filter)
             subscribers[id] = Subscriber(
                 filter: filter, index: index, continuation: continuation, held: held, last: current)
-            return (current, false)
-        }
-        if endNow {
-            continuation.finish()
-            return stream
+            return current
         }
         if let current { continuation.yield(current) }
         return stream
