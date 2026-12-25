@@ -38,11 +38,20 @@ public final class BookLibraryRepositoryImpl: BookLibraryRepository {
         return ObservedValues.stream(
             in: database.writer, queueLabel: "BookLibraryRepositoryImpl.getAllBooks", pause: pause,
             report: { crashReporter.recordNonFatal($0, message: "Library read failed") },
-            fetch: { db in
-                try BookRecord
-                    .fetchAll(db, sql: "SELECT * FROM books WHERE removedAt IS NULL ORDER BY lastOpenedAt DESC")
-                    .map { $0.toDomain(filesDir: filesDir) }
-            })
+            fetch: { db in try Self.library(db, filesDir: filesDir) })
+    }
+
+    /// One read of what `getAllBooks` shows (the same query); throws when the read fails.
+    public func allBooks() async throws -> [LibraryBook] {
+        let filesDir = filesDir
+        return try await database.writer.read { db in try Self.library(db, filesDir: filesDir) }
+    }
+
+    /// The library: every row that is not Removed, most recently opened first.
+    private static func library(_ db: Database, filesDir: URL) throws -> [LibraryBook] {
+        try BookRecord
+            .fetchAll(db, sql: "SELECT * FROM books WHERE removedAt IS NULL ORDER BY lastOpenedAt DESC")
+            .map { $0.toDomain(filesDir: filesDir) }
     }
 
     /// `BookDao.saveKeepingCover`: the stored cover is read and the row written in ONE write

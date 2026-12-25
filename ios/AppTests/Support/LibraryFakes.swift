@@ -122,6 +122,8 @@ final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked Sendabl
         return stream
     }
 
+    func allBooks() async throws -> [LibraryBook] { lock.withLock { shown } }
+
     func saveBook(_ book: Book) async throws {
         await saveGate?.wait()
         if listsSaves { put(book.filePath, title: book.title, author: book.author, chapterCount: book.chapters.count) }

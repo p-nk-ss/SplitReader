@@ -179,7 +179,9 @@ struct LibrarySummaryModelTests {
         #expect(h.streamsTerminated == 2)
     }
 
-    @Test("a second follow while the first runs makes no call until the first is cancelled")
+    /// `since` is computed when a follow starts (after its wait), not once for the view model: the
+    /// second call, started a day later, asks a day later.
+    @Test("a second follow while the first runs makes no call until the first is cancelled, then asks from its own start")
     func secondFollowWaits() async throws {
         let h = Self.harness()
         let first = await Self.following(h)
@@ -192,8 +194,14 @@ struct LibrarySummaryModelTests {
         #expect(h.sessions.calls.count == 1)
         #expect(h.words.calls.count == 1)
 
+        h.clock.now = Self.now + Self.day
         await Self.stop(first)
         await eventually { h.sessions.calls.count == 2 && h.words.calls.count == 2 }
+        if case let .observe(since: firstSince) = try #require(h.sessions.calls.first) {
+            #expect(h.sessions.calls.last == .observe(since: firstSince + Self.day))
+        } else {
+            Issue.record("the first call is not an observe")
+        }
         try await h.sessions.record(Self.session(9, at: Self.now - Self.hour, seconds: 300))
         await eventually { model.summary.weeklyMinutes == 45 }
         await Self.stop(second)

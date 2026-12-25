@@ -83,8 +83,9 @@ final class WordsViewModel {
     /// Every word's iteration, and its generation (a list from an older one is dropped).
     @ObservationIgnored private var allIteration: Task<Void, Never>?
     @ObservationIgnored private var allGeneration = 0
-    /// `follow`'s wait for its task's cancellation.
-    @ObservationIgnored private var cancelWaiter: CheckedContinuation<Void, Never>?
+    /// `follow`'s wait for its task's cancellation, with the id of the wait it belongs to: a cancel
+    /// handler resumes only its own wait, never a later call's.
+    @ObservationIgnored private var cancelWaiter: (id: UUID, continuation: CheckedContinuation<Void, Never>)?
 
     init(
         repository: any SavedWordRepository, crashReporter: any CrashReporter, notice: TransientNotice,
@@ -128,6 +129,8 @@ final class WordsViewModel {
             guard !Task.isCancelled else { return }
             await followEnded()
         }
+        // Cancelled while it waited (or before it ran): it follows nothing.
+        guard !Task.isCancelled else { return }
         following = true
         startAll()
         startDisplayed()
@@ -152,15 +155,16 @@ final class WordsViewModel {
 
     /// Returns when the calling task is (or gets) cancelled.
     private func untilCancelled() async {
+        let id = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if Task.isCancelled { continuation.resume() } else { cancelWaiter = continuation }
+                if Task.isCancelled { continuation.resume() } else { cancelWaiter = (id, continuation) }
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                guard let self, let waiter = cancelWaiter else { return }
+                guard let self, let waiter = cancelWaiter, waiter.id == id else { return }
                 cancelWaiter = nil
-                waiter.resume()
+                waiter.continuation.resume()
             }
         }
     }

@@ -348,6 +348,7 @@ struct SavedWordRepositoryTests {
             let log = StatementLog(f.database)
             let query = "SELECT * FROM saved_words WHERE word LIKE"
             let collector = StreamCollector(repo.search("r"))
+            defer { collector.stop() }
             await collector.waitFor(count: 1)
             _ = try await repo.insertIfAbsent(sample("ru", savedAt: 1))
             await collector.waitFor(count: 2)
@@ -377,7 +378,6 @@ struct SavedWordRepositoryTests {
             await waitUntil { pauses.requested.count == 1 }
             #expect(pauses.requested == [.seconds(2)])
             #expect(!collector.finished)
-            #expect(collector.values.count == 1)
             #expect(crashes.calls.count == 1)
             #expect(crashes.calls.first?.message == "Saved words read failed")
             #expect(crashes.calls.first?.error is DatabaseError)

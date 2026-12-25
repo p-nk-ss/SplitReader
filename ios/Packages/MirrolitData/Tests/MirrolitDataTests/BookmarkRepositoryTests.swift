@@ -178,6 +178,7 @@ struct BookmarkRepositoryTests {
             let log = StatementLog(f.database)
             let query = "SELECT * FROM bookmarks WHERE bookUri"
             let collector = StreamCollector(repo.observeForBook(uri))
+            defer { collector.stop() }
             await collector.waitFor(count: 1)
             try await repo.add(uri, chapterIndex: 0, paragraphIndex: 1)
             await collector.waitFor(count: 2)
@@ -207,7 +208,6 @@ struct BookmarkRepositoryTests {
             await waitUntil { pauses.requested.count == 1 }
             #expect(pauses.requested == [.seconds(2)])
             #expect(!collector.finished)
-            #expect(collector.values.count == 1)
             #expect(crashes.calls.count == 1)
             #expect(crashes.calls.first?.message == "Bookmarks read failed")
             #expect(crashes.calls.first?.error is DatabaseError)

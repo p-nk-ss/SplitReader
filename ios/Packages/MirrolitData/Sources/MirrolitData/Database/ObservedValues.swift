@@ -34,9 +34,9 @@ enum ObservedValues {
     ///   - bufferingPolicy: what the stream keeps for a slow consumer.
     ///   - pause: waits between a failed read and the next observation; must throw (or return) at once
     ///     when its task is cancelled. Any other throw ends only that pause: the stream observes again.
-    ///     A pause that ends at once while reads keep failing is a busy loop (failure, pause,
-    ///     observation, failure …): tests inject a pause they release, never `{ _ in }` with a
-    ///     failing read.
+    ///     A pause that ends at once while reads keep failing -- one that returns at once or one that
+    ///     always throws at once -- is a busy loop (failure, pause, observation, failure …): tests
+    ///     inject a pause they release, never `{ _ in }` with a failing read.
     ///   - report: called with the error once per outage, on the private queue.
     static func stream<Value: Equatable & Sendable>(
         in writer: any DatabaseWriter,
@@ -154,7 +154,8 @@ private final class Observer<Value: Equatable & Sendable>: Sendable {
     }
 
     /// A pause that throws because the consumer stopped (its task cancelled) observes nothing again;
-    /// one that throws anything else while the consumer is there ends only the pause.
+    /// one that throws anything else while the consumer is there ends only the pause (so a pause that
+    /// always throws at once is as much a busy loop as one that returns at once).
     private func restart(after delay: Duration) async {
         do { try await pause(delay) } catch { if Task.isCancelled { return } }
         let go = state.withLock { state in

@@ -9,6 +9,10 @@ public protocol BookLibraryRepository: Sendable {
     /// after a pause; it ends only when the iteration stops.
     func getAllBooks() -> AsyncStream<[LibraryBook]>
 
+    /// The library as `getAllBooks` shows it now (the same rows in the same order), read once.
+    /// Throws when the read fails.
+    func allBooks() async throws -> [LibraryBook]
+
     /// Writes `book`'s row (an update in place), taking a Removed book back into the library. A
     /// stored cover is kept when `book` has none.
     func saveBook(_ book: Book) async throws

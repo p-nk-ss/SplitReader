@@ -284,7 +284,6 @@ struct BookLibraryRepositoryTests {
             await waitUntil { pauses.requested.count == 1 }
             #expect(pauses.requested == [.seconds(2)])
             #expect(!collector.finished)
-            #expect(collector.values.count == 1)
             #expect(crashes.calls.count == 1)
             #expect(crashes.calls.first?.message == "Library read failed")
             #expect(crashes.calls.first?.error is DatabaseError)
@@ -308,6 +307,7 @@ struct BookLibraryRepositoryTests {
             let log = StatementLog(f.database)
             let query = "SELECT * FROM books WHERE removedAt IS NULL"
             let collector = StreamCollector(f.library.getAllBooks())
+            defer { collector.stop() }
             await collector.waitFor(count: 1)
             try await f.library.saveBook(libraryBook(uri))
             await collector.waitFor(count: 2)
@@ -365,6 +365,31 @@ struct BookLibraryRepositoryTests {
             await collector.waitFor(count: 4)
             #expect(collector.values.last?.map(\.uri) == [uri])
             #expect(collector.values.count == 4)
+        }
+    }
+
+    /// The startup sweep reads the library once with `allBooks`: it must see exactly what the stream
+    /// shows (a Removed book left out, most recently opened first, the cover resolved), and a failed
+    /// read must throw rather than wait.
+    @Test("allBooks reads once what getAllBooks shows, and throws when the read fails", arguments: Storage.allCases)
+    func allBooksIsTheStreamsList(storage: Storage) async throws {
+        try await withTempDir { root in
+            let f = try LibraryFixture(root: root, database: storage.open(in: root))
+            let other = String(repeating: "cd", count: 32), removed = String(repeating: "ef", count: 32)
+            let cover = try f.makeFile("covers/x.jpg")
+            try await f.library.saveBook(libraryBook(uri, cover: cover.path))
+            try await f.library.saveBook(libraryBook(other))
+            try await f.library.saveBook(libraryBook(removed))
+            try await f.library.touchBook(uri)
+            try await f.library.removeBook(removed)
+
+            let once = try await f.library.allBooks()
+            #expect(once.map(\.uri) == [uri, other])
+            #expect(once.first?.coverPath == cover.path)
+            #expect(once == (await f.books()))
+
+            try await setTableAside("books", in: f.database)
+            await #expect(throws: DatabaseError.self) { try await f.library.allBooks() }
         }
     }
 

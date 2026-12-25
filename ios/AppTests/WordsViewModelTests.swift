@@ -579,6 +579,32 @@ struct WordsViewModelTests {
         await Self.stop(task)
     }
 
+    /// The review of Tasks 2–4 (M1): a call cancelled before it ran used to start its streams anyway,
+    /// and its cancel handler (run later, on the main actor) resumed the next call's wait for
+    /// cancellation, so that live call returned and the tab followed nothing. Main-actor tasks run in
+    /// the order they were made: the cancelled call runs first, then the live one registers its wait,
+    /// then the stale handler would run.
+    @Test("a follow cancelled before it runs follows nothing and does not end the next, live follow")
+    func cancelledBeforeItRuns() async throws {
+        let h = Self.harness()
+        let viewModel = h.viewModel
+        let ended = Announced()
+        let cancelled = Task { await viewModel.follow() }
+        cancelled.cancel()
+        let live = Task { await viewModel.follow(); ended.texts.append("live ended") }
+        defer { live.cancel() }
+        await cancelled.value
+        await eventually { !viewModel.allWords.isEmpty && !viewModel.words.isEmpty }
+        await settle()
+
+        #expect(ended.texts.isEmpty)
+        #expect(h.repository.calls == [.observeAll, .observeAll])
+        let walk = Self.word(4, "walk", "en", savedAt: Self.now - 60_000)
+        h.repository.seed(Self.seeded + [walk])
+        await eventually { viewModel.words.first == walk }
+        await Self.stop(live)
+    }
+
     // MARK: - No flash of "No words match" (fix round 1, item 4)
 
     @Test("first entry, every word's list before the displayed one: nothing shown, never no match")

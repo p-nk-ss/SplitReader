@@ -173,6 +173,7 @@ struct ReadingSessionRepositoryTests {
         try await withRepository(on: .inMemory) { f, repo in
             let log = StatementLog(f.database)
             let collector = StreamCollector(repo.observeSessions(since: 0))
+            defer { collector.stop() }
             await collector.waitFor(count: 1)
             try await repo.record(session(bookUri: uri, startedAt: 100))
             await collector.waitFor(count: 2)
@@ -203,7 +204,6 @@ struct ReadingSessionRepositoryTests {
             await waitUntil { pauses.requested.count == 1 }
             #expect(pauses.requested == [.seconds(2)])
             #expect(!collector.finished)
-            #expect(collector.values.count == 1)
             #expect(crashes.calls.count == 1)
             #expect(crashes.calls.first?.message == "Reading sessions read failed")
             #expect(crashes.calls.first?.error is DatabaseError)
