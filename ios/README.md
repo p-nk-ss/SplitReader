@@ -142,6 +142,19 @@ A book's key is the SHA-256 of its bytes (`books.uri` = `contentKey`); no absolu
 because the container's path changes on reinstall, restore and updates. An import that was killed
 half-way leaves an orphan file that the next start's sweep removes after an hour.
 
+**Stored-data streams.** The library list, a book's bookmarks, the reading sessions, the saved words
+(every word, by language, a search) and the translation cache's count are live observations of the
+database, made in `MirrolitData` by one module (`ObservedValues`). None of them ends by itself; it ends
+only when its screen stops following it. A failed read is reported once per outage (a non-fatal), the
+last list stays on screen (nothing is delivered), and the observation starts again after a pause: 2 s,
+doubled after each restart that delivered nothing, at most 60 s, back to 2 s after any read that
+succeeds. A value equal to the last one delivered is not delivered again. No error screen, banner or
+stale marker shows. The screens know nothing of this: before a stream's first value they are still
+loading and show nothing in its place, never the empty state (a database that never reads keeps them
+loading). The startup orphan
+sweep reads the library once instead (`allBooks`); when that read fails it sweeps nothing and ends at
+once, so an import or a catalog download (both wait for the sweep) never waits for the database.
+
 ## The reader
 
 A Library card opens the reader (`App/Reader`): the book's rows — chapter mastheads, paragraphs,
@@ -205,7 +218,8 @@ the bubble's Listen and Close through the accessibility tree).
 also before `ReaderScreen` makes the view model of another book): the translation closes, then the
 speech stops; it is idempotent and calls no `onLeave` (leaving while loading or from the failure
 changed nothing). The shown book's `ReaderReady` calls `shown()` (`onAppear`), `whileShown()`
-(`.task`: it follows the bookmarks until cancelled) and `hidden()` (`onDisappear`: the list reports
+(`.task`: it follows the bookmarks until cancelled; the bookmarks stream never ends by itself, see
+"Stored-data streams") and `hidden()` (`onDisappear`: the list reports
 its place, the session ends, the translation closes and `onLeave` runs, again after every later
 save). SwiftUI gives no order between the two `onDisappear`s, nor a sign of a real leave: a tab
 switch under the reader (an "Open in" while a Catalog book is open) runs both too, and keeps the
@@ -570,10 +584,10 @@ value; its swipe action (and VoiceOver action) "Delete" asks first. No words: "N
 words match" (`words_no_match`), no hint, and the count line counts every saved word; it is decided
 only once the search's own list has arrived, and while the two lists disagree for a moment nothing
 is shown. The search field ("Search words…", always shown, as in Catalog and Library) matches the
-start of the word or of the translation; while it holds text the language filter is ignored. Should
-either of the tab's database observations end (a read failure), it is observed again after a pause
-of 2 s, doubled for each restart that brought no list, at most 60 s, while the tab shows. Nothing
-selected on regular width: "Select a word"
+start of the word or of the translation; while it holds text the language filter is ignored. The
+tab's two observations (every word, the displayed list) are followed while it shows; a failed read is
+observed again by `MirrolitData` ("Stored-data streams"), and the lists keep their last value
+meanwhile. Nothing selected on regular width: "Select a word"
 (`words_select_prompt`). The detail (`word_detail_*`): the language chip, the word, the translation
 under its language, the quoted context (4 lines), the book and chapter ("<title> · ch. N"; no tap
 action, and the title stays after the book is removed or deleted), "Add note" and "Delete", and the
@@ -601,7 +615,7 @@ neutrals, as the list.
 14. A search that matches none of the saved words shows "No words match" without the hint, and the count line reads every saved word (Android: "No saved words yet", the hint and "0 saved words"). The user's answer of 2026-12-19. (A language filter cannot hide every word: its pill comes from every word, and it goes back to All when its last word goes.)
 15. The search field is always shown in Words, Catalog and Library (`.navigationBarDrawer(displayMode: .always)`; the user's answer of 2026-12-19): a row under the large title, which moves the content below it down (the Library's filter tabs and grid, the Catalog's eyebrow, source tabs, banner and list); on the iPad it replaces the toolbar's magnifier button. On the iPad, Catalog and Library keep the title and the tab bar while the field is focused (`.searchPresentationToolbarBehavior`, `.avoidHidingContent` on the iPad idiom only, `SearchLook`): without it a first tap on the Catalog's source tabs only ended the search, and a first tap on the Library's shelf tabs did not select the tab. The iPhone keeps the system's look, and Words does not need it (a first tap on a pill or a row worked on the iPad without it).
 16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons, and since 2026-12-23 the label of every system prominent button — Library's "Open book" and "Continue reading", Catalog's "Retry"s — through `prominentButton(_:)`) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper; the system's white label read 2.6:1 on Night). The user's answers of 2026-12-19 and 2026-12-23.
-17. When one of the Words tab's observations (every word, or the displayed list) ends by itself (a database read failure), it is observed again after a pause while the tab shows: 2 s, doubled for each restart that brought no list, at most 60 s, back to 2 s after a list (Android's flow would stay ended). The user's answer of 2026-12-19.
+17. No stored-data stream ends by itself (Android's flow would stay ended after a failed read): the Words tab's observations, and since 2026-12-25 every one — the library list, the bookmarks, the reading sessions, every saved-word stream and the cache count — is observed again in `MirrolitData` after a failed read: 2 s, doubled after each restart that delivered nothing, at most 60 s, back to 2 s after any read that succeeds (also one whose list equals the last and is not delivered); one report per outage; a list equal to the last one is not delivered. A stream that has not answered yet is "still loading", never "empty". The user's answers of 2026-12-19 and 2026-12-25. Accepted with it (2026-12-25): the Library list, the bookmarks and Settings' cache count heal after a failed read (they went stale until a relaunch, the reader's return or the tab's next appearance); the Almanac and the Library summary show loading, not the empty card, when a read fails before the first list, restart after 2–60 s (was a constant 2 s) and report once per outage (was once every 2 s); Words keeps the same policy, now made in Data, and its observations still do not run while the tab is hidden; a database that never reads keeps the screens loading.
 
 **Smoke test.** `ReaderSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
 pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`): the five tabs in order and the empty Words
@@ -660,10 +674,10 @@ time zone) and Core keeps those on the window's days. The figures are recomputed
 every list, on a range change, when the screen appears and when the scene becomes active.
 
 **The Almanac tab** (`chart.bar`, between Catalog and Words) follows the sessions of the last 3650
-days and every saved word while it shows (a stream that ends by itself is observed again after 2 s;
-one that ends before its first list counts as an empty list, so the other's figures show — the
-Library's summary too — until a later list replaces it; one that has not answered yet shows nothing;
-one caller, the screen's `.task`). Under the title, the range (`almanac_range`: Week, Month, Year,
+days and every saved word while it shows (neither stream ends by itself: a failed read is observed
+again in `MirrolitData`, "Stored-data streams", and the last list stays; until both have delivered a
+list the figures — the Library's summary's too — are still loading and nothing shows, never the
+empty card, also when the first read fails; one caller, the screen's `.task`, and a second call waits for the first). Under the title, the range (`almanac_range`: Week, Month, Year,
 All time). Nothing read in the range and no streak: the empty card (`almanac_empty`,
 `almanac_empty_title` "Open a book to start tracking your reading.", `almanac_empty_body`).
 Otherwise the cards, one per row on compact width and Android's three weighted rows on regular

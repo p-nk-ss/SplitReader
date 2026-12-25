@@ -53,6 +53,8 @@ final class TestFlow<T: Sendable>: Sendable {
         }
     }
 
+    /// Ends every stream: only an in-memory publisher's can end by itself (the packs feed); Data's
+    /// cache count never does.
     func finishAll() {
         let subscribers = state.withLock { state in
             let all = Array(state.subscribers.values)

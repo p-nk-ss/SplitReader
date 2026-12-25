@@ -100,7 +100,7 @@ final class FakeTranslationCache: TranslationCache, @unchecked Sendable {
 
     func count() -> AsyncStream<Int> {
         let n = rows.count
-        return AsyncStream { $0.yield(n); $0.finish() }
+        return AsyncStream { $0.yield(n) }
     }
 
     func clearAll() async { lock.withLock { _rows = [:] } }
@@ -237,7 +237,7 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
 
     func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool { ready(s) }
 
-    func cachedCount() -> AsyncStream<Int> { AsyncStream { $0.yield(0); $0.finish() } }
+    func cachedCount() -> AsyncStream<Int> { AsyncStream { $0.yield(0) } }
 
     func clearCache() async {}
 }
