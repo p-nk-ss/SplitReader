@@ -1128,7 +1128,7 @@ final class ReaderTranslationModel {
                 }
             } catch {
                 guard let self, self.isCurrent(language, id), !Task.isCancelled else { return }
-                if error is CancellationError {
+                if error is BackgroundWorkCutError {
                     self.downloadCut(language)
                 } else {
                     self.downloadJobs[language] = nil

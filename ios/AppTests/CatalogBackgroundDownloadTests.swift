@@ -117,6 +117,24 @@ struct CatalogBackgroundDownloadTests {
         #expect(throws: CancellationError.self) { try result.get() }
     }
 
+    /// Background work says who ended it: a `CancellationError` from below while the caller runs on
+    /// (no expiry fired) is not taken for the system's cut.
+    @Test("the decorator: a CancellationError from below with no expiry is passed on, never a cut")
+    func decoratorStrayCancellationIsNoCut() async throws {
+        let host = FakeHost()
+        let fake = FakeCatalogRepository()
+        fake.downloadFailure = CancellationError()
+        let repository = BackgroundCatalogRepository(inner: fake, background: ApplicationBackgroundWork(host: { host }))
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mirrolit-decorator-\(UUID().uuidString).epub")
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let result = await Task { try await repository.downloadEpub(catalogBook(), to: file) }.result
+
+        #expect(throws: CancellationError.self) { try result.get() }
+        #expect(host.expirations.count == 1, "inside background work")
+    }
+
     @Test("the system's expiry cuts the download: .cut, no temp file, no row, the task ended once")
     func expiryIsACut() async throws {
         let host = FakeHost()

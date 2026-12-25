@@ -134,7 +134,8 @@ final class TranslationComposition {
     /// Gets `provider` ready for `source` → `target`: the repository's own `prepare`, the path every
     /// download takes. For Offline HQ it downloads the packs (both legs of a pivot) inside background
     /// work unless they are installed, progress 0…1; ending the iteration cancels the download; one
-    /// the system cut ends with `CancellationError`, keeps its `.part`, and resumes when asked again.
+    /// the system cut ends with `BackgroundWorkCutError`, keeps its `.part`, and resumes when asked
+    /// again.
     /// For a provider without packs (System, the online engines) it finishes at once: System's
     /// languages are downloaded only by iOS's own sheet.
     func download(_ source: Language, _ target: Language, provider: TranslationProvider) -> AsyncThrowingStream<Float, any Error> {

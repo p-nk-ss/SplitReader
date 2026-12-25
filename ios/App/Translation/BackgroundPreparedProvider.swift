@@ -8,10 +8,10 @@ import MirrolitCore
 ///
 /// `prepare` of a pair that is ready forwards the inner stream with no background task (the common
 /// case: an installed pack). Otherwise the inner `prepare` runs inside one piece of background
-/// work (both legs of a pivot), its progress forwarded, and ends with a cancellation check: a
+/// work (both legs of a pivot), its progress forwarded, and ends with a cancellation check, so a
 /// download the system cut (expiry cancels the body; the store ends quietly and keeps its `.part`)
-/// ends the stream with `CancellationError`, never as a silent finish. Ending the iteration cancels
-/// the work. Every other member forwards unchanged. A damaged pack is repaired through `prepare`
+/// never ends as a silent finish: background work reports it as `BackgroundWorkCutError`, which
+/// ends the stream. Ending the iteration cancels the work. Every other member forwards unchanged. A damaged pack is repaired through `prepare`
 /// too: the inner `translate` never downloads (a missing or damaged pack throws
 /// `OfflinePackRepairNeededError`), and the use case calls `prepare` again (its progress shown,
 /// inside background work: the pack is not installed). So `translate` needs no background work.

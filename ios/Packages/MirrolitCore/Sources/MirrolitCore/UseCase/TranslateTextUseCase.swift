@@ -323,9 +323,12 @@ public struct TranslateTextUseCase: Sendable {
     }
 
     /// A `CancellationError`, or any error thrown once the task was cancelled (a cancelled request
-    /// fails with its own error type).
+    /// fails with its own error type), or a pack download the system cut (`BackgroundWorkCutError`):
+    /// the request ends without a state, as a cancelled one does (the reader's engine reads a segment
+    /// that stopped short while it was not cancelled as a transient failure, which the banner rule's
+    /// background flag hides and retries).
     private static func isCancellation(_ error: any Error) -> Bool {
-        error is CancellationError || Task.isCancelled
+        error is CancellationError || error is BackgroundWorkCutError || Task.isCancelled
     }
 
     /// The error state for `error`, naming `provider`, the engine that served. Rows are matched in

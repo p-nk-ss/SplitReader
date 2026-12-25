@@ -1,4 +1,5 @@
 import Foundation
+import MirrolitCore
 import Synchronization
 import Testing
 import UIKit
@@ -68,7 +69,7 @@ struct BackgroundWorkTests {
         #expect(host.ended == [UIBackgroundTaskIdentifier(rawValue: 1)])
     }
 
-    @Test("the system's time runs out: the body is cancelled and the task ended in the handler, once")
+    @Test("the system's time runs out: the body is cancelled, the task ended in the handler, once, and the caller hears the cut")
     func expiration() async throws {
         let host = FakeHost()
         let work = ApplicationBackgroundWork(host: { host })
@@ -77,8 +78,33 @@ struct BackgroundWorkTests {
         await eventually { waiter.hasStarted && host.expirations.count == 1 }
         host.expirations[0]()
         #expect(host.ended == [UIBackgroundTaskIdentifier(rawValue: 1)], "ended before the handler returns")
+        await #expect(throws: BackgroundWorkCutError()) { try await caller.value }
+        #expect(host.ended == [UIBackgroundTaskIdentifier(rawValue: 1)])
+    }
+
+    @Test("the caller cancelled and the system's time ran out too: the caller's cancel, never a cut")
+    func callerCancelsAndExpiry() async throws {
+        let host = FakeHost()
+        let work = ApplicationBackgroundWork(host: { host })
+        let waiter = Waiter()
+        let caller = Task { try await work.run("pack") { try await waiter.body() } }
+        await eventually { waiter.hasStarted && host.expirations.count == 1 }
+        caller.cancel()
+        host.expirations[0]()
         await #expect(throws: CancellationError.self) { try await caller.value }
         #expect(host.ended == [UIBackgroundTaskIdentifier(rawValue: 1)])
+    }
+
+    @Test("a body that finishes its work although the time ran out: its value, not a cut")
+    func finishedDespiteExpiry() async throws {
+        let host = FakeHost()
+        let work = ApplicationBackgroundWork(host: { host })
+        let expired = AsyncGate()
+        let caller = Task { try await work.run("pack") { await expired.wait(); return 5 } }
+        await eventually { host.expirations.count == 1 }
+        host.expirations[0]()
+        expired.open()
+        #expect(try await caller.value == 5)
     }
 
     @Test("no background time granted: the body still runs and nothing is ended")
