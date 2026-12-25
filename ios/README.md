@@ -234,9 +234,14 @@ reopen begins in `shown()`'s own turn (`Task.immediate`), so a word, a "Download
 language or translator choice or a jump made right after the return is kept, as in a first open
 (a chapter fill and System's banner Download do nothing until the engine is open). A download cancelled
 at the close is not resumed by itself; its next tap resumes from its `.part`. A return while the app
-is in the background tells the model so (`backgrounded`) right after the reopen began. The rows keep
-their translated text until the new engine's open, which resets the translations, hides them: the
-placeholder still shows for about three publishes on a return, until the cache answers. That the two
+is in the background tells the model so (`backgrounded`) right after the reopen began. When the
+source, target and translator are those of the close, the rows that showed a final state at the close
+(a translation, or the paragraph shown as it is, with its note and download button) keep it on a
+return, also after the new engine's open has reset the translations, until that engine — its reset
+answered — says something for the row (its text, a note): no placeholder flash. A failure from the
+engine, any other reset (a language, translator or key change) and the next close drop them; rows that
+showed the placeholder show it as before. A kept download button downloads for the engine its note
+names, as the real one. That the two
 `onDisappear`s land before the return's `onAppear` even on a fast flip
 is an observed fact (a sweep of 81 hosted runs — single flips with gaps of 0 to 100 ms, double and
 triple flips with gaps of 10 to 30 ms — never saw otherwise;
