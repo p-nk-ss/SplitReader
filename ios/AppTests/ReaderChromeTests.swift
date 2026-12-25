@@ -478,10 +478,8 @@ struct ReaderChromeTests {
 
     @Test("a failure Retry may cure, and the banners that are no failure, leave the 3.5 s as they were")
     func otherBannersDoNotHoldBars() {
-        #expect(ReaderBars.holdsBars(Self.persistentFailure))
-        #expect(ReaderBars.holdsBars(Self.needsDownload))
+        // Which banners are persistent is Core's `TranslationBannerRuleTests.predicates`.
         for banner: ReaderTranslationModel.Banner in [Self.transientFailure, .none, .preparing(nil), .translating(40)] {
-            #expect(!ReaderBars.holdsBars(banner), "\(banner)")
             let clock = ManualClock()
             let bars = ReaderBars(clock: clock, voiceOverRunning: { false })
             bars.start()

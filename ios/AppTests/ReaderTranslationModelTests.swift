@@ -290,7 +290,7 @@ struct ReaderTranslationModelTests {
             for try await _ in rig.composition.download(.english, .german, provider: .bergamot) {}
             let model = rig.model(clock: TestClock())
             var banners: [ReaderTranslationModel.Banner] = []
-            model.didChangeBanner = { banners.append($0) }
+            model.onBannerChange = { _, new in banners.append(new) }
             await model.bookLoaded(TranslationBooks.numbered(30), at: .START)
             model.visibleRange(Self.at(0, 0), Self.at(0, 9))
             await eventually { model.snapshot.text(0, 9) == "[en-de]c0p9" }
@@ -298,24 +298,6 @@ struct ReaderTranslationModelTests {
 
             #expect(!banners.isEmpty)
             #expect(!banners.contains { if case .preparing = $0 { true } else { false } }, "\(banners)")
-        }
-    }
-
-    /// The 300 ms are over while the engine has already moved on and its newer state is still on
-    /// its way to the model: the engine's own state decides (Task 7 review, M5).
-    @Test("the delay over, a state the engine has already left shows no Preparing translation…")
-    func preparingDecidedByTheEngine() async throws {
-        try await withTranslationRig { rig in
-            let clock = TestClock()
-            let model = rig.model(clock: clock)
-            model.receive(TranslationUpdate(state: .translating(0)))
-            model.receive(TranslationUpdate(state: .downloadingModel(nil)))
-            await eventually { clock.sleeperCount == 1 }
-
-            clock.advance(by: .milliseconds(300))
-            await settle(.milliseconds(100))
-
-            #expect(model.banner == .translating(0), "the engine is idle, not preparing")
         }
     }
 
@@ -419,56 +401,8 @@ struct ReaderTranslationModelTests {
 
     // MARK: - A cut in the background (ruling R7, final form)
 
-    @Test("away, a failure is neither shown nor retried; the return retries; then one failure is retried, the next shown")
-    func cutFailureRule() async throws {
-        try await withTranslationRig { rig in
-            let model = rig.model()
-            model.receive(TranslationUpdate(state: .translating(0)))
-            let retries = model.engineRetries
-            model.backgrounded()
-
-            model.receive(TranslationUpdate(state: .transientError("Translation failed")))
-            #expect(model.banner == .none)
-            #expect(model.engineRetries == retries, "retried while away")
-
-            model.foregrounded()
-            #expect(model.engineRetries == retries + 1, "the return asks the engine to retry")
-
-            model.receive(TranslationUpdate(state: .translating(0)))
-            model.receive(TranslationUpdate(state: .transientError("Translation failed")))
-            #expect(model.banner == .none, "the first failure after the return was shown")
-            #expect(model.engineRetries == retries + 2)
-
-            model.receive(TranslationUpdate(state: .translating(0)))
-            model.receive(TranslationUpdate(state: .transientError("Translation failed")))
-            #expect(model.banner == .failed(message: "Translation failed", short: "Translation failed", persistent: false))
-            #expect(model.engineRetries == retries + 2, "a retry loop")
-        }
-    }
-
-    @Test("a hidden failure retried, then the identical failure with no state between (the newest-only stream skipped them): shown")
-    func identicalFailureAfterSilentRetry() async throws {
-        try await withTranslationRig { rig in
-            let model = rig.model()
-            model.receive(TranslationUpdate(state: .translating(0)))
-            model.backgrounded()
-            model.foregrounded()
-            let retries = model.engineRetries
-
-            model.receive(TranslationUpdate(state: .transientError("Translation failed")))
-            #expect(model.banner == .none)
-            #expect(model.engineRetries == retries + 1, "the hidden failure is retried")
-
-            model.receive(TranslationUpdate(state: .transientError("Translation failed")))
-            #expect(model.banner == .failed(message: "Translation failed", short: "Translation failed", persistent: false), "no banner and no Retry")
-
-            // Retry, and the engine's next value is idle (nothing left to translate): the failure goes.
-            model.retry()
-            model.receive(TranslationUpdate(state: .idle))
-            #expect(model.banner == .none, "the failure stayed after a retry that ended idle")
-        }
-    }
-
+    /// The rule's background cases are Core's (`TranslationBannerRuleTests`); here the model's count
+    /// of the snapshot's translations reaches the rule as "more translations than before".
     @Test("after the background, a new translation clears the flag: a later failure shows at once")
     func translationAfterReturnClearsFlag() async throws {
         try await withTranslationRig { rig in
@@ -486,21 +420,6 @@ struct ReaderTranslationModelTests {
         }
     }
 
-    @Test("after the background, a persistent failure is shown")
-    func persistentFailureShown() async throws {
-        try await withTranslationRig { rig in
-            let model = rig.model()
-            model.backgrounded()
-            let retries = model.engineRetries
-            let missingKey = TranslationState.error(message: "DeepL API key isn't set", persistent: true, short: "x")
-
-            model.receive(TranslationUpdate(state: missingKey))
-
-            #expect(model.banner == .failed(message: "DeepL API key isn't set", short: "x", persistent: true))
-            #expect(model.engineRetries == retries)
-        }
-    }
-
     /// The system cuts the book pair's download; the stray "Translation failed" lands while the app
     /// is still away (`returnFirst` false) or after it came back (true).
     @Test("the system's cut of the book pair's download is retried, never shown as a failure", arguments: [false, true])
@@ -511,7 +430,7 @@ struct ReaderTranslationModelTests {
             rig.fetcher.hold = gate
             let model = await rig.opened(TranslationBooks.numbered(5))
             var banners: [ReaderTranslationModel.Banner] = []
-            model.didChangeBanner = { banners.append($0) }
+            model.onBannerChange = { _, new in banners.append(new) }
             model.visibleRange(Self.at(0, 0), Self.at(0, 4))
             await eventually { rig.log.all.contains("chunk model.ende.intgemm.alphas.bin.gz") && host.expirations.count == 1 }
             await eventually { if case .preparing = model.banner { true } else { false } }
@@ -1019,49 +938,6 @@ struct ReaderTranslatorTests {
         }
     }
 
-    /// Task 1's carried finding: a relaunch publishes `.translating(0)` before the same answer.
-    @Test("Retry on a persistent banner keeps it through the relaunch; a transient one gives way", arguments: [true, false])
-    func retryKeepsAPersistentBanner(persistent: Bool) async throws {
-        try await withTranslationRig { rig in
-            let model = rig.model()
-            let failure = TranslationState.error(message: "M", persistent: persistent, short: "S")
-            model.receive(TranslationUpdate(state: failure))
-            #expect(model.banner == .failed(message: "M", short: "S", persistent: persistent))
-            var banners: [Banner] = []
-            model.didChangeBanner = { banners.append($0) }
-
-            model.retry()
-            model.receive(TranslationUpdate(state: .translating(0)))
-
-            if persistent {
-                #expect(model.banner == .failed(message: "M", short: "S", persistent: true))
-                model.receive(TranslationUpdate(state: failure))
-                #expect(banners.isEmpty, "Retry flickered: \(banners)")
-            } else {
-                #expect(model.banner == .translating(0))
-            }
-        }
-    }
-
-    @Test("Retry on the needs-download banner keeps it through the relaunch")
-    func retryKeepsTheNeedsDownloadBanner() async throws {
-        try await withTranslationRig { rig in
-            let model = rig.model()
-            model.receive(TranslationUpdate(state: Self.needsEnDe))
-            await eventually { model.banner == Self.enDeNeedsDownload }
-            var banners: [Banner] = []
-            model.didChangeBanner = { banners.append($0) }
-
-            model.retry()
-            model.receive(TranslationUpdate(state: .translating(0)))
-            model.receive(TranslationUpdate(state: Self.needsEnDe))
-            await settle(.milliseconds(100))
-
-            #expect(model.banner == Self.enDeNeedsDownload)
-            #expect(banners.isEmpty, "Retry flickered: \(banners)")
-        }
-    }
-
     /// Final review M3: a reset (a target A → B → A, System → another → System) clears the banner's
     /// pair, and the new subscription's first value can already be the same `.needsDownload` as the
     /// last one seen (the engine checked before the model followed it). That value must still ask
@@ -1145,41 +1021,75 @@ struct ReaderTranslatorTests {
         }
     }
 
-    @Test("a pair installed since the engine asked is tried once; the same answer again is shown, no loop")
-    func installedMeanwhileRetriedOnce() async throws {
-        try await withTranslationRig { rig in
-            let model = rig.model()
-            rig.system.downloads.markInstalled(source: .english, target: .german)
-
-            model.receive(TranslationUpdate(state: Self.needsEnDe))
-            await eventually { model.engineRetries == 1 }
-            #expect(model.banner == .none)
-
-            model.receive(TranslationUpdate(state: Self.needsEnDe))  // still missing for the engine
-            await eventually { model.banner == Self.enDeNeedsDownload }
+    /// R-C through both of the model's doors: the engine answers a relaunch with `.translating(0)`
+    /// before the same persistent failure; the banner never shows it.
+    @Test("Retry or a chapter fill on a persistent banner: the relaunch's .translating(0) never reaches the banner", arguments: [false, true])
+    func relaunchKeepsThePersistentBanner(fill: Bool) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            await rig.composition.settings.select(.deepl)
+            let model = await rig.opened(TranslationBooks.numbered(5))
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { model.banner == Self.deeplNotSet }
             await settle(.milliseconds(100))
-            #expect(model.engineRetries == 1, "a loop")
+            #expect(model.canFillChapter, "precondition: a key provider with the translation shown")
+            var writes: [Banner] = []
+            model.onBannerChange = { _, new in writes.append(new) }
+            let retries = model.engineRetries
+
+            if fill { model.fillChapter() } else { model.retry() }
+
+            await eventually { !writes.isEmpty }
+            await settle(.milliseconds(100))
+            #expect(!writes.contains(.translating(0)), "the relaunch blinked: \(writes)")
+            #expect(writes.allSatisfy { $0 == Self.deeplNotSet }, "\(writes)")
+            #expect(model.engineRetries == retries + (fill ? 0 : 1))
         }
     }
 
-    /// R7: away, a transient failure is hidden; the System banner shown meanwhile must leave the flag.
-    @Test("a System banner does not spend the background flag")
-    func systemBannerKeepsTheBackgroundFlag() async throws {
+    /// The System check runs here, its answer goes to the rule, which drops it when the engine has
+    /// moved on meanwhile.
+    @Test("a System check answered after the engine moved on is dropped")
+    func staleSystemCheckDropped() async throws {
         try await withTranslationRig { rig in
             let model = rig.model()
-            model.receive(TranslationUpdate(state: .translating(0)))
-            let retries = model.engineRetries
-            model.backgrounded()
+            let gate = AsyncGate()
+            rig.system.statusHold = gate
+            model.receive(TranslationUpdate(state: Self.needsEnDe))
+            await eventually { rig.system.statusCalls(.english, .german) == 1 }
 
+            model.receive(TranslationUpdate(state: .translating(30)))
+            gate.open()
+            await settle(.milliseconds(100))
+
+            #expect(model.banner == .translating(30))
+            rig.system.statusHold = nil
             model.receive(TranslationUpdate(state: Self.needsEnDe))
             await eventually { model.banner == Self.enDeNeedsDownload }
-            model.foregrounded()
-            #expect(model.engineRetries == retries + 1, "the return asks the engine to retry")
+        }
+    }
 
-            model.receive(TranslationUpdate(state: .translating(0)))
-            model.receive(TranslationUpdate(state: .transientError("Translation failed")))
-            #expect(model.banner == .none, "the flag was spent by the System banner")
-            #expect(model.engineRetries == retries + 2)
+    /// D6, D8: every write reaches the listener, an equal one and the close's included; a closed
+    /// model's Retry does nothing.
+    @Test("the banner listener hears every write, an equal one and the close's; Retry after the close does nothing")
+    func listenerHearsEveryWrite() async throws {
+        try await withTranslationRig { rig in
+            let model = rig.model()
+            let failure = TranslationState.transientError("Translation failed")
+            let shown = Banner.failed(message: "Translation failed", short: "Translation failed", persistent: false)
+            model.receive(TranslationUpdate(state: failure))
+            var writes: [(old: Banner, new: Banner)] = []
+            model.onBannerChange = { writes.append(($0, $1)) }
+
+            model.retry()
+            model.receive(TranslationUpdate(state: failure))  // the same answer again
+            #expect(writes.map(\.new) == [shown] && writes.map(\.old) == [shown], "\(writes)")
+
+            model.close()
+            #expect(writes.count == 2 && writes.last?.old == shown && writes.last?.new == Banner.none, "\(writes)")
+            let retries = model.engineRetries
+            model.retry()
+            #expect(model.engineRetries == retries, "a closed model counted a retry")
+            #expect(writes.count == 2)
         }
     }
 

@@ -723,25 +723,6 @@ struct ReaderSelectionModelTests {
         }
     }
 
-    @Test("the recovery rule: only after a failure, never under a trouble banner or an awaited reset, only with more translations")
-    func recoveryRule() {
-        typealias M = ReaderTranslationModel
-        let failed = M.Banner.failed(message: "m", short: "s", persistent: false)
-        func rule(_ failing: Bool, _ banner: M.Banner, reset: Bool = false, _ before: Int, _ after: Int) -> [Bool] {
-            let r = M.recovery(failing: failing, banner: banner, awaitingReset: reset, translatedBefore: before, translatedAfter: after)
-            return [r.recovered, r.failing]
-        }
-        #expect(rule(true, .none, 1, 2) == [true, false], "a recovery")
-        #expect(rule(true, .translating(40), 1, 2) == [true, false])
-        #expect(rule(false, .none, 1, 2) == [false, false], "never failed")
-        #expect(rule(true, .none, reset: true, 1, 2) == [false, true], "a reset awaited")
-        #expect(rule(true, .none, 2, 2) == [false, true], "no new translation")
-        #expect(rule(true, failed, 1, 2) == [false, true], "under the failure banner")
-        #expect(rule(false, failed, 1, 1) == [false, true], "the banner makes the reader failing")
-        #expect(rule(false, .preparing(nil), 1, 2) == [false, true])
-        #expect(rule(false, .needsDownload(message: "m"), 1, 2) == [false, true])
-    }
-
     /// Fix round 1: a reader that never failed has nothing to recover from — a new segment arriving
     /// does not ask a lookup again that failed for its own reason.
     @Test("a healthy reader translating a new segment does not ask again a lookup that failed for its own reason")

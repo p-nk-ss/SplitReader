@@ -654,9 +654,16 @@ final class FakeSystemBackend: SystemTranslationBackend {
     let log: EventLog
     let downloads = DebugSystemDownloads()
     private let state = Mutex((unsupported: false, statuses: [String]()))
+    private let held = Mutex<AsyncGate?>(nil)
 
     init(log: EventLog = EventLog()) {
         self.log = log
+    }
+
+    /// When set, every `status` waits here after it was counted.
+    var statusHold: AsyncGate? {
+        get { held.withLock { $0 } }
+        set { held.withLock { $0 = newValue } }
     }
 
     var unsupported: Bool {
@@ -680,6 +687,7 @@ final class FakeSystemBackend: SystemTranslationBackend {
             state.statuses.append("\(source.code)>\(target.code)")
             return state.unsupported
         }
+        if let hold = statusHold { await hold.wait() }
         if unsupported { return .unsupported }
         return await DebugSystemBackend(downloads: downloads).status(source, target)
     }

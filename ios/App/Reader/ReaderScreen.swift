@@ -379,7 +379,7 @@ struct TranslatorPickerHost: View {
 /// open the timer is paused, and closing it starts the full delay again. Scrolling does nothing to them
 /// (`ReaderScreen.kt:234-243`). While VoiceOver runs they never hide by themselves: Back, Display and
 /// Chapters would leave the accessibility tree. While a persistent failure or System's
-/// needs-download card is the banner (`holdsBars`) they never hide by themselves either, however
+/// needs-download card is the banner (`Banner.isPersistent`) they never hide by themselves either, however
 /// they came to be shown: the card (with its Switch translator or Download) shows only with them
 /// (the user's answers of 2026-12-23, and of 2026-12-24 for the needs-download card); a tap still
 /// hides them, and when the card goes the full delay starts again. The timer starts with `start`, not at
@@ -395,7 +395,7 @@ final class ReaderBars {
     private(set) var visible = true
     private(set) var sheetOpen = false
     private(set) var bubbleShown = false
-    /// The banner holds the bars (`holdsBars`).
+    /// The banner holds the bars (`Banner.isPersistent`).
     private(set) var bannerHolds = false
 
     @ObservationIgnored private let clock: any ReaderListClock
@@ -452,19 +452,15 @@ final class ReaderBars {
 
     /// The translation banner changed: a banner that holds the bars coming or going pauses the
     /// timer or starts the full delay again; any other change does nothing to the bars.
+    /// The banner holds the bars while it is persistent (`Banner.isPersistent`): a persistent failure
+    /// (a missing or invalid key, a used-up quota, a pair the translator lacks), whose card holds
+    /// Switch translator, and System's needs-download card, which holds Download — never a failure
+    /// Retry may cure.
     func bannerChanged(_ banner: ReaderTranslationModel.Banner) {
-        let holds = Self.holdsBars(banner)
+        let holds = banner.isPersistent
         guard holds != bannerHolds else { return }
         bannerHolds = holds
         restartTimer()
-    }
-
-    /// Whether `banner` keeps the bars from hiding by themselves: exactly `Banner.isPersistent` (one
-    /// rule under two names) — a persistent failure (a missing or invalid key, a used-up quota, a
-    /// pair the translator lacks), whose card holds Switch translator, and System's needs-download
-    /// card, which holds Download. Not a failure Retry may cure.
-    static func holdsBars(_ banner: ReaderTranslationModel.Banner) -> Bool {
-        banner.isPersistent
     }
 
     /// Kotlin's `LaunchedEffect(barsVisible, anyDialogOpen)`: any change of either starts over.

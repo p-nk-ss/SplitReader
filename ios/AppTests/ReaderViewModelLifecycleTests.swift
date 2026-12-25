@@ -186,7 +186,7 @@ struct ReaderViewModelLifecycleTests {
             viewModel.shown()
             clock.advance(3)
             translation.receive(TranslationUpdate(state: Self.persistent))
-            try #require(ReaderBars.holdsBars(translation.banner))
+            try #require(translation.banner.isPersistent)
             clock.advance(60)
             #expect(viewModel.barsVisible, "the bars hid under a persistent failure")
 
@@ -194,6 +194,32 @@ struct ReaderViewModelLifecycleTests {
             try #require(translation.banner == .translating(0))
             clock.advance(3.4)
             #expect(viewModel.barsVisible, "the failure's end hid the bars before the full delay")
+            clock.advance(0.1)
+            #expect(!viewModel.barsVisible)
+        }
+    }
+
+    /// The bars' hold for System's needs-download card through the model's banner listener (the
+    /// card comes from the model's System check, not a `receive`d banner).
+    @Test("System's needs-download card holds the shown bars through the banner listener; when it goes the full 3.5 s start again")
+    func needsDownloadHoldsBars() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let clock = ManualClock()
+            let viewModel = try await Self.reader(rig, files: files, book: nil, clock: clock)
+            let translation = try #require(viewModel.translation)
+            viewModel.shown()
+            clock.advance(3)
+            translation.receive(TranslationUpdate(state: .needsDownload(source: .english, target: .german, provider: .system)))
+            await eventually { if case .needsDownload = translation.banner { true } else { false } }
+            clock.advance(60)
+            #expect(viewModel.barsVisible, "the bars hid under the needs-download card")
+
+            translation.receive(TranslationUpdate(state: .translating(0)))
+            try #require(translation.banner == .translating(0))
+            clock.advance(3.4)
+            #expect(viewModel.barsVisible, "the card's end hid the bars before the full delay")
             clock.advance(0.1)
             #expect(!viewModel.barsVisible)
         }
@@ -1134,7 +1160,7 @@ struct ReaderViewModelLifecycleTests {
             viewModel.shown()
             viewModel.visibleRange(Self.at(0), Self.at(0))
             await eventually { first.banner.isPersistent }
-            try #require(ReaderBars.holdsBars(first.banner), "precondition: a persistent failure: \(first.banner)")
+            try #require(first.banner.isPersistent, "precondition: a persistent failure: \(first.banner)")
             clock.advance(60)
             try #require(viewModel.barsVisible, "precondition: the failure holds the bars")
 
@@ -1146,8 +1172,8 @@ struct ReaderViewModelLifecycleTests {
             viewModel.shown()
             await eventually { viewModel.translation !== first }
             let again = try #require(viewModel.translation)
-            await eventually { ReaderBars.holdsBars(again.banner) }
-            try #require(ReaderBars.holdsBars(again.banner), "precondition: the fresh translation meets the failure")
+            await eventually { again.banner.isPersistent }
+            try #require(again.banner.isPersistent, "precondition: the fresh translation meets the failure")
             clock.advance(60)
             #expect(viewModel.barsVisible, "the fresh translation's failure does not hold the bars")
         }

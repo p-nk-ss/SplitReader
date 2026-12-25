@@ -13,17 +13,13 @@ import Observation
 /// - `snapshot.shown` is `appearance.showTranslation && translatable`; its `splitRatio` follows the
 ///   appearance. The engine's chapter arrays are passed on as they are, so an unchanged chapter keeps
 ///   its storage from one snapshot to the next (the list's diff skips it).
-/// - The banner (`Banner`): "Preparing translation…" only for a download in progress (progress below
-///   1) or once the state has stayed `downloadingModel` without such a progress for 300 ms ("Differs"
-///   3); a failure shows the use case's message.
-/// - A trip to the background ("Differs" 5, ruling R7, final form): the system can cut a pack
-///   download inside a segment; the engine then reports "Translation failed" for the system's own cut,
-///   before or after the return. `backgrounded()` sets a one-shot flag. While it is set and the app
-///   has not returned, a non-persistent failure is neither shown nor retried (the engine waits). The
-///   return (`foregrounded()` with the flag set) asks the engine to `retry`. After the return the
-///   first non-persistent failure is not shown but answered with one `retry`, which clears the flag.
-///   A new translation, or a persistent failure (shown), clears the flag at any time. Without the
-///   flag (a return from `.inactive`) the return does nothing: a shown failure waits for Retry.
+/// - The banner (`Banner`) and every flag it depends on are one value, `rule` (Core's
+///   `TranslationBannerRule`, whose notes state the rules: "Preparing translation…" after 300 ms
+///   ("Differs" 3), the trip to the background ("Differs" 5, ruling R7, final form), the relaunch
+///   keep, System's check, the reset, the word lookup's recovery). The model feeds it the engine's
+///   states and the reader's events and carries out its effects: the 300 ms timer (on the injected
+///   clock), System's live check, and asking the engine again (`askEngineAgain`). Every banner write
+///   is the rule's (`carryOut`), the close's included.
 /// - A "Download and translate" the system cut waits for the return while the app is away; cut while
 ///   the app is active, it starts again at most once per tap.
 /// - After `close` nothing of the engine is read any more and no download runs.
@@ -39,42 +35,14 @@ import Observation
 /// it passes it straight to the settings.
 ///
 /// System (Apple): a `.needsDownload` from the engine is checked against the system's live status
-/// (`composition.systemStatus`, the model's one door to it): a pair the device cannot translate is a
-/// persistent failure, a supported one the needs-download banner, one installed since the engine
-/// asked is tried again once. Its languages are never downloaded here: the banner's Download and a
-/// paragraph's "Download and translate" for a System note raise `systemDownloadRequest`, which the
-/// view turns into iOS's own sheet (`systemLanguageDownload`); `systemDownloadFinished` checks again.
-/// None of this touches the background flag (R7).
-///
-/// A Retry (or a chapter fill) while a persistent failure or the needs-download banner shows keeps
-/// that banner through the relaunch's `.translating(0)`: the same answer comes back, and the banner
-/// does not flicker "Translating…" on every tap.
+/// (`composition.systemStatus`, the model's one door to it); the rule decides what the answer shows.
+/// Its languages are never downloaded here: the banner's Download and a paragraph's "Download and
+/// translate" for a System note raise `systemDownloadRequest`, which the view turns into iOS's own
+/// sheet (`systemLanguageDownload`); `systemDownloadFinished` checks again.
 @MainActor
 @Observable
 final class ReaderTranslationModel {
-    enum Banner: Equatable {
-        case none
-        /// A pack is being prepared: its percentage, or nil when unknown.
-        case preparing(Int?)
-        case translating(Int)
-        /// `message` for the card (it may name its buttons), `short` for the one-line pill (it names
-        /// none), `persistent` when retrying will not help (no or invalid key, an unsupported pair).
-        case failed(message: String, short: String, persistent: Bool)
-        /// System (Apple)'s languages for a pair are not downloaded: nothing is translated until
-        /// iOS's own sheet downloads them.
-        case needsDownload(message: String)
-
-        /// A Retry brings the same answer back: a persistent failure or the needs-download card. While
-        /// one is the banner the reader's bars do not hide by themselves (`ReaderBars.holdsBars` is
-        /// this, under the bars' name).
-        var isPersistent: Bool {
-            switch self {
-            case .failed(_, _, let persistent): persistent
-            case .needsDownload: true
-            case .none, .preparing, .translating: false
-            }
-        }
-    }
+    typealias Banner = TranslationBanner
 
     /// Whether the on-device engine has what it needs for the reader's pair (asked by `checkModel`):
     /// Offline HQ's pack, System's languages.
@@ -121,10 +89,6 @@ final class ReaderTranslationModel {
         let servedBy: TranslationProvider
     }
 
-    /// How long a `downloadingModel` state without a progress below 1 must last before the banner
-    /// says "Preparing translation…" (an installed pack passes through it on every segment).
-    static let preparingDelay = Duration.milliseconds(300)
-
     /// What the book's text was detected as (recomputed on every open; never stored).
     private(set) var detection: SourceDetection = .unknown
     /// The reader's choice of the book's language (stored per book), nil for "Automatic".
@@ -133,6 +97,8 @@ final class ReaderTranslationModel {
     private(set) var source: Language?
     private(set) var target: Language
     private(set) var snapshot: TranslationSnapshot = .off
+    /// The rule's banner, written only by `carryOut` (every write, equal ones included, reaches
+    /// `onBannerChange`).
     private(set) var banner: Banner = .none {
         didSet { onBannerChange?(oldValue, banner) }
     }
@@ -212,7 +178,9 @@ final class ReaderTranslationModel {
     @ObservationIgnored private var following = 0
     @ObservationIgnored private var follower: Task<Void, Never>?
     @ObservationIgnored private var appearanceTask: Task<Void, Never>?
+    /// The rule's preparing delay and System check, run here (the rule has no clock and no task).
     @ObservationIgnored private var preparingTimer: Task<Void, Never>?
+    @ObservationIgnored private var systemCheck: Task<Void, Never>?
 
     @ObservationIgnored private var book: Book?
     @ObservationIgnored private var engineOpen = false
@@ -232,35 +200,17 @@ final class ReaderTranslationModel {
     @ObservationIgnored private var cutDownloads: Set<Language> = []
     /// Languages whose download was cut while the app was active and started again since the last tap.
     @ObservationIgnored private var restartedOnce: Set<Language> = []
+    /// The download rule's own view of the app (a cut "Download and translate" waits for the return);
+    /// the banner's background flag is the rule's.
     @ObservationIgnored private var appActive = true
-    /// Ruling R7 (refined): set when the scene goes to the background; see the type's notes.
-    @ObservationIgnored private var cutByBackground = false
-    /// The app came back since `cutByBackground` was set.
-    @ObservationIgnored private var returnedSinceCut = false
-    /// The engine was asked to retry: its next state counts as a change even when it equals the last
-    /// one received (the same error again, the states between skipped by the newest-only stream).
-    @ObservationIgnored private var retryAsked = false
-    /// The reader's translation stopped working or waited for its model since it last translated: a
-    /// failure (shown or not), "Preparing translation…" or System's needs-download banner. The next
-    /// new translation is a recovery (`receive`), which a failed word lookup of that pair answers by
-    /// asking once more (`SelectionTranslator.readerRecovered`); then it is cleared.
-    @ObservationIgnored private var readerFailing = false
+    /// The banner and its flags (Core's `TranslationBannerRule`): fed the engine's states and the
+    /// reader's events, its effects carried out by `carryOut`.
+    @ObservationIgnored private var rule = TranslationBannerRule()
 
     /// A reset of the engine's translations (a new open, a close, another target) was asked and the
     /// engine has not answered it yet: its translations are in the old language, never shown again.
     @ObservationIgnored private var awaitingReset = false
     @ObservationIgnored private var resetToken = 0
-
-    /// A Retry or fill was asked while a persistent banner showed: the relaunch's `.translating(0)`
-    /// leaves it in place (see the type's notes).
-    @ObservationIgnored private var keepBannerThroughRelaunch = false
-    /// The pair of the needs-download banner (the state's pair, which need not be the book's).
-    @ObservationIgnored private var needsDownloadPair: SystemDownloadRequest?
-    /// The live status check of a `.needsDownload` pair.
-    @ObservationIgnored private var systemCheck: Task<Void, Never>?
-    /// A pair found installed after the engine said it was not was tried again once; spent until a
-    /// translation arrives, a reset, or the reader's own Retry or download.
-    @ObservationIgnored private var systemRetrySpent = false
 
     // For tests.
     /// How many times the model asked the engine to retry (or, for System, to take its languages).
@@ -271,11 +221,8 @@ final class ReaderTranslationModel {
     @ObservationIgnored private(set) var configFollowEnded = false
     /// Called with every snapshot published.
     @ObservationIgnored var didPublish: ((TranslationSnapshot) -> Void)?
-    /// Called with every banner set.
-    @ObservationIgnored var didChangeBanner: ((Banner) -> Void)?
     /// The reader's view model hears every write of `banner` here (old, new), in the same turn and
-    /// in order (`didChangeBanner` above is the tests' probe: it hears only a changed banner set
-    /// through `setBanner`). Set once per model, by the reader's view model
+    /// in order, equal writes and the close's included. Set once per model, by the reader's view model
     /// (`ReaderViewModel.listen(to:)`: for the model it makes at init, and for a fresh one it makes
     /// on a return); a listener must not write `selection` or `banner` (it runs inside their
     /// `didSet`).
@@ -478,11 +425,10 @@ final class ReaderTranslationModel {
 
     // MARK: - Actions
 
-    /// The error banner's Retry.
+    /// The error banner's Retry. Nothing once closed.
     func retry() {
-        keepBannerThroughRelaunch = banner.isPersistent
-        systemRetrySpent = false
-        retryEngine()
+        guard !closed else { return }
+        carryOut(rule.handle(.retry))
     }
 
     /// "Download and translate" on a paragraph in `language`, for the engine its note names (Kotlin
@@ -507,8 +453,8 @@ final class ReaderTranslationModel {
 
     /// The needs-download banner's Download: asks for iOS's sheet for the banner's pair.
     func downloadSystemLanguages() {
-        guard !closed, case .needsDownload = banner, let pair = needsDownloadPair else { return }
-        systemDownloadRequest = pair
+        guard !closed, case .needsDownload = banner, let pair = rule.needsDownloadPair else { return }
+        systemDownloadRequest = SystemDownloadRequest(source: pair.source, target: pair.target)
     }
 
     /// iOS's sheet for `source` → `target` closed — downloaded, refused, or its progress dismissed
@@ -522,20 +468,21 @@ final class ReaderTranslationModel {
         if systemDownloadRequest == finished { systemDownloadRequest = nil }
         let status = await composition.systemStatus(source, target)
         guard !closed, provider == .system else { return }
+        let pair = TranslationBannerRule.Pair(source, target)
+        let bannersPair = rule.needsDownloadPair == pair
+        carryOut(rule.handle(.systemDownloadFinished(pair, Self.answer(status))))
+        if case .unsupported = status, !bannersPair, noteProvider(source) == .system {
+            // A paragraph's pair the device lists but cannot translate: its button says so.
+            downloads[source] = .failed
+            publish()
+        }
+    }
+
+    private static func answer(_ status: SystemPairStatus) -> TranslationBannerRule.SystemAnswer {
         switch status {
-        case .installed:
-            systemRetrySpent = false
-            languagesArrived(source)
-        case .supported:
-            break
-        case .unsupported:
-            if needsDownloadPair == finished {
-                showSystemUnsupported(source, target)
-            } else if noteProvider(source) == .system {
-                // A paragraph's pair the device lists but cannot translate: its button says so.
-                downloads[source] = .failed
-                publish()
-            }
+        case .installed: .installed
+        case .supported: .supported
+        case .unsupported: .unsupported
         }
     }
 
@@ -602,7 +549,7 @@ final class ReaderTranslationModel {
     func fillChapter() {
         guard !closed, engineOpen, canFillChapter else { return }
         let chapter = position.chapter
-        keepBannerThroughRelaunch = banner.isPersistent
+        carryOut(rule.handle(.fillChapter))
         send { await $0.fillChapter(chapter) }
     }
 
@@ -655,8 +602,7 @@ final class ReaderTranslationModel {
     /// by the reader's view model): a download the system cuts meanwhile is asked again.
     func backgrounded() {
         appActive = false
-        cutByBackground = true
-        returnedSinceCut = false
+        carryOut(rule.handle(.backgrounded))
     }
 
     /// The app is active again. Back from the background (the flag is set): the engine retries a
@@ -665,10 +611,7 @@ final class ReaderTranslationModel {
     func foregrounded() {
         appActive = true
         guard !closed else { return }
-        if cutByBackground, !returnedSinceCut {
-            returnedSinceCut = true
-            retryEngine()
-        }
+        carryOut(rule.handle(.foregrounded))
         resumeCutDownloads()
     }
 
@@ -680,8 +623,6 @@ final class ReaderTranslationModel {
         engineOpen = false
         // No lookup outlives the reader.
         clearSelection()
-        preparingTimer?.cancel()
-        systemCheck?.cancel()
         following += 1
         follower?.cancel()
         follower = nil
@@ -695,11 +636,11 @@ final class ReaderTranslationModel {
         cutDownloads = []
         calls.yield { await $0.shutdown() }
         calls.finish()
-        banner = .none
+        // The banner goes (through the one write), the timer and the System check are cancelled.
+        carryOut(rule.handle(.closed))
         notice = nil
         fallback = nil
         systemDownloadRequest = nil
-        needsDownloadPair = nil
     }
 
     // MARK: - Engine
@@ -730,15 +671,9 @@ final class ReaderTranslationModel {
         guard resets else { return send(call) }
         resetToken += 1
         awaitingReset = true
-        // What the old translations' state said is over: no banner kept, no System pair pending.
-        keepBannerThroughRelaunch = false
-        systemRetrySpent = false
-        needsDownloadPair = nil
-        systemCheck?.cancel()
-        // The first state after the reset can equal the last one seen (the engine got there before
-        // the new subscription started): it must still be handled, or a needs-download banner would
-        // keep showing with no pair for its Download.
-        retryAsked = true
+        // What the old translations' state said is over: no banner kept, no System pair pending, and
+        // the first state after the reset counts even if it equals the last one seen.
+        carryOut(rule.handle(.reset))
         let token = resetToken
         send { [weak self] engine in
             await call(engine)
@@ -751,11 +686,13 @@ final class ReaderTranslationModel {
         startFollowingEngine(afterReset: token)
     }
 
-    /// Asks the engine again; its next state counts as a change (`retryAsked`).
-    private func retryEngine() {
-        retryAsked = true
+    /// The rule asked the engine again (a retry, or System's languages arrived): the one place.
+    private func askEngineAgain(_ ask: TranslationBannerRule.Ask) {
         engineRetries += 1
-        send { await $0.retry() }
+        switch ask {
+        case .retry: send { await $0.retry() }
+        case .languageReady(let language): send { await $0.languageReady(language) }
+        }
     }
 
     /// Follows the engine's snapshots. `afterReset`: the reset this subscription's first value
@@ -783,162 +720,66 @@ final class ReaderTranslationModel {
         guard !closed else { return }
         let before = update
         update = next
-        if cutByBackground || systemRetrySpent, Self.translatedCount(next) > Self.translatedCount(before) {
-            cutByBackground = false
-            systemRetrySpent = false
-        }
-        if next.state != before.state || retryAsked {
-            retryAsked = false
-            stateChanged(next.state)
-        }
+        let effects = rule.handle(.engineState(
+            next.state, moreTranslations: Self.translatedCount(next) > Self.translatedCount(before),
+            awaitingReset: awaitingReset))
+        carryOut(effects.filter { $0 != .recovered })
         publish()
         // After `publish`: a selection the new notes make stale is gone before it could be asked again.
-        let rule = Self.recovery(
-            failing: readerFailing, banner: banner, awaitingReset: awaitingReset,
-            translatedBefore: Self.translatedCount(before), translatedAfter: Self.translatedCount(next))
-        readerFailing = rule.failing
-        if rule.recovered, let source {
-            selectionTranslator.readerRecovered(source: source, target: target)
-        }
+        if effects.contains(.recovered) { carryOut([.recovered]) }
     }
 
-    /// The recovery rule (a failed word lookup asked again by itself): a snapshot is a recovery when
-    /// the reader had failed or waited for its model (`failing`), no such banner shows any more, no
-    /// reset is awaited (the translations may still be the old language's), and it holds more
-    /// translations than the one before. A failure, "Preparing translation…" or the needs-download
-    /// banner still showing keeps (or makes) the reader failing, so a translation that arrives under
-    /// it — a cached segment, a paragraph in another language — does not spend the recovery.
-    static func recovery(
-        failing: Bool, banner: Banner, awaitingReset: Bool, translatedBefore: Int, translatedAfter: Int
-    ) -> (recovered: Bool, failing: Bool) {
-        switch banner {
-        case .preparing, .failed, .needsDownload: return (false, true)
-        case .none, .translating: break
-        }
-        guard failing, !awaitingReset, translatedAfter > translatedBefore else { return (false, failing) }
-        return (true, false)
-    }
-
-    private func stateChanged(_ state: TranslationState) {
-        // A relaunch the reader asked for while a persistent banner showed: the same answer is on
-        // its way, so its first state does not replace the banner.
-        if keepBannerThroughRelaunch, state == .translating(0) { return }
-        keepBannerThroughRelaunch = false
-        switch state {
-        case .idle:
-            setBanner(.none)
-        case .translating(let progress):
-            setBanner(.translating(progress))
-        // The engine publishes a fetch as `downloadingModel`; `fetchingModel` is read the same way.
-        case .downloadingModel(let progress), .fetchingModel(let progress):
-            if let progress, progress.isFinite, progress < 1 {
-                setBanner(.preparing(Int(max(progress, 0) * 100)))
-            } else if preparingTimer == nil {
-                // An installed pack passes through here on every segment: shown only if it lasts.
-                // When the delay is over, the engine's own current state decides: a newer value may
-                // still be on its way to this model. If the engine has moved on, the timer watches
-                // again for as long as this model still says `downloadingModel`: a later value equal
-                // to this one (the engine back in `downloadingModel`, the states between skipped by
-                // the newest-only stream) changes no state here and would start no timer.
-                let clock = clock, engine = engine
-                preparingTimer = Task { [weak self] in
-                    while true {
-                        do { try await clock.sleep(for: Self.preparingDelay) } catch { return }
-                        var now: TranslationUpdate?
-                        for await value in engine.updates() {
-                            now = value
-                            break
-                        }
-                        guard let self, !Task.isCancelled, !self.closed,
-                              case .downloadingModel = self.update.state else { return }
-                        if case .downloadingModel = now?.state {
-                            self.setBanner(.preparing(nil))
-                            return
-                        }
-                    }
-                }
+    /// Carries out the rule's effects in order: the one place the banner is written.
+    private func carryOut(_ effects: [TranslationBannerRule.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .banner(let value):
+                banner = value
+            case .askEngine(let ask):
+                askEngineAgain(ask)
+            case .startPreparingDelay(let token):
+                startPreparingDelay(token)
+            case .cancelPreparingDelay:
+                preparingTimer?.cancel()
+                preparingTimer = nil
+            case let .checkSystemPair(pair, token):
+                checkSystemPair(pair, token)
+            case .cancelSystemCheck:
+                systemCheck?.cancel()
+                systemCheck = nil
+            case .recovered:
+                // A failed word lookup of the reader's pair is asked once more.
+                if let source { selectionTranslator.readerRecovered(source: source, target: target) }
             }
-        case let .error(message, persistent, short):
-            if cutByBackground, !persistent {
-                // Most likely the system's own cut of a download in the background: not shown.
-                setBanner(.none)
-                readerFailing = true
-                if returnedSinceCut {
-                    // Back already: asked again once, then the flag is spent.
-                    cutByBackground = false
-                    retryEngine()
-                }
-                // Still away: the return asks again.
-                return
-            }
-            cutByBackground = false
-            setBanner(.failed(message: message, short: short, persistent: persistent))
-        case let .needsDownload(source, target, _):
-            // The state's pair (a paragraph's, possibly not the book's). The background flag is left
-            // alone: no cut download to account for.
-            checkSystemPair(source, target)
-        case .partial, .fallbackNotice:
-            break
         }
     }
 
-    /// Asks the system about the pair the engine found not downloaded; the answer decides the banner
-    /// (see the type's notes). Dropped if the engine has moved on meanwhile.
-    private func checkSystemPair(_ source: Language, _ target: Language) {
+    /// The rule's preparing delay on the injected clock; when it is over, the engine's own current
+    /// state goes to the rule (a newer value may still be on its way to this model).
+    private func startPreparingDelay(_ token: Int) {
+        preparingTimer?.cancel()
+        let clock = clock, engine = engine
+        preparingTimer = Task { [weak self] in
+            do { try await clock.sleep(for: TranslationBannerRule.preparingDelay) } catch { return }
+            var now: TranslationUpdate?
+            for await value in engine.updates() {
+                now = value
+                break
+            }
+            guard let self, !Task.isCancelled, !self.closed else { return }
+            self.carryOut(self.rule.handle(.preparingDelayElapsed(token: token, engineNow: now?.state)))
+        }
+    }
+
+    /// Asks the system about the pair the engine found not downloaded (replacing a check still
+    /// running); the rule decides what the answer shows, and drops it if the engine has moved on.
+    private func checkSystemPair(_ pair: TranslationBannerRule.Pair, _ token: Int) {
         systemCheck?.cancel()
-        let asked = update.state
         systemCheck = Task { [weak self, composition] in
-            let status = await composition.systemStatus(source, target)
-            guard let self, !Task.isCancelled, !closed, update.state == asked else { return }
-            systemPairChecked(source, target, status)
+            let status = await composition.systemStatus(pair.source, pair.target)
+            guard let self, !Task.isCancelled, !closed else { return }
+            carryOut(rule.handle(.systemPairChecked(token: token, Self.answer(status))))
         }
-    }
-
-    private func systemPairChecked(_ source: Language, _ target: Language, _ status: SystemPairStatus) {
-        switch status {
-        case .unsupported:
-            showSystemUnsupported(source, target)
-        case .supported:
-            showNeedsDownload(source, target)
-        case .installed where !systemRetrySpent:
-            // Downloaded since the engine asked: tried again once.
-            systemRetrySpent = true
-            languagesArrived(source)
-        case .installed:
-            // Said installed again, and the engine still finds them missing: no loop.
-            showNeedsDownload(source, target)
-        }
-    }
-
-    private func showNeedsDownload(_ source: Language, _ target: Language) {
-        needsDownloadPair = SystemDownloadRequest(source: source, target: target)
-        setBanner(.needsDownload(message: Self.needsDownloadText(source, target)))
-    }
-
-    /// Listed by the system, but not a pair this device translates: its sheet could never succeed.
-    private func showSystemUnsupported(_ source: Language, _ target: Language) {
-        needsDownloadPair = nil
-        let pair = "\(source.code.uppercased())→\(target.code.uppercased())"
-        let name = TranslationProvider.system.displayName
-        setBanner(.failed(
-            message: "\(name) doesn't support \(pair) on this device — tap Switch translator",
-            short: "\(name) doesn't support \(pair)", persistent: true))
-    }
-
-    /// System's languages for a pair with `language` in it are here: the engine translates what
-    /// waited for them (the segment's error and the paragraphs noted for `language` alike).
-    private func languagesArrived(_ language: Language) {
-        keepBannerThroughRelaunch = false
-        retryAsked = true
-        engineRetries += 1
-        send { await $0.languageReady(language) }
-    }
-
-    /// The languages by their English names, as the untranslated banner names them ("German", not
-    /// the endonym `displayName`).
-    static func needsDownloadText(_ source: Language, _ target: Language) -> String {
-        let names = (ParagraphNoteView.languageName(source.code), ParagraphNoteView.languageName(target.code))
-        return "System translation needs the \(names.0) and \(names.1) languages — tap Download"
     }
 
     /// The fallback strip's text (`ReaderChrome.kt` `fallbackNoticeText`): language codes upper-cased,
@@ -953,17 +794,6 @@ final class ReaderTranslationModel {
         case .engineUnavailable:
             "\(requested.displayName) isn't available on this device — translated by \(servedBy.displayName)"
         }
-    }
-
-    private func setBanner(_ value: Banner) {
-        preparingTimer?.cancel()
-        preparingTimer = nil
-        switch value {
-        case .preparing, .failed, .needsDownload: readerFailing = true
-        case .none, .translating: break
-        }
-        if banner != value { didChangeBanner?(value) }
-        banner = value
     }
 
     private static func translatedCount(_ update: TranslationUpdate) -> Int {
