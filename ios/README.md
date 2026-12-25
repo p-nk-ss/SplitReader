@@ -371,7 +371,7 @@ picker itself). While a persistent failure's card or System's needs-download car
 `Banner.isPersistent`: a Retry brings the same answer back), the bars do not hide by themselves,
 however they came to be shown (the pill or a tap on the page; a tap still hides them); when the card
 goes (another translator, a successful retry, the languages downloaded, another language) their
-3.5 s start again (`ReaderBars.holdsBars`; the user's answers of 2026-12-23 and 2026-12-24 for the
+3.5 s start again (`ReaderBars.bannerChanged` reads `Banner.isPersistent`; the user's answers of 2026-12-23 and 2026-12-24 for the
 needs-download card). A failure Retry may cure leaves the 3.5 s as before. System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
 paragraphs are translated with no second tap. When another engine answered than the one chosen, a

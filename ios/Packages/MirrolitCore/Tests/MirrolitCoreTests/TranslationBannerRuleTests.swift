@@ -123,11 +123,13 @@ import Testing
     /// Today's model: its timer ends by itself when the model's state has left `downloadingModel`
     /// for a state that writes no banner (`.partial`, `.fallbackNotice`, `.needsDownload`), and it
     /// counts as running until the next banner write: no new delay starts before that write.
-    @Test("a delay that ended by itself on a state without a banner starts no new one until the next banner write")
-    func delayEndedBySilentState() throws {
+    @Test("a delay that ended by itself on a state without a banner starts no new one until the next banner write",
+          arguments: [TranslationState.partial(index: 0, text: "t", note: nil),
+                      .fallbackNotice(requested: .system, servedBy: .bergamot, reason: .unsupportedPair)])
+    func delayEndedBySilentState(silent: TranslationState) throws {
         var rule = Rule()
         let token = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
-        rule.handle(Self.state(.partial(index: 0, text: "t", note: nil)))
+        #expect(rule.handle(Self.state(silent)) == [], "a silent state wrote a banner")
         #expect(rule.handle(.preparingDelayElapsed(token: token, engineNow: .downloadingModel(nil))) == [])
         #expect(rule.banner == .none)
 
@@ -184,6 +186,18 @@ import Testing
         #expect(rule.handle(.foregrounded) == [.askEngine(.retry)])
         #expect(rule.handle(Self.state(Self.transient)) == [.banner(.none), .askEngine(.retry)])
         #expect(rule.handle(Self.state(Self.transient)) == [.banner(Self.shownTransient)])
+    }
+
+    @Test("a second trip to the background before the flag is spent: away again, a failure is hidden and not retried; the real return retries")
+    func secondTripAway() {
+        var rule = Rule()
+        rule.handle(Self.state(.translating(0)))
+        rule.handle(.backgrounded)
+        #expect(rule.handle(.foregrounded) == [.askEngine(.retry)])
+        rule.handle(.backgrounded)
+
+        #expect(rule.handle(Self.state(Self.transient)) == [.banner(.none)], "a failure while away again was retried")
+        #expect(rule.handle(.foregrounded) == [.askEngine(.retry)], "the second return asks the engine to retry")
     }
 
     @Test("after the background, a new translation clears the flag: a later failure shows at once")

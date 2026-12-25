@@ -655,6 +655,7 @@ final class FakeSystemBackend: SystemTranslationBackend {
     let downloads = DebugSystemDownloads()
     private let state = Mutex((unsupported: false, statuses: [String]()))
     private let held = Mutex<AsyncGate?>(nil)
+    private let answered = Mutex(0)
 
     init(log: EventLog = EventLog()) {
         self.log = log
@@ -670,6 +671,9 @@ final class FakeSystemBackend: SystemTranslationBackend {
         get { state.withLock { $0.unsupported } }
         set { state.withLock { $0.unsupported = newValue } }
     }
+
+    /// How many `status` calls have returned their answer (any pair).
+    var statusAnswers: Int { answered.withLock { $0 } }
 
     /// How many times `status` was asked for `source` → `target`.
     func statusCalls(_ source: Language, _ target: Language) -> Int {
@@ -688,6 +692,7 @@ final class FakeSystemBackend: SystemTranslationBackend {
             return state.unsupported
         }
         if let hold = statusHold { await hold.wait() }
+        defer { answered.withLock { $0 += 1 } }
         if unsupported { return .unsupported }
         return await DebugSystemBackend(downloads: downloads).status(source, target)
     }

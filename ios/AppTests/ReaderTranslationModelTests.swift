@@ -1059,7 +1059,9 @@ struct ReaderTranslatorTests {
 
             model.receive(TranslationUpdate(state: .translating(30)))
             gate.open()
-            await settle(.milliseconds(100))
+            // The held answer has returned; its task's hop to the main actor comes next (FIFO).
+            await eventually { rig.system.statusAnswers == 1 }
+            for _ in 0..<20 { await Task.yield() }
 
             #expect(model.banner == .translating(30))
             rig.system.statusHold = nil
