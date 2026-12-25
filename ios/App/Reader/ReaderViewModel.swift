@@ -321,6 +321,8 @@ final class ReaderViewModel {
         if appActivity.phase == .background { fresh.backgrounded() }
         let place = position
         let task = Task { [weak self, fresh] in
+            // Closed before this task ran: `bookLoaded` would open it again.
+            guard !fresh.isClosed else { return }
             await fresh.bookLoaded(book, at: place)
             self?.reopened(fresh)
         }
@@ -525,7 +527,8 @@ final class ReaderViewModel {
             // here (then `shown` reopens nothing), so the language is known on this path too.
             if closedAtStart { replaceClosedTranslation() }
             // The language is known before the list first shows: no one-column flash, no re-layout.
-            await translation?.bookLoaded(content.book, at: saved)
+            // A translation closed during this load stays closed (`bookLoaded` would open it again).
+            if translation?.isClosed == false { await translation?.bookLoaded(content.book, at: saved) }
             if Task.isCancelled {
                 // The screen went while the language was detected: the engine must not run on.
                 translation?.close()

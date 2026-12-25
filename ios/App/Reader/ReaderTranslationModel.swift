@@ -24,6 +24,26 @@ import Observation
 ///   the app is active, it starts again at most once per tap.
 /// - After `close` nothing of the engine is read any more and no download runs.
 ///
+/// Open and close (a tab switch under the reader closes it; the return opens the same model
+/// again): every open has its own engine (`composition.makeEngine()`, with its use case and the
+/// selection translator over it) and its own call queue; `close` shuts that engine down and ends its
+/// queue, and nothing is ever sent to it again. `bookLoaded` on a closed model opens it again
+/// (`isClosed` is true between the two). While it reopens (from that call until its engine opens)
+/// it behaves as during its first open, with the book it already has:
+/// - kept: a word selection, a paragraph's "Download and translate", a source or target choice, a
+///   translator choice (through the settings), the list's visible range and a jump — the new engine
+///   starts at the model's own `position` with its last visible range, which it keeps across the
+///   close (the first open starts at the position `bookLoaded` is given);
+/// - no-ops: a chapter fill (no engine open yet), System's banner Download (no card shows); Retry
+///   (no banner shows) reaches the new engine before its open and changes nothing.
+/// The snapshot shown when it closed stays on screen until the new engine's open hides it (an open
+/// is a reset), when the source, target and translator are those of the close; otherwise it goes at
+/// once (the source and target are read again from the preferences when the reopen begins; another
+/// translator, when the settings' first value arrives, resets as any provider change does). The
+/// banner rule starts again fresh (`.opened`); a download cancelled at the close is not resumed by
+/// itself (its `.part` resumes on the next tap); the app's activity is the caller's to tell again
+/// (a reopen begins with the app taken as active).
+///
 /// The translator (Plan 2C; reader notes §6.3 item 5, core notes §13): `provider` follows the
 /// settings' `configUpdates()` (Offline HQ until the first value; a book opens only once that value
 /// is here). A changed `current` reaches the engine through `settingsChanged`, which discards the old
@@ -162,14 +182,16 @@ final class ReaderTranslationModel {
     @ObservationIgnored private let preferences: any ReadingPreferences
     @ObservationIgnored private let appearance: LiveAppearance
     @ObservationIgnored private let clock: any Clock<Duration>
-    @ObservationIgnored private let engine: ReaderTranslationEngine
-    @ObservationIgnored private let useCase: TranslateTextUseCase
-    @ObservationIgnored private let calls: AsyncStream<@Sendable (ReaderTranslationEngine) async -> Void>.Continuation
+    /// This open's engine, its use case and its call queue (new at every open; the closed one's
+    /// queue has ended).
+    @ObservationIgnored private var engine: ReaderTranslationEngine
+    @ObservationIgnored private var useCase: TranslateTextUseCase
+    @ObservationIgnored private var calls: AsyncStream<@Sendable (ReaderTranslationEngine) async -> Void>.Continuation
     @ObservationIgnored private var callsConsumer: Task<Void, Never>?
     /// Translates the selection through the engine's own use case (one request per long press and
     /// per handle release); its state is mirrored into `selection`. Used only by the selection
-    /// extension.
-    @ObservationIgnored let selectionTranslator: SelectionTranslator
+    /// extension. New with every open's use case.
+    @ObservationIgnored private(set) var selectionTranslator: SelectionTranslator
     /// Finds the pressed word in a Chinese or Japanese paragraph (the list's `wordTokenizer` does the
     /// same); tests put a scripted one here.
     @ObservationIgnored var wordTokenizer: any WordTokenizer = SystemWordTokenizer()
@@ -178,6 +200,11 @@ final class ReaderTranslationModel {
     @ObservationIgnored private var following = 0
     @ObservationIgnored private var follower: Task<Void, Never>?
     @ObservationIgnored private var appearanceTask: Task<Void, Never>?
+    /// The appearance and settings followers' generation (one per open): an older one acts no more,
+    /// and only the latest settings follower's end counts as `configFollowEnded`.
+    @ObservationIgnored private var configGeneration = 0
+    /// The settings have given a value since this open began (`bookLoaded` waits for one).
+    @ObservationIgnored private var configArrived = false
     /// The rule's preparing delay and System check, run here (the rule has no clock and no task).
     @ObservationIgnored private var preparingTimer: Task<Void, Never>?
     @ObservationIgnored private var systemCheck: Task<Void, Never>?
@@ -185,6 +212,11 @@ final class ReaderTranslationModel {
     @ObservationIgnored private var book: Book?
     @ObservationIgnored private var engineOpen = false
     @ObservationIgnored private var closed = false
+    /// The open the engine follower belongs to (one follower started per open by `bookLoaded`).
+    @ObservationIgnored private var followedOpen = 0
+    /// The source and target when the model closed: a reopen with the same keeps the snapshot on
+    /// screen until its engine opens (another translator resets through `configChanged`).
+    @ObservationIgnored private var closedWith: (source: Language?, target: Language)?
     /// The last engine snapshot, and its state as the banner last saw it.
     @ObservationIgnored private var update = TranslationUpdate()
     /// The top paragraph as last reported (the engine re-opens there after a source change).
@@ -213,6 +245,11 @@ final class ReaderTranslationModel {
     @ObservationIgnored private var resetToken = 0
 
     // For tests.
+    /// How many opens `bookLoaded` has begun (the first and every reopen).
+    @ObservationIgnored private(set) var opens = 0
+    /// An open is under way (from `bookLoaded`'s start until it returns); `untilOpened` waits for it.
+    @ObservationIgnored private var opening = false
+    @ObservationIgnored private var openWaiters: [CheckedContinuation<Void, Never>] = []
     /// How many times the model asked the engine to retry (or, for System, to take its languages).
     @ObservationIgnored private(set) var engineRetries = 0
     /// How many engine followers have ended.
@@ -223,9 +260,8 @@ final class ReaderTranslationModel {
     @ObservationIgnored var didPublish: ((TranslationSnapshot) -> Void)?
     /// The reader's view model hears every write of `banner` here (old, new), in the same turn and
     /// in order, equal writes and the close's included. Set once per model, by the reader's view model
-    /// (`ReaderViewModel.listen(to:)`: for the model it makes at init, and for a fresh one it makes
-    /// on a return); a listener must not write `selection` or `banner` (it runs inside their
-    /// `didSet`).
+    /// (`ReaderViewModel.listen(to:)`, for the model it makes at init: the same model serves every
+    /// open); a listener must not write `selection` or `banner` (it runs inside their `didSet`).
     @ObservationIgnored var onBannerChange: ((_ old: Banner, _ new: Banner) -> Void)?
     /// The reader's view model hears every write of `selection` here (old, new), in the same turn
     /// and in order. Set once per model, by the reader's view model (`ReaderViewModel.listen(to:)`);
@@ -241,8 +277,14 @@ final class ReaderTranslationModel {
     /// main-actor turn: what is shown at that moment is what the reader sees with the new provider).
     @ObservationIgnored var didChangeProvider: ((TranslationProvider) -> Void)?
     var isClosed: Bool { closed }
-    /// The engine's snapshots (they end once the engine has shut down).
+    /// This open's engine's snapshots (they end once that engine has shut down).
     var engineUpdates: AsyncStream<TranslationUpdate> { engine.updates() }
+
+    /// For tests: returns once no open is under way (the last `bookLoaded` has returned).
+    func untilOpened() async {
+        guard opening else { return }
+        await withCheckedContinuation { openWaiters.append($0) }
+    }
 
     /// `settings`: tests pass their own (one that holds a write); the app passes none and the
     /// composition's are used.
@@ -263,25 +305,42 @@ final class ReaderTranslationModel {
             if let settings { return settings }
             return await composition.settings
         }
+        (calls, callsConsumer) = Self.queue(for: engine)
+        startFollowingSettings()
+        wireSelectionTranslator()
+    }
+
+    /// The engine call queue of one open: calls reach `engine` in the order sent, until it ends.
+    private static func queue(for engine: ReaderTranslationEngine) -> (
+        AsyncStream<@Sendable (ReaderTranslationEngine) async -> Void>.Continuation, Task<Void, Never>
+    ) {
         let (stream, continuation) = AsyncStream.makeStream(of: (@Sendable (ReaderTranslationEngine) async -> Void).self)
-        calls = continuation
-        callsConsumer = Task { [engine] in
-            for await call in stream { await call(engine) }
-        }
+        return (continuation, Task { for await call in stream { await call(engine) } })
+    }
+
+    /// Follows the appearance and the settings (at init and at every reopen; `close` cancels both).
+    private func startFollowingSettings() {
+        configArrived = false
+        configFollowEnded = false
+        configGeneration += 1
+        let generation = configGeneration
         appearanceTask = Task { [weak self, appearance] in
             for await value in Observations({ appearance.value }) {
-                guard let self else { return }
+                guard let self, generation == configGeneration else { return }
                 appearanceChanged(value)
             }
         }
         configFollower = Task { [weak self, settings = self.settings] in
-            defer { self?.configFollowEnded = true }
+            defer { if self?.configGeneration == generation { self?.configFollowEnded = true } }
             let updates = await settings.value.configUpdates()
             for await value in updates {
-                guard let self, !closed else { return }
+                guard let self, !closed, generation == configGeneration else { return }
                 configChanged(value)
             }
         }
+    }
+
+    private func wireSelectionTranslator() {
         selectionTranslator.onChange = { [weak self] in self?.selection = $0 }
         selectionTranslator.readerDownload = { [weak self] source, target in
             self?.readerDownloadProgress(source, target)
@@ -303,20 +362,35 @@ final class ReaderTranslationModel {
     /// The book is loaded and the list will start at `position`: detects its language (off the main
     /// actor), picks the source and the target (never the book's own language), and opens the
     /// engine when there is a language to translate from — with the settings' provider, once their
-    /// first value is here.
+    /// first value is here. On a closed model it opens it again (the type's notes): the reopen
+    /// begins before the first suspension, and the engine starts at the model's own position.
     func bookLoaded(_ book: Book, at position: ReadingPosition) async {
-        guard !closed else { return }
+        let reopens = closed && self.book != nil
+        if closed { reopen() }
+        opens += 1
+        let open = opens
+        opening = true
+        defer { openEnded(open) }
+        // An open starts where the list will; a reopen of the book it has keeps the model's own place
+        // (a jump or a scroll since the close, or during the reopen, is where it is).
+        if !reopens { self.position = position }
         let detector = composition.detector
         let detection = await Task.detached(priority: .userInitiated) {
             await DetectBookLanguageUseCase(detector: detector)(book)
         }.value
         await firstConfig()
-        guard !closed else { return }
-        // A selection (or a handle drag the list cut short: it sends no drag end) is in the old
-        // book's text.
-        clearSelection()
+        guard !closed, open == opens else { return }
+        if reopens {
+            // A selection made while it reopened is in this book's text: kept. What the closed engine
+            // translated is never compared with the new engine's states ("more translations than
+            // before"); the open below hides it anyway.
+            update = TranslationUpdate()
+        } else {
+            // A selection (or a handle drag the list cut short: it sends no drag end) is in the old
+            // book's text.
+            clearSelection()
+        }
         self.book = book
-        self.position = position
         self.detection = detection
         let chosen = preferences.getSourceLanguage(uri)
         chosenSource = chosen
@@ -327,6 +401,41 @@ final class ReaderTranslationModel {
         modelStatus = .unknown
         startFollowingEngine()
         if let source { openEngine(book, source) }
+        publish()
+    }
+
+    /// The open that began as `open` has returned (or given way to a later one).
+    private func openEnded(_ open: Int) {
+        guard open == opens else { return }
+        opening = false
+        let waiting = openWaiters
+        openWaiters = []
+        waiting.forEach { $0.resume() }
+    }
+
+    /// A closed model opens again (the synchronous start of `bookLoaded`): a new engine and queue,
+    /// the appearance and the settings followed again, the rule fresh, the languages read again; the
+    /// snapshot kept only for the same source, target and translator (D10).
+    private func reopen() {
+        closed = false
+        (engine, useCase) = composition.makeEngine()
+        selectionTranslator = SelectionTranslator(translateText: useCase)
+        wireSelectionTranslator()
+        (calls, callsConsumer) = Self.queue(for: engine)
+        startFollowingSettings()
+        paneVisible = appearance.value.showTranslation
+        appActive = true
+        carryOut(rule.handle(.opened))
+        if book != nil {
+            let chosen = preferences.getSourceLanguage(uri)
+            chosenSource = chosen
+            source = chosen ?? Self.supported(detection)
+            target = Self.targetFor(source, preferences.getTargetLanguage())
+        } else {
+            target = preferences.getTargetLanguage()
+        }
+        if let was = closedWith, was.source != source || was.target != target { update = TranslationUpdate() }
+        closedWith = nil
         publish()
     }
 
@@ -557,6 +666,7 @@ final class ReaderTranslationModel {
     /// downloads forgotten, `notifyEngineSettings`).
     private func configChanged(_ value: TranslatorConfigState) {
         config = value
+        configArrived = true
         let waiting = configWaiters
         configWaiters = []
         waiting.forEach { $0.resume() }
@@ -575,9 +685,9 @@ final class ReaderTranslationModel {
         didChangeProvider?(provider)
     }
 
-    /// Returns once the settings' first value is here (or the model closed).
+    /// Returns once the settings have given a value since this open began (or the model closed).
     private func firstConfig() async {
-        guard config == nil, !closed else { return }
+        guard !configArrived, !closed else { return }
         await withCheckedContinuation { configWaiters.append($0) }
     }
 
@@ -615,11 +725,12 @@ final class ReaderTranslationModel {
         resumeCutDownloads()
     }
 
-    /// The reader has gone: the engine shuts down, downloads are cancelled, the engine's later
-    /// states are ignored. Once.
+    /// The reader has gone: the engine shuts down, downloads are cancelled (and forgotten), the
+    /// engine's later states are ignored. Once per open; `bookLoaded` opens the model again.
     func close() {
         guard !closed else { return }
         closed = true
+        closedWith = (source, target)
         engineOpen = false
         // No lookup outlives the reader.
         clearSelection()
@@ -631,9 +742,11 @@ final class ReaderTranslationModel {
         let waiting = configWaiters
         configWaiters = []
         waiting.forEach { $0.resume() }
-        for job in downloadJobs.values { job.task.cancel() }
-        downloadJobs = [:]
-        cutDownloads = []
+        forgetDownloads()
+        // A reset the closed engine never answered: its translations are in an old language.
+        resetToken += 1
+        if awaitingReset { update = TranslationUpdate() }
+        awaitingReset = false
         calls.yield { await $0.shutdown() }
         calls.finish()
         // The banner goes (through the one write), the timer and the System check are cancelled.
@@ -698,7 +811,8 @@ final class ReaderTranslationModel {
     /// Follows the engine's snapshots. `afterReset`: the reset this subscription's first value
     /// answers.
     private func startFollowingEngine(afterReset token: Int? = nil) {
-        if token == nil, following > 0 { return }
+        if token == nil, followedOpen == opens { return }
+        followedOpen = opens
         following += 1
         let generation = following
         let updates = engine.updates()

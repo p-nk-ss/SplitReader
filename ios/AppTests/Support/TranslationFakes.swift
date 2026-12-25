@@ -343,6 +343,12 @@ final class HeldDetector: LanguageDetector {
     }
 
     private let state = Mutex(State())
+    /// The language every book sample is identified as (`MarkerDetector.book`), nil for the markers.
+    private let book: String?
+
+    init(book: String? = nil) {
+        self.book = book
+    }
 
     var hold: AsyncGate? {
         get { state.withLock { $0.hold } }
@@ -357,7 +363,7 @@ final class HeldDetector: LanguageDetector {
             return state.hold
         }
         await hold?.wait()
-        return await MarkerDetector().identify(text)
+        return await MarkerDetector(book: book).identify(text)
     }
 
     func identifyConfident(_ text: String) async -> String? { await MarkerDetector().identifyConfident(text) }
