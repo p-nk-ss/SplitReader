@@ -56,8 +56,7 @@ struct AlmanacScreenTests {
         let wordRepository = FakeSavedWordRepository()
         wordRepository.seed(words)
         return AlmanacViewModel(
-            sessions: sessionRepository, words: wordRepository, now: { now }, calendar: { utcCalendar },
-            restartPause: {})
+            sessions: sessionRepository, words: wordRepository, now: { now }, calendar: { utcCalendar })
     }
 
     /// Hosts the screen at `size`; `regular` sets the horizontal size class to regular.
@@ -164,8 +163,7 @@ struct AlmanacScreenTests {
         let wordRepository = FakeSavedWordRepository()
         wordRepository.deferStreams = true
         let viewModel = AlmanacViewModel(
-            sessions: sessionRepository, words: wordRepository, now: { Self.now }, calendar: { utcCalendar },
-            restartPause: {})
+            sessions: sessionRepository, words: wordRepository, now: { Self.now }, calendar: { utcCalendar })
         try await Self.withScreen(viewModel) { tree in
             await tree.settle { _ in tree.element("almanac_range") != nil }
             await tree.settle(passes: 20)
@@ -462,7 +460,7 @@ struct AlmanacScreenTests {
         let clock = ManualMillis(Self.now)
         let viewModel = AlmanacViewModel(
             sessions: sessionRepository, words: FakeSavedWordRepository(), now: { clock.now },
-            calendar: { utcCalendar }, restartPause: {})
+            calendar: { utcCalendar })
         let phase = Phase()
         let preferences = FakeReadingPreferences()
         let screen = AlmanacScreen(viewModel: viewModel, appearance: LiveAppearance(preferences: preferences))
