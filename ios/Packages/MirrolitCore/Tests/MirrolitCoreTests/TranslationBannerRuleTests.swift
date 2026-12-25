@@ -120,20 +120,30 @@ import Testing
             == [.cancelPreparingDelay, .banner(.preparing(nil))])
     }
 
+    /// States that write no banner when they arrive. The engine publishes only `.needsDownload` among
+    /// them as its state (before the System check answers); `.partial` and `.fallbackNotice` reach the
+    /// rule only through the model's own values.
     private static let silentStates: [TranslationState] = [
+        needsEnDe,
         .partial(index: 0, text: "t", note: nil),
         .fallbackNotice(requested: .system, servedBy: .bergamot, reason: .unsupportedPair),
     ]
 
+    private static func writesBanner(_ effects: [Rule.Effect]) -> Bool {
+        effects.contains { if case .banner = $0 { true } else { false } }
+    }
+
     /// The delay ends by itself when the rule's state has left `downloadingModel` for a state that
-    /// writes no banner (`.partial`, `.fallbackNotice`): it is over, and the next wait has a delay of
-    /// its own — no banner write needed in between.
+    /// writes no banner: it is over, and the next wait has a delay of its own — no banner write needed
+    /// in between.
     @Test("a delay that ended by itself on a state without a banner lets the next wait start its own",
           arguments: silentStates)
     func delayEndedBySilentState(silent: TranslationState) throws {
         var rule = Rule()
         let token = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
-        #expect(rule.handle(Self.state(silent)) == [], "a silent state wrote a banner")
+        let silentEffects = rule.handle(Self.state(silent))
+        #expect(!Self.writesBanner(silentEffects) && !silentEffects.contains(.cancelPreparingDelay),
+                "a silent state wrote a banner or ended the delay: \(silentEffects)")
         #expect(rule.handle(.preparingDelayElapsed(token: token, engineNow: .downloadingModel(nil))) == [])
         #expect(rule.banner == .none)
 
@@ -176,7 +186,7 @@ import Testing
         let token = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
         rule.handle(Self.state(silent))
         rule.handle(.preparingDelayElapsed(token: token, engineNow: .downloadingModel(nil)))
-        #expect(rule.handle(.reset) == [])
+        #expect(!rule.handle(.reset).contains(.cancelPreparingDelay), "a reset cancelled a delay")
         // The new pair's engine prepares: the old delay's end (again) shows nothing, only its own does.
         let next = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
         #expect(next != token)

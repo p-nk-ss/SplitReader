@@ -1003,24 +1003,48 @@ struct ReaderTranslationModelTests {
         }
     }
 
-    /// A model whose chapter 0 showed paragraphs 0…2 translated (`atClose`, put in through the
+    @Test("an engine snapshot that arrives before the open's reset is answered does not take a kept row away")
+    func keptRowsSurviveTheResetWindow() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let book = TranslationBooks.numbered(10)
+            let model = await rig.opened(book)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { model.snapshot.text(0, 4) == "[en-de]c0p4" }
+            await settle()
+            model.close()
+            let published = Published(model)
+
+            await model.bookLoaded(book, at: .START)
+            // Same turn: the open's reset is sent, not answered; the model shows nothing of the engine.
+            // A snapshot of the first follower that already translates row 0 (the cache answered fast).
+            model.receive(TranslationUpdate(translations: [0: ["[en-de]c0p0"]], state: .translating(20)))
+
+            #expect(model.snapshot.text(0, 0) == "[en-de]c0p0", "row 0 shows the placeholder in the reset window")
+            #expect(published.showing(0, 0, other: "[en-de]c0p0").isEmpty, "\(published.showing(0, 0, other: "[en-de]c0p0"))")
+        }
+    }
+
+    /// A model whose chapter 0 showed paragraphs 0…2 translated (or `atClose`, put in through the
     /// model's own `receive`, the engine idle) when it closed, with the list moved to chapter 2 while
-    /// it was closed: the reopened engine works only there and never answers for chapter 0.
+    /// it was closed: the reopened engine works only there and never answers for chapter 0 (checked).
     private static func reopenedFarAway(
-        _ rig: TranslationRig, atClose: TranslationUpdate? = nil
+        _ rig: TranslationRig, atClose: TranslationUpdate? = nil, target: Language = .german
     ) async throws -> ReaderTranslationModel {
         let book = TranslationBooks.numbered(10, 10, 30)
+        let pair = "[en-\(target.code)]"
         let model = await rig.opened(book)
         model.visibleRange(Self.at(0, 0), Self.at(0, 2))
-        await eventually { model.snapshot.text(0, 2) == "[en-de]c0p2" }
+        await eventually { model.snapshot.text(0, 2) == "\(pair)c0p2" }
         await settle()
         if let atClose { model.receive(atClose) }
         model.close()
         model.visibleRange(Self.at(2, 20), Self.at(2, 22))
         await model.bookLoaded(book, at: .START)
-        await eventually { model.snapshot.text(2, 22) == "[en-de]c2p22" }
+        let engine = EngineWatch(model)
+        await eventually { model.snapshot.text(2, 22) == "\(pair)c2p22" }
         await settle()
-        try #require(model.snapshot.text(2, 22) == "[en-de]c2p22", "precondition: the new engine translates chapter 2")
+        try #require(model.snapshot.text(2, 22) == "\(pair)c2p22", "precondition: the new engine translates chapter 2")
+        try #require(!(0..<10).contains { engine.translated(0, $0) }, "precondition: the new engine never reached chapter 0")
         return model
     }
 
@@ -1087,18 +1111,58 @@ struct ReaderTranslationModelTests {
         }
     }
 
-    @Test("only rows that showed a translation at the close are kept (with a translated-from note); the others show the placeholder")
-    func onlyTranslatedRowsKept() async throws {
+    @Test("rows that showed a final state at the close are kept with their notes (shown as they are too); placeholder rows show it")
+    func finalRowsKept() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let atClose = TranslationUpdate(
-                translations: [0: ["a0", "a1", "a2", "", ""]],
-                notes: [0: [1: .translatedFrom(.french), 4: .needsModel(.german, .bergamot)]])
+                translations: [0: ["a0", "a1", "a2", "", "", ""]],
+                notes: [0: [1: .translatedFrom(.french), 4: .needsModel(.german, .bergamot), 5: .original("fr")]])
             let model = try await Self.reopenedFarAway(rig, atClose: atClose)
 
             #expect(model.snapshot.text(0, 0) == "a0")
             #expect(model.snapshot.column(0, 1, original: "c0p1") == .text("a1", note: .translatedFrom(.french), download: nil))
             #expect(model.snapshot.column(0, 3, original: "c0p3") == .placeholder, "an untranslated row was kept")
-            #expect(model.snapshot.column(0, 4, original: "c0p4") == .placeholder, "a row shown as it is was kept")
+            #expect(model.snapshot.column(0, 4, original: "c0p4") == .text("c0p4", note: .needsModel(.german, .bergamot), download: nil),
+                    "a row with its download button flashed")
+            #expect(model.snapshot.column(0, 5, original: "c0p5") == .text("c0p5", note: .original("fr"), download: nil),
+                    "a row shown as it is flashed")
+
+            // The engine's note gives way like a text does.
+            model.receive(TranslationUpdate(notes: [0: [5: .translatedFrom(.french)]]))
+            #expect(model.snapshot.note(0, 5) == .translatedFrom(.french))
+        }
+    }
+
+    @Test("a kept download button downloads for the engine its note names, as the real one does")
+    func keptDownloadButtonActsAsTheRealOne() async throws {
+        try await withTranslationRig(preferences: Self.preferences(.french)) { rig in
+            // A note for System while the reader uses Offline HQ: the tap must go to System's sheet.
+            let atClose = TranslationUpdate(
+                translations: [0: ["a0", "", ""]], notes: [0: [1: .needsModel(.german, .system)]])
+            let model = try await Self.reopenedFarAway(rig, atClose: atClose, target: .french)
+            try #require(model.snapshot.note(0, 1) == .needsModel(.german, .system), "precondition: the button is kept")
+            try #require(model.provider == .bergamot)
+
+            model.download(.german)
+            #expect(model.systemDownloadRequest == SystemDownloadRequest(source: .german, target: .french),
+                    "the kept button downloaded for another engine")
+            #expect(!rig.log.all.contains { $0.hasPrefix("fetch model.deen") }, "an Offline HQ pack was fetched")
+        }
+    }
+
+    @Test("a language change after the reopen drops the rows the engine never reached")
+    func resetAfterReopenDropsFarRows() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = try await Self.reopenedFarAway(rig)
+            try #require(model.snapshot.text(0, 0) == "[en-de]c0p0", "precondition: kept")
+
+            model.setTargetLanguage(.french)
+            await eventually { model.snapshot.text(2, 22) == "[en-fr]c2p22" }
+            await settle()
+
+            for p in 0...2 {
+                #expect(model.snapshot.column(0, p, original: "c0p\(p)") == .placeholder, "paragraph \(p) kept under another target")
+            }
         }
     }
 
@@ -1116,7 +1180,8 @@ struct ReaderTranslationModelTests {
             await settle()
 
             #expect(model.snapshot.text(0, 0) == "X0", "what the second close showed was not kept")
-            #expect(model.snapshot.column(0, 1, original: "c0p1") == .placeholder, "the first close's text came back")
+            #expect(model.snapshot.column(0, 1, original: "c0p1") == .text("c0p1", note: .original("fr"), download: nil),
+                    "the first close's text came back")
             #expect(model.snapshot.text(0, 2) == "[en-de]c0p2", "a row the second close showed was not kept")
         }
     }

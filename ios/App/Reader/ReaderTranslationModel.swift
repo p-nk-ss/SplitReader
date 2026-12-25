@@ -40,23 +40,24 @@ import Observation
 /// is a reset), when the source, target and translator are those of the close; otherwise it goes at
 /// once (the source and target are read again from the preferences when the reopen begins; another
 /// translator, when the settings' first value arrives, resets as any provider change does). Kept
-/// rows (`kept`, 2026-12-25): the rows that showed a translated text at the close (a text with no
-/// note or a translated-from one, with that note) are taken from the snapshot of that close and,
-/// after the open hid the rest, keep showing while the new engine has nothing for them (no text, no
-/// note). A row goes for good once the engine reports a text or a note for it; every row goes at a
-/// failure from the engine (`.error`, `.needsDownload`), at any other reset (a source, target,
-/// translator or key change, the reopen's changed pair), and at a close, which takes the rows of its
-/// own snapshot for the next return. Rows with no kept text show the placeholder as before. Only the
-/// list's snapshot reads them: the banner, the rule's "more translations" and the downloads follow
-/// the engine alone. The banner rule starts again fresh (`.opened`); a download cancelled at the
+/// rows (`kept`, 2026-12-25): the rows that showed a final state at the close — a translated text
+/// (with its translated-from note, if any) or a row shown as it is (an `original` note, or a
+/// `needsModel` note with its download button) — are taken from the snapshot of that close and, after
+/// the open hid the rest, keep showing while the new engine has nothing for them (no text, no note).
+/// A row goes for good once the engine, its reset answered, reports a text or a note for it; every
+/// row goes at a failure from the engine (`.error`, `.needsDownload`), at any other reset (a source,
+/// target, translator or key change, the reopen's changed pair), and at a close, which takes the rows
+/// of its own snapshot for the next return. Rows that showed the placeholder show it as before. A
+/// kept download button downloads for the engine its note names (`noteProvider` reads kept notes
+/// too), as the real one does. The banner, the rule's "more translations" and the fallback strip
+/// follow the engine alone. The banner rule starts again fresh (`.opened`); a download cancelled at the
 /// close is not resumed by itself (its `.part` resumes on the next tap); the app's activity is the
 /// caller's to tell again (a reopen begins with the app taken as active). Until the settings' first
 /// value of the reopen arrives (a few main-actor hops) the translator is the one of the close: a
 /// word, a download or a source choice in that window goes to it once, then a changed translator
-/// clears and resets as any provider change does. A word selected while reopening in a paragraph
-/// shown as it is (an `original` or `needsModel` note) is dropped when the engine opens: the open
-/// hides those notes, so its lookup changes (`closeStaleSelection`); in an ordinary paragraph, or one
-/// whose translated-from note is kept, it is kept.
+/// clears and resets as any provider change does. A word selected while reopening keeps its lookup
+/// when the engine opens: the paragraph's note at the close is kept with the row
+/// (`closeStaleSelection` closes it only when the engine reports another lookup).
 ///
 /// The translator (Plan 2C; reader notes §6.3 item 5, core notes §13): `provider` follows the
 /// settings' `configUpdates()` (Offline HQ until the first value; a book opens only once that value
@@ -623,12 +624,13 @@ final class ReaderTranslationModel {
         }
     }
 
-    /// The engine `language`'s paragraphs were noted for (`.needsModel`), nil when none is.
+    /// The engine `language`'s paragraphs were noted for (`.needsModel`), nil when none is: the
+    /// engine's notes, then a kept row's (its button shows before the new engine has noted it, and
+    /// must download for the same engine as the real one).
     private func noteProvider(_ language: Language) -> TranslationProvider? {
-        for chapterNotes in update.notes.values {
-            for note in chapterNotes.values {
-                if case let .needsModel(noted, engine) = note, noted == language { return engine }
-            }
+        let kept = kept.values.flatMap { $0.values.compactMap(\.note) }
+        for note in update.notes.values.flatMap(\.values) + kept {
+            if case let .needsModel(noted, engine) = note, noted == language { return engine }
         }
         return nil
     }
@@ -996,23 +998,25 @@ final class ReaderTranslationModel {
 
     // MARK: - Kept rows (the type's notes)
 
-    /// A row kept across a return: its text and its translated-from note, if it had one.
+    /// A row kept across a return: its text and its note, if it had one.
     private struct KeptRow: Equatable {
         let text: String
         let note: ParagraphNote?
     }
 
-    /// The rows of `snapshot` that show a translated text: a text with no note, or a translated-from
-    /// one (a row shown as it is, or with none yet, is not kept).
+    /// The rows of `snapshot` that show a final state: a translated text (no note, or a translated-from
+    /// one), or a row shown as it is (an `original` or `needsModel` note, whatever its text). A row
+    /// with neither a text nor a note (the placeholder) is not kept.
     private static func keptRows(of snapshot: TranslationSnapshot) -> [Int: [Int: KeptRow]] {
         var rows: [Int: [Int: KeptRow]] = [:]
         for (chapter, texts) in snapshot.translations {
             for (paragraph, text) in texts.enumerated() where !text.isEmpty {
-                let note = snapshot.note(chapter, paragraph)
-                switch note {
-                case nil, .translatedFrom: rows[chapter, default: [:]][paragraph] = KeptRow(text: text, note: note)
-                case .original, .needsModel: break
-                }
+                rows[chapter, default: [:]][paragraph] = KeptRow(text: text, note: snapshot.note(chapter, paragraph))
+            }
+        }
+        for (chapter, notes) in snapshot.notes {
+            for (paragraph, note) in notes where rows[chapter]?[paragraph] == nil {
+                rows[chapter, default: [:]][paragraph] = KeptRow(text: snapshot.text(chapter, paragraph), note: note)
             }
         }
         return rows
@@ -1024,13 +1028,17 @@ final class ReaderTranslationModel {
     }
 
     /// The engine's snapshot `next` (always the reopened engine's: every other reset dropped the
-    /// rows): a failure drops every kept row; a row it has a text or a note for goes for good.
+    /// rows): a failure drops every kept row; a row it has a text or a note for goes for good — but
+    /// only once the open's reset is answered: until then `publish` shows nothing of the engine, so a
+    /// row answered by a snapshot of the first follower would show the placeholder. The subscription
+    /// that answers the reset delivers the engine's current snapshot first, so nothing is missed.
     private func pruneKept(_ next: TranslationUpdate) {
         guard !kept.isEmpty else { return }
         switch next.state {
         case .error, .needsDownload: return dropKept()
         default: break
         }
+        guard !awaitingReset else { return }
         for (chapter, rows) in kept {
             let texts = next.translations[chapter] ?? [], notes = next.notes[chapter] ?? [:]
             let answered = rows.keys.filter { p in
