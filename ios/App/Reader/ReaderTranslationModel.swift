@@ -39,15 +39,24 @@ import Observation
 /// The snapshot shown when it closed stays on screen until the new engine's open hides it (an open
 /// is a reset), when the source, target and translator are those of the close; otherwise it goes at
 /// once (the source and target are read again from the preferences when the reopen begins; another
-/// translator, when the settings' first value arrives, resets as any provider change does). The
-/// banner rule starts again fresh (`.opened`); a download cancelled at the close is not resumed by
-/// itself (its `.part` resumes on the next tap); the app's activity is the caller's to tell again
-/// (a reopen begins with the app taken as active). Until the settings' first value of the reopen
-/// arrives (a few main-actor hops) the translator is the one of the close: a word, a download or a
-/// source choice in that window goes to it once, then a changed translator clears and resets as any
-/// provider change does. A word selected while reopening in a paragraph that carries a note (another
-/// language, a missing pack) is dropped when the engine opens: the open hides the kept notes, so its
-/// lookup changes (`closeStaleSelection`); in an ordinary paragraph it is kept.
+/// translator, when the settings' first value arrives, resets as any provider change does). Kept
+/// rows (`kept`, 2026-12-25): the rows that showed a translated text at the close (a text with no
+/// note or a translated-from one, with that note) are taken from the snapshot of that close and,
+/// after the open hid the rest, keep showing while the new engine has nothing for them (no text, no
+/// note). A row goes for good once the engine reports a text or a note for it; every row goes at a
+/// failure from the engine (`.error`, `.needsDownload`), at any other reset (a source, target,
+/// translator or key change, the reopen's changed pair), and at a close, which takes the rows of its
+/// own snapshot for the next return. Rows with no kept text show the placeholder as before. Only the
+/// list's snapshot reads them: the banner, the rule's "more translations" and the downloads follow
+/// the engine alone. The banner rule starts again fresh (`.opened`); a download cancelled at the
+/// close is not resumed by itself (its `.part` resumes on the next tap); the app's activity is the
+/// caller's to tell again (a reopen begins with the app taken as active). Until the settings' first
+/// value of the reopen arrives (a few main-actor hops) the translator is the one of the close: a
+/// word, a download or a source choice in that window goes to it once, then a changed translator
+/// clears and resets as any provider change does. A word selected while reopening in a paragraph
+/// shown as it is (an `original` or `needsModel` note) is dropped when the engine opens: the open
+/// hides those notes, so its lookup changes (`closeStaleSelection`); in an ordinary paragraph, or one
+/// whose translated-from note is kept, it is kept.
 ///
 /// The translator (Plan 2C; reader notes §6.3 item 5, core notes §13): `provider` follows the
 /// settings' `configUpdates()` (Offline HQ until the first value; a book opens only once that value
@@ -222,6 +231,12 @@ final class ReaderTranslationModel {
     /// The source and target when the model closed: a reopen with the same keeps the snapshot on
     /// screen until its engine opens (another translator resets through `configChanged`).
     @ObservationIgnored private var closedWith: (source: Language?, target: Language)?
+    /// The rows of the last close's snapshot that showed a translated text (chapter → paragraph), shown
+    /// where the engine has nothing yet (the type's notes say when they go).
+    @ObservationIgnored private var kept: [Int: [Int: KeptRow]] = [:]
+    /// The merged arrays last published for kept chapters, reused while the engine's array (`base`)
+    /// is the same storage and the chapter's kept rows are unchanged, so the list's diff skips them.
+    @ObservationIgnored private var keptMerged: [Int: (base: [String], rows: [Int: KeptRow], merged: [String])] = [:]
     /// The last engine snapshot, and its state as the banner last saw it.
     @ObservationIgnored private var update = TranslationUpdate()
     /// The top paragraph as last reported (the engine re-opens there after a source change).
@@ -407,7 +422,7 @@ final class ReaderTranslationModel {
         preferences.setTargetLanguage(target)
         modelStatus = .unknown
         startFollowingEngine()
-        if let source { openEngine(book, source) }
+        if let source { openEngine(book, source, keepingKept: reopens) }
         publish()
     }
 
@@ -441,7 +456,10 @@ final class ReaderTranslationModel {
         } else {
             target = preferences.getTargetLanguage()
         }
-        if let was = closedWith, was.source != source || was.target != target { update = TranslationUpdate() }
+        if let was = closedWith, was.source != source || was.target != target {
+            update = TranslationUpdate()
+            dropKept()
+        }
         // The fallback strip went at the close; it comes back with the new engine's notice, not from the
         // kept snapshot (it would show, go at the open's reset and show again).
         update.notice = nil
@@ -741,6 +759,9 @@ final class ReaderTranslationModel {
         guard !closed else { return }
         closed = true
         closedWith = (source, target)
+        // The next return keeps what this close shows (nothing of an earlier close).
+        kept = Self.keptRows(of: snapshot)
+        keptMerged = [:]
         engineOpen = false
         // No lookup outlives the reader.
         clearSelection()
@@ -773,11 +794,12 @@ final class ReaderTranslationModel {
         calls.yield(call)
     }
 
-    private func openEngine(_ book: Book, _ source: Language) {
+    /// `keepingKept`: the reopen's own open, the only reset that leaves the kept rows.
+    private func openEngine(_ book: Book, _ source: Language, keepingKept: Bool = false) {
         let target = target, provider = provider, visible = paneVisible
         let start = position, detectedAs = bookDetectedAs, range = lastRange
         engineOpen = true
-        sendReset { engine in
+        sendReset(keepingKept: keepingKept) { engine in
             await engine.open(
                 book: book, source: source, target: target, provider: provider, paneVisible: visible,
                 start: start, bookDetectedAs: detectedAs)
@@ -790,8 +812,11 @@ final class ReaderTranslationModel {
     /// engine has answered the call, the model follows a new subscription, whose first value is the
     /// engine's state after the reset (a value of the old subscription still on its way to the main
     /// actor is dropped with it).
-    private func sendReset(_ resets: Bool = true, _ call: @escaping @Sendable (ReaderTranslationEngine) async -> Void) {
+    private func sendReset(
+        _ resets: Bool = true, keepingKept: Bool = false, _ call: @escaping @Sendable (ReaderTranslationEngine) async -> Void
+    ) {
         guard resets else { return send(call) }
+        if !keepingKept { dropKept() }
         resetToken += 1
         awaitingReset = true
         // What the old translations' state said is over: no banner kept, no System pair pending, and
@@ -844,6 +869,7 @@ final class ReaderTranslationModel {
         guard !closed else { return }
         let before = update
         update = next
+        pruneKept(next)
         let effects = rule.handle(.engineState(
             next.state, moreTranslations: Self.translatedCount(next) > Self.translatedCount(before),
             awaitingReset: awaitingReset))
@@ -956,15 +982,94 @@ final class ReaderTranslationModel {
             if (nextFallback?.servedBy ?? provider) != answering { modelStatus = .unknown }
             fallback = nextFallback
         }
+        var translations = showsEngine ? update.translations : [:]
+        var notes = showsEngine ? update.notes : [:]
+        if translatable { overlayKept(&translations, &notes) }
         let next = TranslationSnapshot(
             shown: look.showTranslation && translatable, splitRatio: look.splitRatio,
-            target: translatable ? target : nil,
-            translations: showsEngine ? update.translations : [:], notes: showsEngine ? update.notes : [:],
-            downloads: downloads)
+            target: translatable ? target : nil, translations: translations, notes: notes, downloads: downloads)
         guard next != snapshot else { return }
         closeStaleSelection(from: snapshot, to: next)
         snapshot = next
         didPublish?(next)
+    }
+
+    // MARK: - Kept rows (the type's notes)
+
+    /// A row kept across a return: its text and its translated-from note, if it had one.
+    private struct KeptRow: Equatable {
+        let text: String
+        let note: ParagraphNote?
+    }
+
+    /// The rows of `snapshot` that show a translated text: a text with no note, or a translated-from
+    /// one (a row shown as it is, or with none yet, is not kept).
+    private static func keptRows(of snapshot: TranslationSnapshot) -> [Int: [Int: KeptRow]] {
+        var rows: [Int: [Int: KeptRow]] = [:]
+        for (chapter, texts) in snapshot.translations {
+            for (paragraph, text) in texts.enumerated() where !text.isEmpty {
+                let note = snapshot.note(chapter, paragraph)
+                switch note {
+                case nil, .translatedFrom: rows[chapter, default: [:]][paragraph] = KeptRow(text: text, note: note)
+                case .original, .needsModel: break
+                }
+            }
+        }
+        return rows
+    }
+
+    private func dropKept() {
+        kept = [:]
+        keptMerged = [:]
+    }
+
+    /// The engine's snapshot `next` (always the reopened engine's: every other reset dropped the
+    /// rows): a failure drops every kept row; a row it has a text or a note for goes for good.
+    private func pruneKept(_ next: TranslationUpdate) {
+        guard !kept.isEmpty else { return }
+        switch next.state {
+        case .error, .needsDownload: return dropKept()
+        default: break
+        }
+        for (chapter, rows) in kept {
+            let texts = next.translations[chapter] ?? [], notes = next.notes[chapter] ?? [:]
+            let answered = rows.keys.filter { p in
+                (texts.indices.contains(p) && !texts[p].isEmpty) || notes[p] != nil
+            }
+            guard !answered.isEmpty else { continue }
+            var left = rows
+            answered.forEach { left[$0] = nil }
+            kept[chapter] = left.isEmpty ? nil : left
+        }
+    }
+
+    /// Puts each kept row into the shown translations. The engine has neither a text nor a note for
+    /// it: `pruneKept` drops a row at the engine snapshot that answers it, before that snapshot is
+    /// published (while a reset is awaited nothing of the engine is shown).
+    private func overlayKept(_ translations: inout [Int: [String]], _ notes: inout [Int: [Int: ParagraphNote]]) {
+        guard !kept.isEmpty else {
+            keptMerged = [:]
+            return
+        }
+        keptMerged = keptMerged.filter { kept[$0.key] != nil }
+        for (chapter, rows) in kept {
+            let base = translations[chapter] ?? []
+            let merged: [String]
+            if let cached = keptMerged[chapter], cached.rows == rows, TranslationSnapshot.sameStorage(cached.base, base) {
+                merged = cached.merged
+            } else {
+                var texts = base
+                let needed = (rows.keys.max() ?? -1) + 1
+                if texts.count < needed { texts += Array(repeating: "", count: needed - texts.count) }
+                for (p, row) in rows { texts[p] = row.text }
+                merged = texts
+                keptMerged[chapter] = (base, rows, merged)
+            }
+            translations[chapter] = merged
+            for (p, row) in rows {
+                if let note = row.note { notes[chapter, default: [:]][p] = note }
+            }
+        }
     }
 
     // MARK: - Selection hooks (`ReaderTranslationModel+Selection.swift`)

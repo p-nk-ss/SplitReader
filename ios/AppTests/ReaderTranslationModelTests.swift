@@ -955,6 +955,241 @@ struct ReaderTranslationModelTests {
         }
     }
 
+    // MARK: - Kept rows across a return (2026-12-25 follow-up)
+
+    /// Every snapshot the model publishes, in order.
+    @MainActor final class Published {
+        var all: [TranslationSnapshot] = []
+        /// The translator in use at each publish.
+        var providers: [TranslationProvider] = []
+
+        init(_ model: ReaderTranslationModel) {
+            model.didPublish = { [weak self, weak model] in
+                self?.all.append($0)
+                self?.providers.append(model?.provider ?? .bergamot)
+            }
+        }
+
+        /// Snapshots in which paragraph `p` of chapter `c` showed something else than `text`.
+        func showing(_ c: Int, _ p: Int, other text: String) -> [String] {
+            all.map { $0.text(c, p) }.filter { $0 != text }
+        }
+    }
+
+    @Test("a return with the same pair keeps the translated rows on screen: no placeholder before the engine answers")
+    func noPlaceholderFlashOnReturn() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let book = TranslationBooks.numbered(10)
+            let model = await rig.opened(book)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            await eventually { model.snapshot.text(0, 4) == "[en-de]c0p4" }
+            await settle()
+            model.close()
+            let published = Published(model)
+
+            await model.bookLoaded(book, at: .START)
+            let engine = EngineWatch(model)
+            await eventually { (0...4).allSatisfy { engine.translated(0, $0) } }
+            await settle()
+
+            try #require((0...4).allSatisfy { engine.translated(0, $0) }, "precondition: the new engine answered")
+            // With nothing to change the model may publish nothing at all; whatever it publishes shows
+            // the text, and so does the list's snapshot at the end.
+            for p in 0...4 {
+                #expect(model.snapshot.text(0, p) == "[en-de]c0p\(p)", "paragraph \(p) at the end")
+                #expect(published.showing(0, p, other: "[en-de]c0p\(p)").isEmpty,
+                        "paragraph \(p) flashed: \(published.showing(0, p, other: "[en-de]c0p\(p)"))")
+            }
+        }
+    }
+
+    /// A model whose chapter 0 showed paragraphs 0…2 translated (`atClose`, put in through the
+    /// model's own `receive`, the engine idle) when it closed, with the list moved to chapter 2 while
+    /// it was closed: the reopened engine works only there and never answers for chapter 0.
+    private static func reopenedFarAway(
+        _ rig: TranslationRig, atClose: TranslationUpdate? = nil
+    ) async throws -> ReaderTranslationModel {
+        let book = TranslationBooks.numbered(10, 10, 30)
+        let model = await rig.opened(book)
+        model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+        await eventually { model.snapshot.text(0, 2) == "[en-de]c0p2" }
+        await settle()
+        if let atClose { model.receive(atClose) }
+        model.close()
+        model.visibleRange(Self.at(2, 20), Self.at(2, 22))
+        await model.bookLoaded(book, at: .START)
+        await eventually { model.snapshot.text(2, 22) == "[en-de]c2p22" }
+        await settle()
+        try #require(model.snapshot.text(2, 22) == "[en-de]c2p22", "precondition: the new engine translates chapter 2")
+        return model
+    }
+
+    @Test("a chapter with kept rows keeps its storage from one snapshot to the next while nothing in it changes")
+    func keptChapterKeepsStorage() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = try await Self.reopenedFarAway(rig)
+            let first = try #require(model.snapshot.translations[0])
+            try #require(model.snapshot.text(0, 0) == "[en-de]c0p0", "precondition: kept")
+
+            model.jumped(to: Self.at(2, 2))
+            await eventually { model.snapshot.text(2, 2) == "[en-de]c2p2" }
+
+            let after = try #require(model.snapshot.translations[0])
+            #expect(TranslationSnapshot.sameStorage(first, after))
+        }
+    }
+
+    @Test("a row kept across the return stays while the new engine has said nothing for it")
+    func keptRowsStayUntilAnswered() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = try await Self.reopenedFarAway(rig)
+            for p in 0...2 { #expect(model.snapshot.text(0, p) == "[en-de]c0p\(p)", "paragraph \(p)") }
+            #expect(model.snapshot.column(0, 0, original: "c0p0") == .text("[en-de]c0p0", note: nil, download: nil))
+            #expect(model.banner == .none, "the kept rows touched the banner")
+        }
+    }
+
+    @Test("a failure from the new engine replaces every kept row, for good",
+          arguments: [TranslationState.transientError("Translation failed"),
+                      .error(message: "DeepL API key isn't set", persistent: true, short: "x")])
+    func failureReplacesKeptRows(failure: TranslationState) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = try await Self.reopenedFarAway(rig)
+            try #require(model.snapshot.text(0, 0) == "[en-de]c0p0", "precondition: kept")
+
+            model.receive(TranslationUpdate(state: failure))
+            #expect(Self.failed(model.banner) != nil, "the failure does not show")
+            for p in 0...2 { #expect(model.snapshot.text(0, p) == "", "paragraph \(p) hides the failure") }
+            model.receive(TranslationUpdate())
+            for p in 0...2 { #expect(model.snapshot.text(0, p) == "", "paragraph \(p) came back after the failure") }
+        }
+    }
+
+    @Test("a note or another translation from the new engine replaces that row's kept text, for good; the others stay")
+    func answerReplacesThatKeptRow() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = try await Self.reopenedFarAway(rig)
+            try #require(model.snapshot.text(0, 0) == "[en-de]c0p0", "precondition: kept")
+
+            model.receive(TranslationUpdate(
+                translations: [0: ["Y0", "", "T2"]], notes: [0: [1: .original("fr"), 2: .translatedFrom(.french)]]))
+            #expect(model.snapshot.text(0, 0) == "Y0", "another translation did not replace the kept one")
+            #expect(model.snapshot.note(0, 1) == .original("fr"))
+            #expect(model.snapshot.column(0, 1, original: "c0p1") == .text("c0p1", note: .original("fr"), download: nil))
+            #expect(model.snapshot.text(0, 2) == "T2")
+            #expect(model.snapshot.note(0, 2) == .translatedFrom(.french))
+
+            // The engine has answered for them: an empty state shows their placeholder, not the kept text.
+            model.receive(TranslationUpdate())
+            for p in 0...2 {
+                #expect(model.snapshot.column(0, p, original: "c0p\(p)") == .placeholder, "paragraph \(p)")
+            }
+        }
+    }
+
+    @Test("only rows that showed a translation at the close are kept (with a translated-from note); the others show the placeholder")
+    func onlyTranslatedRowsKept() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let atClose = TranslationUpdate(
+                translations: [0: ["a0", "a1", "a2", "", ""]],
+                notes: [0: [1: .translatedFrom(.french), 4: .needsModel(.german, .bergamot)]])
+            let model = try await Self.reopenedFarAway(rig, atClose: atClose)
+
+            #expect(model.snapshot.text(0, 0) == "a0")
+            #expect(model.snapshot.column(0, 1, original: "c0p1") == .text("a1", note: .translatedFrom(.french), download: nil))
+            #expect(model.snapshot.column(0, 3, original: "c0p3") == .placeholder, "an untranslated row was kept")
+            #expect(model.snapshot.column(0, 4, original: "c0p4") == .placeholder, "a row shown as it is was kept")
+        }
+    }
+
+    @Test("a second close and return keeps what the second close showed, nothing of the first")
+    func secondReturnKeepsTheSecondClose() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let model = try await Self.reopenedFarAway(rig)
+            let book = TranslationBooks.numbered(10, 10, 30)
+            model.receive(TranslationUpdate(translations: [0: ["X0", "", ""]], notes: [0: [1: .original("fr")]]))
+            try #require(model.snapshot.text(0, 2) == "[en-de]c0p2", "precondition: paragraph 2 still kept")
+
+            model.close()
+            await model.bookLoaded(book, at: .START)
+            await eventually { model.snapshot.text(2, 22) == "[en-de]c2p22" }
+            await settle()
+
+            #expect(model.snapshot.text(0, 0) == "X0", "what the second close showed was not kept")
+            #expect(model.snapshot.column(0, 1, original: "c0p1") == .placeholder, "the first close's text came back")
+            #expect(model.snapshot.text(0, 2) == "[en-de]c0p2", "a row the second close showed was not kept")
+        }
+    }
+
+    @Test("a language, translator or key change while it reopens drops the kept rows", arguments: ["target", "source", "translator", "key"])
+    func resetWhileReopeningDropsKeptRows(change: String) async throws {
+        let detector = HeldDetector()
+        try await withTranslationRig(detector: detector, preferences: Self.preferences()) { rig in
+            let book = TranslationBooks.numbered(10, 10, 30)
+            let model = await rig.opened(book)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { model.snapshot.text(0, 2) == "[en-de]c0p2" }
+            await settle()
+            model.close()
+            model.visibleRange(Self.at(2, 20), Self.at(2, 22))
+            let gate = AsyncGate()
+            defer { gate.open() }
+            let reopen = await Self.heldReopen(model, book, detector: detector, gate: gate)
+            try #require(model.snapshot.text(0, 0) == "[en-de]c0p0", "precondition: the snapshot is kept while it reopens")
+
+            switch change {
+            case "target": model.setTargetLanguage(.french)
+            case "source": model.setSourceLanguage(.german)
+            case "translator":
+                await model.configureProvider(.deepl, key: "k", secondary: nil)
+                await eventually { model.provider == .deepl }
+            default: await model.configureProvider(.bergamot, key: nil, secondary: nil)  // the same, its key saved again
+            }
+            // The reset has been sent: from here on nothing kept may show.
+            let published = Published(model)
+            gate.open()
+            await reopen.value
+            await eventually { model.snapshot.text(2, 22) != "" }
+            await settle()
+
+            for p in 0...2 {
+                #expect(model.snapshot.column(0, p, original: "c0p\(p)") == .placeholder, "paragraph \(p) kept after the \(change) change")
+            }
+            try #require(!published.all.isEmpty, "precondition: the open published")
+            #expect(!published.all.contains { $0.text(0, 0) == "[en-de]c0p0" }, "the kept text showed after the \(change) change")
+        }
+    }
+
+    @Test("a return after the target or the translator changed shows no kept text at any time after the change is known", arguments: ["target", "translator"])
+    func noKeptTextAfterAChangedPair(change: String) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let book = TranslationBooks.numbered(10)
+            let model = await rig.opened(book)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { model.snapshot.text(0, 2) == "[en-de]c0p2" }
+            await settle()
+            model.close()
+            if change == "target" {
+                rig.preferences.setTargetLanguage(.french)
+            } else {
+                await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
+            }
+            let published = Published(model)
+
+            await model.bookLoaded(book, at: .START)
+            let expected = change == "target" ? "[en-fr]c0p2" : "[DEEPL] c0p2"
+            await eventually { model.snapshot.text(0, 2) == expected }
+            await settle()
+
+            try #require(model.snapshot.text(0, 2) == expected, "precondition: the new pair translates")
+            // The target is known when the return begins: never shown. The translator once the
+            // settings' first value has arrived (before that the kept snapshot may show, D10).
+            let after = zip(published.all, published.providers).filter { change == "target" || $0.1 == .deepl }.map(\.0)
+            try #require(!after.isEmpty, "precondition: snapshots after the change")
+            #expect(!after.contains { $0.text(0, 2).hasPrefix("[en-de]") }, "the old pair's text was shown")
+        }
+    }
+
     @Test("the banner rule is fresh after a reopen: the background before the close is forgotten; a background told at the reopen's start is heard")
     func ruleFreshAfterReopen() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
