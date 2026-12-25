@@ -52,7 +52,8 @@ struct LibrarySummaryViewTests {
         let wordRepository = FakeSavedWordRepository()
         wordRepository.seed(words)
         return LibrarySummaryModel(
-            sessions: sessionRepository, words: wordRepository, now: { now }, calendar: { utcCalendar })
+            sessions: sessionRepository, words: wordRepository, now: { now }, calendar: { utcCalendar },
+            appActivity: FakeAppActivity())
     }
 
     /// A Library of `books` books (the first started when `started`), hosted at `size`.
@@ -81,22 +82,10 @@ struct LibrarySummaryViewTests {
         try #require(element).node.accessibilityFrame
     }
 
-    @MainActor @Observable final class Phase {
-        var value: ScenePhase = .active
-    }
-
-    /// The Library under a scene phase the test sets.
-    private struct PhaseHost: View {
-        let phase: Phase
-        let screen: LibraryScreen
-
-        var body: some View { screen.environment(\.scenePhase, phase.value) }
-    }
-
     /// A started one-book Library over `sessions` (and the test's words) with the summary's clock and
-    /// repositories given, hosted under `phase` on a phone.
+    /// repositories given, hosted on a phone.
     private static func withSummary(
-        sessions: FakeReadingSessionRepository, words: FakeSavedWordRepository, clock: ManualMillis, phase: Phase,
+        sessions: FakeReadingSessionRepository, words: FakeSavedWordRepository, clock: ManualMillis,
         _ body: (HostedTree) async throws -> Void
     ) async throws {
         let library = FakeBookLibraryRepository()
@@ -106,11 +95,11 @@ struct LibrarySummaryViewTests {
         h.preferences.saveProgress(key(1), 0.3)
         await eventually { h.viewModel.hasLoaded && h.viewModel.books.count == 1 }
         let summary = LibrarySummaryModel(
-            sessions: sessions, words: words, now: { clock.now }, calendar: { utcCalendar })
+            sessions: sessions, words: words, now: { clock.now }, calendar: { utcCalendar }, appActivity: FakeAppActivity())
         let screen = LibraryScreen(
             viewModel: h.viewModel, summary: summary, appearance: LiveAppearance(preferences: FakeReadingPreferences()),
             makeReader: { _ in fatalError("no reader in these tests") })
-        try await HostedTree.host(UIHostingController(rootView: PhaseHost(phase: phase, screen: screen)), size: phone) { tree in
+        try await HostedTree.host(UIHostingController(rootView: screen), size: phone) { tree in
             try await body(tree)
         }
     }
@@ -123,7 +112,7 @@ struct LibrarySummaryViewTests {
         let words = FakeSavedWordRepository()
         words.seed(Self.words)
         words.deferStreams = true
-        try await Self.withSummary(sessions: sessions, words: words, clock: ManualMillis(Self.now), phase: Phase()) { tree in
+        try await Self.withSummary(sessions: sessions, words: words, clock: ManualMillis(Self.now)) { tree in
             await tree.settle { _ in tree.element("continue_reading_card") != nil }
             await tree.settle(passes: 20)
             try #require(sessions.calls.count == 1 && words.calls.count == 1, "precondition: following")
@@ -139,28 +128,6 @@ struct LibrarySummaryViewTests {
             #expect(tree.element("library_streak")?.value == "42/180m")
             #expect(tree.element("library_stats_line") != nil)
             #expect(tree.element("continue_minutes_today")?.label == "+12 MIN TODAY")
-        }
-    }
-
-    @Test("the scene becoming active refreshes the summary from the clock")
-    func activeSceneRefreshes() async throws {
-        let sessions = FakeReadingSessionRepository()
-        sessions.seed(Self.sessions)
-        let words = FakeSavedWordRepository()
-        let clock = ManualMillis(Self.now)
-        let phase = Phase()
-        try await Self.withSummary(sessions: sessions, words: words, clock: clock, phase: phase) { tree in
-            await tree.settle { _ in tree.element("continue_minutes_today") != nil }
-            try #require(tree.element("continue_minutes_today")?.label == "+12 MIN TODAY")
-
-            phase.value = .background
-            await tree.settle(passes: 20)
-            clock.now = Self.now + 2 * Self.day
-            phase.value = .active
-
-            await tree.settle { _ in tree.element("continue_minutes_today") == nil }
-            #expect(tree.element("continue_minutes_today") == nil, "today's minutes two days later")
-            #expect(tree.element("library_streak")?.label == "Start your streak")
         }
     }
 

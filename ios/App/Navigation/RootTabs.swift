@@ -21,7 +21,6 @@ struct RootTabs: View {
     }
 
     @State private var selection = Destination.library
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView(selection: $selection) {
@@ -53,10 +52,6 @@ struct RootTabs: View {
         .overlay(alignment: .topLeading) { speechProbeView }
         .tint(Color(container.appearance.palette.accent))
         .preferredColorScheme(container.appearance.palette.isDark ? .dark : .light)
-        .onChange(of: scenePhase) { _, phase in
-            // Speech stops when the app goes to the background (Android never stops).
-            if SpeechLifecycle.stops(at: phase) { container.speechSynthesizer.stop() }
-        }
         .onOpenURL { url in
             selection = .library
             container.incomingFiles.handle(url)

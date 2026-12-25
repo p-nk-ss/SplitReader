@@ -8,8 +8,9 @@ import Observation
 ///
 /// It follows the sessions of the last `horizonDays` days and every saved word, keeps the last list of
 /// each, and computes `summary` from them in Core (`LibrarySummary.make`) with the clock and calendar
-/// read at that moment: on every list, at `follow`'s start and when the screen asks (`refresh`, on the
-/// scene becoming active), so a Library left open over midnight gets the new "today" (Differs 10).
+/// read at that moment: on every list, at `follow`'s start and when the app becomes active
+/// (`AppActivity`'s became-active, heard for the model's life), so a Library left open over midnight
+/// gets the new "today" (Differs 10).
 /// `follow` is `ReadingStatsFollower`'s, shared with the Almanac (one caller).
 @MainActor
 @Observable
@@ -27,15 +28,22 @@ final class LibrarySummaryModel {
     @ObservationIgnored private let calendar: () -> Calendar
     /// The two streams and their last lists (`ReadingStatsFollower`: one caller).
     @ObservationIgnored private let streams: ReadingStatsFollower
+    /// The app's activity heard for the model's life: became-active refreshes.
+    @ObservationIgnored private var activityObservation: AppActivityObservation?
 
+    /// `appActivity`: the container's one; every became-active (a return from the background or from
+    /// inactive) refreshes `summary` from the clock.
     init(
         sessions: any ReadingSessionRepository, words: any SavedWordRepository, now: @escaping () -> Int64,
-        calendar: @escaping () -> Calendar = { .current }
+        calendar: @escaping () -> Calendar = { .current }, appActivity: any AppActivity
     ) {
         self.now = now
         self.calendar = calendar
         streams = ReadingStatsFollower(
             sessions: sessions, words: words, horizonDays: Self.horizonDays, now: now, calendar: calendar)
+        activityObservation = appActivity.observe { [weak self] event in
+            if event == .becameActive { self?.refresh() }
+        }
     }
 
     /// Follows observeSessions(since: ReadingStats.since(daysBack: horizonDays, now: now(), calendar:

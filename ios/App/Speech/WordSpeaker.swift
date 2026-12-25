@@ -38,8 +38,9 @@ struct WordSpeaker {
     }
 }
 
-/// When the app's speech stops for a scene phase (the plan's "Differs from Android" 2: Android never
-/// stops): `.background` only. Going `.inactive` (Control Centre, an alert, the app switcher) keeps it.
+/// When the app's speech stops for a change of the app's activity (the plan's "Differs from Android"
+/// 2: Android never stops): at `AppActivity`'s did-enter-background only (heard by `AppContainer`).
+/// Resigning active (Control Centre, an alert, the app switcher) keeps it.
 enum SpeechLifecycle {
-    static func stops(at phase: ScenePhase) -> Bool { phase == .background }
+    static func stops(at event: AppActivityEvent) -> Bool { event == .enteredBackground }
 }

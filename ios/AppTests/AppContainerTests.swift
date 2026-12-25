@@ -189,6 +189,41 @@ struct AppContainerTests {
         }
     }
 
+    @Test("entering the background stops the container's synthesizer; resigning active and becoming active do not")
+    func backgroundStopsSpeech() async throws {
+        let speech = FakeSpeechSynthesizer()
+        let activity = FakeAppActivity()
+        try await withContainer(plant: { _ in () }, speech: speech, appActivity: activity) { container, _ in
+            #expect(container.appActivity === activity)
+            activity.send(.resignedActive)
+            #expect(speech.calls.isEmpty, "resigning active keeps speaking")
+            activity.send(.enteredBackground)
+            #expect(speech.calls == [.stop], "the background stops it, inside the event")
+            activity.send(.becameActive)
+            #expect(speech.calls == [.stop])
+        }
+    }
+
+    @Test("a released container stops nothing and refreshes nothing: its observations end with it")
+    func releasedContainerHearsNothing() async throws {
+        let speech = FakeSpeechSynthesizer()
+        let activity = FakeAppActivity()
+        weak var released: AppContainer?
+        try await withContainer(plant: { _ in () }, speech: speech, appActivity: activity) { container, _ in
+            // The models that hear the activity, made.
+            _ = container.catalogViewModel
+            _ = container.librarySummary
+            _ = container.almanacViewModel
+            #expect(activity.observerCount == 4)
+            await container.startupSweep.value
+            released = container
+        }
+        #expect(released == nil, "the container was released")
+        #expect(activity.observerCount == 0)
+        activity.send(.resignedActive, .enteredBackground)
+        #expect(speech.calls.isEmpty)
+    }
+
     @Test("Words' Pronounce and Settings' Test voice speak through the container's one synthesizer")
     func wordsAndSettingsSpeech() async throws {
         let speech = FakeSpeechSynthesizer()
@@ -374,6 +409,7 @@ struct AppContainerTests {
         catalogTransport: any CatalogTransport = FakeCatalogTransport(),
         background: any BackgroundWork = ApplicationBackgroundWork(),
         speech: any SpeechSynthesizer = FakeSpeechSynthesizer(), sessionHeadStart: Duration = .zero,
+        appActivity: (any AppActivity)? = nil,
         _ body: (AppContainer, P) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory
@@ -388,7 +424,8 @@ struct AppContainerTests {
         let container = try AppContainer(
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
             stores: { suites.store($0) }, translators: translators, now: now, catalogTransport: catalogTransport,
-            background: background, speech: { _ in speech }, sessionHeadStart: sessionHeadStart)
+            background: background, speech: { _ in speech }, sessionHeadStart: sessionHeadStart,
+            appActivity: appActivity)
         try await body(container, planted)
     }
 

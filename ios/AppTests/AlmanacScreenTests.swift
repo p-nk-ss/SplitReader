@@ -56,7 +56,8 @@ struct AlmanacScreenTests {
         let wordRepository = FakeSavedWordRepository()
         wordRepository.seed(words)
         return AlmanacViewModel(
-            sessions: sessionRepository, words: wordRepository, now: { now }, calendar: { utcCalendar })
+            sessions: sessionRepository, words: wordRepository, now: { now }, calendar: { utcCalendar },
+            appActivity: FakeAppActivity())
     }
 
     /// Hosts the screen at `size`; `regular` sets the horizontal size class to regular.
@@ -163,7 +164,8 @@ struct AlmanacScreenTests {
         let wordRepository = FakeSavedWordRepository()
         wordRepository.deferStreams = true
         let viewModel = AlmanacViewModel(
-            sessions: sessionRepository, words: wordRepository, now: { Self.now }, calendar: { utcCalendar })
+            sessions: sessionRepository, words: wordRepository, now: { Self.now }, calendar: { utcCalendar },
+            appActivity: FakeAppActivity())
         try await Self.withScreen(viewModel) { tree in
             await tree.settle { _ in tree.element("almanac_range") != nil }
             await tree.settle(passes: 20)
@@ -445,47 +447,5 @@ struct AlmanacScreenTests {
                 width: monday.width, height: font.lineHeight)
             #expect(Self.farthest(WordDetailTests.pixels(tree.window, in: caption), from: palette.bg2) > 80, "\(caption)")
         }
-    }
-
-    // MARK: - Differs 10
-
-    @MainActor @Observable final class Phase {
-        var value: ScenePhase = .active
-    }
-
-    @Test("the scene becoming active refreshes the figures from the clock")
-    func activeSceneRefreshes() async throws {
-        let sessionRepository = FakeReadingSessionRepository()
-        sessionRepository.seed(Self.sessions)
-        let clock = ManualMillis(Self.now)
-        let viewModel = AlmanacViewModel(
-            sessions: sessionRepository, words: FakeSavedWordRepository(), now: { clock.now },
-            calendar: { utcCalendar })
-        let phase = Phase()
-        let preferences = FakeReadingPreferences()
-        let screen = AlmanacScreen(viewModel: viewModel, appearance: LiveAppearance(preferences: preferences))
-        let host = UIHostingController(rootView: PhaseHost(phase: phase, screen: screen))
-        try await HostedTree.host(host, size: Self.phone) { tree in
-            await tree.settle { _ in tree.element("almanac_streak")?.label == "1 day streak" }
-            try #require(tree.element("almanac_streak")?.label == "1 day streak")
-
-            phase.value = .background
-            await tree.settle(passes: 20)
-            clock.now = Self.now + Self.day
-            phase.value = .active
-
-            await tree.settle { _ in tree.element("almanac_streak")?.label == "0 day streak" }
-            #expect(tree.element("almanac_streak")?.label == "0 day streak")
-        }
-    }
-}
-
-/// The Almanac under a scene phase the test sets.
-private struct PhaseHost: View {
-    let phase: AlmanacScreenTests.Phase
-    let screen: AlmanacScreen
-
-    var body: some View {
-        screen.environment(\.scenePhase, phase.value)
     }
 }

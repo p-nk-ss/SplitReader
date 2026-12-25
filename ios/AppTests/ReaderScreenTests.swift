@@ -336,11 +336,12 @@ struct ReaderScreenTests {
         }
     }
 
-    @Test("speech stops when the app goes to the background, not when it is inactive or active")
+    @Test("speech stops when the app enters the background, not when it resigns active, becomes active or terminates")
     func speechLifecycle() {
-        #expect(SpeechLifecycle.stops(at: .background))
-        #expect(!SpeechLifecycle.stops(at: .inactive))
-        #expect(!SpeechLifecycle.stops(at: .active))
+        #expect(SpeechLifecycle.stops(at: .enteredBackground))
+        #expect(!SpeechLifecycle.stops(at: .resignedActive))
+        #expect(!SpeechLifecycle.stops(at: .becameActive))
+        #expect(!SpeechLifecycle.stops(at: .terminating))
     }
 
     /// The Library's stack, the reader pushed on it.

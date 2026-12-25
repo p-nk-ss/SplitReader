@@ -4,15 +4,14 @@ import SwiftUI
 /// The Almanac tab (AlmanacScreen.kt with the plan's Differs 6–11): a navigation title in place of
 /// Android's header, the range as a segmented picker, then the empty card or the cards — one per row
 /// on compact width, Android's three weighted rows on regular width. Colours from the reading palette.
-/// The screen is `follow`'s one caller (its `.task`); it refreshes when the scene becomes active, so a
-/// screen left open over midnight gets the new "today" (Differs 10).
+/// The screen is `follow`'s one caller (its `.task`); the view model refreshes itself when the app
+/// becomes active, so a screen left open over midnight gets the new "today" (Differs 10).
 struct AlmanacScreen: View {
     @Bindable var viewModel: AlmanacViewModel
     let appearance: LiveAppearance
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicType
-    @Environment(\.scenePhase) private var scenePhase
 
     static let spacing: CGFloat = 16
 
@@ -35,9 +34,6 @@ struct AlmanacScreen: View {
             .navigationTitle("Almanac")
         }
         .task { await viewModel.follow() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { viewModel.refresh() }
-        }
     }
 
     private var palette: ReaderPalette { appearance.palette }
