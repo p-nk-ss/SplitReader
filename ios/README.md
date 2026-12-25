@@ -208,7 +208,7 @@ before: the translation hears the background from UIKit's did-enter-background, 
 SwiftUI's `.background`; VoiceOver announcements are made per write (where SwiftUI coalesced two
 changes in one frame, a rare double announcement now); the needs-download card holds the bars; on a
 return after a tab switch the bars show for the full delay and a persistent failure's card is
-announced again (the fresh translation meets it anew). The hosted `ReaderScreenTests` keep only the
+announced again (the reopened translation meets it anew). The hosted `ReaderScreenTests` keep only the
 wiring (another item opening another book in the same pushed screen, the bookmarks followed before
 any sheet, Bookmarks reaching the list's report, Back while loading, a sheet not hiding the reader,
 the bubble's Listen and Close through the accessibility tree).
@@ -224,28 +224,39 @@ its place, the session ends, the translation closes and `onLeave` runs, again af
 save). SwiftUI gives no order between the two `onDisappear`s, nor a sign of a real leave: a tab
 switch under the reader (an "Open in" while a Catalog book is open) runs both too, and keeps the
 list. So a hidden reader keeps no engine, and a return is a `shown()` after `hidden()` or `close()`:
-the bars show with the full delay, a new session starts, and a closed translation is reopened — a
-fresh `ReaderTranslationModel` from the same factory loads the same book (the chosen source, the
-target and the translator come back from the preferences and the settings, translations already
-made from the cache) and replaces the closed one once loaded, starting from the place and the range
-the list shows. That the two `onDisappear`s land before the return's `onAppear` even on a fast flip
+the bars show with the full delay, a new session starts, and a closed translation is opened again.
+It is the same `ReaderTranslationModel` (one per view model, a `let`): `bookLoaded` on a closed model
+reopens it, with a fresh engine, use case, selection translator and call queue (the closed engine
+was shut down and is never called again), from the model's own place and last visible range, which it
+keeps across the close. The source, target and translator come back from the preferences and the
+settings, translations already made from the cache, and the banner rule starts again fresh. The
+reopen begins in `shown()`'s own turn (`Task.immediate`), so a word, a "Download and translate", a
+language or translator choice or a jump made right after the return is kept, as in a first open
+(a chapter fill and System's banner Download do nothing until the engine is open). A download cancelled
+at the close is not resumed by itself; its next tap resumes from its `.part`. A return while the app
+is in the background tells the model so (`backgrounded`) right after the reopen began. The rows keep
+their translated text until the new engine's open, which resets the translations, hides them: the
+placeholder still shows for about three publishes on a return, until the cache answers. That the two
+`onDisappear`s land before the return's `onAppear` even on a fast flip
 is an observed fact (a sweep of 81 hosted runs — single flips with gaps of 0 to 100 ms, double and
 triple flips with gaps of 10 to 30 ms — never saw otherwise;
 `ReaderLifecycleFactsTests.fastTabFlipEndsOpen` keeps one case), not a guarantee: the module has no
 defence against a `hidden()` landing after the return's `shown()`, which would leave a shown reader
 with a closed translation, no session and no flush. A tab switch while the book loads cancels the
 load and closes the translation; the return's `load()` waits for the cancelled one to end (it may
-still be parsing), then replaces the closed translation with a fresh one before the book's
+still be parsing), then opens the closed translation again with the book, before the book's
 language is detected, so the book shows in two columns at once and `shown()` reopens nothing. Only
-a translation already closed when that `load()` began is replaced: a `close()` during a load ends
-it closed. The fresh one, like the one made at init, hears no app activity before the book is
-shown. A reader hidden by a tab switch and not shown again reopens nothing and keeps its
+a translation already closed when that `load()` began is opened there: a `close()` during a load ends
+it closed, and a waiter whose own task was cancelled returns without loading. A reader hidden by a
+tab switch and not shown again reopens nothing and keeps its
 view model, with what that holds, until the process ends — Back and another book opened in its
 place both need the reader shown again first (its tab selected), and that return reopens it before
-it can be left. Kept meanwhile: the list, the closed translation (engine shut down, downloads cancelled), the session
+it can be left. Kept meanwhile: the list, the closed translation (engine shut down, downloads
+cancelled), the session
 tracker (no session running; a write still in flight is awaited at terminate), the speech
 (stopped), the appearance follower and the app-activity observer (it only passes the background and
-terminate on to the tracker). After Back all of it goes.
+terminate on to the tracker). After Back all of it goes; a view model released while its translation
+reopens closes it.
 
 **Fonts.** The reading and chrome fonts are the Android app's own files, bundled by reference from
 `app/src/main/res/font/` (listed in `project.yml`, registered through `UIAppFonts`), never copied
@@ -271,13 +282,20 @@ the runner's `XCTest` framework and update the two selectors.
 The reader shows each paragraph's translation beside it, side by side on every width (Plan 2B; the
 stacked phone layout comes later), through the translator chosen (Offline HQ unless another is
 picked: "Translators" below). `ReaderTranslationModel`
-(`App/Reader`) is one per open book: it detects the book's language before the book shows, runs the
+(`App/Reader`) is one per open book (it opens again after a close, see "Leaving the reader"): it detects the book's language before the book shows, runs the
 reader's `ReaderTranslationEngine` for the paragraphs around the screen, and publishes what the list
 draws (`TranslationSnapshot`: translations, shimmering placeholders while awaited, notes such as
 "FR · French, not translated" with a "Download and translate" button) and the banners — the
 progress pill ("Preparing translation… N%", "Translating… N%"), the failure (a card with Retry while
 the bars show, a one-line pill while they are hidden) and "NOT TRANSLATED" for a book in a language
-with no pack. The top bar's language chip opens the picker (FROM: the book's language or
+with no pack. The banner rule is one value, `TranslationBannerRule` (`MirrolitCore`): it holds the
+banner and every flag it depends on (the background, the 300 ms delay before "Preparing
+translation…", a persistent banner kept through a Retry's relaunch, System's live check and its one
+retry, a reset, the failing / recovered state for the word lookup's re-ask, a close), takes one event
+at a time and returns effects. It starts no task and reads no clock: the model runs the timer (on its
+injected clock), the System check and the engine calls, and reports their ends as events. A close
+writes an empty banner and the rule ignores everything until the model opens again. It is tested as
+a value (`TranslationBannerRuleTests`); the model's tests keep only the wiring. The top bar's language chip opens the picker (FROM: the book's language or
 "Automatic"; TO: the language to translate into); the footer reads "EN → DE". The Display sheet's
 "Show translation" hides the column, and the divider between the columns sets the split (drag its
 grip, or "Split position").
@@ -371,7 +389,7 @@ picker itself). While a persistent failure's card or System's needs-download car
 `Banner.isPersistent`: a Retry brings the same answer back), the bars do not hide by themselves,
 however they came to be shown (the pill or a tap on the page; a tap still hides them); when the card
 goes (another translator, a successful retry, the languages downloaded, another language) their
-3.5 s start again (`ReaderBars.holdsBars`; the user's answers of 2026-12-23 and 2026-12-24 for the
+3.5 s start again (`ReaderBars.bannerChanged` reads `Banner.isPersistent`; the user's answers of 2026-12-23 and 2026-12-24 for the
 needs-download card). A failure Retry may cure leaves the 3.5 s as before. System languages are never downloaded by the app: when they are missing, the card says so
 and its Download opens iOS's own sheet (`SystemLanguageDownload`); once installed, the waiting
 paragraphs are translated with no second tap. When another engine answered than the one chosen, a

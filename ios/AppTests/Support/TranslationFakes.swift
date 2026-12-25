@@ -343,6 +343,12 @@ final class HeldDetector: LanguageDetector {
     }
 
     private let state = Mutex(State())
+    /// The language every book sample is identified as (`MarkerDetector.book`), nil for the markers.
+    private let book: String?
+
+    init(book: String? = nil) {
+        self.book = book
+    }
 
     var hold: AsyncGate? {
         get { state.withLock { $0.hold } }
@@ -357,7 +363,7 @@ final class HeldDetector: LanguageDetector {
             return state.hold
         }
         await hold?.wait()
-        return await MarkerDetector().identify(text)
+        return await MarkerDetector(book: book).identify(text)
     }
 
     func identifyConfident(_ text: String) async -> String? { await MarkerDetector().identifyConfident(text) }
@@ -654,15 +660,26 @@ final class FakeSystemBackend: SystemTranslationBackend {
     let log: EventLog
     let downloads = DebugSystemDownloads()
     private let state = Mutex((unsupported: false, statuses: [String]()))
+    private let held = Mutex<AsyncGate?>(nil)
+    private let answered = Mutex(0)
 
     init(log: EventLog = EventLog()) {
         self.log = log
+    }
+
+    /// When set, every `status` waits here after it was counted.
+    var statusHold: AsyncGate? {
+        get { held.withLock { $0 } }
+        set { held.withLock { $0 = newValue } }
     }
 
     var unsupported: Bool {
         get { state.withLock { $0.unsupported } }
         set { state.withLock { $0.unsupported = newValue } }
     }
+
+    /// How many `status` calls have returned their answer (any pair).
+    var statusAnswers: Int { answered.withLock { $0 } }
 
     /// How many times `status` was asked for `source` → `target`.
     func statusCalls(_ source: Language, _ target: Language) -> Int {
@@ -680,6 +697,8 @@ final class FakeSystemBackend: SystemTranslationBackend {
             state.statuses.append("\(source.code)>\(target.code)")
             return state.unsupported
         }
+        if let hold = statusHold { await hold.wait() }
+        defer { answered.withLock { $0 += 1 } }
         if unsupported { return .unsupported }
         return await DebugSystemBackend(downloads: downloads).status(source, target)
     }

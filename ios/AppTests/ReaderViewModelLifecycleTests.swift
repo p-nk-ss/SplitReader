@@ -186,7 +186,7 @@ struct ReaderViewModelLifecycleTests {
             viewModel.shown()
             clock.advance(3)
             translation.receive(TranslationUpdate(state: Self.persistent))
-            try #require(ReaderBars.holdsBars(translation.banner))
+            try #require(translation.banner.isPersistent)
             clock.advance(60)
             #expect(viewModel.barsVisible, "the bars hid under a persistent failure")
 
@@ -194,6 +194,32 @@ struct ReaderViewModelLifecycleTests {
             try #require(translation.banner == .translating(0))
             clock.advance(3.4)
             #expect(viewModel.barsVisible, "the failure's end hid the bars before the full delay")
+            clock.advance(0.1)
+            #expect(!viewModel.barsVisible)
+        }
+    }
+
+    /// The bars' hold for System's needs-download card through the model's banner listener (the
+    /// card comes from the model's System check, not a `receive`d banner).
+    @Test("System's needs-download card holds the shown bars through the banner listener; when it goes the full 3.5 s start again")
+    func needsDownloadHoldsBars() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let clock = ManualClock()
+            let viewModel = try await Self.reader(rig, files: files, book: nil, clock: clock)
+            let translation = try #require(viewModel.translation)
+            viewModel.shown()
+            clock.advance(3)
+            translation.receive(TranslationUpdate(state: .needsDownload(source: .english, target: .german, provider: .system)))
+            await eventually { if case .needsDownload = translation.banner { true } else { false } }
+            clock.advance(60)
+            #expect(viewModel.barsVisible, "the bars hid under the needs-download card")
+
+            translation.receive(TranslationUpdate(state: .translating(0)))
+            try #require(translation.banner == .translating(0))
+            clock.advance(3.4)
+            #expect(viewModel.barsVisible, "the card's end hid the bars before the full delay")
             clock.advance(0.1)
             #expect(!viewModel.barsVisible)
         }
@@ -806,7 +832,7 @@ struct ReaderViewModelLifecycleTests {
         ReadingPosition(chapter: 0, paragraph: paragraph, offset: 0)
     }
 
-    @Test("shown again after a tab switch (close, hidden, shown): a fresh translation for the same book, the same languages and translator, cached paragraphs not asked again, new ones translated; a new session; the bars as at a first show; Listen speaks; Back then closes it")
+    @Test("shown again after a tab switch (close, hidden, shown): the same translation opens again for the same book, the same languages and translator, cached paragraphs not asked again, new ones translated; a new session; the bars as at a first show; Listen speaks; Back then closes it")
     func returnReopensTheTranslation() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
@@ -853,12 +879,13 @@ struct ReaderViewModelLifecycleTests {
             #expect(viewModel.barsVisible, "the bars did not show on return")
             #expect(!viewModel.hasLeft)
             #expect(tracker.startedAt == Self.t0 + 100_000, "no new session on return")
-            // The list scrolls before the fresh translation has loaded: it starts from that range.
+            // The list scrolls before the translation has opened again: it starts from that range.
             viewModel.visibleRange(Self.at(40), Self.at(42))
-            await eventually { viewModel.translation !== first }
+            await first.untilOpened()
             let again = try #require(viewModel.translation)
-            #expect(again !== first, "the closed translation is still the reader's")
-            #expect(made.count == 2)
+            #expect(again === first, "the reader's translation was replaced")
+            #expect(made.count == 1)
+            #expect(again.opens == 2, "the translation did not open again")
             #expect(!again.isClosed)
             #expect(again.source == before.source && again.target == before.target)
             #expect(again.provider == before.provider)
@@ -882,51 +909,42 @@ struct ReaderViewModelLifecycleTests {
             viewModel.listen()
             #expect(synthesizer.calls.last == .speak(text: "run", code: "en"))
 
-            // Back: a real leave closes the fresh one too, and reopens nothing.
+            // Back: a real leave closes it again, and reopens nothing.
             viewModel.close()
             viewModel.hidden()
             #expect(again.isClosed)
+            #expect(again.opens == 2)
             #expect(left == 2)
         }
     }
 
-    @Test("closed while its fresh translation loads, the reader keeps the closed one and nothing runs on; a reader never shown again reopens nothing")
+    @Test("closed while it reopens, the translation stays closed and nothing runs on; a reader never shown again reopens nothing")
     func closedWhileReopening() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let files = try ReaderTestFiles()
             defer { files.close() }
             let activity = FakeAppActivity()
-            var made: [ReaderTranslationModel] = []
-            let h = try ReaderHarness(
-                files: files, results: [.success(Self.runBook)], preferences: rig.preferences, live: rig.live,
-                makeTranslation: { uri in
-                    let model = rig.model(uri)
-                    made.append(model)
-                    return model
-                },
-                activity: activity)
-            let viewModel = h.viewModel
-            await viewModel.load()
-            let first = try #require(viewModel.translation)
+            let viewModel = try await Self.reader(rig, files: files, clock: ManualClock(), activity: activity)
+            let translation = try #require(viewModel.translation)
             viewModel.shown()
             viewModel.close()
             viewModel.hidden()
-            viewModel.shown()  // back, and away again before the fresh one has loaded
-            try #require(made.count == 2, "precondition: a reopen started")
+            viewModel.shown()  // back, and away again before it has opened
+            try #require(translation.opens == 2 && !translation.isClosed, "precondition: a reopen started")
             viewModel.close()
             viewModel.hidden()
-            #expect(made[1].isClosed, "the loading translation was not closed")
-            await viewModel.lastReopen?.value
-            #expect(viewModel.translation === first, "a translation closed while loading became the reader's")
+            #expect(translation.isClosed, "the reopening translation was not closed")
+            await translation.untilOpened()
+            #expect(translation.isClosed, "a translation closed while it reopened opened anyway")
 
             // Never shown again: the app's activity reopens nothing.
             activity.send(.resignedActive, .enteredBackground, .becameActive)
-            #expect(made.count == 2)
-            #expect(made.map(\.isClosed) == [true, true])
+            #expect(translation.opens == 2)
+            #expect(translation.isClosed)
         }
     }
 
-    @Test("a view model released while its fresh translation loads closes that translation at once")
+    @Test("a view model released while its translation reopens closes that translation at once")
     func releasedWhileReopening() async throws {
         let detector = HeldDetector()
         try await withTranslationRig(detector: detector, preferences: Self.preferences()) { rig in
@@ -934,32 +952,29 @@ struct ReaderViewModelLifecycleTests {
             defer { files.close() }
             let hold = AsyncGate()
             defer { hold.open() }
-            var made: [ReaderTranslationModel] = []
+            weak var translation: ReaderTranslationModel?
             do {
                 let h = try ReaderHarness(
                     files: files, results: [.success(Self.runBook)], preferences: rig.preferences, live: rig.live,
-                    makeTranslation: { uri in
-                        let model = rig.model(uri)
-                        made.append(model)
-                        return model
-                    })
+                    makeTranslation: { rig.model($0) })
                 let viewModel = h.viewModel
                 await viewModel.load()
+                translation = viewModel.translation
                 viewModel.shown()
                 viewModel.close()
                 viewModel.hidden()
-                detector.hold = hold  // the fresh translation's detection waits
+                detector.hold = hold  // the reopen's detection waits
                 viewModel.shown()
                 await eventually { detector.arrived }
-                try #require(made.count == 2 && !made[1].isClosed, "precondition: a fresh translation is loading")
+                try #require(translation?.isClosed == false, "precondition: the translation is reopening")
             }
-            // The view model is gone; the fresh translation's load still waits at the detection.
-            await eventually { made[1].isClosed }
-            #expect(made[1].isClosed, "the loading translation outlived its view model")
+            // The view model is gone; the reopen still waits at the detection (its task holds the model).
+            await eventually { translation?.isClosed != false }
+            #expect(translation?.isClosed != false, "the reopening translation outlived its view model")
         }
     }
 
-    @Test("a tab switch while the book loads (close, the load cancelled), then the return (load again, shown): the load gives the book a fresh translation, two columns from the first show, and shown() reopens nothing")
+    @Test("a tab switch while the book loads (close, the load cancelled), then the return (load again, shown): the load opens the closed translation with the book, two columns from the first show, and shown() reopens nothing")
     func closedWhileLoadingThenReturn() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
@@ -991,25 +1006,26 @@ struct ReaderViewModelLifecycleTests {
                 Issue.record("precondition: the book loaded on return: \(viewModel.state)")
                 return
             }
-            // The book is ready: its translation is already a fresh, loaded one, so the list's first
-            // layout has both columns (no one column, then a re-lay at a swap).
+            // The book is ready: its translation is already open with it, so the list's first layout
+            // has both columns (no one column, then a re-lay at a reopen).
             let again = try #require(viewModel.translation)
-            #expect(again !== first, "the load gave the book the translation closed during the switch")
-            #expect(!again.isClosed)
+            #expect(again === first)
+            #expect(!again.isClosed, "the load left the translation closed during the switch")
             #expect(again.translatable && again.source == .english && again.target == .german)
             #expect(again.snapshot.shown, "the book is ready with one column")
-            #expect(made.count == 2)
+            #expect(made.count == 1)
+            #expect(again.opens == 1, "the cancelled load opened it too")
 
             viewModel.shown()
-            #expect(made.count == 2, "shown() reopened a translation that was open")
+            #expect(again.opens == 1, "shown() reopened a translation that was open")
             viewModel.visibleRange(Self.at(0), Self.at(2))
             await eventually { again.snapshot.text(0, 1) == "[DEEPL] p1 run fast now" }
             #expect(again.snapshot.text(0, 1) == "[DEEPL] p1 run fast now")
         }
     }
 
-    @Test("a translation replaced during the load hears no app activity before the book is shown: loaded in the background, active again before shown(), it is not left cut by the background")
-    func replacedDuringLoadHearsNoActivityBeforeShown() async throws {
+    @Test("a translation opened again by the load hears no app activity before the book is shown: loaded in the background, active again before shown(), it is not left cut by the background")
+    func reopenedByLoadHearsNoActivityBeforeShown() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let files = try ReaderTestFiles()
             defer { files.close() }
@@ -1030,7 +1046,7 @@ struct ReaderViewModelLifecycleTests {
             activity.send(.resignedActive, .enteredBackground)
             await viewModel.load()  // the return's load ends while the app is in the background
             let fresh = try #require(viewModel.translation)
-            try #require(fresh !== first && !fresh.isClosed, "precondition: the load replaced the closed translation")
+            try #require(fresh === first && !fresh.isClosed, "precondition: the load opened the closed translation")
             activity.send(.becameActive)  // active again before the book is shown
             viewModel.shown()
 
@@ -1038,7 +1054,7 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
-    @Test("close() during a load whose task runs on: the load ends with the closed translation and makes no fresh one")
+    @Test("close() during a load whose task runs on: the load ends with the translation closed, never opened")
     func closeDuringAnUncancelledLoad() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let files = try ReaderTestFiles()
@@ -1061,8 +1077,9 @@ struct ReaderViewModelLifecycleTests {
             gate.open()
             await load.value
 
-            #expect(made.count == 1, "the load made a fresh translation after close()")
-            #expect(viewModel.translation === first && first.isClosed)
+            #expect(made.count == 1)
+            #expect(first.isClosed, "the load opened the translation after close()")
+            #expect(first.opens == 0)
         }
     }
 
@@ -1094,7 +1111,7 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
-    @Test("a selection showing when the tab switches goes with the closed translation, and the bars' pause with it; on return none is back")
+    @Test("a selection showing when the tab switches goes with the close, and the bars' pause with it; on return none is back")
     func selectionAtTabSwitch() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let files = try ReaderTestFiles()
@@ -1115,26 +1132,31 @@ struct ReaderViewModelLifecycleTests {
             #expect(!viewModel.barsVisible, "the gone bubble still pauses the bars")
 
             viewModel.shown()
-            await eventually { viewModel.translation !== first }
+            await first.untilOpened()
+            try #require(first.opens == 2 && !first.isClosed, "precondition: reopened")
             try #require(viewModel.barsVisible, "precondition: the bars show on return")
             clock.advance(3.5)
             #expect(!viewModel.barsVisible, "a bubble's pause came back with the return")
         }
     }
 
-    @Test("a persistent failure showing when the tab switches: its hold goes with the closed translation; on return the bars are held again once the fresh translation meets the failure")
+    @Test("a persistent failure showing when the tab switches: its hold goes with the close; on return the bars are held again and VoiceOver says the failure once more, once the reopened translation meets it")
     func persistentFailureAtTabSwitch() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             await rig.composition.settings.saveKey(.deepl, key: "bad", secondary: nil)
             let files = try ReaderTestFiles()
             defer { files.close() }
             let clock = ManualClock()
-            let viewModel = try await Self.reader(rig, files: files, clock: clock)
+            let announcements = Announcements()
+            let viewModel = try await Self.reader(rig, files: files, clock: clock, announcements: announcements)
             let first = try #require(viewModel.translation)
             viewModel.shown()
             viewModel.visibleRange(Self.at(0), Self.at(0))
             await eventually { first.banner.isPersistent }
-            try #require(ReaderBars.holdsBars(first.banner), "precondition: a persistent failure: \(first.banner)")
+            try #require(first.banner.isPersistent, "precondition: a persistent failure: \(first.banner)")
+            guard case .failed(let message, _, _) = first.banner else { return }
+            let said = TranslationBannerText.failureValue(message)
+            try #require(announcements.texts.filter { $0 == said }.count == 1, "precondition: said once: \(announcements.texts)")
             clock.advance(60)
             try #require(viewModel.barsVisible, "precondition: the failure holds the bars")
 
@@ -1142,18 +1164,21 @@ struct ReaderViewModelLifecycleTests {
             viewModel.hidden()
             clock.advance(3.5)
             #expect(!viewModel.barsVisible, "the closed translation's failure still holds the bars")
+            #expect(announcements.texts.filter { $0 == said }.count == 1, "the close said the failure again")
 
             viewModel.shown()
-            await eventually { viewModel.translation !== first }
-            let again = try #require(viewModel.translation)
-            await eventually { ReaderBars.holdsBars(again.banner) }
-            try #require(ReaderBars.holdsBars(again.banner), "precondition: the fresh translation meets the failure")
+            await first.untilOpened()
+            try #require(first.opens == 2, "precondition: reopened")
+            await eventually { first.banner.isPersistent }
+            try #require(first.banner.isPersistent, "precondition: the reopened translation meets the failure")
             clock.advance(60)
-            #expect(viewModel.barsVisible, "the fresh translation's failure does not hold the bars")
+            #expect(viewModel.barsVisible, "the reopened translation's failure does not hold the bars")
+            #expect(announcements.texts.filter { $0 == said }.count == 2,
+                    "the failure met again on return was not said once more: \(announcements.texts)")
         }
     }
 
-    @Test("R7 on a reopened translation: a return while the app is in the background, and a background while it loads, reach the fresh one")
+    @Test("R7 on a reopened translation: a return while the app is in the background, and a background while it reopens, reach it")
     func reopenedTranslationHearsTheBackground() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let files = try ReaderTestFiles()
@@ -1165,25 +1190,118 @@ struct ReaderViewModelLifecycleTests {
             viewModel.hidden()
             activity.send(.resignedActive, .enteredBackground)  // away: heard by no translation
 
+            let translation = try #require(viewModel.translation)
             viewModel.shown()  // shown while the app is in the background
-            // Probed as soon as the swap's work ends (`lastReopen`; awaiting it resumes in a later
-            // main-actor job, not in the swap's turn): a translation arriving in between clears the
+            // Probed as soon as the reopen ends (`untilOpened`; awaiting it resumes in a later
+            // main-actor job, not in the open's turn): a translation arriving in between clears the
             // background flag (R7), so a slow run could fail here falsely — never pass falsely. A
             // poll would widen that window.
-            await viewModel.lastReopen?.value
-            let first = try #require(viewModel.translation)
-            #expect(Self.heardBackground(first), "a return in the background was not heard by the fresh translation")
+            await translation.untilOpened()
+            try #require(translation.opens == 2, "precondition: reopened")
+            #expect(Self.heardBackground(translation), "a return in the background was not heard by the reopened translation")
 
             activity.send(.becameActive)
             viewModel.close()
             viewModel.hidden()
             viewModel.shown()
-            activity.send(.resignedActive, .enteredBackground)  // while the fresh one loads
-            await viewModel.lastReopen?.value
-            let second = try #require(viewModel.translation)
-            try #require(second !== first, "precondition: reopened again")
-            #expect(Self.heardBackground(second), "the background during the reopen did not reach the fresh translation")
+            activity.send(.resignedActive, .enteredBackground)  // while it reopens
+            await translation.untilOpened()
+            try #require(translation.opens == 3, "precondition: reopened again")
+            #expect(Self.heardBackground(translation), "the background during the reopen did not reach the translation")
         }
+    }
+    // MARK: - Right after a return (behaviour deltas 1 and 2)
+
+    @Test("right after shown() on a return: a word selected, a target chosen and a chapter picked reach the reopening translation; its engine starts at that chapter, in that language, and the word stays")
+    func actionsRightAfterReturn() async throws {
+        let detector = HeldDetector()
+        try await withTranslationRig(detector: detector, preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let viewModel = try await Self.reader(
+                rig, files: files, book: TranslationBooks.numbered(10, 10, 10), clock: ManualClock())
+            let translation = try #require(viewModel.translation)
+            viewModel.shown()
+            viewModel.visibleRange(Self.at(0), Self.at(4))
+            await eventually { translation.snapshot.text(0, 4) == "[en-de]c0p4" }
+            await settle()
+            viewModel.close()
+            viewModel.hidden()
+            let gate = AsyncGate()
+            defer { gate.open() }
+            detector.hold = gate  // the reopen waits at the book's detection
+            let asked = rig.bridge.texts.count
+
+            viewModel.shown()
+            translation.setTargetLanguage(.french)
+            translation.selectWord(chapter: 0, paragraph: 1, utf16Offset: 1)
+            viewModel.selectChapter(2)
+            #expect(translation.target == .french, "the target chosen right after the return was dropped")
+            #expect(translation.selection != nil && viewModel.bubble != nil, "the word selected right after the return was dropped")
+
+            gate.open()
+            await translation.untilOpened()
+            #expect(translation.selection != nil, "the reopen dropped the word selected meanwhile")
+            await eventually { translation.snapshot.text(2, 0) == "[en-fr]c2p0" }
+            // The engine's first text (the word's lookup is not the engine's).
+            let engineTexts = rig.bridge.texts.dropFirst(asked).filter { $0 != "c0p1" }
+            #expect(engineTexts.first == "c2p0", "the chapter picked right after the return was not translated first: \(engineTexts)")
+        }
+    }
+
+    @Test("right after shown() on a return: a paragraph's Download reaches the reopening translation and the paragraph is translated")
+    func downloadRightAfterReturn() async throws {
+        let detector = HeldDetector(book: "en")
+        let preferences = FakeReadingPreferences()
+        preferences.setTargetLanguage(.french)
+        let tail = " — long enough to be told apart from a short reply or a name, by some margin."
+        let book = Book(
+            title: "T", author: "A",
+            chapters: [Chapter(index: 0, title: "C", paragraphs: ["An English paragraph" + tail, "ger_ Ein Brief" + tail])],
+            filePath: "book")
+        try await withTranslationRig(detector: detector, preferences: preferences) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let viewModel = try await Self.reader(rig, files: files, book: book, clock: ManualClock())
+            let translation = try #require(viewModel.translation)
+            viewModel.shown()
+            viewModel.visibleRange(Self.at(0), Self.at(1))
+            await eventually { translation.snapshot.note(0, 1) == .needsModel(.german, .bergamot) }
+            viewModel.close()
+            viewModel.hidden()
+            let gate = AsyncGate()
+            defer { gate.open() }
+            detector.hold = gate
+
+            viewModel.shown()
+            translation.download(.german)
+            await eventually { rig.log.all.contains { $0.hasPrefix("fetch model.deen") } }
+            #expect(rig.log.all.contains { $0.hasPrefix("fetch model.deen") }, "the Download tapped right after the return was dropped")
+
+            gate.open()
+            await translation.untilOpened()
+            await eventually { translation.snapshot.text(0, 1).hasPrefix("[en-fr][de-en]") }
+            #expect(translation.snapshot.text(0, 1).hasPrefix("[en-fr][de-en]"))
+        }
+    }
+
+    @Test("a load waiting for a running one returns without loading when its own task was cancelled meanwhile")
+    func cancelledWaiterReturns() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let gate = Gate()
+        let h = try ReaderHarness(files: files, results: [.success(Self.runBook)], parseGate: gate)
+        let first = Task { await h.viewModel.load() }
+        await eventually { gate.reached }
+        let second = Task { await h.viewModel.load() }
+        for _ in 0..<20 { await Task.yield() }
+        second.cancel()
+        first.cancel()
+        gate.open()
+        await first.value
+        await second.value
+
+        #expect(h.parser.calls == 1, "a cancelled waiter went on to load the book")
     }
 }
 #endif
