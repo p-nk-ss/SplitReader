@@ -46,9 +46,11 @@ public enum TranslationBanner: Equatable, Sendable {
 ///   stream may have skipped the states between).
 /// - R-A "Preparing translation…": at once for a progress below 1; otherwise only once the
 ///   `preparingDelay` is over and the engine itself still says `downloadingModel` (the delay watches
-///   again while the rule says `downloadingModel`); a banner write ends the delay. A delay that ended
-///   by itself (the rule's state left `downloadingModel` for one that writes no banner) still counts
-///   as running until the next write, as in the model before this rule.
+///   again while the rule says `downloadingModel`); a banner write ends the delay. A delay whose time
+///   is over while the rule's state has left `downloadingModel` for one that writes no banner ended by
+///   itself: it is forgotten, and the next wait starts a delay of its own (2026-12-25; before, it
+///   counted as running until the next write and blocked that delay). A delay still running when the
+///   wait comes back is the only one: it decides.
 /// - R-B the background (ruling R7, final form): `backgrounded` sets a flag. While it is set and the
 ///   app has not returned, a transient failure is neither shown nor retried. The return asks the
 ///   engine again. After the return the first transient failure is hidden and asked again once,
@@ -165,7 +167,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
     private var keepThroughRelaunch = false
     /// R-D: an installed pair was tried again once.
     private var systemRetrySpent = false
-    /// R-A: the running delay's token (kept until the next banner write).
+    /// R-A: the running delay's token (kept until the next banner write, or its end on a silent state).
     private var preparingDelayToken: Int?
     /// R-D: the running check, and the state it was asked for.
     private var systemCheck: SystemCheck?
@@ -319,7 +321,13 @@ public struct TranslationBannerRule: Equatable, Sendable {
     }
 
     private mutating func preparingDelayElapsed(_ token: Int, _ engineNow: TranslationState?, _ effects: inout [Effect]) {
-        guard token == preparingDelayToken, case .downloadingModel = lastState else { return }
+        guard token == preparingDelayToken else { return }
+        guard case .downloadingModel = lastState else {
+            // Ended by itself: the rule's state left the wait for one that writes no banner (a state
+            // that writes one has ended the delay already). The timer is over; the next wait has its own.
+            preparingDelayToken = nil
+            return
+        }
         if case .downloadingModel = engineNow {
             write(.preparing(nil), &effects)
         } else {

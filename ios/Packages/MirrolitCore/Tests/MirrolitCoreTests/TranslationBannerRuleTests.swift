@@ -120,12 +120,16 @@ import Testing
             == [.cancelPreparingDelay, .banner(.preparing(nil))])
     }
 
-    /// Today's model: its timer ends by itself when the model's state has left `downloadingModel`
-    /// for a state that writes no banner (`.partial`, `.fallbackNotice`, `.needsDownload`), and it
-    /// counts as running until the next banner write: no new delay starts before that write.
-    @Test("a delay that ended by itself on a state without a banner starts no new one until the next banner write",
-          arguments: [TranslationState.partial(index: 0, text: "t", note: nil),
-                      .fallbackNotice(requested: .system, servedBy: .bergamot, reason: .unsupportedPair)])
+    private static let silentStates: [TranslationState] = [
+        .partial(index: 0, text: "t", note: nil),
+        .fallbackNotice(requested: .system, servedBy: .bergamot, reason: .unsupportedPair),
+    ]
+
+    /// The delay ends by itself when the rule's state has left `downloadingModel` for a state that
+    /// writes no banner (`.partial`, `.fallbackNotice`): it is over, and the next wait has a delay of
+    /// its own — no banner write needed in between.
+    @Test("a delay that ended by itself on a state without a banner lets the next wait start its own",
+          arguments: silentStates)
     func delayEndedBySilentState(silent: TranslationState) throws {
         var rule = Rule()
         let token = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
@@ -133,9 +137,53 @@ import Testing
         #expect(rule.handle(.preparingDelayElapsed(token: token, engineNow: .downloadingModel(nil))) == [])
         #expect(rule.banner == .none)
 
-        #expect(rule.handle(Self.state(.downloadingModel(nil))) == [], "a new delay before a banner write")
-        rule.handle(Self.state(.translating(0)))
-        #expect(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))) != nil)
+        let effects = rule.handle(Self.state(.downloadingModel(nil)))
+        let next = try #require(Self.delayToken(effects), "no delay for the next wait: \(effects)")
+        #expect(effects == [.startPreparingDelay(token: next)])
+        #expect(next != token)
+        #expect(rule.handle(.preparingDelayElapsed(token: next, engineNow: .downloadingModel(nil)))
+            == [.cancelPreparingDelay, .banner(.preparing(nil))])
+        #expect(rule.banner == .preparing(nil))
+    }
+
+    @Test("a delay still running when the wait comes back after a silent state is the only one, and decides",
+          arguments: silentStates)
+    func delayRunningThroughSilentState(silent: TranslationState) throws {
+        var rule = Rule()
+        let token = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
+        rule.handle(Self.state(silent))
+        #expect(rule.handle(Self.state(.downloadingModel(nil))) == [], "a second delay while one runs")
+        #expect(rule.handle(.preparingDelayElapsed(token: token, engineNow: .downloadingModel(nil)))
+            == [.cancelPreparingDelay, .banner(.preparing(nil))])
+    }
+
+    @Test("after a delay ended by itself, an installed pack still never shows Preparing", arguments: silentStates)
+    func delayEndedBySilentStateThenInstalledPack(silent: TranslationState) throws {
+        var rule = Rule()
+        let token = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
+        rule.handle(Self.state(silent))
+        rule.handle(.preparingDelayElapsed(token: token, engineNow: .idle))
+        let next = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
+        #expect(rule.handle(Self.state(.translating(40))) == [.cancelPreparingDelay, .banner(.translating(40))])
+        #expect(rule.handle(.preparingDelayElapsed(token: next, engineNow: .downloadingModel(nil))) == [])
+        #expect(rule.handle(.preparingDelayElapsed(token: token, engineNow: .downloadingModel(nil))) == [])
+        #expect(rule.banner == .translating(40))
+    }
+
+    @Test("a delay that ended by itself before a reset is not revived by a late end after it", arguments: silentStates)
+    func delayEndedBySilentStateThenReset(silent: TranslationState) throws {
+        var rule = Rule()
+        let token = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
+        rule.handle(Self.state(silent))
+        rule.handle(.preparingDelayElapsed(token: token, engineNow: .downloadingModel(nil)))
+        #expect(rule.handle(.reset) == [])
+        // The new pair's engine prepares: the old delay's end (again) shows nothing, only its own does.
+        let next = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
+        #expect(next != token)
+        #expect(rule.handle(.preparingDelayElapsed(token: token, engineNow: .downloadingModel(nil))) == [])
+        #expect(rule.banner == .none)
+        #expect(rule.handle(.preparingDelayElapsed(token: next, engineNow: .downloadingModel(nil)))
+            == [.cancelPreparingDelay, .banner(.preparing(nil))])
     }
 
     // MARK: - R-B The background rule (R7)
