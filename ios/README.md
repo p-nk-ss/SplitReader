@@ -698,7 +698,7 @@ midnight counts wholly on the day it started; a day whose midnight does not exis
 starting at 00:00, Cairo or Santiago) starts at its first instant. The repository is asked for the
 rows since the day before the first day at 00:00 UTC (`queryBound`, earlier than that day in any
 time zone) and Core keeps those on the window's days. The figures are recomputed from the clock on
-every list, on a range change, when the screen appears and when the scene becomes active.
+every list, on a range change, when the screen appears and when the app becomes active (`AppActivity`).
 
 **The Almanac tab** (`chart.bar`, between Catalog and Words) follows the sessions of the last 3650
 days and every saved word while it shows (neither stream ends by itself: a failed read is observed
@@ -808,7 +808,7 @@ under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the la
 
 **Differs from Android.**
 1. No English fallback: no voice for the language → nothing spoken, "No <Language> voice on this device — add one in Settings › Accessibility › Spoken Content" ("No voice for this language" for a code the app does not know) for 4 s (the user's answers of 2026-12-19 and 2026-12-23).
-2. Speech stops on reader close, book change and `.background` (Android never stops).
+2. Speech stops on reader close, book change and when the app enters the background (`AppActivity`; Android never stops).
 3. The audio session is `.playback` / `.spokenAudio` / `.duckOthers`, deactivated after the last word (Android asks for no audio focus).
 4. The rate is mapped: `AVSpeechUtteranceDefaultSpeechRate × rate`, clamped to the system's range (×2.00 is the system's fastest); the pitch is taken as it is.
 5. A romanised ("hi-latn") or undetected untranslatable book has no speech language (Android: a Hindi or an English voice).
@@ -838,8 +838,11 @@ twelve, is a launch failure), and hands out one `ReaderTranslationEngine` per re
 `prepare`) and the settings (built off the main actor: they read the Keychain). Every pack download —
 a reader's segment, "Download and translate", a retry, both legs of a pivot — runs inside a UIKit
 background task: the repository's Offline HQ is `BackgroundPreparedProvider` over
-`OfflineHQ.provider` (no task for an installed pack; a download the system cuts ends as a
-cancellation and resumes from its `.part`). A memory warning unloads every model.
+`OfflineHQ.provider` (no task for an installed pack; a download the system cuts ends with
+`BackgroundWorkCutError` and resumes from its `.part`; the use case ends a request cut so as it ends
+a cancelled one). A paragraph's "Download and translate" that was cut is decided by Core's
+`CutDownloadRule`, as the Catalog's downloads: cut in the background it waits and every return starts
+it again; cut otherwise it starts again once per tap, then the button shows the failure. A memory warning unloads every model.
 
 - **MirrolitCore** holds the rules, tested on macOS: `Language`, `TranslationProvider` (Offline HQ,
   System, Quick Translate, Google Cloud, DeepL, Azure), `TranslationRepositoryImpl` (cache, usage counters,
