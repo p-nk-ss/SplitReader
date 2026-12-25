@@ -29,8 +29,8 @@ final class ReaderBookmarks {
         self.crashReporter = crashReporter
     }
 
-    /// Follows `observeForBook(uri)` until the calling task is cancelled or the stream ends (the last
-    /// list stays).
+    /// Follows `observeForBook(uri)` until the calling task is cancelled (the stream never ends by
+    /// itself: a failed read is observed again in Data, and the last list stays meanwhile).
     func follow() async {
         for await list in repository.observeForBook(uri) {
             bookmarks = list

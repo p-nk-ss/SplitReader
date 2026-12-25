@@ -6,7 +6,8 @@ import Testing
 @testable import Mirrolit
 
 /// A value with subscribers (Kotlin's `MutableStateFlow` in the fakes): a stream yields the value
-/// now, then every new one; `finishAll` ends every stream (a read error). Counts subscriptions.
+/// now, then every new one; `finishAll` ends every stream (an in-memory publisher that stops).
+/// Counts subscriptions.
 final class TestFlow<T: Sendable>: Sendable {
     private struct State {
         var value: T
@@ -264,24 +265,27 @@ struct SettingsViewModelTests {
         }
     }
 
-    @Test("when the count stream ends the last count stays, and the next appearance follows it again (the others are not doubled)")
-    func countStreamEnds() async {
+    /// The cache count never ends by itself (Data observes a failed read again:
+    /// `TranslationCacheStoreTests.failedCountObservesAgain`); the packs and the config are in-memory
+    /// publishers, whose end Settings still answers.
+    @Test("when the packs stream ends by itself its last list stays, and the next appearance follows it again (the others are not doubled)")
+    func packsStreamEnds() async {
         let fake = FakeSettingsTranslation()
-        fake.cache.value = 4
+        fake.packs.value = [InstalledPack(pair: Self.enDe, bytes: 31_400_000)]
         let vm = make(fake)
         let first = Task { await vm.appeared() }
-        await eventually { vm.cachedCount == 4 && vm.following == Set(SettingsViewModel.Feed.allCases) }
+        await eventually { vm.packs.count == 1 && vm.following == Set(SettingsViewModel.Feed.allCases) }
 
-        fake.cache.finishAll()  // a read error
-        await eventually { !vm.following.contains(.cachedCount) }
-        #expect(vm.cachedCount == 4)
+        fake.packs.finishAll()
+        await eventually { !vm.following.contains(.packs) }
+        #expect(vm.packs.map(\.pair) == [Self.enDe])
 
-        fake.cache.value = 9
+        fake.packs.value = [InstalledPack(pair: Self.enFr, bytes: 30_000_000)]
         let second = Task { await vm.appeared() }
-        await eventually { vm.cachedCount == 9 }
-        #expect(fake.cache.subscriptions == 2)
+        await eventually { vm.packs.map(\.pair) == [Self.enFr] }
+        #expect(fake.packs.subscriptions == 2)
         #expect(fake.recording.flow.subscriptions == 1)
-        #expect(fake.packs.subscriptions == 1)
+        #expect(fake.cache.subscriptions == 1)
 
         first.cancel()
         second.cancel()

@@ -6,7 +6,7 @@ import MirrolitCore
 /// when no bookmark is at those coordinates, `remove` deletes every one there. Every call is
 /// recorded in order when it arrives, before the gate. With `writeGate`, a write waits for it;
 /// with `writeFailure`, a write throws it and changes nothing. A stream gets the current list
-/// first, then every change; `endStreams` ends every stream open now.
+/// first, then every change, and never ends by itself (as Data's).
 final class FakeBookmarkRepository: BookmarkRepository, @unchecked Sendable {
     enum Call: Equatable {
         case add(String, Int, Int)
@@ -31,7 +31,7 @@ final class FakeBookmarkRepository: BookmarkRepository, @unchecked Sendable {
         get { lock.withLock { failure } }
         set { lock.withLock { failure = newValue } }
     }
-    /// How many streams have ended (cancelled or finished).
+    /// How many streams have ended (their consumer stopped).
     var streamsTerminated: Int { lock.withLock { terminated } }
 
     /// Puts `bookmarks` in place of what is stored and tells every stream.
@@ -41,11 +41,6 @@ final class FakeBookmarkRepository: BookmarkRepository, @unchecked Sendable {
             nextId = (bookmarks.map(\.id).max() ?? 0) + 1
         }
         publish()
-    }
-
-    func endStreams() {
-        let continuations = lock.withLock { subscribers.values.map(\.continuation) }
-        continuations.forEach { $0.finish() }
     }
 
     func observeForBook(_ uri: String) -> AsyncStream<[Bookmark]> {

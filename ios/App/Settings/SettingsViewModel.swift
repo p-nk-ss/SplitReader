@@ -4,7 +4,7 @@ import Observation
 import Synchronization
 
 /// What Settings uses of the translation composition: the app passes `TranslationComposition`;
-/// tests pass a fake (a held delete, a count stream that ends).
+/// tests pass a fake (a held delete, a packs stream that ends).
 @MainActor
 protocol SettingsTranslation: AnyObject {
     /// The one `TranslatorSettings` (built off the main actor; it reads the Keychain).
@@ -13,7 +13,8 @@ protocol SettingsTranslation: AnyObject {
     var installedPacks: AsyncStream<[InstalledPack]> { get }
     /// The app's one way to delete a pack.
     func deletePack(_ pair: ModelPair) async
-    /// The number of cached translations now, then after every change; ends after a read error.
+    /// The number of cached translations now, then after every change; never ends by itself (a
+    /// failed read is observed again in Data).
     func cachedCount() -> AsyncStream<Int>
     func clearCache() async
     /// The system lists at least two languages (System (Apple) can translate some pair).
@@ -34,8 +35,9 @@ extension TranslationComposition: SettingsTranslation {
 /// preference.
 ///
 /// The streams are followed inside the task that calls `appeared()` and end with it. A stream that
-/// ends by itself (the cache count after a read error) leaves its last value and is followed again
-/// at the next `appeared()`; one still followed is never followed twice.
+/// ends by itself (the packs or the config, in-memory publishers; the cache count never does) leaves
+/// its last value and is followed again at the next `appeared()`; one still followed is never
+/// followed twice.
 @MainActor
 @Observable
 final class SettingsViewModel {
