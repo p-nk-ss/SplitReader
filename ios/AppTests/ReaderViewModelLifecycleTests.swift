@@ -1140,19 +1140,23 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
-    @Test("a persistent failure showing when the tab switches: its hold goes with the close; on return the bars are held again once the reopened translation meets the failure")
+    @Test("a persistent failure showing when the tab switches: its hold goes with the close; on return the bars are held again and VoiceOver says the failure once more, once the reopened translation meets it")
     func persistentFailureAtTabSwitch() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             await rig.composition.settings.saveKey(.deepl, key: "bad", secondary: nil)
             let files = try ReaderTestFiles()
             defer { files.close() }
             let clock = ManualClock()
-            let viewModel = try await Self.reader(rig, files: files, clock: clock)
+            let announcements = Announcements()
+            let viewModel = try await Self.reader(rig, files: files, clock: clock, announcements: announcements)
             let first = try #require(viewModel.translation)
             viewModel.shown()
             viewModel.visibleRange(Self.at(0), Self.at(0))
             await eventually { first.banner.isPersistent }
             try #require(first.banner.isPersistent, "precondition: a persistent failure: \(first.banner)")
+            guard case .failed(let message, _, _) = first.banner else { return }
+            let said = TranslationBannerText.failureValue(message)
+            try #require(announcements.texts.filter { $0 == said }.count == 1, "precondition: said once: \(announcements.texts)")
             clock.advance(60)
             try #require(viewModel.barsVisible, "precondition: the failure holds the bars")
 
@@ -1160,6 +1164,7 @@ struct ReaderViewModelLifecycleTests {
             viewModel.hidden()
             clock.advance(3.5)
             #expect(!viewModel.barsVisible, "the closed translation's failure still holds the bars")
+            #expect(announcements.texts.filter { $0 == said }.count == 1, "the close said the failure again")
 
             viewModel.shown()
             await first.untilOpened()
@@ -1168,6 +1173,8 @@ struct ReaderViewModelLifecycleTests {
             try #require(first.banner.isPersistent, "precondition: the reopened translation meets the failure")
             clock.advance(60)
             #expect(viewModel.barsVisible, "the reopened translation's failure does not hold the bars")
+            #expect(announcements.texts.filter { $0 == said }.count == 2,
+                    "the failure met again on return was not said once more: \(announcements.texts)")
         }
     }
 

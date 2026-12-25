@@ -488,7 +488,7 @@ final class ReaderViewModel {
             if closes == closesAtStart { await translation?.bookLoaded(content.book, at: saved) }
             if Task.isCancelled {
                 // The screen went while the language was detected: the engine must not run on.
-                translation?.close()
+                closeTranslation()
                 loadStarted = false
                 return
             }

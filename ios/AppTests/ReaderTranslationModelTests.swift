@@ -645,7 +645,8 @@ struct ReaderTranslationModelTests {
         _ model: ReaderTranslationModel, _ book: Book, detector: HeldDetector, gate: AsyncGate
     ) async -> Task<Void, Never> {
         detector.hold = gate
-        let task = Task { await model.bookLoaded(book, at: .START) }
+        // The open's synchronous start runs now (a second held open finds `arrived` already true).
+        let task = Task.immediate { await model.bookLoaded(book, at: .START) }
         await eventually { detector.arrived }
         return task
     }
@@ -803,7 +804,7 @@ struct ReaderTranslationModelTests {
             #expect(engine.ended, "the reopen's engine was not shut down")
             await eventually { model.configFollowEnded }
             #expect(model.configFollowEnded, "the settings are still followed")
-            await settle(.milliseconds(100))
+            // The reopen has returned and its engine is shut down: no open was or can be sent.
             #expect(rig.bridge.translates == asked, "a closed reopen translated")
         }
     }
@@ -828,13 +829,63 @@ struct ReaderTranslationModelTests {
             await eventually { model.snapshot.text(0, 6) == "[en-de]c0p6" }
 
             firstGate.open()
-            await first.value
-            await settle(.milliseconds(100))
+            await first.value  // the stale open has returned: whatever it did is done
+            await eventually { firstEngine.ended }
             #expect(model.opens == 3)
             #expect(!model.isClosed)
             #expect(firstEngine.ended, "the first reopen's engine was not shut down")
             #expect(model.paragraphText(0, 6) == "c0p6", "the stale reopen opened its book after the newer one")
             #expect(model.snapshot.text(0, 6) == "[en-de]c0p6")
+        }
+    }
+
+    @Test("closed while it reopened, then opened again: the aborted open left nothing behind; the closed snapshot is still kept")
+    func closeWhileReopeningThenReopen() async throws {
+        let detector = HeldDetector()
+        try await withTranslationRig(detector: detector, preferences: Self.preferences()) { rig in
+            let book = TranslationBooks.numbered(10)
+            let model = await rig.opened(book)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { model.snapshot.text(0, 2) == "[en-de]c0p2" }
+            model.close()
+            let gate = AsyncGate()
+            defer { gate.open() }
+            let aborted = await Self.heldReopen(model, book, detector: detector, gate: gate)
+            model.close()
+            gate.open()
+            await aborted.value
+
+            let second = AsyncGate()
+            defer { second.open() }
+            let reopen = await Self.heldReopen(model, book, detector: detector, gate: second)
+            #expect(model.snapshot.text(0, 2) == "[en-de]c0p2", "the aborted open dropped the kept snapshot")
+            second.open()
+            await reopen.value
+        }
+    }
+
+    @Test("the fallback strip goes at the close and does not come back from the kept snapshot while it reopens")
+    func fallbackStripNotRevivedByReopen() async throws {
+        let detector = HeldDetector()
+        try await withTranslationRig(detector: detector, preferences: Self.preferences()) { rig in
+            let book = TranslationBooks.numbered(3)
+            let model = await rig.opened(book)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 2))
+            await eventually { model.snapshot.text(0, 2) == "[en-de]c0p2" }
+            await settle()
+            var kept = TranslationUpdate(translations: model.snapshot.translations)
+            kept.notice = .fallbackNotice(requested: .system, servedBy: .bergamot, reason: .unsupportedPair)
+            model.receive(kept)
+            try #require(model.notice != nil, "precondition: the strip shows")
+            model.close()
+            #expect(model.notice == nil)
+
+            let gate = AsyncGate()
+            defer { gate.open() }
+            let reopen = await Self.heldReopen(model, book, detector: detector, gate: gate)
+            #expect(model.notice == nil, "the closed engine's fallback strip came back while reopening")
+            gate.open()
+            await reopen.value
         }
     }
 

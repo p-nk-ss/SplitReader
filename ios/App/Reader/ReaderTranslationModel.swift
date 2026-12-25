@@ -42,7 +42,12 @@ import Observation
 /// translator, when the settings' first value arrives, resets as any provider change does). The
 /// banner rule starts again fresh (`.opened`); a download cancelled at the close is not resumed by
 /// itself (its `.part` resumes on the next tap); the app's activity is the caller's to tell again
-/// (a reopen begins with the app taken as active).
+/// (a reopen begins with the app taken as active). Until the settings' first value of the reopen
+/// arrives (a few main-actor hops) the translator is the one of the close: a word, a download or a
+/// source choice in that window goes to it once, then a changed translator clears and resets as any
+/// provider change does. A word selected while reopening in a paragraph that carries a note (another
+/// language, a missing pack) is dropped when the engine opens: the open hides the kept notes, so its
+/// lookup changes (`closeStaleSelection`); in an ordinary paragraph it is kept.
 ///
 /// The translator (Plan 2C; reader notes §6.3 item 5, core notes §13): `provider` follows the
 /// settings' `configUpdates()` (Offline HQ until the first value; a book opens only once that value
@@ -244,9 +249,11 @@ final class ReaderTranslationModel {
     @ObservationIgnored private var awaitingReset = false
     @ObservationIgnored private var resetToken = 0
 
-    // For tests.
-    /// How many opens `bookLoaded` has begun (the first and every reopen).
+    /// How many opens `bookLoaded` has begun (the first and every reopen): an open that a later one
+    /// or a close replaced stops at its next step. Tests read it too.
     @ObservationIgnored private(set) var opens = 0
+
+    // For tests.
     /// An open is under way (from `bookLoaded`'s start until it returns); `untilOpened` waits for it.
     @ObservationIgnored private var opening = false
     @ObservationIgnored private var openWaiters: [CheckedContinuation<Void, Never>] = []
@@ -435,6 +442,9 @@ final class ReaderTranslationModel {
             target = preferences.getTargetLanguage()
         }
         if let was = closedWith, was.source != source || was.target != target { update = TranslationUpdate() }
+        // The fallback strip went at the close; it comes back with the new engine's notice, not from the
+        // kept snapshot (it would show, go at the open's reset and show again).
+        update.notice = nil
         closedWith = nil
         publish()
     }
