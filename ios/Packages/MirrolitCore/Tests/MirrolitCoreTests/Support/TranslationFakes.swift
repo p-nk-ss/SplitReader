@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 // Fakes for the translation repository and the translate flow (the Kotlin tests' private fakes).
 // State is behind a lock: the repository and the use case call them from their own tasks.
@@ -291,16 +292,6 @@ extension TranslationState {
 }
 
 // Fakes for the translator settings (`TranslatorSettingsImplTest.kt`'s private fakes).
-
-/// One write order shared by several fakes.
-final class WriteLog: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _entries: [String] = []
-
-    var entries: [String] { lock.withLock { _entries } }
-
-    func append(_ entry: String) { lock.withLock { _entries.append(entry) } }
-}
 
 /// Keys in memory; every `setKey` appends `"setKey <NAME>"` to `log`.
 final class FakeKeyStore: TranslatorKeyStore, @unchecked Sendable {

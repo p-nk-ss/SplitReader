@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 import SwiftUI
 import Testing
 import UIKit

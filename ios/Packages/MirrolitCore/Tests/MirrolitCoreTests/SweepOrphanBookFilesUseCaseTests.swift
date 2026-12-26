@@ -18,7 +18,8 @@ import MirrolitCoreTestSupport
     @Test("the sweep keeps the books the library shows")
     func keepsLibraryBooks() async {
         await sweep()
-        #expect(files.sweeps == [["content://books/x", "content://books/y"]])
+        // In the library's order: most recently opened (here: saved) first.
+        #expect(files.sweeps == [["content://books/y", "content://books/x"]])
     }
 
     /// Its files were deleted when it was removed; whatever is there now was written by a parse that outlived it.

@@ -1,4 +1,5 @@
 import MirrolitCore
+import MirrolitCoreTestSupport
 import SwiftUI
 import Testing
 import UIKit
