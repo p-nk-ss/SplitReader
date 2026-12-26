@@ -65,18 +65,6 @@ private final class ScriptedCatalog: CatalogRepository, @unchecked Sendable {
     }
 }
 
-/// `CatalogDownloads` in memory.
-private final class FakeCatalogDownloads: CatalogDownloads, @unchecked Sendable {
-    private let lock = NSLock()
-    private var keys: [String: String] = [:]
-
-    func libraryKey(of book: CatalogBook) -> String? { lock.withLock { keys[book.listKey] } }
-    func remember(_ libraryKey: String, for book: CatalogBook) { lock.withLock { keys[book.listKey] = libraryKey } }
-
-    /// Forgets everything: a memory that never heard of the book.
-    func forgetAll() { lock.withLock { keys = [:] } }
-}
-
 /// The real EPUB parser, recording the display name each parse was given.
 private final class RecordingEpubParser: BookParser, @unchecked Sendable {
     private let parser = EpubParser(crashReporter: .none)

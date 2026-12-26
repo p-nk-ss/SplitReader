@@ -194,12 +194,14 @@ public struct ForeignKeyFailure: Error, Equatable, CustomStringConvertible {
 func sameBytes(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
 
 /// A count read and written under its own lock.
-final class Counter: @unchecked Sendable {
+public final class Counter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 
-    func add() { lock.withLock { count += 1 } }
-    var value: Int { lock.withLock { count } }
+    public init() {}
+
+    public func add() { lock.withLock { count += 1 } }
+    public var value: Int { lock.withLock { count } }
 }
 
 /// A mutable value; touched only under the database's lock.

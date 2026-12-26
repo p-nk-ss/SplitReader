@@ -263,21 +263,6 @@ final class FakeCatalogRepository: CatalogRepository, @unchecked Sendable {
     }
 }
 
-/// `CatalogDownloads` in memory.
-final class FakeCatalogDownloads: CatalogDownloads, @unchecked Sendable {
-    private let lock = NSLock()
-    private var keys: [String: String] = [:]
-    /// Every lookup (the open use case's first step).
-    let lookups = Arrivals()
-
-    func libraryKey(of book: CatalogBook) -> String? {
-        lookups.bump()
-        return lock.withLock { keys[book.listKey] }
-    }
-
-    func remember(_ libraryKey: String, for book: CatalogBook) { lock.withLock { keys[book.listKey] = libraryKey } }
-}
-
 /// A `CatalogViewModel` over a fake catalog and a real `OpenCatalogBookUseCase` (over the library
 /// fakes and a real `ImportBookUseCase`), in a per-test temp folder (removed by `close`).
 @MainActor

@@ -20,7 +20,8 @@ ios/
 ├── AppTests/                # MirrolitTests: hosted unit tests of the view models and the reader list, fakes in Support/
 ├── AppUITests/              # MirrolitUITests: the Library, Reader and Catalog smoke tests (9 tests)
 ├── Packages/
-│   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/)
+│   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/);
+│   │                        #   also MirrolitCoreTestSupport, the fakes of Core's ports every test target links
 │   ├── MirrolitData/        # depends on MirrolitCore, GRDB, BergamotKit (iOS only); database, engine bridge
 │   └── BergamotKit/         # binary target: BergamotKit.xcframework (built locally, gitignored)
 ├── Spikes/ReaderSpike/      # throwaway reader-list spike; FINDINGS.md is its result
@@ -125,6 +126,36 @@ ZIPFoundation as dynamic frameworks in `Mirrolit.app/Frameworks`, because the ap
 both link products of the MirrolitCore package (`MirrolitCore`, and `MirrolitCoreTestSupport` for the
 tests); the test bundle links the app's one copy and holds none of its own. A Release build is
 unchanged: MirrolitCore is linked statically and the test-support library is not in the app.
+
+### Fakes and contract tests
+
+- **A fake of a Core port lives in `MirrolitCoreTestSupport`** (`Packages/MirrolitCore/Sources/MirrolitCoreTestSupport`),
+  a library of the MirrolitCore package that Core's, Data's and the app's test targets link and the app
+  does not. It imports Foundation, CryptoKit and MirrolitCore only (no `Testing`, UIKit, SwiftUI or GRDB).
+  In it: the library, its files and content keys, the preferences, the entitlement, the crash reporter,
+  the saved words, the reading sessions, the bookmarks, the catalog downloads and the translator keys
+  (`FakeBookLibraryRepository`, `FakeBookFiles`, `FakeBookContentKeys`, `FakeReadingPreferences`,
+  `FakeEntitlement`, `FakeCrashReporter`, `FakeSavedWordRepository`, `FakeReadingSessionRepository`,
+  `FakeBookmarkRepository`, `FakeCatalogDownloads`, `FakeKeyStore`) and the small tools `Gate`,
+  `FakeFailure`, `contentKey`, `CallLog`, `WriteLog`, `Counter`.
+- **The stored-data fakes share one `InMemoryDatabase`.** Each made alone gets its own and checks no
+  relation, so a test of one fake needs no book row. Made over one `InMemoryDatabase()` they keep the
+  schema's foreign keys: deleting a book deletes its bookmarks and leaves its saved words and sessions
+  with no book; a bookmark or a saved word for a book with no row is refused; a session for one is
+  stored with no book. Their streams are live, never end by themselves, never deliver a list equal to
+  the last one, and yield the first list under the lock that registers the stream.
+- **Contract suites** in Data's tests run one set of scenarios against the in-memory adapter and the
+  real one (`PortAdapter.inMemory` / `.real`): `LibraryContractTests.swift` (library, preferences),
+  `StoredListsContractTests.swift` (saved words, sessions, bookmarks, the relations),
+  `EntitlementAndFilesContractTests.swift` (entitlement, content keys, book files),
+  `CatalogDownloadsContractTests.swift`. Each suite lists the real adapter's rules its fake does not
+  model. A new rule of a real adapter gets a contract scenario; a new Core port gets its in-memory
+  adapter in the library (and a contract suite when it has a real adapter in MirrolitData).
+- **What stays in a test target:** fakes of ports defined in MirrolitData or the app (`HTTPTransport`,
+  `CatalogTransport`, `KeychainItems`, `SystemTranslationBackend`, `NativeBridge`, `PackFetcher`,
+  `BackgroundWork`, `AppActivity`, `ReaderListClock`), anything over the app's `#if DEBUG` doubles or
+  UIKit, scripted single-purpose fakes private to one test file, and the waiting helpers (`eventually`,
+  `settle`, `waitUntil`), whose names mean different waits in each target.
 
 ## The app's data
 

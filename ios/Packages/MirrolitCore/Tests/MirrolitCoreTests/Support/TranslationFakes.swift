@@ -293,28 +293,6 @@ extension TranslationState {
 
 // Fakes for the translator settings (`TranslatorSettingsImplTest.kt`'s private fakes).
 
-/// Keys in memory; every `setKey` appends `"setKey <NAME>"` to `log`.
-final class FakeKeyStore: TranslatorKeyStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var keys: [TranslationProvider: String] = [:]
-    private let log: WriteLog?
-
-    init(log: WriteLog? = nil) { self.log = log }
-
-    /// Reads or stores a key without logging: a write behind the settings' back.
-    subscript(p: TranslationProvider) -> String? {
-        get { lock.withLock { keys[p] } }
-        set { lock.withLock { keys[p] = newValue } }
-    }
-
-    func getKey(_ p: TranslationProvider) -> String? { self[p] }
-
-    func setKey(_ p: TranslationProvider, _ value: String?) {
-        log?.append("setKey \(p.rawValue)")
-        self[p] = value
-    }
-}
-
 /// Azure's region in memory, "global" when unset (as `TranslatorEndpoints`); every `setSecondary`
 /// appends `"setSecondary <NAME>"` to `log`.
 final class FakeEndpointStore: TranslatorEndpointStore, @unchecked Sendable {
