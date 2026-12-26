@@ -176,7 +176,7 @@ struct OfflineHQCompositionTests {
             let a = Task { await Self.run(useCase, ["one"]) }
             await waitOffPool(reporter.entered)  // A's engine is removing the damaged pack
             let b = Task { await Self.run(useCase, ["two"]) }
-            try await waitUntil { await restarted.engine.waitingForRemoval("en-ru") == 1 }
+            await waitUntil { await restarted.engine.waitingForRemoval("en-ru") == 1 }
             reporter.release.signal()
 
             let statesA = await a.value
@@ -293,17 +293,5 @@ private func waitOffPool(_ semaphore: DispatchSemaphore) async {
             semaphore.wait()
             done.resume()
         }.start()
-    }
-}
-
-/// Polls `condition` until it holds; fails after 5 s.
-private func waitUntil(_ condition: @Sendable () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while await !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("condition not met within 5 s")
-            return
-        }
-        try await Task.sleep(for: .milliseconds(2))
     }
 }

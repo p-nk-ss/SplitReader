@@ -45,8 +45,8 @@ struct TransientNoticeTests {
         await eventually { clock.sleeperCount == 1 }
 
         clock.advance(by: .milliseconds(500))
-        // Time for a stale timer's hide to land. A wait is the only way: the first text's timer is a
-        // task the notice keeps no handle to once replaced, so there is nothing to await.
+        // No signal: time for a stale timer's hide to land. The first text's timer is a task the notice
+        // keeps no handle to once replaced, so there is nothing to await (seam: the notice's timer task).
         await settle(.milliseconds(100))
         #expect(notice.text == "Already in your dictionary")
 

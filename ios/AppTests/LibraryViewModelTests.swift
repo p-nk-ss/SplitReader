@@ -21,13 +21,16 @@ struct LibraryViewModelTests {
         let file = try h.incoming()
 
         let task = h.viewModel.importBook(file, displayName: "import.epub")
+        // The import is held at the save; loading is the count of running imports, so it lasts until
+        // that import ends.
         await eventually { gate.reached }
-        await settle()
         #expect(
             h.viewModel.isLoading,
             "The book is still being saved, so the library is still empty: the screen must keep its loading state.")
 
         gate.open()
+        // No signal: nothing says the import has gone from the save to its wait for the list (seam: a
+        // probe of the import's phase).
         await settle()
         #expect(h.viewModel.isLoading, "The book is saved but not in the library list yet: the screen must stay in loading.")
         #expect(h.viewModel.openedBook == nil)
@@ -90,6 +93,8 @@ struct LibraryViewModelTests {
 
             let firstTask = h.viewModel.importBook(first, displayName: "first.epub")
             let secondTask = h.viewModel.importBook(second, displayName: "second.epub")
+            // Not before a rule: time for both imports to queue behind the sweep; one that queues late
+            // takes the slot second and fails the test, never passes it.
             await settle(.milliseconds(50))
             sweepGate.open()
             await firstTask.value
@@ -123,6 +128,8 @@ struct LibraryViewModelTests {
 
         let task = h.viewModel.importBook(try h.incoming(), displayName: "import.epub")
         await eventually { sweepGate.reached }
+        // No signal: the import waits for the sweep task's value; nothing says it has reached that wait
+        // rather than not started (seam: a probe of the import's phase).
         await settle()
         #expect(h.files.copies == 0, "the sweep is still running: the import must not have copied anything")
         #expect(h.viewModel.isLoading)
@@ -211,7 +218,9 @@ struct LibraryViewModelTests {
         let task = h.viewModel.importBook(try h.incoming(), displayName: "import.epub")
         await eventually { gate.reached }
         gate.open()
-        await settle(.milliseconds(100)) // the save has landed: the import waits for the list
+        // No signal: the cancel must land while the import waits for the list; nothing says it has
+        // reached that wait (seam: a probe of the import's phase). Landing earlier, it also opens nothing.
+        await settle(.milliseconds(100))
         #expect(h.viewModel.isLoading)
         h.viewModel.cancelImports()
         await eventually { !h.viewModel.isLoading }
@@ -404,7 +413,9 @@ struct LibraryViewModelTests {
         let library = FakeBookLibraryRepository(quietUntilPut: true)
         let h = try LibraryHarness(library: library)
         defer { h.close() }
-        await settle()
+        // The view model's follow has subscribed (on the main actor, straight into its first wait); the
+        // quiet stream yields nothing, and only a list sets `hasLoaded`.
+        await eventually { library.observerCount == 1 }
         #expect(!h.viewModel.hasLoaded, "no list yet: neither the empty state nor the grid")
 
         library.put(key(1))

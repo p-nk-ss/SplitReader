@@ -87,18 +87,6 @@ final class FakeSessionWorld: Sendable {
     }
 }
 
-/// Polls `condition` until it holds; fails after 5 s.
-private func waitUntil(_ condition: @Sendable () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("condition not met within 5 s")
-            return
-        }
-        try await Task.sleep(for: .milliseconds(2))
-    }
-}
-
 /// The queue that owns System's sessions, over a fake session (Task 4 review, findings 1 and 2):
 /// order, no overlap, sessions per key, cancellation, the deadline, and finish. A double resume of
 /// any continuation would trap the test process; the late answers below check that it never happens.
@@ -137,9 +125,9 @@ struct SerialSessionQueueTests {
         let a = start(queue, "a", "K1")
         #expect(await started.next() == "a")
         let b = start(queue, "b", "K2")
-        try await waitUntil { queue.queuedCount == 1 }
+        await waitUntil { queue.queuedCount == 1 }
         let c = start(queue, "c", "K1")
-        try await waitUntil { queue.queuedCount == 2 }
+        await waitUntil { queue.queuedCount == 2 }
         #expect(world.calls == ["a@K1#1"])
 
         world.release("a", with: .success("A"))
@@ -183,7 +171,7 @@ struct SerialSessionQueueTests {
         let a = start(queue, "a", "K1")
         #expect(await started.next() == "a")
         let b = start(queue, "b", "K1")
-        try await waitUntil { queue.queuedCount == 1 }
+        await waitUntil { queue.queuedCount == 1 }
         b.cancel()
 
         #expect(await settled(b).error() is CancellationError)  // while "a" still runs
@@ -224,7 +212,7 @@ struct SerialSessionQueueTests {
         #expect(await started.next() == "a")
         #expect(await sleeps.next() == .seconds(60))
         let b = start(queue, "b", "K1")
-        try await waitUntil { queue.queuedCount == 1 }
+        await waitUntil { queue.queuedCount == 1 }
         // A queued job's deadline has not started: only the running one's sleeps.
         #expect(sleeper.pendingCount == 1)
 
@@ -236,8 +224,10 @@ struct SerialSessionQueueTests {
 
         // The stuck call ends late; the abandoned task must then stop, not serve on with its session.
         world.release("a", with: .success("late"))
-        try await waitUntil { world.running == 0 }
-        try await Task.sleep(for: .milliseconds(50))
+        await waitUntil { world.running == 0 }
+        // No signal: the abandoned task goes on after its session call on its own thread, and the
+        // queue reports nothing when it has given up (a production seam not added here).
+        await settle(.milliseconds(50))
         #expect(await ask(queue, "c", "K1").value() == "c→K1#2")
         #expect(await ask(queue, "d", "K1").value() == "d→K1#2")
         #expect(world.made == ["K1#1", "K1#2"])
@@ -254,7 +244,7 @@ struct SerialSessionQueueTests {
         let a = start(queue, "a", "K1")
         #expect(await started.next() == "a")
         let b = start(queue, "b", "K2")
-        try await waitUntil { queue.queuedCount == 1 }
+        await waitUntil { queue.queuedCount == 1 }
         queue.finish()
 
         #expect(await ask(queue, "c", "K1").error() is SystemTranslationUnavailableError)

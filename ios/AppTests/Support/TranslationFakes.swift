@@ -534,9 +534,7 @@ func withTranslationRig(
         }
         // The closed models' engines, downloads and the database let go before the folder goes
         // (SQLite complains about a file deleted under an open connection).
-        for _ in 0..<300 where released != nil || database != nil {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        _ = await pollUntil(within: .seconds(3), every: .milliseconds(10)) { released == nil && database == nil }
         #expect(released == nil, "the translation composition outlived its test: a reader model holds on")
         #expect(database == nil, "the translation database outlived its test: an engine holds on")
     }
@@ -729,10 +727,19 @@ final class FakeSystemBackend: SystemTranslationBackend {
 }
 
 /// The real settings with their writes held: `saveKey`, `clear` and `select` wait at `gate` (when
-/// set) before they reach the settings (Kotlin `FakeTranslatorSettings.writeDelay`).
+/// set) before they reach the settings (Kotlin `FakeTranslatorSettings.writeDelay`). `arrivals`
+/// counts the writes that have reached the gate (whether or not one is set).
 final class HeldSettings: TranslatorSettings {
     let inner: any TranslatorSettings
     private let held = Mutex<AsyncGate?>(nil)
+    private let arrived = Mutex(0)
+
+    var arrivals: Int { arrived.withLock { $0 } }
+
+    private func arrive() async {
+        arrived.withLock { $0 += 1 }
+        await gate?.wait()
+    }
 
     init(_ inner: any TranslatorSettings) {
         self.inner = inner
@@ -767,17 +774,17 @@ final class HeldSettings: TranslatorSettings {
     }
 
     func select(_ p: TranslationProvider) async {
-        await gate?.wait()
+        await arrive()
         await inner.select(p)
     }
 
     func saveKey(_ p: TranslationProvider, key: String?, secondary: String?) async {
-        await gate?.wait()
+        await arrive()
         await inner.saveKey(p, key: key, secondary: secondary)
     }
 
     func clear(_ p: TranslationProvider) async {
-        await gate?.wait()
+        await arrive()
         await inner.clear(p)
     }
 

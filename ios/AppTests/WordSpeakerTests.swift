@@ -47,7 +47,8 @@ struct WordSpeakerTests {
         #expect(rig.announced == [text])
         await eventually { rig.clock.sleeperCount == 1 }
         rig.clock.advance(by: .seconds(2))
-        await settle(.milliseconds(50))
+        // The notice's only sleeper is still asleep: nothing can hide it before 4 s.
+        #expect(rig.clock.sleeperCount == 1, "the notice's timer ended at 2 s")
         #expect(rig.notice.text == text, "gone after 2 s: the no-voice notice shows 4 s")
         rig.clock.advance(by: .seconds(2))
         await eventually { rig.notice.text == nil }
@@ -78,7 +79,8 @@ struct WordSpeakerTests {
         #expect(rig.announced == ["No voice for this language"])
         await eventually { rig.clock.sleeperCount == 1 }
         rig.clock.advance(by: .seconds(2))
-        await settle(.milliseconds(50))
+        // The notice's only sleeper is still asleep: nothing can hide it before 4 s.
+        #expect(rig.clock.sleeperCount == 1, "the notice's timer ended at 2 s")
         #expect(rig.notice.text == "No voice for this language", "gone after 2 s")
         rig.clock.advance(by: .seconds(2))
         await eventually { rig.notice.text == nil }

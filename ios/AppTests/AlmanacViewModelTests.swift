@@ -256,6 +256,8 @@ struct AlmanacViewModelTests {
 
         let second = Task.immediate { await viewModel.follow() }
         defer { second.cancel() }
+        // No signal: a follow that did not wait would make its calls from its task group's children,
+        // which nothing orders against this check (seam: the follower's count of waiting calls).
         await settle()
         #expect(h.sessions.calls.count == 1)
         #expect(h.words.calls.count == 1)
@@ -280,9 +282,9 @@ struct AlmanacViewModelTests {
         h.words.deferStreams = true
         let viewModel = h.viewModel
         let first = Task { await viewModel.follow() }
+        // Each iteration is waiting for its first list: both run on the main actor and go from the
+        // call straight into their first wait, so a call counted is an iteration waiting.
         await eventually { h.sessions.calls.count == 1 && h.words.calls.count == 1 }
-        // Each iteration is waiting for its first list.
-        await settle()
         let empty = AlmanacFigures.make(sessions: [], words: [], range: .week, now: Self.now, calendar: utcCalendar)
         try #require(viewModel.figures == empty)
 

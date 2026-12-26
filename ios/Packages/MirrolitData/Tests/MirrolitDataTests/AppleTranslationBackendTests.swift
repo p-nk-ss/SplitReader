@@ -121,7 +121,7 @@ struct AppleTranslationBackendMappingTests {
         never.open()
 
         let prompt = await AppleTranslationBackend.boundedStatus(
-            sleep: { _ in try await Task.sleep(for: .seconds(3600)) },  // the limit never passes
+            sleep: { _ in await untilCancelled(orAfter: 3600); throw CancellationError() },  // the limit never passes
             { .installed })
         #expect(prompt == .installed)
     }
@@ -155,23 +155,10 @@ struct AppleTranslationBackendMappingTests {
 struct AppleTranslationBackendSmokeTests {
     private struct TimedOut: Error {}
 
-    /// Resumes the waiting caller once: with the body's value, or `TimedOut` after `seconds`.
-    private final class Race<T: Sendable>: Sendable {
-        private let waiting = Mutex<CheckedContinuation<T, any Error>?>(nil)
-        func start(_ continuation: CheckedContinuation<T, any Error>) { waiting.withLock { $0 = continuation } }
-        func finish(_ result: Result<T, any Error>) { waiting.withLock { $0.take() }?.resume(with: result) }
-    }
-
+    /// The body's value, or `TimedOut` when it has none within `seconds` (`settled`'s safety net).
     private func within<T: Sendable>(_ seconds: Int, _ body: @escaping @Sendable () async -> T) async throws -> T {
-        let race = Race<T>()
-        return try await withCheckedThrowingContinuation { continuation in
-            race.start(continuation)
-            Task { race.finish(.success(await body())) }
-            Task {
-                try? await Task.sleep(for: .seconds(seconds))
-                race.finish(.failure(TimedOut()))
-            }
-        }
+        guard let result = await settled(Task { await body() }, within: seconds) else { throw TimedOut() }
+        return result.get()
     }
 
     @Test("en→en: unsupported, and translate throws SystemTranslationUnavailableError, each within 10 s",

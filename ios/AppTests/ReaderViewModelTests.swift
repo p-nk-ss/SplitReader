@@ -216,7 +216,10 @@ struct ReaderViewModelTests {
         #expect(hasPictureRow(h.content))
         #expect(h.content?.showIllustrations == true)
         #expect(h.viewModel.pendingJump == ReaderJump(position: ReadingPosition(chapter: 2, paragraph: 1, offset: 37)))
-        await settle(.milliseconds(100))  // the echoes and the observation arrive: nothing changes
+        // No signal: the view model hears the appearance through an `Observations` sequence, which
+        // coalesces values and reports nothing for a value that changes nothing it shows (seam: a count
+        // of the appearance values the view model has handled).
+        await settle(.milliseconds(100))
         #expect(hasPictureRow(h.content))
     }
 
@@ -228,6 +231,9 @@ struct ReaderViewModelTests {
         h.viewModel.consumePendingJump()
 
         h.viewModel.updateAppearance(AppearanceControls.set(\.textSize, 30))
+        // No signal: the view model hears the appearance through an `Observations` sequence, which
+        // coalesces values and reports nothing for a value that changes nothing it shows (seam: a count
+        // of the appearance values the view model has handled).
         await settle(.milliseconds(100))
 
         #expect(h.viewModel.appearance.textSize == 30)

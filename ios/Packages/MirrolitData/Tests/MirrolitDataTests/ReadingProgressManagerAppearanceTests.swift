@@ -172,9 +172,13 @@ struct ReadingProgressManagerAppearanceTests {
         // Out of range, clamped back to the value it already has.
         manager.updateAppearance { $0.with(\.textSize, 999) }
 
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(store.writes == ["text_size"])
-        #expect(updates.values.map(\.textSize) == [ReadingDefaults.TEXT_SIZE, ReadingDefaults.TEXT_SIZE_RANGE.upperBound])
+        #expect(store.writes == ["text_size"])  // written in the update's own call
+        // The marker: a real change through the same lock and streams. Anything the two updates
+        // above published arrives before it.
+        manager.updateAppearance { $0.with(\.textSize, ReadingDefaults.TEXT_SIZE) }
+        await updates.waitFor(count: 3)
+        #expect(updates.values.map(\.textSize)
+            == [ReadingDefaults.TEXT_SIZE, ReadingDefaults.TEXT_SIZE_RANGE.upperBound, ReadingDefaults.TEXT_SIZE])
     }
 
     @Test("a second manager over the same store reads what the first wrote")
@@ -199,11 +203,12 @@ struct ReadingProgressManagerAppearanceTests {
         manager.updateAppearance { $0.with(\.textSize, 20) }
         manager.updateAppearance { $0.with(\.textSize, 24) }
 
-        await first.waitFor(count: 3)
-        await second.waitFor(count: 3)
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(first.values.map(\.textSize) == [18, 20, 24])
-        #expect(second.values.map(\.textSize) == [18, 20, 24])
+        // The marker: one more change. A change published twice arrives before it.
+        manager.updateAppearance { $0.with(\.textSize, 28) }
+        await first.waitFor(count: 4)
+        await second.waitFor(count: 4)
+        #expect(first.values.map(\.textSize) == [18, 20, 24, 28])
+        #expect(second.values.map(\.textSize) == [18, 20, 24, 28])
     }
 
     @Test("100 concurrent updates of different fields lose none")

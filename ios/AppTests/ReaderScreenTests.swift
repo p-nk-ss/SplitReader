@@ -259,11 +259,10 @@ struct ReaderScreenTests {
 
         func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
             lock.withLock { _started = true }
-            do {
-                try await Task.sleep(for: .seconds(3_600))
-            } catch {
+            await AsyncGate().wait()  // never opened: returns when the task is cancelled
+            if Task.isCancelled {
                 lock.withLock { _cancelled = true }
-                throw error
+                throw CancellationError()
             }
             Issue.record("the parse was not cancelled")
             throw CancellationError()
@@ -421,7 +420,7 @@ struct ReaderScreenSpeechTests {
                 #expect(translation.selection == nil, "precondition: the bubble closed")
                 #expect(synthesizer.calls == [.speak(text: "run", code: "en")], "closing the bubble touched the speech")
             }
-            for _ in 0..<300 where made.viewModel != nil { try? await Task.sleep(for: .milliseconds(10)) }
+            _ = await pollUntil(within: .seconds(3), every: .milliseconds(10)) { made.viewModel == nil }
             // Precondition of the rig's own check that its composition was let go.
             try #require(made.viewModel == nil, "precondition: the reader's view model outlived its screen")
         }

@@ -8,7 +8,8 @@ import Testing
 /// real GRDB database. A read is failed by replacing `items` with a table the query cannot read, and
 /// healed by re-creating it. The pause is a `PauseRecorder`: nothing waits on the wall clock for the
 /// policy. Waits for a real observation poll a condition, bounded; an absence ("nothing more happens")
-/// is checked after `settle()`, a short bounded wait.
+/// follows a signal where one exists (on the queue a write runs after every read already asked for);
+/// where none exists without a production seam, after `settle`, a fixed pause (each such site says so).
 struct ObservedValuesTests {
     enum Engine: String, CustomTestStringConvertible, CaseIterable, Sendable {
         case queue, pool
@@ -165,7 +166,9 @@ struct ObservedValuesTests {
             await waitUntil { h.pauses.cancelled == 1 }
             #expect(h.pauses.cancelled == 1)
             h.pauses.release()
-            await settle()
+            // No signal: the pause's task goes on after the pause threw on another thread, and the stream
+            // reports nothing when it has decided not to observe again (a production seam not added here).
+            await settle(.milliseconds(150))
             #expect(h.reads.attempts == before)
             #expect(h.pauses.requested.count == 1)
             #expect(h.values == [["a"]])
@@ -194,7 +197,9 @@ struct ObservedValuesTests {
             h.pauses.release()
 
             await waitUntil { h.pauses.returned == 1 }
-            await settle()
+            // No signal: the pause's task goes on after the pause returned on another thread, and the stream
+            // reports nothing when it has decided not to observe again (a production seam not added here).
+            await settle(.milliseconds(150))
             #expect(h.reads.attempts == before)
             #expect(h.pauses.requested.count == 1)
         }
@@ -219,7 +224,9 @@ struct ObservedValuesTests {
 
             gate.signal()
 
-            await settle()
+            // No signal: the failure's handling goes on on the stream's private queue, and the stream
+            // reports nothing when it has decided not to pause (a production seam not added here).
+            await settle(.milliseconds(150))
             #expect(h.pauses.requested.isEmpty)
             #expect(h.reads.attempts == before)
         }
@@ -267,22 +274,37 @@ struct ObservedValuesTests {
         }
     }
 
+    /// On the queue every read and write runs on its one serial queue: the observation's failed read
+    /// runs inside `breakTable`'s write; a restart that observed before its pause returned would have
+    /// asked for its read before the pause was asked for (`requested`), so that read runs before
+    /// `heal`'s write, the marker. No fixed pause.
+    ///
+    /// The marker orders only an observation asked for in the restart task before its pause. One
+    /// asked for from another thread (the stream's private queue, a pause wrapper that does not
+    /// suspend the restart) after the pause was requested is not ordered against `heal`; it is caught
+    /// by the end count instead: after the release exactly one observation is live, so the next write
+    /// is re-read once (failed read, the restart's first read, one re-read of `insert`). A second
+    /// observation started anywhere before the end adds its own reads. What the test does not order:
+    /// a stray observation started after the last write (it would read nothing new before the end).
     @Test("nothing is observed before the pause returns")
     func noRestartBeforePauseReturns() async throws {
-        try await withHarness(.pool) { h in
+        try await withHarness(.queue) { h in
             await h.collector.waitFor(count: 1)
+            let beforeFailure = h.reads.attempts
             try h.breakTable()
+            #expect(h.reads.attempts == beforeFailure + 1, "the failed read")
             await waitUntil { h.pauses.requested.count == 1 }
             try h.heal(["b"])
-            let before = h.reads.attempts
 
-            await settle()
-            #expect(h.reads.attempts == before)
+            #expect(h.reads.attempts == beforeFailure + 1)
             #expect(h.values == [["a"]])
 
             h.pauses.release()
             await h.collector.waitFor(count: 2)
             #expect(h.values == [["a"], ["b"]])
+            try h.insert("c")
+            await h.collector.waitFor(count: 3)
+            #expect(h.reads.attempts == beforeFailure + 3, "a second observation is live")
         }
     }
 

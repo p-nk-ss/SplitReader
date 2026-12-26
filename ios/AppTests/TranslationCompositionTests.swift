@@ -310,12 +310,14 @@ struct TranslationCompositionTests {
             _ = try await provider.translate("Hello.", .english, .german)
             #expect(await engine.loadedKeys == ["en-de"])
             center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
-            #expect(await waitFor { await engine.loadedKeys.isEmpty })
+            await eventually { await engine.loadedKeys.isEmpty }
 
             _ = try await provider.translate("Hello.", .english, .german)
             composition = nil
             #expect(released == nil)
             center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+            // No signal: an observer left behind would unload from a task of its own, which nothing
+            // orders against this check (seam: a count of the composition's live observers).
             await settle()
             #expect(await engine.loadedKeys == ["en-de"])
         }
@@ -521,15 +523,6 @@ struct TranslationCompositionTests {
         return files.filter {
             $0.lastPathComponent.hasSuffix(".part") && ((try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0
         }
-    }
-
-    /// Polls `condition` (about 5 s) until it holds.
-    private func waitFor(_ condition: () async -> Bool) async -> Bool {
-        for _ in 0..<500 {
-            if await condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return await condition()
     }
 }
 

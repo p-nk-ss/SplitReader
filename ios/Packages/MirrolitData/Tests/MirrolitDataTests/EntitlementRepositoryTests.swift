@@ -22,7 +22,7 @@ struct EntitlementRepositoryTests {
 
     @Test("premiumUpdates emits the current value, then changes")
     func updatesEmitCurrentThenChanges() async throws {
-        let store = InMemoryKeyValueStore()
+        let store = CountingStore()
         let repository = EntitlementRepositoryImpl(store: store)
         let collector = StreamCollector(repository.premiumUpdates())
         defer { collector.stop() }
@@ -37,8 +37,13 @@ struct EntitlementRepositoryTests {
         other.setPremium(true) // the same value again: not a change, nothing emitted
         repository.setPremium(false)
         await collector.waitFor(count: 3)
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(collector.values == [false, true, false])
+        // The stream reads the store once when it starts and once for each write it hears: after
+        // the fourth read every write above has been read, and whatever it emits is yielded before
+        // the marker -- one more change through the same store and stream -- is read.
+        await waitUntil { store.reads >= 4 }
+        repository.setPremium(true)
+        await collector.waitFor(count: 4)
+        #expect(collector.values == [false, true, false, true])
     }
 
     @Test("a stream started on a premium reader starts with true")
@@ -61,20 +66,26 @@ struct EntitlementRepositoryTests {
 
         collector.stop()
         await collector.waitForEnd()
-        for _ in 0..<1_000 where store.subscriptions > 0 { try await Task.sleep(for: .milliseconds(1)) }
-        #expect(store.subscriptions == 0)
+        await waitUntil { store.subscriptions == 0 }
     }
 }
 
-/// An in-memory store that counts its live `changes(of:)` streams.
+/// An in-memory store that counts its live `changes(of:)` streams and its reads.
 private final class CountingStore: KeyValueStore, @unchecked Sendable {
     private let base = InMemoryKeyValueStore()
     private let lock = NSLock()
     private var live = 0
+    private var readCount = 0
 
     var subscriptions: Int { lock.withLock { live } }
+    var reads: Int { lock.withLock { readCount } }
 
-    func object(forKey key: String) -> Any? { base.object(forKey: key) }
+    func object(forKey key: String) -> Any? {
+        // Counted after the read: a count reached means that read has seen the store.
+        let value = base.object(forKey: key)
+        lock.withLock { readCount += 1 }
+        return value
+    }
     func set(_ value: Any?, forKey key: String) { base.set(value, forKey: key) }
 
     func changes(of key: String) -> AsyncStream<Void> {

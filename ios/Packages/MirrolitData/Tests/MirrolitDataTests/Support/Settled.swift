@@ -1,4 +1,5 @@
 import Foundation
+import MirrolitCoreTestSupport
 import Synchronization
 
 /// The task's result, or nil when it has none within `seconds` of real time. A safety net for tests
@@ -8,11 +9,12 @@ func settled<T: Sendable, F: Error>(_ task: Task<T, F>, within seconds: Int = 5)
     let first = FirstAnswer<Result<T, F>?>()
     return await withCheckedContinuation { continuation in
         first.wait(continuation)
-        Task { first.answer(await task.result) }
-        Task {
+        let timer = Task {
             try? await Task.sleep(for: .seconds(seconds))
             first.answer(nil)
         }
+        // The safety net ends with the answer: no task is left asleep for its bound.
+        Task { first.answer(await task.result); timer.cancel() }
     }
 }
 
@@ -37,4 +39,17 @@ extension Optional {
         guard case .failure(let error)? = self else { return nil }
         return error
     }
+}
+
+/// Returns once the calling task is cancelled, or after `seconds` of real time: a safety net that
+/// elapses only when the code under test fails to cancel, so a broken test fails instead of hanging.
+func untilCancelled(orAfter seconds: Int = 10) async {
+    let gate = Gate()
+    let waiting = Task { await gate.wait() }
+    await withTaskCancellationHandler {
+        _ = await settled(waiting, within: seconds)
+    } onCancel: {
+        gate.open()
+    }
+    gate.open()  // frees the waiter when the safety net elapsed first
 }

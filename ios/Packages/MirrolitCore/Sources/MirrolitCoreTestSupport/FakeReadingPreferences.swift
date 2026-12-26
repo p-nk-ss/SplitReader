@@ -111,8 +111,9 @@ public final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendab
     public func getTtsPitch() -> Float { lock.withLock { ttsPitch } }
 
     // The appearance: sanitized on update, published to every stream (current first) under the lock.
+    // A stream's end takes no lock a yield is made under (`StreamEnd`); ended ones are dropped later.
     private var _appearance: ReadingAppearance
-    private var subscribers: [UUID: AsyncStream<ReadingAppearance>.Continuation] = [:]
+    private var subscribers: [UUID: (continuation: AsyncStream<ReadingAppearance>.Continuation, end: StreamEnd)] = [:]
     private var appearanceUpdatesAsked = 0
 
     public var appearance: ReadingAppearance { lock.withLock { _appearance } }
@@ -120,9 +121,11 @@ public final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendab
     public func appearanceUpdates() -> AsyncStream<ReadingAppearance> {
         let (stream, continuation) = AsyncStream.makeStream(of: ReadingAppearance.self)
         let id = UUID()
-        continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
+        let end = StreamEnd()
+        continuation.onTermination = { _ in end.end() }
         lock.withLock {
-            subscribers[id] = continuation
+            subscribers = subscribers.filter { !$0.value.end.ended }
+            subscribers[id] = (continuation, end)
             continuation.yield(_appearance)
         }
         return stream
@@ -137,7 +140,8 @@ public final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendab
             let next = transform(_appearance).sanitized()
             if next == _appearance { return }
             _appearance = next
-            for continuation in subscribers.values { continuation.yield(next) }
+            subscribers = subscribers.filter { !$0.value.end.ended }
+            for subscriber in subscribers.values where !subscriber.end.ended { subscriber.continuation.yield(next) }
         }
     }
 }

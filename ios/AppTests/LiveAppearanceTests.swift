@@ -30,7 +30,9 @@ struct LiveAppearanceTests {
     func noSnapBack() async {
         let preferences = FakeReadingPreferences()
         let live = LiveAppearance(preferences: preferences)
-        await settle(.milliseconds(50))  // the stream's first value (the current one) has arrived
+        // Not before a rule: time for the stream's first value (the current one) to arrive, so the steps
+        // below meet the echoes they test; arriving late, it is the stored value the holder already has.
+        await settle(.milliseconds(50))
         for size: Float in [20, 21, 22, 23] {
             live.update { var a = $0; a.textSize = size; return a }
         }
