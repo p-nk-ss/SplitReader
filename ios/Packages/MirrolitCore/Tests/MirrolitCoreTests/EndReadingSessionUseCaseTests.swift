@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// EndReadingSessionUseCase.kt (Android has no test for it): the duration in whole seconds, the
 /// 15-second rule, a clock moved back, and a failed write.
@@ -25,7 +26,12 @@ import Testing
         let expected = ReadingSession(
             id: 0, bookUri: "k", bookTitle: "T", sourceLang: "en", startedAt: Self.now - 60_000,
             endedAt: Self.now, durationSeconds: 60, paragraphsRead: 4)
-        #expect(sessions.recorded == [expected])
+        // The repository gives the stored row the next id (as the real one); the use case returns
+        // the session it built.
+        let stored = ReadingSession(
+            id: 1, bookUri: "k", bookTitle: "T", sourceLang: "en", startedAt: Self.now - 60_000,
+            endedAt: Self.now, durationSeconds: 60, paragraphsRead: 4)
+        #expect(sessions.recorded == [stored])
         #expect(result == expected)
     }
 

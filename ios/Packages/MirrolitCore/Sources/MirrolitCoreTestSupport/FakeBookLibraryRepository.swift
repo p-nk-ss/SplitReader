@@ -19,12 +19,14 @@ public final class CallLog: @unchecked Sendable {
 /// - a save updates the row in place: with no cover given, the stored cover is kept while its file
 ///   is there and the book is not Removed; a save brings a Removed book back;
 /// - `removeBook` hides a library book (its row stays, `stored` still finds it); `deleteBook`
-///   deletes the row, removed or not;
+///   deletes the row, removed or not (and, over a shared `InMemoryDatabase`, its bookmarks; its saved
+///   words and reading sessions keep no book);
 /// - `getAllBooks` is live, never ends by itself and never delivers a list equal to the last one it
 ///   delivered.
 ///
 /// Not modelled: a cover outside the files folder (the real one stores none; here it is kept as
-/// given); a failed read's report and pause (see `failRead`); cancellation unless `cancellable`.
+/// given); a failed read's report and pause (see `failRead`); cancellation unless `cancellable`; the
+/// `notes` cascade (no Core port holds notes).
 ///
 /// Test switches: with `saveGate` a save waits for the gate; with `listsSaves` off a save changes
 /// nothing (Kotlin's `GatedLibrary`: the test puts the book itself); with `quietUntilPut` a stream
@@ -118,8 +120,8 @@ public final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked 
     /// The library as `getAllBooks` shows it now.
     public var books: [LibraryBook] { database.read(Self.library) }
 
-    /// How many `getAllBooks` streams are being observed (over the whole database).
-    public var observerCount: Int { database.observerCount }
+    /// How many of this library's `getAllBooks` streams are being observed.
+    public var observerCount: Int { database.observerCount(owner: self) }
 
     private func checkCancellation() throws {
         if cancellable { try Task.checkCancellation() }
@@ -168,7 +170,7 @@ public final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked 
 
     public func getAllBooks() -> AsyncStream<[LibraryBook]> {
         let deliverFirst = lock.withLock { !quiet && _failRead == nil }
-        return database.stream(deliverFirst: deliverFirst, Self.library)
+        return database.stream(owner: self, deliverFirst: deliverFirst, Self.library)
     }
 
     public func allBooks() async throws -> [LibraryBook] {
@@ -212,12 +214,13 @@ public final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked 
         }
     }
 
-    /// Deletes the row, removed or not.
+    /// Deletes the row, removed or not; over a shared database its bookmarks go with it and its saved
+    /// words and reading sessions keep no book (the schema's foreign keys).
     public func deleteBook(_ uri: String) async throws {
         try checkCancellation()
         if let failDelete { throw failDelete }
         log?.add("row \(uri)")
-        database.write { db in db.books.removeAll { $0.uri == uri } }
+        database.write { db in db.deleteBookRow(uri) }
     }
 
     public func bookCount() async throws -> Int {

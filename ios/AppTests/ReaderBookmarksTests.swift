@@ -126,7 +126,8 @@ struct ReaderBookmarksTests {
         await toggle.value
         #expect(!bookmarks.isWriting)
         #expect(repository.calls == [.add(uri, 1, 2), .remove(uri, 0, 4)])
-        await eventually { bookmarks.bookmarks == [bookmark(2, 1, 2)] }
+        // The add's row: the next id at (1, 2); its createdAt is the repository's clock.
+        await eventually { bookmarks.bookmarks.map { [$0.id, Int64($0.chapterIndex), Int64($0.paragraphIndex)] } == [[2, 1, 2]] }
     }
 
     @Test("the list's × on a paragraph that is no longer bookmarked removes and never adds")
