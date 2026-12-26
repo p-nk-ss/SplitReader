@@ -9,11 +9,12 @@ func settled<T: Sendable, F: Error>(_ task: Task<T, F>, within seconds: Int = 5)
     let first = FirstAnswer<Result<T, F>?>()
     return await withCheckedContinuation { continuation in
         first.wait(continuation)
-        Task { first.answer(await task.result) }
-        Task {
+        let timer = Task {
             try? await Task.sleep(for: .seconds(seconds))
             first.answer(nil)
         }
+        // The safety net ends with the answer: no task is left asleep for its bound.
+        Task { first.answer(await task.result); timer.cancel() }
     }
 }
 

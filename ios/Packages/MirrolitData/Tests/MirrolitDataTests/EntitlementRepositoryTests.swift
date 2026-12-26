@@ -81,8 +81,10 @@ private final class CountingStore: KeyValueStore, @unchecked Sendable {
     var reads: Int { lock.withLock { readCount } }
 
     func object(forKey key: String) -> Any? {
+        // Counted after the read: a count reached means that read has seen the store.
+        let value = base.object(forKey: key)
         lock.withLock { readCount += 1 }
-        return base.object(forKey: key)
+        return value
     }
     func set(_ value: Any?, forKey key: String) { base.set(value, forKey: key) }
 

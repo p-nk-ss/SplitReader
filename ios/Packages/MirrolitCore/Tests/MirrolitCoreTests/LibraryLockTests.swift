@@ -9,6 +9,12 @@ import MirrolitCoreTestSupport
 /// A waiter is started with `Task.immediate`: it runs on the test's thread up to its first
 /// suspension before the start returns -- queued in the lock, or (with a broken lock) its body
 /// already run -- so arrival order and "nothing ran yet" need no pause.
+///
+/// This relies on `AsyncMutex.lock()` deciding synchronously, with no hop before it queues the
+/// continuation (nonisolated, an `NSLock` inside `withCheckedContinuation`), and on these tests being
+/// nonisolated. A hop added there (an actor, a `Task.yield`) would let "nothing ran yet" pass
+/// vacuously. `Task.immediate` needs macOS 26 / iOS 26: on an older macOS host both tests are
+/// skipped.
 @Suite struct LibraryLockTests {
     @available(macOS 26.0, iOS 26.0, *)
     @Test("bodies run one at a time, in arrival order")

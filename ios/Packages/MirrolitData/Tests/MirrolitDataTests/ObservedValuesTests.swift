@@ -278,6 +278,14 @@ struct ObservedValuesTests {
     /// runs inside `breakTable`'s write; a restart that observed before its pause returned would have
     /// asked for its read before the pause was asked for (`requested`), so that read runs before
     /// `heal`'s write, the marker. No fixed pause.
+    ///
+    /// The marker orders only an observation asked for in the restart task before its pause. One
+    /// asked for from another thread (the stream's private queue, a pause wrapper that does not
+    /// suspend the restart) after the pause was requested is not ordered against `heal`; it is caught
+    /// by the end count instead: after the release exactly one observation is live, so the next write
+    /// is re-read once (failed read, the restart's first read, one re-read of `insert`). A second
+    /// observation started anywhere before the end adds its own reads. What the test does not order:
+    /// a stray observation started after the last write (it would read nothing new before the end).
     @Test("nothing is observed before the pause returns")
     func noRestartBeforePauseReturns() async throws {
         try await withHarness(.queue) { h in
@@ -294,6 +302,9 @@ struct ObservedValuesTests {
             h.pauses.release()
             await h.collector.waitFor(count: 2)
             #expect(h.values == [["a"], ["b"]])
+            try h.insert("c")
+            await h.collector.waitFor(count: 3)
+            #expect(h.reads.attempts == beforeFailure + 3, "a second observation is live")
         }
     }
 
