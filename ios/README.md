@@ -164,6 +164,24 @@ unchanged: MirrolitCore is linked statically and the test-support library is not
 - **No test target defines a type with a library name** (a local type would shadow the library's
   silently): Data's pack-fetcher gate is `ReachGate`.
 
+### Hosted views
+
+- **No test builds a window.** A test that hosts a view goes through the one bench,
+  `HostedTree.host(controller, size:key:) { tree in … }` (`AppTests/Support/HostedTree.swift`): the
+  bench makes the window over the scene (`size` nil keeps the scene's bounds; `key: true` makes it key
+  and visible), runs the body while it is up and takes it down afterwards, so everything the test reads
+  from the tree is read inside the body. The caller keeps its own controller to read it or change its
+  root view mid-test; `tree.window` is there for reads (hit tests, conversions, a synchronous
+  `layoutIfNeeded`). The bench turns the simulator's accessibility automation on once per process.
+- **One layout pump:** `tree.pump(until:passes:)` (up to `passes` passes of `layoutIfNeeded` + 5 ms,
+  stopping before the first pass at which the condition holds; 2,000 by default), `tree.pump(passes:)`
+  (exactly that many) and `tree.settle(until:)` over the accessibility elements (the pump, then ten
+  more). A pump is not a wait: `eventually` and `settle(_:)` stay apart from it. Never write a local
+  layout loop.
+- **The reader list's own tests use `ReaderListHarness`** (`AppTests/Support/ReaderListHarness.swift`:
+  its own window and deterministic run-loop layout); it is the only other place that makes a window.
+  `grep -rn "UIWindow(\|connectedScenes" ios/AppTests` lists only these two files.
+
 ### Waiting in tests
 
 - **No fixed pause in front of a rule.** A check that something did *not* happen ("no request was
@@ -187,8 +205,8 @@ unchanged: MirrolitCore is linked statically and the test-support library is not
   comment naming the missing seam; a site before a positive check or a baseline may say
   `// Not before a rule: …` (many carry no comment). No `Task.sleep` or `usleep` stands inline in a
   test, except inside a fake that simulates slowness (`DebugPacksTests`' compressor, Data's
-  `StubURLProtocol`), a hosted view's layout pump (`HostedTree.settle`, the screens' local `settle()`
-  loops and window pumps, a later part), existing deterministic helpers' safety nets
+  `StubURLProtocol`), a hosted view's layout pump (`HostedTree.pump` and `settle`, `ReaderListHarness`;
+  see "Hosted views" below), existing deterministic helpers' safety nets
   (`settled(_:within:)`), and `BackgroundWorkTests`' blocking `usleep`, which holds the main actor on
   purpose (`settle` would free it).
 - Two `LibraryLockTests` (Core) start waiters with `Task.immediate` and carry

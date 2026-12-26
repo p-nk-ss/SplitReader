@@ -620,46 +620,38 @@ struct WordBubbleTests {
         }
     }
 
-    private static func window<V: View>(_ view: V, size: CGSize) -> (UIWindow, UIHostingController<V>) {
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: size)
+    /// `view` hosted on the bench in a key window of `size`; `body` gets the tree and the host, and the
+    /// window goes after `body`.
+    private static func hosted<V: View>(
+        _ view: V, size: CGSize, _ body: (HostedTree, UIHostingController<V>) async throws -> Void
+    ) async throws {
         let host = UIHostingController(rootView: view)
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        return (window, host)
-    }
-
-    private static func settle(_ window: UIWindow) async {
-        for _ in 0..<20 {
-            window.layoutIfNeeded()
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        try await HostedTree.host(host, size: size, key: true) { tree in try await body(tree, host) }
     }
 
     @Test("the bubble sits 16 pt above the footer while the bars show and 16 pt above the bottom safe area without; 16 pt from the sides on a phone, 520 pt wide at most")
     func placement() async throws {
         for size in [ReaderListHarness.phone, CGSize(width: 1000, height: 800)] {
             let chrome = Chrome()
-            let (window, host) = Self.window(ChromeHost(chrome: chrome) { Color.clear }, size: size)
-            defer { window.isHidden = true; window.rootViewController = nil }
-            await Self.settle(window)
-            let bubble = try #require(chrome.bubbleFrame)
-            let footer = try #require(chrome.footerFrame)
-            #expect(abs(bubble.maxY + WordBubble.outerPadding - footer.minY) <= 0.5, "\(size): \(bubble) over \(footer)")
-            if size.width < 600 {
-                #expect(abs(bubble.minX - WordBubble.outerPadding) <= 0.5)
-                #expect(abs(bubble.width - (size.width - 2 * WordBubble.outerPadding)) <= 0.5)
-            } else {
-                #expect(abs(bubble.width - WordBubble.maxWidth) <= 0.5)
-                #expect(abs(bubble.midX - size.width / 2) <= 0.5)
-            }
+            try await Self.hosted(ChromeHost(chrome: chrome) { Color.clear }, size: size) { tree, host in
+                await tree.pump(passes: 20)
+                let bubble = try #require(chrome.bubbleFrame)
+                let footer = try #require(chrome.footerFrame)
+                #expect(abs(bubble.maxY + WordBubble.outerPadding - footer.minY) <= 0.5, "\(size): \(bubble) over \(footer)")
+                if size.width < 600 {
+                    #expect(abs(bubble.minX - WordBubble.outerPadding) <= 0.5)
+                    #expect(abs(bubble.width - (size.width - 2 * WordBubble.outerPadding)) <= 0.5)
+                } else {
+                    #expect(abs(bubble.width - WordBubble.maxWidth) <= 0.5)
+                    #expect(abs(bubble.midX - size.width / 2) <= 0.5)
+                }
 
-            chrome.bars = false
-            await Self.settle(window)
-            let safeBottom = size.height - host.view.safeAreaInsets.bottom
-            let hidden = try #require(chrome.bubbleFrame)
-            #expect(abs(hidden.maxY + WordBubble.outerPadding - safeBottom) <= 0.5, "\(size): \(hidden), safe bottom \(safeBottom)")
+                chrome.bars = false
+                await tree.pump(passes: 20)
+                let safeBottom = size.height - host.view.safeAreaInsets.bottom
+                let hidden = try #require(chrome.bubbleFrame)
+                #expect(abs(hidden.maxY + WordBubble.outerPadding - safeBottom) <= 0.5, "\(size): \(hidden), safe bottom \(safeBottom)")
+            }
         }
     }
 
@@ -668,15 +660,15 @@ struct WordBubbleTests {
         let chrome = Chrome()
         let long = Array(repeating: "word", count: 80).joined(separator: " ")
         chrome.content = WordBubbleContent(header: "SENTENCE", selected: long, body: .ready(text: long, notice: nil))
-        let (window, host) = Self.window(
-            ChromeHost(chrome: chrome) { Color.clear }.environment(\.dynamicTypeSize, .accessibility5), size: ReaderListHarness.phone)
-        defer { window.isHidden = true; window.rootViewController = nil }
-        await Self.settle(window)
-        let bubble = try #require(chrome.bubbleFrame)
-        let insets = host.view.safeAreaInsets
-        let reader = ReaderListHarness.phone.height - insets.top - insets.bottom
-        #expect(bubble.height <= reader / 2, "\(bubble.height) of \(reader)")
-        #expect(bubble.height >= reader / 2 - 2 * WordBubble.outerPadding - 1)
+        try await Self.hosted(
+            ChromeHost(chrome: chrome) { Color.clear }.environment(\.dynamicTypeSize, .accessibility5), size: ReaderListHarness.phone) { tree, host in
+            await tree.pump(passes: 20)
+            let bubble = try #require(chrome.bubbleFrame)
+            let insets = host.view.safeAreaInsets
+            let reader = ReaderListHarness.phone.height - insets.top - insets.bottom
+            #expect(bubble.height <= reader / 2, "\(bubble.height) of \(reader)")
+            #expect(bubble.height >= reader / 2 - 2 * WordBubble.outerPadding - 1)
+        }
     }
 
     @Test("the bubble lies over the list: the list's frame, offset and insets and a paragraph's place on screen are the same with and without it; a touch on it never reaches the list")
@@ -685,56 +677,56 @@ struct WordBubbleTests {
         let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
         let chrome = Chrome()
         chrome.bubble = false
-        let (window, host) = Self.window(
+        try await Self.hosted(
             ChromeHost(chrome: chrome) {
                 ReaderList(
                     content: content, appearance: .defaults, pendingJump: nil, startsAtTop: true, flushToken: 0,
                     onJumpConsumed: {}, onPositionChanged: { _ in }, onBookEndChanged: { _ in },
                     selection: nil, wordHighlightEnabled: true, onWordPressed: { _, _, _ in }, onSelectionDrag: { _, _ in },
                     onSelectionDragEnd: {}, chromeFrames: chrome.chromeFrames, onTap: {})
-            }, size: ReaderListHarness.phone)
-        defer { window.isHidden = true; window.rootViewController = nil }
-        await Self.settle(window)
-        let list = try #require(Self.controller(in: host))
-        let view: UICollectionView = try #require(list.collectionView)
-        view.setContentOffset(CGPoint(x: 0, y: 700), animated: false)
-        await Self.settle(window)
-        func state() -> [CGFloat] {
-            let frame = list.view.convert(list.view.bounds, to: window)
-            let inset = view.adjustedContentInset
-            // Not the content size: rows are estimated until first laid out, and rows coming on
-            // screen on a later pass are measured then (seen on the iPad: 3 rows, 160 → 114 pt each).
-            return [frame.minX, frame.minY, frame.width, frame.height, view.contentOffset.y, inset.top, inset.bottom]
-        }
-        let without = state()
-        // The text itself: a paragraph on screen, followed by its row, in the window (rows are
-        // estimated, so an equal offset alone would not prove that nothing above it changed height).
-        let watched = try #require(view.indexPathsForVisibleItems.map(\.item).sorted().dropFirst().first)
-        func textTop() -> CGFloat? {
-            guard let shown = Self.controller(in: host)?.collectionView,
-                  let cell = shown.cellForItem(at: IndexPath(item: watched, section: 0)) else { return nil }
-            return cell.convert(cell.bounds, to: window).minY
-        }
-        let topWithout = try #require(textTop())
+            }, size: ReaderListHarness.phone) { tree, host in
+            await tree.pump(passes: 20)
+            let list = try #require(Self.controller(in: host))
+            let view: UICollectionView = try #require(list.collectionView)
+            view.setContentOffset(CGPoint(x: 0, y: 700), animated: false)
+            await tree.pump(passes: 20)
+            @MainActor func state() -> [CGFloat] {
+                let frame = list.view.convert(list.view.bounds, to: tree.window)
+                let inset = view.adjustedContentInset
+                // Not the content size: rows are estimated until first laid out, and rows coming on
+                // screen on a later pass are measured then (seen on the iPad: 3 rows, 160 → 114 pt each).
+                return [frame.minX, frame.minY, frame.width, frame.height, view.contentOffset.y, inset.top, inset.bottom]
+            }
+            let without = state()
+            // The text itself: a paragraph on screen, followed by its row, in the window (rows are
+            // estimated, so an equal offset alone would not prove that nothing above it changed height).
+            let watched = try #require(view.indexPathsForVisibleItems.map(\.item).sorted().dropFirst().first)
+            @MainActor func textTop() -> CGFloat? {
+                guard let shown = Self.controller(in: host)?.collectionView,
+                      let cell = shown.cellForItem(at: IndexPath(item: watched, section: 0)) else { return nil }
+                return cell.convert(cell.bounds, to: tree.window).minY
+            }
+            let topWithout = try #require(textTop())
 
-        chrome.bubble = true
-        await Self.settle(window)
-        #expect(state() == without)
-        #expect(textTop() == topWithout)
-        let bubble = try #require(chrome.bubbleFrame)
-        let centre = CGPoint(x: bubble.midX, y: bubble.midY)
-        let onBubble = window.hitTest(centre, with: nil)
-        #expect(onBubble?.isDescendant(of: view) == false, "\(String(describing: onBubble))")
-        // The list's own hit test finds nothing there: the bubble reached it as reader chrome.
-        let inList = view.hitTest(view.convert(centre, from: window), with: nil)
-        #expect(inList == nil, "the list under the bubble: \(String(describing: inList))")
-        let above = window.hitTest(CGPoint(x: bubble.midX, y: bubble.minY - 40), with: nil)
-        #expect(above?.isDescendant(of: view) == true, "\(String(describing: above))")
+            chrome.bubble = true
+            await tree.pump(passes: 20)
+            #expect(state() == without)
+            #expect(textTop() == topWithout)
+            let bubble = try #require(chrome.bubbleFrame)
+            let centre = CGPoint(x: bubble.midX, y: bubble.midY)
+            let onBubble = tree.window.hitTest(centre, with: nil)
+            #expect(onBubble?.isDescendant(of: view) == false, "\(String(describing: onBubble))")
+            // The list's own hit test finds nothing there: the bubble reached it as reader chrome.
+            let inList = view.hitTest(view.convert(centre, from: tree.window), with: nil)
+            #expect(inList == nil, "the list under the bubble: \(String(describing: inList))")
+            let above = tree.window.hitTest(CGPoint(x: bubble.midX, y: bubble.minY - 40), with: nil)
+            #expect(above?.isDescendant(of: view) == true, "\(String(describing: above))")
 
-        chrome.bubble = false
-        await Self.settle(window)
-        #expect(state() == without)
-        #expect(textTop() == topWithout)
+            chrome.bubble = false
+            await tree.pump(passes: 20)
+            #expect(state() == without)
+            #expect(textTop() == topWithout)
+        }
     }
 
     private static func controller(in view: UIViewController) -> ReaderListController? {

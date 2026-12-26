@@ -47,28 +47,26 @@ struct ReaderListPositionTests {
     }
 
     @Test("a restore jump asked before the list has a size is applied at its first layout and reported first")
-    func jumpBeforeLayout() async {
+    func jumpBeforeLayout() async throws {
         let clock = ManualClock()
         let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
         let controller = ReaderListController(content: content, appearance: .defaults, clock: clock)
         var reports: [ReadingPosition] = []
         controller.onPositionChanged = { reports.append($0) }
         controller.jump(ReaderJump(position: ReadingPosition(chapter: 25, paragraph: 60, offset: 37)))
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil; files.close() }
-        window.layoutIfNeeded()
-        clock.advance(1)
-        #expect(reports == [ReadingPosition(chapter: 25, paragraph: 60, offset: 37)])
-        let row = content.index.itemIndexOf(chapter: 25, paragraph: 60)
-        #expect(abs(controller.frame(of: row)!.minY + 37 - controller.collectionView.contentOffset.y) <= 1)
+        defer { files.close() }
+        // The window is made by the bench, after the jump; its one layout is synchronous, as before.
+        try await HostedTree.host(controller, size: ReaderListHarness.phone, key: true) { tree in
+            tree.window.layoutIfNeeded()
+            clock.advance(1)
+            #expect(reports == [ReadingPosition(chapter: 25, paragraph: 60, offset: 37)])
+            let row = content.index.itemIndexOf(chapter: 25, paragraph: 60)
+            #expect(abs(controller.frame(of: row)!.minY + 37 - controller.collectionView.contentOffset.y) <= 1)
+        }
     }
 
     @Test("startAtTop before the view exists does not trap; the first layout reports the start")
-    func startAtTopBeforeLoad() async {
+    func startAtTopBeforeLoad() async throws {
         let clock = ManualClock()
         let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
         let controller = ReaderListController(content: content, appearance: .defaults, clock: clock)
@@ -77,15 +75,12 @@ struct ReaderListPositionTests {
         controller.startAtTop()
         controller.flushPosition()
         #expect(!controller.isViewLoaded)
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil; files.close() }
-        window.layoutIfNeeded()
-        clock.advance(1)
-        #expect(reports == [.START])
+        defer { files.close() }
+        try await HostedTree.host(controller, size: ReaderListHarness.phone, key: true) { tree in
+            tree.window.layoutIfNeeded()
+            clock.advance(1)
+            #expect(reports == [.START])
+        }
     }
 
     @Test("a scroll reports once, 300 ms after it stops")
