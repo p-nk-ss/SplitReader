@@ -109,27 +109,40 @@ extension TranslatorSettingsImpl {
     }
 
     /// The last built config and the streams it is published to, behind one lock: `config` and
-    /// `configUpdates()` are synchronous, read from outside the actor.
+    /// `configUpdates()` are synchronous, read from outside the actor. A stream's end takes no lock a
+    /// yield is made under: it only sets its `StreamEndFlag`, and ended streams are dropped here, under
+    /// the lock, at the next publish, subscribe or count (never yielded to, never counted).
     private final class ConfigPublisher: @unchecked Sendable {
+        private struct Subscriber {
+            let continuation: AsyncStream<TranslatorConfigState>.Continuation
+            let end: StreamEndFlag
+        }
+
         private let lock = NSLock() // never held across a suspension
         private var _value: TranslatorConfigState
-        private var subscribers: [UUID: AsyncStream<TranslatorConfigState>.Continuation] = [:]
+        private var subscribers: [UUID: Subscriber] = [:]
 
         init(_ value: TranslatorConfigState) { _value = value }
 
         var value: TranslatorConfigState { lock.withLock { _value } }
 
-        var subscriberCount: Int { lock.withLock { subscribers.count } }
+        var subscriberCount: Int {
+            lock.withLock {
+                dropEnded()
+                return subscribers.count
+            }
+        }
 
         func subscribe() -> AsyncStream<TranslatorConfigState> {
             let (stream, continuation) = AsyncStream.makeStream(
                 of: TranslatorConfigState.self, bufferingPolicy: .bufferingNewest(1)
             )
-            let id = UUID()
-            continuation.onTermination = { [weak self] _ in self?.remove(id) }
+            let end = StreamEndFlag()
+            continuation.onTermination = { _ in end.end() }
             // Registered and given the current value in one step: no publish can fall between them.
             lock.withLock {
-                subscribers[id] = continuation
+                dropEnded()
+                subscribers[UUID()] = Subscriber(continuation: continuation, end: end)
                 continuation.yield(_value)
             }
             return stream
@@ -140,8 +153,9 @@ extension TranslatorSettingsImpl {
             lock.withLock {
                 guard next != _value else { return }
                 _value = next
-                for (id, continuation) in subscribers {
-                    if case .terminated = continuation.yield(next) { subscribers[id] = nil }
+                dropEnded()
+                for (id, subscriber) in subscribers where !subscriber.end.ended {
+                    if case .terminated = subscriber.continuation.yield(next) { subscribers[id] = nil }
                 }
             }
         }
@@ -149,13 +163,14 @@ extension TranslatorSettingsImpl {
         func finishAll() {
             let continuations = lock.withLock { () -> [AsyncStream<TranslatorConfigState>.Continuation] in
                 defer { subscribers = [:] }
-                return Array(subscribers.values)
+                return subscribers.values.map(\.continuation)
             }
             continuations.forEach { $0.finish() }
         }
 
-        private func remove(_ id: UUID) {
-            _ = lock.withLock { subscribers.removeValue(forKey: id) }
+        /// Drops the streams whose consumer has ended. Under the lock.
+        private func dropEnded() {
+            subscribers = subscribers.filter { !$0.value.end.ended }
         }
     }
 }

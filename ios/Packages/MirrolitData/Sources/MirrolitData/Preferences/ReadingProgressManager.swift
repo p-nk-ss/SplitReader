@@ -22,7 +22,10 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
     private let lock = NSRecursiveLock()
     /// The stored appearance, read once at init and kept in step by `updateAppearance`.
     private var current: ReadingAppearance
-    private var subscribers: [UUID: AsyncStream<ReadingAppearance>.Continuation] = [:]
+    /// The `appearanceUpdates` streams. A stream's end only sets its `StreamEndFlag` (a stream's end
+    /// takes no lock a yield is made under, and the update yields under `lock`); ended ones are dropped
+    /// under `lock` at the next update or subscribe, and never yielded to.
+    private var subscribers: [UUID: (continuation: AsyncStream<ReadingAppearance>.Continuation, end: StreamEndFlag)] = [:]
 
     public init(store: any KeyValueStore) {
         self.store = store
@@ -35,14 +38,12 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
 
     public func appearanceUpdates() -> AsyncStream<ReadingAppearance> {
         let (stream, continuation) = AsyncStream.makeStream(of: ReadingAppearance.self)
-        let id = UUID()
-        continuation.onTermination = { [weak self] _ in
-            guard let self else { return }
-            lock.withLock { subscribers[id] = nil }
-        }
+        let end = StreamEndFlag()
+        continuation.onTermination = { _ in end.end() }
         // Subscribed and given the current value under the lock, so no update falls between.
         lock.withLock {
-            subscribers[id] = continuation
+            dropEndedSubscribers()
+            subscribers[UUID()] = (continuation, end)
             continuation.yield(current)
         }
         return stream
@@ -70,8 +71,14 @@ public final class ReadingProgressManager: ReadingPreferences, @unchecked Sendab
             if next.showTranslation != cur.showTranslation { store.set(next.showTranslation, forKey: "show_translation") }
             if next.splitRatio != cur.splitRatio { store.set(next.splitRatio, forKey: "split_ratio") }
             current = next
-            for continuation in subscribers.values { continuation.yield(next) }
+            dropEndedSubscribers()
+            for subscriber in subscribers.values where !subscriber.end.ended { subscriber.continuation.yield(next) }
         }
+    }
+
+    /// Drops the streams whose consumer has ended. Under `lock`.
+    private func dropEndedSubscribers() {
+        subscribers = subscribers.filter { !$0.value.end.ended }
     }
 
     /// Every key, or its `ReadingDefaults` value when missing, then sanitized (Kotlin: `readAppearance`).
