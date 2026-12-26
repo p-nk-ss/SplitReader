@@ -18,10 +18,8 @@ struct BackgroundWorkTests {
 
         func body() async throws -> Int {
             started.withLock { $0 = true }
-            while true {
-                try Task.checkCancellation()
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            await AsyncGate().wait()  // never opened: returns when the task is cancelled
+            throw CancellationError()
         }
     }
 
@@ -32,7 +30,8 @@ struct BackgroundWorkTests {
         let work = ApplicationBackgroundWork(host: { host })
         let run = Task.detached { try await work.run("pack") { log.add("body"); return 1 } }
         // Holds the main actor, where the task is begun: a body started before the begin would run
-        // (and log) meanwhile.
+        // (and log) meanwhile. No signal: the order is between the main actor and a detached body; a
+        // blocking hold (not `settle`, which would free the main actor) is what lets a wrong order show.
         usleep(300_000)
         #expect(try await run.value == 1)
         #expect(log.all == ["begin pack", "body"])

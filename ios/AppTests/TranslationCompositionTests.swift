@@ -316,6 +316,8 @@ struct TranslationCompositionTests {
             composition = nil
             #expect(released == nil)
             center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+            // No signal: an observer left behind would unload from a task of its own, which nothing
+            // orders against this check (seam: a count of the composition's live observers).
             await settle()
             #expect(await engine.loadedKeys == ["en-de"])
         }

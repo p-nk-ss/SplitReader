@@ -565,6 +565,8 @@ struct WordsViewModelTests {
 
         let second = Task.immediate { await viewModel.follow(); ended.texts.append("second ended") }
         defer { second.cancel() }
+        // No signal: a second call that did not wait would start its streams in its own tasks, which
+        // nothing orders against this check (seam: a count of the calls waiting).
         await settle()
 
         #expect(h.repository.calls == [.observeAll, .observeAll])
@@ -596,6 +598,8 @@ struct WordsViewModelTests {
         defer { live.cancel() }
         await cancelled.value
         await eventually { !viewModel.allWords.isEmpty && !viewModel.words.isEmpty }
+        // No signal: a stale cancel handler resumes its wait from a main-actor task of its own, which
+        // nothing reports as run (seam: a count of the handlers that resumed a wait).
         await settle()
 
         #expect(ended.texts.isEmpty)

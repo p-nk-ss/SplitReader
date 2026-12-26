@@ -123,6 +123,8 @@ struct IncomingFilesTests {
 
         let task = incoming.handle(file)
         await eventually { sweepGate.reached }
+        // No signal: the import waits for the sweep task's value; nothing says it has reached that wait
+        // rather than not started (seam: a probe of the import's phase).
         await settle()
         #expect(h.files.copies == 0, "the sweep still runs: nothing may be copied yet")
         #expect(FileManager.default.fileExists(atPath: file.path), "the Inbox copy is the import's source")

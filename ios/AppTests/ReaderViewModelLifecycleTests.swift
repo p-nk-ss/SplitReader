@@ -1264,6 +1264,8 @@ struct ReaderViewModelLifecycleTests {
             viewModel.shown()
             viewModel.visibleRange(Self.at(0), Self.at(4))
             await eventually { translation.snapshot.text(0, 4) == "[en-de]c0p4" }
+            // Not before a rule: the first engine's look-ahead settles before `asked` is read; a text it
+            // asks late fails the "first text" check below, never passes it.
             await settle()
             viewModel.close()
             viewModel.hidden()

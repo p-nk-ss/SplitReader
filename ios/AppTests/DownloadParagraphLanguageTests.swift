@@ -205,12 +205,15 @@ struct DownloadParagraphLanguageTests {
 
         box.request = first
         await eventually { box.request == nil }
+        // No signal: a second finish would come from SwiftUI running the modifier's change handler
+        // again on a later update of the hosted view; nothing says no update is pending.
         await settle(.milliseconds(100))
         #expect(box.installed == [first])
         #expect(box.finished == [first])
 
         box.request = second
         await eventually { box.request == nil }
+        // No signal: as above.
         await settle(.milliseconds(100))
         #expect(box.installed == [first, second])
         #expect(box.finished == [first, second])

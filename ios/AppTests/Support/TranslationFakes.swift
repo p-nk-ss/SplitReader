@@ -534,9 +534,7 @@ func withTranslationRig(
         }
         // The closed models' engines, downloads and the database let go before the folder goes
         // (SQLite complains about a file deleted under an open connection).
-        for _ in 0..<300 where released != nil || database != nil {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        _ = await pollUntil(within: .seconds(3), every: .milliseconds(10)) { released == nil && database == nil }
         #expect(released == nil, "the translation composition outlived its test: a reader model holds on")
         #expect(database == nil, "the translation database outlived its test: an engine holds on")
     }

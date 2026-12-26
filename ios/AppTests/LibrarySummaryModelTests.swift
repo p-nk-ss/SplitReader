@@ -115,8 +115,9 @@ struct LibrarySummaryModelTests {
         let model = h.model
         let task = Task { await model.follow() }
         defer { task.cancel() }
+        // The sessions' list has been received; `hasLoaded` is decided in that same receive, and the
+        // words' held stream yields nothing.
         await eventually { model.summary.weeklyMinutes == 40 }
-        await settle(.milliseconds(50))
         #expect(!model.hasLoaded)
         await Self.stop(task)
     }
@@ -228,6 +229,8 @@ struct LibrarySummaryModelTests {
 
         let second = Task.immediate { await model.follow() }
         defer { second.cancel() }
+        // No signal: a follow that did not wait would make its calls from its task group's children,
+        // which nothing orders against this check (seam: the follower's count of waiting calls).
         await settle()
         #expect(h.sessions.calls.count == 1)
         #expect(h.words.calls.count == 1)
@@ -252,9 +255,9 @@ struct LibrarySummaryModelTests {
         h.words.deferStreams = true
         let model = h.model
         let first = Task { await model.follow() }
+        // Each iteration is waiting for its first list: both run on the main actor and go from the
+        // call straight into their first wait, so a call counted is an iteration waiting.
         await eventually { h.sessions.calls.count == 1 && h.words.calls.count == 1 }
-        // Each iteration is waiting for its first list.
-        await settle()
         try #require(model.summary == .empty)
 
         // The lists go to the waiting iterations, which run only after the cancellation below.

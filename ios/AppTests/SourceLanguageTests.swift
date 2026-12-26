@@ -36,6 +36,8 @@ struct SourceLanguageTests {
         try await withTranslationRig { rig in
             let model = await rig.opened(TranslationBooks.marked(Array(repeating: [("fin_", 30)], count: 6)))
             model.visibleRange(ReadingPosition(chapter: 1, paragraph: 0), ReadingPosition(chapter: 1, paragraph: 9))
+            // No signal: the engine is never opened here, so it ignores a viewport and nothing sent to
+            // it has an effect the test could wait for (seam: a count of the calls the engine has handled).
             await settle()
 
             #expect(model.detection == .unsupported("fi"))
@@ -94,9 +96,13 @@ struct ChosenSourceLanguageTests {
             await eventually { germanTranslations(model).count == 6 }
 
             model.setSourceLanguage(nil)
+            // Not before a rule: the closed engine's last segment settles before `before` is read (a late
+            // translate fails the check, never passes it).
             await settle(.milliseconds(100))
             let before = rig.bridge.translates
             model.visibleRange(ReadingPosition(chapter: 1, paragraph: 0), ReadingPosition(chapter: 1, paragraph: 5))
+            // No signal: the engine is closed and ignores what is sent; a translation it made would come
+            // from a segment still running, which nothing reports (seam: the engine's running segments).
             await settle()
 
             #expect(!model.translatable)
@@ -114,6 +120,7 @@ struct ChosenSourceLanguageTests {
             model.setSourceLanguage(.german)
             model.visibleRange(.START, ReadingPosition(chapter: 0, paragraph: 5))
             await eventually { germanTranslations(model).count == 6 && !model.snapshot.text(0, 13).isEmpty }
+            // Not before a rule: the look-ahead settles before `before` is read.
             await settle(.milliseconds(100))
             let before = rig.bridge.translates
             // The cache would serve a second pass without the library: the dropped translations are
@@ -123,8 +130,9 @@ struct ChosenSourceLanguageTests {
                 if (0...5).contains(where: { snapshot.text(0, $0).isEmpty }) { dropped = true }
             }
 
+            // Decided in the call: a re-plan would send the engine a reset, which hides the translations
+            // in the same call's publish (`dropped`).
             model.setSourceLanguage(.german)
-            await settle()
             #expect(!dropped, "the same language dropped the translations and translated the screen again")
             #expect(model.chosenSource == .german)
             #expect(rig.bridge.translates == before)

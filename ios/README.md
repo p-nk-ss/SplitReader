@@ -155,14 +155,41 @@ unchanged: MirrolitCore is linked statically and the test-support library is not
 - **What stays in a test target:** fakes of ports defined in MirrolitData or the app (`HTTPTransport`,
   `CatalogTransport`, `KeychainItems`, `SystemTranslationBackend`, `NativeBridge`, `PackFetcher`,
   `BackgroundWork`, `AppActivity`, `ReaderListClock`), anything over the app's `#if DEBUG` doubles or
-  UIKit, scripted single-purpose fakes private to one test file, and the waiting helpers (`eventually`,
-  `settle`, `waitUntil`), whose names mean different waits in each target. Fakes of Core ports that one
+  UIKit, scripted single-purpose fakes private to one test file, and the waiting wrappers (`eventually`,
+  `waitUntil`, `settle`; see "Waiting in tests" below). Fakes of Core ports that one
   target alone uses, with no real adapter to keep them true, stay in that target until a second one
   needs them: `FakeSpeechSynthesizer` (AppTests), `FakeEndpointStore`, `FakeUsageStats`, `NoDetector`,
   `ByPrefixDetector` (Core's tests), the App's scripted language detectors, Data's
   `HoldingCrashReporter`.
 - **No test target defines a type with a library name** (a local type would shadow the library's
   silently): Data's pack-fetcher gate is `ReachGate`.
+
+### Waiting in tests
+
+- **No fixed pause in front of a rule.** A check that something did *not* happen ("no request was
+  sent", "the banner stayed") follows a deterministic signal that the code under test has finished the
+  work in which it would have happened, never a sleep: a signal the test owns (a manual clock advanced,
+  a gate opened, a fake's counter reached), a marker (a second action through the same serial path —
+  the same actor, queue, stream or task chain — whose effect the test waits for), or the call itself
+  (the decision is made inside a synchronous or awaited call and observed at once). The wait must be for
+  something that cannot arrive before the forbidden effect would have. A poll cannot prove an absence.
+- **One bounded poll:** `pollUntil` in `MirrolitCoreTestSupport` (`Poll.swift`; checks before the first
+  wait, then every interval until a wall-clock bound, 5 s by default, that only a failing test reaches;
+  returns whether the condition held, imports no `Testing`). Each target has one thin wrapper that
+  records the failure at the caller's line: `eventually` (Core and the app; the app's polls every
+  10 ms on the main actor) and `waitUntil` (Data); Data's `StreamCollector.waitFor(count:)` and
+  `waitForEnd()` use it too. Never write a private copy of the poll.
+- **The one remaining pause, `settle(_:)`, per target** (Core: `Support/LibraryFakes.swift`; Data:
+  `Support/ObservedStreamSupport.swift`; the app: `AppTests/Support/LibraryFakes.swift`, 300 ms by
+  default). It never decides a rule. It may stand only before a positive check or a baseline that needs
+  real work done (a late event can only fail such a test), or before an absence check that has no
+  signal without a production seam; each such site carries a `// No signal: …` comment naming the
+  missing seam (or `// Not before a rule: …`). No `Task.sleep` stands inline in a test, except inside a
+  fake that simulates slowness, a hosted view's layout pump (`HostedTree.settle` and the screens' local
+  `settle()` loops, a later part), and existing deterministic helpers' safety nets (`settled(_:within:)`).
+- Two `LibraryLockTests` (Core) start waiters with `Task.immediate` and carry
+  `@available(macOS 26.0, iOS 26.0, *)`: on an older macOS host they are skipped. They rely on
+  `AsyncMutex.lock()` deciding synchronously, with no hop before it queues a waiter.
 
 ## The app's data
 
