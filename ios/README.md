@@ -183,10 +183,14 @@ unchanged: MirrolitCore is linked statically and the test-support library is not
   `Support/ObservedStreamSupport.swift`; the app: `AppTests/Support/LibraryFakes.swift`, 300 ms by
   default). It never decides a rule. It may stand only before a positive check or a baseline that needs
   real work done (a late event can only fail such a test), or before an absence check that has no
-  signal without a production seam; each such site carries a `// No signal: …` comment naming the
-  missing seam (or `// Not before a rule: …`). No `Task.sleep` stands inline in a test, except inside a
-  fake that simulates slowness, a hosted view's layout pump (`HostedTree.settle` and the screens' local
-  `settle()` loops, a later part), and existing deterministic helpers' safety nets (`settled(_:within:)`).
+  signal without a production seam. Every site before an absence check carries a `// No signal: …`
+  comment naming the missing seam; a site before a positive check or a baseline may say
+  `// Not before a rule: …` (many carry no comment). No `Task.sleep` or `usleep` stands inline in a
+  test, except inside a fake that simulates slowness (`DebugPacksTests`' compressor, Data's
+  `StubURLProtocol`), a hosted view's layout pump (`HostedTree.settle`, the screens' local `settle()`
+  loops and window pumps, a later part), existing deterministic helpers' safety nets
+  (`settled(_:within:)`), and `BackgroundWorkTests`' blocking `usleep`, which holds the main actor on
+  purpose (`settle` would free it).
 - Two `LibraryLockTests` (Core) start waiters with `Task.immediate` and carry
   `@available(macOS 26.0, iOS 26.0, *)`: on an older macOS host they are skipped. They rely on
   `AsyncMutex.lock()` deciding synchronously, with no hop before it queues a waiter.

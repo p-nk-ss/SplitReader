@@ -87,8 +87,11 @@ struct ReaderSelectionModelTests {
 
             model.dragSelection(start: 0, end: 8)
             model.dragSelection(start: 0, end: 12)
-            // Decided in the calls: every request goes through `SelectionTranslator.launch`, and its callers set the selection's state in the same call (`.translating`); still `.pending`, no drag asked.
             #expect(model.selection?.translation == .pending)
+            // No signal: a request made by a drag step runs in the translator's request task (internal to
+            // Core) and is cancelled by the release in the same turn before it runs; only time lets it reach
+            // the library first (seam: the translator's request task, or a count of requests launched).
+            await settle(.milliseconds(100))
             #expect(Array(rig.bridge.texts.dropFirst(before)) == [], "requests while dragging")
             #expect(model.selection?.type == .sentence)
 
@@ -224,6 +227,7 @@ struct ReaderSelectionModelTests {
             model.selectionDragEnded()
             // Decided in the calls: a release asks only for a selection it finds, and a request goes through `SelectionTranslator.launch`, and its callers set the selection's state in the same call.
             #expect(model.selection == nil)
+            // Read before any task could have sent anything: this rests on the check above.
             let asked = rig.transport.deeplRequests.map(\.text)
             #expect(!asked.contains("run fast") && !asked.contains("alpha"), "the old book's drag was translated: \(asked)")
         }
@@ -345,6 +349,7 @@ struct ReaderSelectionModelTests {
             // Decided in the call: every request goes through `SelectionTranslator.launch`, and its callers set the selection's state in the same call (a selection); none, so nothing was asked.
 
             #expect(model.selection == nil)
+            // Read before any task could have sent anything: this rests on the check above.
             #expect(!rig.transport.deeplRequests.contains { $0.text == "run" }, "looked up after close")
         }
     }
@@ -387,12 +392,14 @@ struct ReaderSelectionModelTests {
             #expect(model.engineRetries == retries)
             #expect(model.position == position, "the lookup moved the reading position")
             // Marker on the model's one engine call queue, behind anything the press sent: paragraph 19
-            // (past the look-ahead; the cache is empty). The engine runs one segment at a time, so a
-            // re-plan or reset the press caused would have asked for 0…12 (or hidden them) before it.
+            // (past the look-ahead; the cache is empty). Calls reach the engine in order and a viewport
+            // cancels no segment, so a reset the press caused is handled, and the segment it launched
+            // finished, before 19 is translated; the reset also hides the translations (`published`).
             model.visibleRange(Self.at(0, 19), Self.at(0, 19))
             await eventually { model.snapshot.text(0, 19) == "[en-de]alpha c0p19" }
-            let shown = Set((0...12).map { "alpha c0p\($0)" })
-            #expect(Array(rig.bridge.texts.dropFirst(texts)).filter { $0 == "alpha" || shown.contains($0) } == ["alpha"],
+            // Everything but the marker's own requests (19 and its look-behind 15…18).
+            let marker = Set((15...19).map { "alpha c0p\($0)" })
+            #expect(Array(rig.bridge.texts.dropFirst(texts)).filter { !marker.contains($0) } == ["alpha"],
                     "the engine asked again")
             let before = (0...12).map { translations[0]?[$0] ?? "" }
             #expect(published.allSatisfy { s in (0...12).map { s.text(0, $0) } == before }, "the lookup changed the shown text")
@@ -584,6 +591,9 @@ struct ReaderSelectionModelTests {
             await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
             rig.live.update { var a = $0; a.showTranslation = false; return a }
             let model = await rig.opened(Self.runBook)
+            // No signal: the engine runs no online provider while the translation is hidden, so nothing
+            // could report a fallback; a late one would make this precondition pass early (seam: a count
+            // of the calls the engine has handled).
             await settle(.milliseconds(100))
             #expect(model.answering == .deepl, "precondition: no fallback reported")
             let log = rig.log.all.count
@@ -1033,6 +1043,7 @@ struct ReaderSelectionModelTests {
             #expect(synthesizer.calls == [.speak(text: "run", code: "en")])
             // Decided in the call: every request goes through `SelectionTranslator.launch`, and its callers set the selection's state in the same call (`.translating`); still answered, nothing asked.
             #expect(model.selection?.translation == .ready(text: "[DEEPL] run", notice: nil))
+            // Read before any task could have sent anything: this rests on the check above.
             #expect(rig.transport.deeplRequests.dropFirst(before).map(\.text) == [], "requests made by Listen")
         }
     }

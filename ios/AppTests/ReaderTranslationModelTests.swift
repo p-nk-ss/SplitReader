@@ -143,8 +143,9 @@ struct ReaderTranslationModelTests {
             await harness.viewModel.load()
             #expect(harness.parser.calls == 1)
             // Marker on the model's one engine call queue, after anything the second load sent: paragraph
-            // 19, past the look-ahead. The engine runs one segment at a time, so a re-open's reset (which
-            // hides the translations until it is answered) and its re-plan of 0…12 come before it.
+            // 19, past the look-ahead. Calls reach the engine in order and a viewport cancels no segment,
+            // so a re-open's reset is handled (and its segment finished) before 19 is translated; the reset
+            // hides the translations in the model's own publish until it is answered (`seen`).
             model.visibleRange(Self.at(0, 19), Self.at(0, 19))
             await eventually { model.snapshot.text(0, 19) == "[en-de]c0p19" }
 
@@ -402,7 +403,7 @@ struct ReaderTranslationModelTests {
             // `foregrounded` returns. A download begun anyway would also show in the end count below.
             model.foregrounded()  // .inactive → .active
             #expect(model.engineRetries == retries, "a return from inactive retried")
-            #expect(rig.begins("Offline HQ en→de") == begins)
+            #expect(rig.begins("Offline HQ en→de") == begins)  // rests on the check above and the end count
             #expect(Self.failed(model.banner) != nil, "the shown failure waits for Retry")
 
             model.backgrounded()
@@ -1120,7 +1121,7 @@ struct ReaderTranslationModelTests {
     @Test("a return with the same pair keeps the translated rows on screen: no placeholder before the engine answers")
     func noPlaceholderFlashOnReturn() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
-            let book = TranslationBooks.numbered(10)
+            let book = TranslationBooks.numbered(30)
             let model = await rig.opened(book)
             model.visibleRange(Self.at(0, 0), Self.at(0, 4))
             await eventually { model.snapshot.text(0, 4) == "[en-de]c0p4" }
@@ -1131,9 +1132,12 @@ struct ReaderTranslationModelTests {
             await model.bookLoaded(book, at: .START)
             let engine = EngineWatch(model)
             await eventually { (0...4).allSatisfy { engine.translated(0, $0) } }
-            // The new engine's last snapshot: the whole book translated, nothing left to plan (the
-            // banner is idle once only the look-ahead runs, so both together are its end).
-            await eventually { (0...9).allSatisfy { model.snapshot.text(0, $0) == "[en-de]c0p\($0)" } && model.banner == .none }
+            // Marker through the new engine and the model's own follower: paragraph 25 was never kept, so
+            // its text can only come from a new engine snapshot that reached the model. The engine runs the
+            // open's segment (0…4) first, and the follower that brings 25 starts only once the open's reset
+            // is answered: every receive for rows 0…4 comes before it.
+            model.visibleRange(Self.at(0, 25), Self.at(0, 25))
+            await eventually { model.snapshot.text(0, 25) == "[en-de]c0p25" }
 
             try #require((0...4).allSatisfy { engine.translated(0, $0) }, "precondition: the new engine answered")
             // With nothing to change the model may publish nothing at all; whatever it publishes shows
@@ -1185,6 +1189,9 @@ struct ReaderTranslationModelTests {
         await model.bookLoaded(book, at: .START)
         let engine = EngineWatch(model)
         await eventually { model.snapshot.text(2, 22) == "\(pair)c2p22" }
+        // No signal: the engine's look-ahead and look-behind run under an idle banner; nothing says it
+        // has planned its last segment (seam: the engine's running segments). Chapter 0 lies outside
+        // its window by construction.
         await settle()
         try #require(model.snapshot.text(2, 22) == "\(pair)c2p22", "precondition: the new engine translates chapter 2")
         try #require(!(0..<10).contains { engine.translated(0, $0) }, "precondition: the new engine never reached chapter 0")
@@ -1445,8 +1452,12 @@ struct ReaderTranslationModelTests {
             model.backgrounded()
             model.foregrounded()
             // A start by the return is made in `foregrounded` itself (`downloads` turns `.running` in
-            // the call); the cancelled download's task ended with the close.
+            // the call).
             #expect(model.snapshot.downloads[.german] == nil, "the return started the cancelled download")
+            // No signal: the close only asks the download's job to stop; the job ends later in its own
+            // task, where a cancel taken for a cut or a failure would show (seam: the model's download
+            // jobs, or a count of those that ended).
+            await settle()
 
             #expect(deenFetches() == fetches, "the cancelled download started again by itself")
             #expect(model.snapshot.downloads[.german] == nil, "the cancelled download still shows: \(model.snapshot.downloads)")
@@ -1543,8 +1554,8 @@ struct ReaderTranslatorTests {
             let save = Task { await model.configureProvider(.deepl, key: "k", secondary: nil) }
             // The save has reached the held write: whatever the model sends before the key is stored is
             // in its one engine call queue by now. Marker behind it on that queue: paragraph 19 (past the
-            // look-ahead; the cache is empty). The engine runs one segment at a time, so a re-plan of the
-            // screen sent before the marker would have asked DeepL for 0…4 first.
+            // look-ahead; the cache is empty). Calls reach the engine in order and a viewport cancels no
+            // segment, so the 0…4 segment of an invalidate sent before the marker asks DeepL before 19.
             await eventually { settings.arrivals == 1 }
             model.visibleRange(Self.at(0, 19), Self.at(0, 19))
             await eventually { model.snapshot.text(0, 19) == "[DEEPL] c0p19" }
@@ -1554,9 +1565,10 @@ struct ReaderTranslatorTests {
             gate.open()
             await save.value
             await eventually { zip(counts(), before).allSatisfy { $0 > $1 } }
-            // The screen's re-plan went with the stored key (the marker's own requests used the old one).
-            let screen = Set((0...4).map { "c0p\($0)" })
-            #expect(rig.transport.deeplRequests.dropFirst(sentBefore).filter { screen.contains($0.text) }.allSatisfy { $0.key == "k" })
+            // Every request after the save went with the stored key, except the marker's own (19 and its
+            // look-behind 15…18, sent before the save with the old one, and never asked again).
+            let marker = Set((15...19).map { "c0p\($0)" })
+            #expect(rig.transport.deeplRequests.dropFirst(sentBefore).filter { !marker.contains($0.text) }.allSatisfy { $0.key == "k" })
             #expect(model.snapshot.text(0, 0) == "[DEEPL] c0p0")
         }
     }
@@ -1773,10 +1785,14 @@ struct ReaderTranslatorTests {
             await settle(.milliseconds(100))
             #expect(model.banner == Self.deeplNotSet)
 
+            var writes: [Banner] = []
+            model.onBannerChange = { _, new in writes.append(new) }
             model.retry()
 
-            // No signal: as above; a request DeepL would get comes from the relaunched segment's task.
-            await settle()
+            // The relaunch's end: the rule writes the same failure once more (Retry makes the next state
+            // count); anything the relaunch showed or sent comes before that write.
+            await eventually { !writes.isEmpty }
+            #expect(writes == [Self.deeplNotSet], "\(writes)")
             #expect(model.banner == Self.deeplNotSet)
             #expect(model.snapshot.translations.values.allSatisfy { $0.allSatisfy(\.isEmpty) })
             #expect(rig.transport.sent.isEmpty)
@@ -1988,7 +2004,7 @@ struct ReaderTranslatorTests {
 
             #expect(model.systemDownloadRequest == nil)
             await eventually { model.configFollowEnded }
-            await settings.select(.quickTranslate)  // needs no key: the settings take it
+            await settings.select(.quickTranslate)
             rig.system.downloads.markInstalled(source: .english, target: .german)
             // The settings' follower has ended (`configFollowEnded`): no value can reach the model now;
             // a closed model's `systemDownloadFinished` decides in the call.

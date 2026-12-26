@@ -565,8 +565,9 @@ struct WordsViewModelTests {
 
         let second = Task.immediate { await viewModel.follow(); ended.texts.append("second ended") }
         defer { second.cancel() }
-        // No signal: a second call that did not wait would start its streams in its own tasks, which
-        // nothing orders against this check (seam: a count of the calls waiting).
+        // No signal: a second call that did not wait at all would show in `repository.calls` at once
+        // (`follow` starts its streams in the call); the pause is for a waiter woken early, which nothing
+        // reports (seam: a count of the calls waiting).
         await settle()
 
         #expect(h.repository.calls == [.observeAll, .observeAll])
