@@ -126,8 +126,20 @@ public final class BergamotModelStore: OfflineModelStore {
         var pairs: [String: PairState] = [:]
         /// Nil until something collects `installed()` (or an ensure/delete sets it).
         var installed: [InstalledPack]?
-        var subscribers: [UInt64: AsyncStream<[InstalledPack]>.Continuation] = [:]
+        var subscribers: [UInt64: InstalledSubscriber] = [:]
         var nextID: UInt64 = 0
+
+        /// Drops the `installed()` streams whose consumer has ended. Under the state lock.
+        mutating func dropEndedSubscribers() {
+            subscribers = subscribers.filter { !$0.value.end.ended }
+        }
+    }
+
+    /// An `installed()` stream. Its end only sets `end` (`StreamEndFlag`): a stream's end takes no
+    /// lock a yield is made under, and `setInstalled` yields under the state lock.
+    private struct InstalledSubscriber {
+        let continuation: AsyncStream<[InstalledPack]>.Continuation
+        let end: StreamEndFlag
     }
 
     /// This caller's sequence: only values above the last one sent go out, so it never decreases.
@@ -290,14 +302,16 @@ public final class BergamotModelStore: OfflineModelStore {
 
     public func installed() -> AsyncStream<[InstalledPack]> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let (id, known) = state.withLock { state -> (UInt64, Bool) in
+            // The end handler is in place before the stream is registered: an end at any point is seen.
+            let end = StreamEndFlag()
+            continuation.onTermination = { _ in end.end() }
+            // Registered and given the current list in one step: no publish falls between them.
+            let known = state.withLock { state -> Bool in
+                state.dropEndedSubscribers()
                 state.nextID += 1
-                state.subscribers[state.nextID] = continuation
+                state.subscribers[state.nextID] = InstalledSubscriber(continuation: continuation, end: end)
                 if let current = state.installed { continuation.yield(current) }
-                return (state.nextID, state.installed != nil)
-            }
-            continuation.onTermination = { _ in
-                _ = self.state.withLock { $0.subscribers.removeValue(forKey: id) }
+                return state.installed != nil
             }
             guard !known else { return }
             // Only if nothing set it meanwhile: an ensure that finished first is not undone.
@@ -315,11 +329,16 @@ public final class BergamotModelStore: OfflineModelStore {
         setInstalled(packs)
     }
 
-    private func setInstalled(_ packs: [InstalledPack]) {
+    /// Stores `packs` and yields them to every `installed()` stream when they changed (internal for
+    /// the tests that publish without scanning).
+    func setInstalled(_ packs: [InstalledPack]) {
         state.withLock { state in
+            state.dropEndedSubscribers()
             guard state.installed != packs else { return }
             state.installed = packs
-            for subscriber in state.subscribers.values { subscriber.yield(packs) }
+            for subscriber in state.subscribers.values where !subscriber.end.ended {
+                subscriber.continuation.yield(packs)
+            }
         }
     }
 
