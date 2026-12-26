@@ -843,9 +843,12 @@ private func isError(_ state: TranslationState) -> Bool { state.isError }
 
         await waitUnlessTimedOut(first.arrived)  // the look-ahead ran its own prepare (0.4, 1): installed
         var seen: [TranslationState] = []
-        for _ in 0..<100 {  // the check's states are on their way to the engine: give them time to land
+        // No signal: the check's states reach the engine from the segment's own task, and the
+        // engine's updates keep only the newest value, so nothing tells when they have landed (the
+        // next state through that path is the held paragraph's). Give them time, looking meanwhile.
+        for _ in 0..<100 {
             seen.append(await current(e).state)
-            try? await Task.sleep(for: .milliseconds(1))
+            await settle(.milliseconds(1))
         }
         #expect(seen.allSatisfy { $0 == .idle }, "an installed pack's check in a look-ahead is silent: \(Set(seen.map { "\($0)" }))")
 

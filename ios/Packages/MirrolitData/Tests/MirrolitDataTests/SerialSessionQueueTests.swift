@@ -225,7 +225,9 @@ struct SerialSessionQueueTests {
         // The stuck call ends late; the abandoned task must then stop, not serve on with its session.
         world.release("a", with: .success("late"))
         await waitUntil { world.running == 0 }
-        try await Task.sleep(for: .milliseconds(50))
+        // No signal: the abandoned task goes on after its session call on its own thread, and the
+        // queue reports nothing when it has given up (a production seam not added here).
+        await settle(.milliseconds(50))
         #expect(await ask(queue, "c", "K1").value() == "c→K1#2")
         #expect(await ask(queue, "d", "K1").value() == "d→K1#2")
         #expect(world.made == ["K1#1", "K1#2"])

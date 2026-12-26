@@ -201,7 +201,9 @@ private struct Harness {
             let first = Task { try await useCase(source, displayName: "a.epub") }
             await eventually { gate.reached }
             let second = Task { try await useCase(source, displayName: "a.epub") }
-            try await Task.sleep(for: .milliseconds(50))
+            // No signal: the waiter queues in the library's lock from another executor (the use case's
+            // lock() hops off its actor) and the lock reports no waiter count (a production seam not added here).
+            await settle(.milliseconds(50))
             #expect(h.log.entries == ["copy", "parse"], "the second import waits for the first")
             gate.open()
 
@@ -645,7 +647,9 @@ private struct Harness {
             let reimport = Task { try await useCase(source, displayName: "b.epub") }
             await eventually { gate.reached }
             let deleting = Task { try await delete.delete(key, alsoReadingData: alsoReadingData) }
-            try await Task.sleep(for: .milliseconds(50))
+            // No signal: the delete queues in the library's lock inside its own unstructured task, and
+            // the lock reports no waiter count (a production seam not added here).
+            await settle(.milliseconds(50))
             #expect(h.files.deleted == [], "the delete waits while the import parses")
             #expect(h.library.books.map(\.uri) == [keyX])
             gate.open()
@@ -681,9 +685,11 @@ private struct Harness {
             let importing = Task { try await useCase(source, displayName: "a.epub") }
             await eventually { gate.reached }
             let adding = Task { try await addBook.add(other) }
-            try await Task.sleep(for: .milliseconds(20))
+            // No signal (here and below): the add and the delete queue in the library's lock from
+            // other executors, and the lock reports no waiter count (a production seam not added here).
+            await settle(.milliseconds(20))
             let deleting = Task { try await delete.delete(key, alsoReadingData: true) }
-            try await Task.sleep(for: .milliseconds(50))
+            await settle(.milliseconds(50))
             #expect(h.log.entries == ["copy", "parse"], "the add and the delete wait for the import")
             gate.open()
 

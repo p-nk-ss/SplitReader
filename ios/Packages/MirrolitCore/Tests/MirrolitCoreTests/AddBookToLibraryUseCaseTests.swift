@@ -117,7 +117,9 @@ import MirrolitCoreTestSupport
         await eventually { gate.reached }
         let second = Task { try await uc.add(book("/b.epub")) }
         // Without the mutex the second add counts the books (still limit - 1) while the first waits.
-        try await Task.sleep(for: .milliseconds(50))
+        // No signal: the waiter queues in the library's lock from another executor (the use case's
+        // lock() hops off its actor) and the lock reports no waiter count (a production seam not added here).
+        await settle(.milliseconds(50))
         gate.open()
         let results = [try await first.value, try await second.value]
         #expect(results == [.added, .limitReached])

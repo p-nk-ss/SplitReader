@@ -223,7 +223,8 @@ import SwiftSoup
         let html = "<h1>t</h1><ul>" + r("<li><table><tr><td>", 5_000)
         let clock = ContinuousClock()
         let task = Task.detached { try HtmlChapterExtractor.parse(html) }
-        try? await Task.sleep(for: .milliseconds(50))
+        // Not before a rule: time for the extraction to start (it reports nothing when it does).
+        await settle(.milliseconds(50))
         task.cancel()
         let cancelled = clock.now
         let result = await task.result

@@ -134,7 +134,9 @@ import MirrolitCoreTestSupport
         let uri = self.uri
 
         let caller = Task { try await useCase.delete(uri, alsoReadingData: true) }
-        try await Task.sleep(for: .milliseconds(50))
+        // No signal: the delete queues in the lock inside its own unstructured task, and the lock
+        // reports no waiter count (a production seam not added here).
+        await settle(.milliseconds(50))
         #expect(log.entries == [], "the delete waits while the lock is held")
         caller.cancel()
         holderGate.open()

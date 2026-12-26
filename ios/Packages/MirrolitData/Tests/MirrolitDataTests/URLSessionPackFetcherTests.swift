@@ -183,15 +183,15 @@ struct URLSessionPackFetcherTests {
                 sink.onChunk(data)
                 signal.yield()
                 // Stays in the first chunk until the cancel arrives, so the next one would be due.
-                while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+                await untilCancelled()
             })
         }
         for await _ in firstChunk { break }
         task.cancel()
 
+        // The fetch has returned: `onChunk` is not escaping, so no chunk can arrive after this.
         let result = await task.result
         #expect(throws: CancellationError.self) { try result.get() }
-        try await Task.sleep(for: .milliseconds(300))   // the stub would have sent two more chunks by now
         #expect(sink.chunks.count == 1)
     }
 
@@ -205,7 +205,7 @@ struct URLSessionPackFetcherTests {
         let task = Task {
             try await fetcher.fetch(server.url(), offset: 0, onStart: { sink.onStart($0) }, onChunk: { sink.onChunk($0) })
         }
-        while server.requests.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil { !server.requests.isEmpty }
         task.cancel()
 
         let result = await task.result

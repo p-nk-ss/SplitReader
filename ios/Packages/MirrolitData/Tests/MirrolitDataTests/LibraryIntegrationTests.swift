@@ -340,12 +340,11 @@ struct LibraryIntegrationTests {
     func cancelledAfterParse() async throws {
         // The EPUB parser (the registry's first) for the EPUB below.
         let parser = HeldAfterParse(ParseBookUseCase.standardParsers(crashReporter: .none)[0])
-        try await withStack(parsers: [parser]) { s in
+        try await withStack(parsers: [parser]) { s throws in
             let importBook = s.importBook, fixture = s.fixture("cover-b.epub")
 
             let task = Task { try await importBook(fixture, displayName: "cover-b.epub") }
-            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-            while !parser.parsed, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+            await waitUntil { parser.parsed }
             #expect(s.names("covers").count == 1, "the parse has written the cover")
             task.cancel()
 
@@ -641,8 +640,7 @@ final class HeldAfterParse: BookParser, @unchecked Sendable {
     func parse(_ source: BookSource, in env: ParserEnvironment) async throws -> Book {
         let book = try await inner.parse(source, in: env)
         lock.withLock { _parsed = true }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while !Task.isCancelled, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
+        await untilCancelled()
         return book
     }
 }

@@ -18,3 +18,14 @@ func eventually(
     if await pollUntil(isolation: isolation, condition) { return }
     Issue.record(comment ?? "the condition never held", sourceLocation: sourceLocation)
 }
+
+/// A fixed pause of `duration` -- the one fixed pause of this target. It decides no rule: an absence
+/// check ("it did not happen") follows a deterministic signal (a clock advanced, a gate opened, a
+/// pause released, a marker through the same serial path, the task awaited), never this. It stands
+/// only where real work must be given time before a positive check, or before an absence check
+/// that has no signal without a production seam -- each such site says why in a comment ("no
+/// signal: ..."); there a late forbidden effect can make the check pass wrongly, never fail a
+/// correct test, so the pause is never shortened.
+func settle(_ duration: Duration) async {
+    try? await Task.sleep(for: duration)
+}

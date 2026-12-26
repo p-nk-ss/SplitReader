@@ -80,8 +80,9 @@ struct TranslationCacheStoreTests {
     }
 
     /// Nobody iterates while three inserts land, so the stream holds only the newest count. The
-    /// statement log shows when the observation has read all four counts; the short wait after it
-    /// covers the hop from the read to the yield on the observation's queue.
+    /// statement log shows when the observation has read all four counts; the pause after it covers
+    /// the hop from the read to the yield on the observation's queue (a late yield fails the test,
+    /// it cannot make it pass: not before a rule).
     @Test("a slow consumer of count gets only the newest count")
     func slowConsumerGetsNewestCount() async throws {
         let (store, database) = try makeStore()
@@ -93,7 +94,7 @@ struct TranslationCacheStoreTests {
             await store.insert(id: id, original: "x", translated: "y", target: "ru")
         }
         await waitUntil { reads(log, query) == 4 }
-        try await Task.sleep(for: .milliseconds(200))
+        await settle(.milliseconds(200))
 
         let collector = StreamCollector(stream)
         defer { collector.stop() }

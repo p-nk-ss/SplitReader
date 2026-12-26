@@ -432,9 +432,7 @@ private struct RussianDetector: LanguageDetector {
         await watch.until { $0.translations.contains(translating(0.5)) }
         t.clear()
         // Bounded: a follower a clear does not stop must fail this test, not hang the run.
-        for _ in 0..<500 where !released.value { try? await Task.sleep(for: .milliseconds(10)) }
-
-        #expect(released.value, "the reader's progress is still followed")
+        await eventually("the reader's progress is still followed") { released.value }
     }
 
     // MARK: - No download by a lookup (Plan 2D ruling T6-a)

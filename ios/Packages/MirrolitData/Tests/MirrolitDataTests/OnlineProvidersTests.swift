@@ -892,7 +892,7 @@ struct URLSessionTransportTests {
         let server = StubServer([.hang])
         defer { server.close() }
         let task = Task { try await send(server.url("/t")) }
-        try? await Task.sleep(for: .milliseconds(200))
+        await waitUntil { !server.requests.isEmpty }  // the call is in flight
         task.cancel()
         let error = await failure { try await task.value }
         #expect(error is CancellationError)
