@@ -729,10 +729,19 @@ final class FakeSystemBackend: SystemTranslationBackend {
 }
 
 /// The real settings with their writes held: `saveKey`, `clear` and `select` wait at `gate` (when
-/// set) before they reach the settings (Kotlin `FakeTranslatorSettings.writeDelay`).
+/// set) before they reach the settings (Kotlin `FakeTranslatorSettings.writeDelay`). `arrivals`
+/// counts the writes that have reached the gate (whether or not one is set).
 final class HeldSettings: TranslatorSettings {
     let inner: any TranslatorSettings
     private let held = Mutex<AsyncGate?>(nil)
+    private let arrived = Mutex(0)
+
+    var arrivals: Int { arrived.withLock { $0 } }
+
+    private func arrive() async {
+        arrived.withLock { $0 += 1 }
+        await gate?.wait()
+    }
 
     init(_ inner: any TranslatorSettings) {
         self.inner = inner
@@ -767,17 +776,17 @@ final class HeldSettings: TranslatorSettings {
     }
 
     func select(_ p: TranslationProvider) async {
-        await gate?.wait()
+        await arrive()
         await inner.select(p)
     }
 
     func saveKey(_ p: TranslationProvider, key: String?, secondary: String?) async {
-        await gate?.wait()
+        await arrive()
         await inner.saveKey(p, key: key, secondary: secondary)
     }
 
     func clear(_ p: TranslationProvider) async {
-        await gate?.wait()
+        await arrive()
         await inner.clear(p)
     }
 

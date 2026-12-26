@@ -87,9 +87,9 @@ struct ReaderSelectionModelTests {
 
             model.dragSelection(start: 0, end: 8)
             model.dragSelection(start: 0, end: 12)
-            await settle(.milliseconds(100))
-            #expect(Array(rig.bridge.texts.dropFirst(before)) == [], "requests while dragging")
+            // Decided in the calls: every request goes through `SelectionTranslator.launch`, and its callers set the selection's state in the same call (`.translating`); still `.pending`, no drag asked.
             #expect(model.selection?.translation == .pending)
+            #expect(Array(rig.bridge.texts.dropFirst(before)) == [], "requests while dragging")
             #expect(model.selection?.type == .sentence)
 
             model.selectionDragEnded()
@@ -222,7 +222,7 @@ struct ReaderSelectionModelTests {
             #expect(model.selection == nil)
             model.dragSelection(start: 0, end: 5)
             model.selectionDragEnded()
-            await settle(.milliseconds(100))
+            // Decided in the calls: a release asks only for a selection it finds, and a request goes through `SelectionTranslator.launch`, and its callers set the selection's state in the same call.
             #expect(model.selection == nil)
             let asked = rig.transport.deeplRequests.map(\.text)
             #expect(!asked.contains("run fast") && !asked.contains("alpha"), "the old book's drag was translated: \(asked)")
@@ -327,7 +327,8 @@ struct ReaderSelectionModelTests {
 
             await eventually { model.selection?.translation == .unavailable("German paragraph — tap Download and translate beside it") }
             #expect(model.selection?.word == "Ein")
-            await settle(.milliseconds(100))
+            // The press's own answer: `.unavailable` is given in the press's call, with no request (no
+            // source to look up from), so nothing can reach a translator or prepare a pack after it.
             #expect(Array(rig.bridge.texts.dropFirst(texts)) == [], "the lookup reached a translator")
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup prepared a pack")
         }
@@ -341,7 +342,7 @@ struct ReaderSelectionModelTests {
             model.close()
 
             model.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
-            await settle(.milliseconds(100))
+            // Decided in the call: every request goes through `SelectionTranslator.launch`, and its callers set the selection's state in the same call (a selection); none, so nothing was asked.
 
             #expect(model.selection == nil)
             #expect(!rig.transport.deeplRequests.contains { $0.text == "run" }, "looked up after close")
@@ -359,7 +360,7 @@ struct ReaderSelectionModelTests {
             model.selectWord(chapter: 0, paragraph: 1, utf16Offset: 1)
             model.selectWord(chapter: 0, paragraph: 2, utf16Offset: 0)
             model.selectWord(chapter: 1, paragraph: 0, utf16Offset: 0)
-            await settle(.milliseconds(100))
+            // Decided in the calls: a press selects in its own turn or not at all.
 
             #expect(model.selection == nil)
         }
@@ -383,11 +384,18 @@ struct ReaderSelectionModelTests {
             model.selectWord(chapter: 0, paragraph: 2, utf16Offset: 0)
 
             await eventually { model.selection?.translation == .ready(text: "[en-de]alpha", notice: nil) }
-            await settle(.milliseconds(200))
-            #expect(Array(rig.bridge.texts.dropFirst(texts)) == ["alpha"], "the engine asked again")
             #expect(model.engineRetries == retries)
-            #expect(published.allSatisfy { $0.translations == translations }, "the lookup changed the shown text")
             #expect(model.position == position, "the lookup moved the reading position")
+            // Marker on the model's one engine call queue, behind anything the press sent: paragraph 19
+            // (past the look-ahead; the cache is empty). The engine runs one segment at a time, so a
+            // re-plan or reset the press caused would have asked for 0…12 (or hidden them) before it.
+            model.visibleRange(Self.at(0, 19), Self.at(0, 19))
+            await eventually { model.snapshot.text(0, 19) == "[en-de]alpha c0p19" }
+            let shown = Set((0...12).map { "alpha c0p\($0)" })
+            #expect(Array(rig.bridge.texts.dropFirst(texts)).filter { $0 == "alpha" || shown.contains($0) } == ["alpha"],
+                    "the engine asked again")
+            let before = (0...12).map { translations[0]?[$0] ?? "" }
+            #expect(published.allSatisfy { s in (0...12).map { s.text(0, $0) } == before }, "the lookup changed the shown text")
         }
     }
 
@@ -411,7 +419,8 @@ struct ReaderSelectionModelTests {
             await eventually {
                 model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
-            await settle(.milliseconds(100))
+            // The lookup's own answer ends its request: a pack it prepared would have been begun (and
+            // logged) in that request before the answer; the reader's engine is stopped by its failure.
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup started a download")
             #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
         }
@@ -461,7 +470,8 @@ struct ReaderSelectionModelTests {
                 model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
             await eventually { if case .failed = model.banner { true } else { false } }
-            await settle(.milliseconds(200))
+            // Both answers are in: the lookup's last ask (after following the reader's download) fetched
+            // nothing before its failure, and the reader's engine is stopped by its own.
             #expect(rig.log.all.filter { $0.hasPrefix("fetch ") }.count == 1,
                     "the lookup fetched after the reader's attempt: \(rig.log.all)")
 
@@ -539,7 +549,7 @@ struct ReaderSelectionModelTests {
             await eventually {
                 model.selection?.translation == .failed("Offline HQ's English → German language pack isn't downloaded yet — download it from the banner above")
             }
-            await settle(.milliseconds(100))
+            // The release's own answer ends its request: a pack it prepared would have been begun before.
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the release started a download")
             #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
         }
@@ -583,7 +593,7 @@ struct ReaderSelectionModelTests {
             await eventually {
                 model.selection?.translation == .failed("Offline HQ's English → Hindi language pack isn't downloaded yet")
             }
-            await settle(.milliseconds(100))
+            // The lookup's own answer ends its request: a pack it prepared would have been begun before.
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the lookup started a download")
         }
     }
@@ -686,7 +696,7 @@ struct ReaderSelectionModelTests {
             model.retrySelection()
             #expect(model.selection?.translation == .translating(downloadProgress: nil))
             await eventually { model.selection?.translation == Self.enDeMissing }
-            await settle(.milliseconds(100))
+            // The Retry's own answer ends its request: a pack it prepared would have been begun before.
             #expect(Array(rig.log.all.dropFirst(log)) == [], "the Retry started a download")
 
             try await Self.install(rig)
@@ -717,7 +727,10 @@ struct ReaderSelectionModelTests {
 
             await eventually { model.snapshot.text(0, 0) == "[en-de]run fast now" }
             await eventually { model.selection?.translation == .ready(text: "[en-de]run", notice: nil) }
-            await settle(.milliseconds(200))
+            // The reader's last snapshot: the book translated and the banner idle, nothing left to plan.
+            // A recovery asks the lookup in the receive that brings it (`.translating` in that turn,
+            // `seen`), so every receive that could have asked again has happened by now.
+            await eventually { (0...2).allSatisfy { !model.snapshot.text(0, $0).isEmpty } && model.banner == .none }
             #expect(rig.bridge.texts.filter { $0 == "run" }.count == 1, "the lookup was asked more than once: \(rig.bridge.texts)")
             #expect(seen.filter { if case .translating? = $0 { true } else { false } }.count == 1,
                     "asked again more than once: \(seen)")
@@ -741,7 +754,9 @@ struct ReaderSelectionModelTests {
 
             model.visibleRange(Self.at(0, 150), Self.at(0, 152))
             await eventually { (150...152).allSatisfy { !model.snapshot.text(0, $0).isEmpty } }
-            await settle(.milliseconds(200))
+            // The new translations have been received: a recovery would have asked the lookup again in
+            // that receive (`.translating` in the same turn).
+            #expect({ if case .failed = model.selection?.translation { true } else { false } }(), "the lookup was asked again")
 
             #expect(rig.transport.deeplRequests.filter { $0.text == "alpha" }.count == 1,
                     "the lookup was asked again: \(rig.transport.deeplRequests.map(\.text))")
@@ -771,7 +786,8 @@ struct ReaderSelectionModelTests {
             model.receive(TranslationUpdate(
                 translations: [0: ["", "", "[cached] sit down here"]],
                 state: .error(message: message, persistent: persistent, short: short)))
-            await settle(.milliseconds(100))
+            // A recovery would ask the lookup again in that receive (`.translating` in the same turn).
+            #expect({ if case .failed = model.selection?.translation { true } else { false } }(), "the recovery was spent")
             rig.transport.failDeepL()
             model.retry()
 
@@ -1015,7 +1031,8 @@ struct ReaderSelectionModelTests {
             speech.listen(from: model)
 
             #expect(synthesizer.calls == [.speak(text: "run", code: "en")])
-            await settle(.milliseconds(50))
+            // Decided in the call: every request goes through `SelectionTranslator.launch`, and its callers set the selection's state in the same call (`.translating`); still answered, nothing asked.
+            #expect(model.selection?.translation == .ready(text: "[DEEPL] run", notice: nil))
             #expect(rig.transport.deeplRequests.dropFirst(before).map(\.text) == [], "requests made by Listen")
         }
     }

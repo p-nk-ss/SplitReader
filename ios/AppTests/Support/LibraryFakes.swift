@@ -15,8 +15,12 @@ func eventually(_ condition: () async -> Bool, sourceLocation: SourceLocation = 
     Issue.record("the condition never held", sourceLocation: sourceLocation)
 }
 
-/// Lets the other tasks run for `duration` (Kotlin test's `settle`): time for a premature change
-/// to land before the test looks.
+/// The App tests' one remaining fixed pause: real time for other tasks to run. It never decides a
+/// rule: an absence check ("it did not happen") follows a deterministic signal (a clock advanced, a
+/// gate, a fake's counter, a marker through the same serial path, or the call itself), never this.
+/// It stands only before a positive check or a baseline that needs real work done (a late event can
+/// only fail such a test), or before an absence check that has no signal without a production seam;
+/// every such site says why in a `// No signal: …` comment.
 func settle(_ duration: Duration = .milliseconds(300)) async {
     try? await Task.sleep(for: duration)
 }
