@@ -105,7 +105,7 @@ struct BergamotEngineTests {
         let translation = Task { try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "hi") }
         await waitOffPool(entered)
         let trim = Task { await e.unloadAll() }
-        try await waitUntil { e.executor.queuedCount > 0 }  // the unload is queued behind the translation
+        await waitUntil { e.executor.queuedCount > 0 }  // the unload is queued behind the translation
         #expect(b.unloads == [], "the unload must not run during the translation")
         release.signal()
         #expect(try await translation.value == "en-ru:hi")
@@ -154,7 +154,7 @@ struct BergamotEngineTests {
         let ended = engine!.executor.endedCheck  // holds the thread's queue, not the executor
         #expect(!ended())
         engine = nil
-        try await waitUntil(ended)
+        await waitUntil { ended() }
         #expect(ended())
         #expect(b.unloads == [1])
         #expect(b.threads.last?.name == "bergamot")
@@ -303,7 +303,7 @@ struct BergamotEngineTests {
                 }
             }
         }
-        try await waitUntilAsync { await e.waitingForRemoval("en-ru") == 2 }
+        await waitUntil { await e.waitingForRemoval("en-ru") == 2 }
         gateOpen.yield()
         for task in waiting {
             #expect(await task.value as? OfflinePackCorruptError == OfflinePackCorruptError(pair: Self.enRu))
@@ -350,7 +350,7 @@ struct BergamotEngineTests {
         let call = Task { try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "a") }
         for await _ in entered { break }
         let deletion = Task { await e.delete("en-ru") { order.add("remove") } }
-        try await waitUntilAsync { await e.waitingForRemoval("en-ru") == 1 }
+        await waitUntil { await e.waitingForRemoval("en-ru") == 1 }
         gateOpen.yield()
         await deletion.value
         _ = try? await call.value
@@ -373,7 +373,7 @@ struct BergamotEngineTests {
         }
         for await _ in entered { break }
         let call = Task { try await e.translate(packDir: dir("en-ru"), key: "en-ru", text: "b") }
-        try await waitUntilAsync { await e.waitingForRemoval("en-ru") == 1 }
+        await waitUntil { await e.waitingForRemoval("en-ru") == 1 }
         gateOpen.yield()
         await deletion.value
         await #expect(throws: OfflinePackCorruptError(pair: Self.enRu)) { try await call.value }
@@ -588,30 +588,6 @@ private func waitOffPool(_ semaphore: DispatchSemaphore) async {
             semaphore.wait()
             done.resume()
         }.start()
-    }
-}
-
-/// Polls an actor-bound `condition` until it holds; fails after 5 s.
-private func waitUntilAsync(_ condition: @Sendable () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while await !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("condition not met within 5 s")
-            return
-        }
-        try await Task.sleep(for: .milliseconds(2))
-    }
-}
-
-/// Polls `condition` until it holds; fails after 5 s.
-private func waitUntil(_ condition: @Sendable () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("condition not met within 5 s")
-            return
-        }
-        try await Task.sleep(for: .milliseconds(2))
     }
 }
 

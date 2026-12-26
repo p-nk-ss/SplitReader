@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import MirrolitCore
+import MirrolitCoreTestSupport
 import Testing
 @testable import MirrolitData
 
@@ -163,19 +164,15 @@ final class StreamCollector<Element: Sendable>: @unchecked Sendable {
 
     /// Waits (bounded, about 5 s) until the stream has ended; a timeout is recorded.
     func waitForEnd(sourceLocation: SourceLocation = #_sourceLocation) async {
-        for _ in 0..<5_000 where !finished {
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-        if !finished { Issue.record("the stream never ended", sourceLocation: sourceLocation) }
+        if await pollUntil({ finished }) { return }
+        Issue.record("the stream never ended", sourceLocation: sourceLocation)
     }
 
     func stop() { lock.withLock { task }?.cancel() }
 
     /// Waits (bounded, about 5 s) until `count` values have arrived; a timeout is recorded.
     func waitFor(count: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
-        for _ in 0..<5_000 where values.count < count {
-            try? await Task.sleep(for: .milliseconds(1))
-        }
+        if await pollUntil({ values.count >= count }) { return }
         if values.count < count {
             Issue.record("only \(values.count) of \(count) values arrived", sourceLocation: sourceLocation)
         }

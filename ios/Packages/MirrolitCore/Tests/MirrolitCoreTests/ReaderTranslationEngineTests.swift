@@ -257,15 +257,6 @@ private func text(_ e: ReaderTranslationEngine, _ chapter: Int, _ paragraph: Int
 
 private func isError(_ state: TranslationState) -> Bool { state.isError }
 
-/// Polls the engine's state (about 2 s) until it is `expected`.
-private func waitForState(_ e: ReaderTranslationEngine, _ expected: TranslationState) async -> Bool {
-    for _ in 0..<2_000 {
-        if await current(e).state == expected { return true }
-        try? await Task.sleep(for: .milliseconds(1))
-    }
-    return false
-}
-
 /// `ReaderTranslationEngineTest.kt`, E1–E16 under their Kotlin names (`settle()` is `whenIdle()`:
 /// it returns once no segment runs), then the cases of the plan's Review Focus 2.
 @Suite(.timeLimit(.minutes(1))) struct ReaderTranslationEngineTests {
@@ -860,11 +851,11 @@ private func waitForState(_ e: ReaderTranslationEngine, _ expected: TranslationS
 
         first.release.open()
         await waitUnlessTimedOut(repair.arrived)
-        #expect(await waitForState(e, .downloadingModel(0.7)), "the repair's progress is the banner")
+        await eventually("the repair's progress is the banner") { await current(e).state == .downloadingModel(0.7) }
 
         repair.release.open()
         await waitUnlessTimedOut(next.arrived)  // c0p15 translated after its repair
-        #expect(await waitForState(e, .idle), "the banner goes when the repaired paragraph arrives")
+        await eventually("the banner goes when the repaired paragraph arrives") { await current(e).state == .idle }
         next.release.open()
         await e.whenIdle()
         #expect(await text(e, 0, 15) == "ru:c0p15")
@@ -886,7 +877,7 @@ private func waitForState(_ e: ReaderTranslationEngine, _ expected: TranslationS
         let fetch = repo.holdFetch()
         await e.viewport(start: p(0, 15), end: p(0, 22))
         await waitUnlessTimedOut(fetch.arrived)
-        #expect(await waitForState(e, .downloadingModel(0.4)), "the look-ahead's download is shown")
+        await eventually("the look-ahead's download is shown") { await current(e).state == .downloadingModel(0.4) }
         repo.ready = { _ in true }
         fetch.release.open()
         await e.whenIdle()

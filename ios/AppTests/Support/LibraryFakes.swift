@@ -6,14 +6,13 @@ import Testing
 // The view-model tests' waits and their book parser. The fakes of the Core ports (library, files,
 // content keys, preferences …) are in `MirrolitCoreTestSupport`, shared with Core's and Data's tests.
 
-/// Waits (bounded, about 5 s) until `condition` holds, letting the other tasks run meanwhile; a
-/// timeout is recorded as an issue.
+/// Waits until `condition` holds: the library's one bounded poll (`pollUntil`, 5 s, checked every
+/// 10 ms on the main actor). A timeout is recorded as an issue at the caller's line. A poll never
+/// shows that something did NOT happen.
 @MainActor
-func eventually(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
-    for _ in 0..<500 where !condition() {
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    if !condition() { Issue.record("the condition never held", sourceLocation: sourceLocation) }
+func eventually(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+    if await pollUntil(every: .milliseconds(10), condition) { return }
+    Issue.record("the condition never held", sourceLocation: sourceLocation)
 }
 
 /// Lets the other tasks run for `duration` (Kotlin test's `settle`): time for a premature change
