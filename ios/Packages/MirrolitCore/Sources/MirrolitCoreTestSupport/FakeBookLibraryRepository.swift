@@ -25,7 +25,8 @@ public final class CallLog: @unchecked Sendable {
 ///   delivered.
 ///
 /// Not modelled: a cover outside the files folder (the real one stores none; here it is kept as
-/// given); a failed read's report and pause (see `failRead`); cancellation unless `cancellable`; the
+/// given); a row whose content key differs from its uri (`stored` reports `contentKey: uri`); a failed
+/// read's report and pause (see `failRead`); cancellation unless `cancellable`; the
 /// `notes` cascade (no Core port holds notes).
 ///
 /// Test switches: with `saveGate` a save waits for the gate; with `listsSaves` off a save changes
@@ -42,13 +43,13 @@ public final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked 
     public let listsSaves: Bool
 
     /// `database`: the stored data this library shares with other adapters made over it (by default
-    /// its own).
+    /// its own, which checks no relation).
     public init(
-        database: InMemoryDatabase = InMemoryDatabase(), log: CallLog? = nil,
+        database: InMemoryDatabase? = nil, log: CallLog? = nil,
         saveGate: Gate? = nil, listsSaves: Bool = true, quietUntilPut: Bool = false,
         failDelete: (any Error)? = nil, failTouch: (any Error)? = nil
     ) {
-        self.database = database
+        self.database = database ?? .alone()
         self.log = log
         self.saveGate = saveGate
         self.listsSaves = listsSaves
@@ -146,8 +147,10 @@ public final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked 
     private func upsert(
         uri: String, title: String, author: String, coverPath: String?, chapterCount: Int, synopsis: String?
     ) {
-        lock.withLock { quiet = false }
         database.write { db in
+            // Under the database lock, with the write: a stream registering now either sees the
+            // switch cleared (and gets its first list) or is told of this write.
+            lock.withLock { quiet = false }
             let timestamp = db.now()
             let index = db.books.firstIndex { $0.uri == uri }
             // None given: keep the stored one while its file is there; a Removed book's is dead.
@@ -168,9 +171,13 @@ public final class FakeBookLibraryRepository: BookLibraryRepository, @unchecked 
         upsert(uri: uri, title: title, author: author, coverPath: nil, chapterCount: chapterCount, synopsis: nil)
     }
 
+    /// Whether to deliver a first list is decided under the database lock, in the section that
+    /// registers the stream (a first `put` on another thread cannot fall between the two).
     public func getAllBooks() -> AsyncStream<[LibraryBook]> {
-        let deliverFirst = lock.withLock { !quiet && _failRead == nil }
-        return database.stream(owner: self, deliverFirst: deliverFirst, Self.library)
+        database.locked {
+            let deliverFirst = lock.withLock { !quiet && _failRead == nil }
+            return database.stream(owner: self, deliverFirst: deliverFirst, Self.library)
+        }
     }
 
     public func allBooks() async throws -> [LibraryBook] {
