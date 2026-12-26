@@ -63,7 +63,8 @@ struct KeyValueStoreTests {
             await watched.waitFor(count: 3)
             await other.waitFor(count: 1)
             // No signal: the events carry no value, so a marker write cannot be told from an extra
-            // event, and a stream reports nothing when its buffer is drained.
+            // event, and a stream reports nothing when its buffer is drained (seam: a typed event, so a
+            // marker write could be told apart).
             await settle(.milliseconds(50))
             #expect(watched.values.count == 3)
             #expect(other.values.count == 1)
@@ -80,7 +81,8 @@ struct KeyValueStoreTests {
 
             #expect(store.object(forKey: "key") as? String == "written")
             await changes.waitFor(count: 1)
-            // No signal: as in `changesPerWrite`, an event carries no value to mark the last one.
+            // No signal: as in `changesPerWrite`, an event carries no value to mark the last one (seam:
+            // a typed event).
             await settle(.milliseconds(50))
             #expect(changes.values.count == 1)
         }

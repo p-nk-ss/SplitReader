@@ -845,7 +845,8 @@ private func isError(_ state: TranslationState) -> Bool { state.isError }
         var seen: [TranslationState] = []
         // No signal: the check's states reach the engine from the segment's own task, and the
         // engine's updates keep only the newest value, so nothing tells when they have landed (the
-        // next state through that path is the held paragraph's). Give them time, looking meanwhile.
+        // next state through that path is the held paragraph's; seam: the engine's banner history or a
+        // count of the segment states it received). Give them time, looking meanwhile.
         for _ in 0..<100 {
             seen.append(await current(e).state)
             await settle(.milliseconds(1))

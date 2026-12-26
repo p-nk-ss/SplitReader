@@ -31,7 +31,8 @@ struct BackgroundWorkTests {
         let run = Task.detached { try await work.run("pack") { log.add("body"); return 1 } }
         // Holds the main actor, where the task is begun: a body started before the begin would run
         // (and log) meanwhile. No signal: the order is between the main actor and a detached body; a
-        // blocking hold (not `settle`, which would free the main actor) is what lets a wrong order show.
+        // blocking hold (not `settle`, which would free the main actor) is what lets a wrong order show;
+        // no seam can order a body against a begin it must not precede.
         usleep(300_000)
         #expect(try await run.value == 1)
         #expect(log.all == ["begin pack", "body"])

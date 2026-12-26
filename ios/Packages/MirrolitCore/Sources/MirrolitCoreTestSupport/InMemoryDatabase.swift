@@ -22,7 +22,9 @@ import MirrolitCore
 /// release or count. The runtime runs a consumer's end while it holds that consumer task's status
 /// lock, and a yield that resumes the consumer takes the same status lock; an end that waited for the
 /// database lock while a write held it and yielded to that consumer deadlocked both threads (seen in
-/// the app's tests, 2026-12-26: `InMemoryDatabaseStreamEndTests`).
+/// the app's tests, 2026-12-26: `InMemoryDatabaseStreamEndTests`). A stream's storage and its observation
+/// hold each other (the end handler keeps the observation, whose `deliver` keeps the continuation) until
+/// the stream terminates; a stream kept alive and never iterated keeps its observation, as before.
 public final class InMemoryDatabase: @unchecked Sendable {
     /// One `books` row, column for column (`coverPath` as given, absolute).
     struct BookRow: Equatable {

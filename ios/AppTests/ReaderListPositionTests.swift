@@ -115,7 +115,8 @@ struct ReaderListPositionTests {
         defer { h.close(); files.close() }
         let start = Date()
         h.jump(ReadingPosition(chapter: 3, paragraph: 4, offset: 5))
-        // No signal: this test is about the real clock itself (half its delay has passed, nothing yet).
+        // No signal, and no seam can give one: this test is about the real clock itself (half its delay
+        // has passed, nothing yet).
         await settle(.milliseconds(150))
         #expect(h.positions.isEmpty)
         #expect(await h.wait(seconds: 2) { !h.positions.isEmpty })
