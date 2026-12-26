@@ -193,19 +193,12 @@ struct TranslationBannersTests {
         let view = TranslationErrorPill(pill: pill, palette: Self.palette, onTap: {}, onChevronFrame: { frames.append($0) })
             .frame(width: width)
             .environment(\.dynamicTypeSize, Self.largest)
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: width, height: 400)
-        window.rootViewController = UIHostingController(rootView: view)
-        window.isHidden = false  // shown, not made key over the host app's window
-        defer { window.isHidden = true; window.rootViewController = nil }
-        for _ in 0..<400 where frames.isEmpty {
-            window.layoutIfNeeded()
-            try? await Task.sleep(for: .milliseconds(5))
+        try await HostedTree.host(UIHostingController(rootView: view), size: CGSize(width: width, height: 400)) { tree in
+            await tree.pump(until: { !frames.isEmpty }, passes: 400)
+            let chevron = try #require(frames.last, "the chevron was never laid out")
+            #expect(chevron.width > 4, "\(chevron)")
+            #expect(chevron.minX >= 0 && chevron.maxX <= width - TranslationBannerMetrics.pillHorizontal + 1, "\(chevron)")
         }
-        let chevron = try #require(frames.last, "the chevron was never laid out")
-        #expect(chevron.width > 4, "\(chevron)")
-        #expect(chevron.minX >= 0 && chevron.maxX <= width - TranslationBannerMetrics.pillHorizontal + 1, "\(chevron)")
     }
 
     private static let longestPersistent = Banner.failed(
@@ -551,15 +544,8 @@ enum ChromeFrameProbe {
             Spacer(minLength: 0)
         }
         .onPreferenceChange(ReaderChromeFrames.self) { box.frames = $0 }
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: size)
-        window.rootViewController = UIHostingController(rootView: root)
-        window.isHidden = false
-        defer { window.isHidden = true; window.rootViewController = nil }
-        for _ in 0..<40 {
-            window.layoutIfNeeded()
-            try? await Task.sleep(for: .milliseconds(5))
+        try await HostedTree.host(UIHostingController(rootView: root), size: size) { tree in
+            await tree.pump(passes: 40)
         }
         return (box.frames, box.container)
     }

@@ -28,35 +28,57 @@ struct HostedTree {
 
     let window: UIWindow
 
-    /// A window over `rootView`'s controller, sized `size`, shown (not made key over the host app's
-    /// window); `body` gets its tree, and the window goes afterwards.
+    /// A window over `controller`, sized `size`, shown; `body` gets its tree, and the window goes
+    /// afterwards (hidden, its controller taken off) — after `body` returns or throws, so everything
+    /// `body` checks runs while it is up. The caller keeps `controller` to read it or change its root
+    /// view mid-test.
+    ///
+    /// - `size`: the window's frame; nil leaves the frame a window made over the scene takes by
+    ///   itself (the scene's bounds).
+    /// - `key`: true makes the window key and visible (`makeKeyAndVisible`, over the host app's
+    ///   window), false only shows it (`isHidden = false`).
     static func host(
-        _ controller: UIViewController, size: CGSize, _ body: (HostedTree) async throws -> Void
+        _ controller: UIViewController, size: CGSize? = nil, key: Bool = false,
+        _ body: (HostedTree) async throws -> Void
     ) async throws {
         enableAccessibility()
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: size)
+        if let size { window.frame = CGRect(origin: .zero, size: size) }
         window.rootViewController = controller
-        window.isHidden = false
+        if key { window.makeKeyAndVisible() } else { window.isHidden = false }
         defer { window.isHidden = true; window.rootViewController = nil }
         try await body(HostedTree(window: window))
     }
 
+    /// The one layout pump: up to `passes` passes of (`layoutIfNeeded` + 5 ms, the main run loop
+    /// turning meanwhile), stopping before the first pass at which `condition` holds. Returns whether
+    /// it holds at the end. No extra passes after it holds (`settle(until:)` adds those).
+    ///
+    /// Not a wait for a rule: a layout pump drives the hosted view; `eventually` (bounded poll) and
+    /// `settle(_:)` (fixed pause) are the tests' waits and stay apart from it.
+    @discardableResult
+    func pump(until condition: () -> Bool, passes: Int = 2_000) async -> Bool {
+        for _ in 0..<passes {
+            if condition() { return true }
+            window.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return condition()
+    }
+
+    /// Exactly `passes` passes of the pump, with no condition.
+    func pump(passes: Int) async {
+        await pump(until: { false }, passes: passes)
+    }
+
     /// Lays the window out until `condition` holds over its elements (bounded: about 10 s), then a
-    /// few more passes — the hosted-view settle of the existing tests (`LanguagePickerTests`).
-    /// Stops at the first pass where the condition holds. Returns whether the condition held.
+    /// few more passes (the pump, then ten fixed passes). Stops at the first pass where the
+    /// condition holds. Returns whether the condition held.
     @discardableResult
     func settle(until condition: ([Element]) -> Bool = { _ in false }, passes: Int = 2_000) async -> Bool {
-        for _ in 0..<passes {
-            if condition(elements()) { break }
-            window.layoutIfNeeded()
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        for _ in 0..<10 {
-            window.layoutIfNeeded()
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await pump(until: { condition(elements()) }, passes: passes)
+        await pump(passes: 10)
         return condition(elements())
     }
 

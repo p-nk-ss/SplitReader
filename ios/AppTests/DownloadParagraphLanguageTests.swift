@@ -193,31 +193,29 @@ struct DownloadParagraphLanguageTests {
     @Test("the host finishes each request once and lets it go")
     func hostFinishesOnce() async throws {
         let box = RequestBox()
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: Color.clear.modifier(SystemLanguageDownload(
+        let host = UIHostingController(rootView: Color.clear.modifier(SystemLanguageDownload(
             request: Binding(get: { box.request }, set: { box.request = $0 }),
             debugInstall: { box.installed.append($0) }, onFinished: { box.finished.append($0) })))
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
-        let first = SystemDownloadRequest(source: .english, target: .german)
-        let second = SystemDownloadRequest(source: .german, target: .russian)
+        try await HostedTree.host(host, key: true) { _ in
+            let first = SystemDownloadRequest(source: .english, target: .german)
+            let second = SystemDownloadRequest(source: .german, target: .russian)
 
-        box.request = first
-        await eventually { box.request == nil }
-        // No signal: a second finish would come from SwiftUI running the modifier's change handler
-        // again on a later update of the hosted view; nothing says no update is pending (seam: a
-        // count of the requests the modifier has handled).
-        await settle(.milliseconds(100))
-        #expect(box.installed == [first])
-        #expect(box.finished == [first])
+            box.request = first
+            await eventually { box.request == nil }
+            // No signal: a second finish would come from SwiftUI running the modifier's change handler
+            // again on a later update of the hosted view; nothing says no update is pending (seam: a
+            // count of the requests the modifier has handled).
+            await settle(.milliseconds(100))
+            #expect(box.installed == [first])
+            #expect(box.finished == [first])
 
-        box.request = second
-        await eventually { box.request == nil }
-        // No signal: as above (seam: the modifier's handled-request count).
-        await settle(.milliseconds(100))
-        #expect(box.installed == [first, second])
-        #expect(box.finished == [first, second])
+            box.request = second
+            await eventually { box.request == nil }
+            // No signal: as above (seam: the modifier's handled-request count).
+            await settle(.milliseconds(100))
+            #expect(box.installed == [first, second])
+            #expect(box.finished == [first, second])
+        }
     }
 }
 #endif

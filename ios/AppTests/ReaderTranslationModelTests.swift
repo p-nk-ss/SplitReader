@@ -721,9 +721,6 @@ struct ReaderTranslationModelTests {
             let stack = ReaderScreenTests.Stack()
             var made: ReaderViewModel?
 
-            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
-            let window = UIWindow(windowScene: scene)
-            window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
             let host = UIHostingController(rootView: ReaderScreenTests.StackHost(stack: stack, live: rig.live) { uri in
                 let viewModel = ReaderViewModel(
                     uri: uri, files: bookFiles, parse: parse, preferences: rig.preferences, appearance: rig.live,
@@ -731,24 +728,17 @@ struct ReaderTranslationModelTests {
                 made = viewModel
                 return viewModel
             })
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-            defer { window.isHidden = true; window.rootViewController = nil }
-            @MainActor func settleWindow() async {
-                for _ in 0..<20 {
-                    window.layoutIfNeeded()
-                    try? await Task.sleep(for: .milliseconds(5))
-                }
+            try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
+                @MainActor func isFailed() -> Bool { if case .failed = made?.state { true } else { false } }
+
+                for _ in 0..<100 where !(failed ? isFailed() : hanging.started) { await tree.pump(passes: 20) }
+                let model = try #require(made?.translation)
+                #expect(!model.isClosed)
+
+                stack.path.removeAll()
+                for _ in 0..<100 where !model.isClosed { await tree.pump(passes: 20) }
+                #expect(model.isClosed, "the translation outlived the reader")
             }
-            @MainActor func isFailed() -> Bool { if case .failed = made?.state { true } else { false } }
-
-            for _ in 0..<100 where !(failed ? isFailed() : hanging.started) { await settleWindow() }
-            let model = try #require(made?.translation)
-            #expect(!model.isClosed)
-
-            stack.path.removeAll()
-            for _ in 0..<100 where !model.isClosed { await settleWindow() }
-            #expect(model.isClosed, "the translation outlived the reader")
         }
     }
 
