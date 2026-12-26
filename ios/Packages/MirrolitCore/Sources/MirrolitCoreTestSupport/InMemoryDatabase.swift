@@ -16,6 +16,13 @@ import MirrolitCore
 /// Every write runs under one recursive lock and then, still under it, tells every live stream, in
 /// write order: a stream's first value is computed and yielded under the same lock, so no later
 /// value can overtake it, and two writes reach every consumer in the order they were made.
+///
+/// A stream's end never takes that lock: it only marks its observation ended (the observation's own
+/// lock), and the ended ones are dropped under the database lock by the next write, stream, hold,
+/// release or count. The runtime runs a consumer's end while it holds that consumer task's status
+/// lock, and a yield that resumes the consumer takes the same status lock; an end that waited for the
+/// database lock while a write held it and yielded to that consumer deadlocked both threads (seen in
+/// the app's tests, 2026-12-26: `InMemoryDatabaseStreamEndTests`).
 public final class InMemoryDatabase: @unchecked Sendable {
     /// One `books` row, column for column (`coverPath` as given, absolute).
     struct BookRow: Equatable {
@@ -30,11 +37,17 @@ public final class InMemoryDatabase: @unchecked Sendable {
     }
 
     /// One live stream.
-    private final class Observation {
+    private final class Observation: @unchecked Sendable {
         let owner: ObjectIdentifier?
         let tag: Int
         var held: Bool
         let deliver: () -> Void
+        /// Set by the consumer's end, under its own lock (never the database's: see the type's note).
+        private let endLock = NSLock()
+        private var isEnded = false
+
+        var ended: Bool { endLock.withLock { isEnded } }
+        func end() { endLock.withLock { isEnded = true } }
 
         init(owner: ObjectIdentifier?, tag: Int, held: Bool, deliver: @escaping () -> Void) {
             self.owner = owner
@@ -99,7 +112,8 @@ public final class InMemoryDatabase: @unchecked Sendable {
     func write<T>(_ body: (InMemoryDatabase) throws -> T) rethrows -> T {
         try lock.withLock {
             let result = try body(self)
-            for observer in observers.values where !observer.held { observer.deliver() }
+            dropEnded()
+            for observer in observers.values where !observer.held && !observer.ended { observer.deliver() }
             return result
         }
     }
@@ -141,13 +155,16 @@ public final class InMemoryDatabase: @unchecked Sendable {
             last.value = value
             continuation.yield(value)
         }
-        continuation.onTermination = { [weak self] _ in
-            if let self { lock.withLock { _ = observers.removeValue(forKey: id) } }
+        let observation = Observation(
+            owner: owner.map(ObjectIdentifier.init), tag: tag, held: held, deliver: deliver)
+        // Never the database lock here (the type's note): the observation is dropped later, under it.
+        continuation.onTermination = { _ in
+            observation.end()
             onEnd?()
         }
         lock.withLock {
-            observers[id] = Observation(
-                owner: owner.map(ObjectIdentifier.init), tag: tag, held: held, deliver: deliver)
+            dropEnded()
+            observers[id] = observation
             if deliverFirst && !held { deliver() }
         }
         return stream
@@ -156,6 +173,7 @@ public final class InMemoryDatabase: @unchecked Sendable {
     /// The streams of `owner` tagged `tag` hear nothing until `release(owner:)`.
     func hold(owner: AnyObject, tag: Int) {
         lock.withLock {
+            dropEnded()
             for observer in observers.values where observer.owner == ObjectIdentifier(owner) && observer.tag == tag {
                 observer.held = true
             }
@@ -166,6 +184,7 @@ public final class InMemoryDatabase: @unchecked Sendable {
     /// delivered) and from then on every change.
     func release(owner: AnyObject) {
         lock.withLock {
+            dropEnded()
             for observer in observers.values where observer.owner == ObjectIdentifier(owner) && observer.held {
                 observer.held = false
                 observer.deliver()
@@ -174,11 +193,19 @@ public final class InMemoryDatabase: @unchecked Sendable {
     }
 
     /// How many streams are being observed (a test can see a consumer's end).
-    public var observerCount: Int { lock.withLock { observers.count } }
+    public var observerCount: Int { lock.withLock { dropEnded(); return observers.count } }
 
     /// How many streams of `owner` are being observed.
     func observerCount(owner: AnyObject) -> Int {
-        lock.withLock { observers.values.filter { $0.owner == ObjectIdentifier(owner) }.count }
+        lock.withLock {
+            dropEnded()
+            return observers.values.filter { $0.owner == ObjectIdentifier(owner) }.count
+        }
+    }
+
+    /// Drops the observations whose consumer has ended. Under the lock.
+    private func dropEnded() {
+        observers = observers.filter { !$0.value.ended }
     }
 }
 
