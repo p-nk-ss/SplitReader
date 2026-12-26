@@ -235,8 +235,8 @@ struct TranslationCompositionTests {
         }
     }
 
-    @Test("the system's time running out ends a download as a cancellation; the .part stays and resumes")
-    func expiryIsACancellation() async throws {
+    @Test("the system's time running out ends a download with the system's cut; the .part stays and resumes")
+    func expiryIsACut() async throws {
         let gate = AsyncGate()
         try await withRig(Options(appBackground: true, afterModelChunk: gate)) { rig in
             let host = try #require(rig.host)
@@ -258,7 +258,7 @@ struct TranslationCompositionTests {
             expire()
 
             let error = await consumer.value
-            #expect(error is CancellationError, "\(String(describing: error))")
+            #expect(error is BackgroundWorkCutError, "\(String(describing: error))")
             #expect(host.ended == [UIBackgroundTaskIdentifier(rawValue: 1)])
             #expect(!rig.composition.offlineHQ.store.isInstalled(TestPacks.enDe))
             #expect(!partFiles(in: rig.bergamotDir).isEmpty, "the .part stays for the resume")

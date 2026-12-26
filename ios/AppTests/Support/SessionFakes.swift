@@ -162,11 +162,11 @@ final class ManualMillis: @unchecked Sendable {
     init(_ now: Int64) { value = now }
 }
 
-/// Background work whose `run` throws `CancellationError` before the body runs: the system's expiry
-/// cutting the write.
+/// Background work whose `run` throws `BackgroundWorkCutError` before the body runs: the system's
+/// expiry cutting the write, as `ApplicationBackgroundWork` reports it.
 struct ExpiringBackgroundWork: BackgroundWork {
     func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
-        throw CancellationError()
+        throw BackgroundWorkCutError()
     }
 }
 

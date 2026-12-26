@@ -43,8 +43,11 @@ final class AppContainer {
     let speechSynthesizer: any SpeechSynthesizer
     /// The reading sessions on the app database: each reader's `ReaderSessionTracker` writes through it.
     let readingSessionRepository: any ReadingSessionRepository
-    /// The app's activity from UIKit's notifications: one for the app's life; every reader hears it.
-    let appActivity: any AppActivity = UIKitAppActivity()
+    /// The app's activity from UIKit's notifications: one for the app's life; every reader, the
+    /// Catalog, the Library summary, the Almanac and the speech stop hear it.
+    let appActivity: any AppActivity
+    /// The speech stop (`SpeechLifecycle`): heard for the container's life.
+    private var speechStop: AppActivityObservation?
     private let catalog: any CatalogRepository
     /// Where pack downloads, catalog book downloads and reading-session writes run.
     private let background: any BackgroundWork
@@ -82,7 +85,7 @@ final class AppContainer {
     /// over the container's preferences (`SystemSpeechSynthesizer` when nil; tests give a fake, so none
     /// speaks). `sessionHeadStart`: every reading session starts this much earlier than it really
     /// began, so it lasts that much longer (the smoke test's minutes without waiting); its end is the
-    /// wall clock.
+    /// wall clock. `appActivity`: nil is UIKit's (`UIKitAppActivity`); tests give a fake.
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         translators: TranslatorBackends,
@@ -91,7 +94,8 @@ final class AppContainer {
         catalogTransport: (any CatalogTransport)? = nil,
         background: any BackgroundWork = ApplicationBackgroundWork(),
         speech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil,
-        sessionHeadStart: Duration = .zero
+        sessionHeadStart: Duration = .zero,
+        appActivity: (any AppActivity)? = nil
     ) throws {
         let assets = try TranslationAssets.bundled(resources)
         self.paths = paths
@@ -120,6 +124,8 @@ final class AppContainer {
         self.preferences = preferences
         appearance = LiveAppearance(preferences: preferences)
         speechSynthesizer = speech?(preferences) ?? SystemSpeechSynthesizer(preferences: preferences)
+        let appActivity = appActivity ?? UIKitAppActivity()
+        self.appActivity = appActivity
         self.parse = parse
         self.addBook = addBook
         deleteBook = DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock)
@@ -152,6 +158,10 @@ final class AppContainer {
             await sweep()
             IncomingFiles.removeStaleInboxCopies(in: inbox, now: now())
         }
+        // Speech stops when the app enters the background (Android never stops).
+        speechStop = appActivity.observe { [speechSynthesizer] event in
+            if SpeechLifecycle.stops(at: event) { speechSynthesizer.stop() }
+        }
     }
 
     /// The Library screen's view model: one for the app's life.
@@ -166,9 +176,10 @@ final class AppContainer {
 
     /// The Catalog screen's view model: one for the app's life (it is never torn down, so its
     /// search and download are never cancelled by leaving the tab). Its first search runs when the
-    /// Catalog first appears, not here.
+    /// Catalog first appears, not here. It hears the container's one `appActivity` (a cut download's
+    /// return).
     private(set) lazy var catalogViewModel = CatalogViewModel(
-        catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep)
+        catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep, appActivity: appActivity)
 
     /// The Words screen's view model: one for the app's life (its streams are followed only while
     /// the screen shows).
@@ -177,16 +188,16 @@ final class AppContainer {
         synthesizer: speechSynthesizer, now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
 
     /// The Almanac screen's view model: one for the app's life (its streams are followed only while
-    /// the screen shows).
+    /// the screen shows; it refreshes at the container's `appActivity` became-active).
     private(set) lazy var almanacViewModel = AlmanacViewModel(
         sessions: readingSessionRepository, words: savedWordRepository,
-        now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
+        now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) }, appActivity: appActivity)
 
     /// The Library's reading summary: one for the app's life (its streams are followed only while the
-    /// Library shows).
+    /// Library shows; it refreshes at the container's `appActivity` became-active).
     private(set) lazy var librarySummary = LibrarySummaryModel(
         sessions: readingSessionRepository, words: savedWordRepository,
-        now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) })
+        now: { Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)) }, appActivity: appActivity)
 
     /// The catalog rows' covers, through the catalog's transport: one cache for the app's life.
     private(set) lazy var catalogCovers = CatalogCovers(transport: catalogTransport)
@@ -199,9 +210,10 @@ final class AppContainer {
         return ReaderViewModel(
             uri: uri, files: files, parse: parse, preferences: preferences, appearance: appearance,
             pictureSizes: pictureSizes,
-            makeTranslation: { [translation, preferences, appearance] uri in
+            makeTranslation: { [translation, preferences, appearance] uri, appActivity in
                 ReaderTranslationModel(
-                    uri: uri, composition: translation, preferences: preferences, appearance: appearance)
+                    uri: uri, composition: translation, preferences: preferences, appearance: appearance,
+                    appActivity: appActivity)
             },
             makeBookmarks: { [bookmarkRepository, crashReporter] uri in
                 ReaderBookmarks(uri: uri, repository: bookmarkRepository, crashReporter: crashReporter)

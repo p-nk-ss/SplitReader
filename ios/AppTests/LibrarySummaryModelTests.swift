@@ -48,6 +48,7 @@ struct LibrarySummaryModelTests {
         let sessions: FakeReadingSessionRepository
         let words: FakeSavedWordRepository
         let clock: ManualMillis
+        let activity: FakeAppActivity
 
         var expected: LibrarySummary {
             LibrarySummary.make(sessions: sessions.recorded, words: words.stored, now: clock.now, calendar: utcCalendar)
@@ -62,9 +63,11 @@ struct LibrarySummaryModelTests {
         let wordRepository = FakeSavedWordRepository()
         wordRepository.seed(words)
         let clock = ManualMillis(now)
+        let activity = FakeAppActivity()
         let model = LibrarySummaryModel(
-            sessions: sessionRepository, words: wordRepository, now: { clock.now }, calendar: { utcCalendar })
-        return Harness(model: model, sessions: sessionRepository, words: wordRepository, clock: clock)
+            sessions: sessionRepository, words: wordRepository, now: { clock.now }, calendar: { utcCalendar },
+            appActivity: activity)
+        return Harness(model: model, sessions: sessionRepository, words: wordRepository, clock: clock, activity: activity)
     }
 
     /// Starts `follow` and waits until both lists have reached the summary.
@@ -164,6 +167,40 @@ struct LibrarySummaryModelTests {
         #expect(h.model.summary.minutesToday == 0)
         #expect(h.model.summary == h.expected)
         await Self.stop(task)
+    }
+
+    /// Differs 10, from the app's activity (replaces the hosted scene-phase test, 2026-12-25).
+    @Test("the app becoming active refreshes the summary from the clock; resigning active and entering the background do not")
+    func becameActiveRefreshes() async throws {
+        let h = Self.harness()
+        let task = await Self.following(h)
+        defer { task.cancel() }
+        try #require(h.model.summary.streakDays == 2)
+
+        h.clock.now = Self.now + 2 * Self.day
+        h.activity.send(.resignedActive, .enteredBackground)
+        #expect(h.model.summary.streakDays == 2, "refreshed on the way down")
+        h.activity.send(.becameActive)
+
+        #expect(h.model.summary.streakDays == 0)
+        #expect(h.model.summary.minutesToday == 0)
+        #expect(h.model.summary == h.expected)
+        await Self.stop(task)
+    }
+
+    @Test("a released summary hears the app's activity no more")
+    func releasedModelStopsHearing() {
+        let activity = FakeAppActivity()
+        weak var released: LibrarySummaryModel?
+        do {
+            let model = LibrarySummaryModel(
+                sessions: FakeReadingSessionRepository(), words: FakeSavedWordRepository(), now: { Self.now },
+                calendar: { utcCalendar }, appActivity: activity)
+            released = model
+            #expect(activity.observerCount == 1)
+        }
+        #expect(released == nil)
+        #expect(activity.observerCount == 0, "its observation ends with it")
     }
 
     // MARK: - Review Focus 4

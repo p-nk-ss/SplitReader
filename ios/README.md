@@ -188,7 +188,7 @@ announcer recorder, `FakeAppActivity`):
 6. VoiceOver hears the bubble and a new failure or needs-download banner through the injected
    announcer, once per change, from the moment the book is shown.
 7. The app's activity comes from one source, `AppActivity` (see "Reading sessions"), delivered
-   synchronously. While shown: will-resign-active and did-enter-background make the list report its
+   synchronously; "away" means the background. While shown: will-resign-active and did-enter-background make the list report its
    place (the way back does not: nothing moved meanwhile); the background then tells the translation
    (`backgrounded`), then ends the session; becoming active tells the translation (`foregrounded`),
    then starts the session. The background and terminate reach the
@@ -259,7 +259,7 @@ place both need the reader shown again first (its tab selected), and that return
 it can be left. Kept meanwhile: the list, the closed translation (engine shut down, downloads
 cancelled), the session
 tracker (no session running; a write still in flight is awaited at terminate), the speech
-(stopped), the appearance follower and the app-activity observer (it only passes the background and
+(stopped), the appearance follower and the app-activity observation (it only passes the background and
 terminate on to the tracker). After Back all of it goes; a view model released while its translation
 reopens closes it.
 
@@ -654,7 +654,7 @@ deleted", the empty list and "0 saved words").
 ## Reading sessions and the Almanac
 
 Plan 4D: the reader times how long a book is read. `ReaderSessionTracker` (`App/Reader`, on
-`viewModel.sessions`) runs a session exactly while the book is on screen and the app is not in the
+`viewModel.sessions`; it keeps its own "app active" flag, fed by `ReaderViewModel`) runs a session exactly while the book is on screen and the app is not in the
 background. `ReaderViewModel` drives it: it starts when the book shows (`shown()`, from
 `ReaderReady.onAppear`, unless the app is in the background) and when the app becomes active again;
 it ends when the app enters the background, when the app terminates and when the book's screen goes
@@ -662,7 +662,11 @@ it ends when the app enters the background, when the app terminates and when the
 source, `AppActivity` (`App/AppActivity.swift`): `UIKitAppActivity`, built once by `AppContainer`,
 turns UIKit's will-resign-active, did-enter-background (heard about 40 ms before SwiftUI's
 `.background`), did-become-active and will-terminate into events delivered inside the notification;
-tests drive a `FakeAppActivity`. While the book shows, will-resign-active and did-enter-background
+tests drive a `FakeAppActivity`. It is the app's one source: the reader's translation (the
+"away" of a cut paragraph download), the Catalog (a cut book download's return), the speech stop, the
+Library summary and the Almanac (a refresh at every became-active) hear the same one, each for its
+owner's life, and no view reads `scenePhase` (only the placeholder shimmer keeps its own UIKit
+observers: it needs will-enter-foreground). While the book shows, will-resign-active and did-enter-background
 also make the list report its place (becoming active does not), and the background / the return
 reach the translation (`backgrounded`, `foregrounded`). `.inactive` alone (Control
 Centre, a system alert, the app switcher's first moment), sheets, the word bubble and rotation leave
@@ -694,7 +698,7 @@ midnight counts wholly on the day it started; a day whose midnight does not exis
 starting at 00:00, Cairo or Santiago) starts at its first instant. The repository is asked for the
 rows since the day before the first day at 00:00 UTC (`queryBound`, earlier than that day in any
 time zone) and Core keeps those on the window's days. The figures are recomputed from the clock on
-every list, on a range change, when the screen appears and when the scene becomes active.
+every list, on a range change, when the screen appears and when the app becomes active (`AppActivity`).
 
 **The Almanac tab** (`chart.bar`, between Catalog and Words) follows the sessions of the last 3650
 days and every saved word while it shows (neither stream ends by itself: a failed read is observed
@@ -804,7 +808,7 @@ under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the la
 
 **Differs from Android.**
 1. No English fallback: no voice for the language → nothing spoken, "No <Language> voice on this device — add one in Settings › Accessibility › Spoken Content" ("No voice for this language" for a code the app does not know) for 4 s (the user's answers of 2026-12-19 and 2026-12-23).
-2. Speech stops on reader close, book change and `.background` (Android never stops).
+2. Speech stops on reader close, book change and when the app enters the background (`AppActivity`; Android never stops).
 3. The audio session is `.playback` / `.spokenAudio` / `.duckOthers`, deactivated after the last word (Android asks for no audio focus).
 4. The rate is mapped: `AVSpeechUtteranceDefaultSpeechRate × rate`, clamped to the system's range (×2.00 is the system's fastest); the pitch is taken as it is.
 5. A romanised ("hi-latn") or undetected untranslatable book has no speech language (Android: a Hindi or an English voice).
@@ -834,8 +838,11 @@ twelve, is a launch failure), and hands out one `ReaderTranslationEngine` per re
 `prepare`) and the settings (built off the main actor: they read the Keychain). Every pack download —
 a reader's segment, "Download and translate", a retry, both legs of a pivot — runs inside a UIKit
 background task: the repository's Offline HQ is `BackgroundPreparedProvider` over
-`OfflineHQ.provider` (no task for an installed pack; a download the system cuts ends as a
-cancellation and resumes from its `.part`). A memory warning unloads every model.
+`OfflineHQ.provider` (no task for an installed pack; a download the system cuts ends with
+`BackgroundWorkCutError` and resumes from its `.part`; the use case ends a request cut so as it ends
+a cancelled one). A paragraph's "Download and translate" that was cut is decided by Core's
+`CutDownloadRule`, as the Catalog's downloads: cut in the background it waits and every return starts
+it again; cut otherwise it starts again once per tap, then the button shows the failure. A memory warning unloads every model.
 
 - **MirrolitCore** holds the rules, tested on macOS: `Language`, `TranslationProvider` (Offline HQ,
   System, Quick Translate, Google Cloud, DeepL, Azure), `TranslationRepositoryImpl` (cache, usage counters,
@@ -898,15 +905,21 @@ source named) with Retry.
 **A catalog book becomes a library book** only through the Library's import
 (`ImportBookUseCase`), so the free tier's three-book limit applies as to any file.
 
-**A download cut in the background starts again, once.** A "Read" download runs inside background
-work; when the system's background time runs out it is cut (`CatalogDownloadCutError`, the use
-case's `.cut`: no file, no row, the row enabled again, no message). When the app returns to the
-foreground (`RootTabs` tells `CatalogViewModel.scenePhaseChanged`), that download starts again by
-itself, once, whichever tab shows, and its row shows the downloading state; a cut arriving after the
-app is already back starts it at once. The restart's own cut ends the same way, with no third run; a
-real failure (a server error, offline) shows its banner and never restarts, nor does a download its
-caller cancelled. A Read tap in between drops the pending restart (the reader chose again), so it
-never runs beside another download; a book that is in the library by then opens without a download.
+**A download the system cut starts again.** A "Read" download runs inside background work; when
+the system's background time runs out `BackgroundWork` itself throws `BackgroundWorkCutError` (only
+when the expiry fired, the caller did not cancel and the body ended with a `CancellationError`; a
+stray `CancellationError` with no expiry is not a cut), which `BackgroundCatalogRepository` passes on
+as `CatalogDownloadCutError`, the use case's `.cut` (no file, no row, the row enabled again, no
+message). Core's `CutDownloadRule` (the one cut rule, also the reader's paragraph downloads) decides:
+a cut while the app is away (`AppActivity.phase == .background` at the cut) waits with its row idle,
+and every return to active (heard by `CatalogViewModel` for its life, whichever tab shows) starts it
+again, its row showing the downloading state, with no limit across trips. A cut that arrives while
+the app is not away (inactive counts as not away) starts it again at once, once per tap; the next such
+cut gives up (idle row, no message); a cut while away is not counted, so a download started again
+by a return still has that one restart. A real failure (a server error, offline) shows its banner and
+never restarts, nor does a download its caller cancelled. A Read tap in between drops what waits (the
+reader chose again), so it never runs beside another download; a book that is in the library by then
+opens without a download.
 
 **What differs from Android, on purpose:**
 
@@ -925,7 +938,7 @@ never runs beside another download; a book that is in the library by then opens 
    `SplitReader/1.0` and the repository's address).
 8. The Project Gutenberg tab is "Classics" (the user's answer of 2026-12-19; Android's
    "Open Library" is the name of a real, separate service).
-9. A download the system cut in the background starts again by itself, once, on the app's return
+9. A download the system cut in the background starts again by itself on the app's return
    (the user's answer of 2026-12-19; Android has no background cut). It is the only download the app
    ever starts without a tap: the user asked for this book with "Read", and the system, not the
    user, stopped it.

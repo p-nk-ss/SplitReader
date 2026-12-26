@@ -8,10 +8,10 @@ import MirrolitCore
 /// that follows it (`OpenCatalogBookUseCase`). Searches (and the covers, which never pass through
 /// here) are forwarded with no background task. The work ends with a cancellation check: a download
 /// the system cut (its expiry cancels the body) ends cancelled even when the transport finished it
-/// anyway, so the use case discards the temp file and adds no row. Told apart by who was cancelled:
-/// the caller's own cancel rethrows `CancellationError`; a body cancelled while its caller runs on
-/// (only the system's expiry does that) is `CatalogDownloadCutError`, which the Catalog starts
-/// again once when the app returns.
+/// anyway, so the use case discards the temp file and adds no row. Background work itself says who
+/// ended it: the caller's own cancel stays `CancellationError`; the system's cut
+/// (`BackgroundWorkCutError`) is passed on as `CatalogDownloadCutError` (the use case's `.cut`),
+/// which the Catalog starts again when the app returns.
 struct BackgroundCatalogRepository: CatalogRepository {
     let inner: any CatalogRepository
     let background: any BackgroundWork
@@ -30,7 +30,7 @@ struct BackgroundCatalogRepository: CatalogRepository {
                 try await inner.downloadEpub(book, to: file)
                 try Task.checkCancellation()
             }
-        } catch is CancellationError where !Task.isCancelled {
+        } catch is BackgroundWorkCutError {
             throw CatalogDownloadCutError()
         }
     }

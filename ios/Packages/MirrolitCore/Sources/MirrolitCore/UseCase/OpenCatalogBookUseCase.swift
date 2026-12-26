@@ -22,7 +22,7 @@ public struct OpenCatalogBookUseCase: Sendable {
         /// A user-facing message.
         case failed(message: String)
         /// The system cut the download in the background (`CatalogDownloadCutError`): no file, no
-        /// row, nothing to tell; the Catalog starts it again once when the app returns.
+        /// row, nothing to tell; the Catalog starts it again as `CutDownloadRule` decides.
         case cut
     }
 

@@ -172,7 +172,7 @@ final class ReaderViewModel {
     init(
         uri: String, files: any BookFiles, parse: ParseBookUseCase, preferences: any ReadingPreferences,
         appearance: LiveAppearance, pictureSizes: PictureSizes,
-        makeTranslation: ((String) -> ReaderTranslationModel)? = nil,
+        makeTranslation: ((_ uri: String, _ appActivity: any AppActivity) -> ReaderTranslationModel)? = nil,
         makeBookmarks: ((String) -> ReaderBookmarks)? = nil,
         makeWordSaver: ((String) -> ReaderWordSaver)? = nil,
         makeSpeech: (() -> ReaderSpeech)? = nil,
@@ -190,7 +190,8 @@ final class ReaderViewModel {
         self.preferences = preferences
         live = appearance
         self.pictureSizes = pictureSizes
-        translation = makeTranslation?(uri)
+        // The translation asks the same `AppActivity` as this view model (one source of activity).
+        translation = makeTranslation?(uri, appActivity)
         bookmarks = makeBookmarks?(uri)
         wordSaver = makeWordSaver?(uri)
         speech = makeSpeech?()
@@ -237,7 +238,7 @@ final class ReaderViewModel {
     /// The book is on screen (`ReaderReady.onAppear`; again after a tab switch under the reader):
     /// the bars' first 3.5 s begin (once: a second call without a leave between does not restart
     /// them), then the reading session starts unless the app is in the background (then at the next
-    /// became-active). The bubble and the banner present now count at once without being applied
+    /// became-active); in the background the translation is told so too. The bubble and the banner present now count at once without being applied
     /// here: the listeners have kept the bars' pause and hold since the model was made. Shown again
     /// after `hidden` or `close` (a tab switch: both run, and the list is kept) is a return: the bars
     /// show with the full delay, the screen counts as not left, and a closed translation opens again
@@ -254,6 +255,10 @@ final class ReaderViewModel {
             bars.reshow()
         }
         reopenTranslation(content.book)
+        // Shown while the app is in the background (a first show, a show after `load()` opened the
+        // closed translation, or a return that reopens it): the translation hears it now, as the
+        // session tracker does below (spec D6, 2026-12-25), and the return at the next became-active.
+        if appActivity.phase == .background, let translation, !translation.isClosed { translation.backgrounded() }
         // The tracker keeps these closures until `hidden`, so they hold the view model weakly.
         sessions?.bookShown(
             content.book, appActive: appActivity.phase != .background,
@@ -297,13 +302,12 @@ final class ReaderViewModel {
     /// the settings, the translations from the cache), from the model's own place. The reopen begins
     /// in this turn (`Task.immediate` runs `bookLoaded` up to its first suspension), so what the view
     /// sends next — a word, a download, a language, a jump — reaches an open model. A return while
-    /// the app is in the background tells it so right after (R7: heard at the next became-active),
-    /// before its engine opens. Nothing while it is open or reopening.
+    /// the app is in the background tells it so right after, in `shown()` (R7: heard at the next
+    /// became-active), before its engine opens. Nothing while it is open or reopening.
     private func reopenTranslation(_ book: Book) {
         guard let translation, translation.isClosed else { return }
         let place = position
         Task.immediate { await translation.bookLoaded(book, at: place) }
-        if appActivity.phase == .background { translation.backgrounded() }
     }
 
     /// The reader closes (`ReaderScreen.onDisappear`, from any state, and before `ReaderScreen` makes

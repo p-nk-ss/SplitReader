@@ -59,6 +59,7 @@ struct AlmanacViewModelTests {
         let sessions: FakeReadingSessionRepository
         let words: FakeSavedWordRepository
         let clock: ManualMillis
+        let activity: FakeAppActivity
 
         func expected(_ range: TimeRange) -> AlmanacFigures {
             AlmanacFigures.make(
@@ -76,9 +77,12 @@ struct AlmanacViewModelTests {
         let wordRepository = FakeSavedWordRepository()
         wordRepository.seed(words)
         let clock = ManualMillis(now)
+        let activity = FakeAppActivity()
         let viewModel = AlmanacViewModel(
-            sessions: sessionRepository, words: wordRepository, now: { clock.now }, calendar: { utcCalendar })
-        return Harness(viewModel: viewModel, sessions: sessionRepository, words: wordRepository, clock: clock)
+            sessions: sessionRepository, words: wordRepository, now: { clock.now }, calendar: { utcCalendar },
+            appActivity: activity)
+        return Harness(
+            viewModel: viewModel, sessions: sessionRepository, words: wordRepository, clock: clock, activity: activity)
     }
 
     /// Starts `follow` and waits until both lists have reached the figures.
@@ -181,6 +185,39 @@ struct AlmanacViewModelTests {
         #expect(h.viewModel.figures.week.bars.last?.minutes == 0)
         #expect(h.viewModel.figures.week.bars.last?.day == ReadingDay(year: 2026, month: 12, day: 22))
         await Self.stop(task)
+    }
+
+    /// Differs 10, from the app's activity (replaces the hosted scene-phase test, 2026-12-25).
+    @Test("the app becoming active refreshes the figures from the clock; resigning active and entering the background do not")
+    func becameActiveRefreshes() async throws {
+        let h = Self.harness()
+        let task = await Self.following(h)
+        defer { task.cancel() }
+        try #require(h.viewModel.figures.streak.current == 1)
+
+        h.clock.now = Self.now + Self.day
+        h.activity.send(.resignedActive, .enteredBackground)
+        #expect(h.viewModel.figures.streak.current == 1, "refreshed on the way down")
+        h.activity.send(.becameActive)
+
+        #expect(h.viewModel.figures.streak.current == 0)
+        #expect(h.viewModel.figures.week.bars.last?.day == ReadingDay(year: 2026, month: 12, day: 22))
+        await Self.stop(task)
+    }
+
+    @Test("a released view model hears the app's activity no more")
+    func releasedViewModelStopsHearing() {
+        let activity = FakeAppActivity()
+        weak var released: AlmanacViewModel?
+        do {
+            let viewModel = AlmanacViewModel(
+                sessions: FakeReadingSessionRepository(), words: FakeSavedWordRepository(), now: { Self.now },
+                calendar: { utcCalendar }, appActivity: activity)
+            released = viewModel
+            #expect(activity.observerCount == 1)
+        }
+        #expect(released == nil)
+        #expect(activity.observerCount == 0, "its observation ends with it")
     }
 
     @Test("no sessions and no words: no data")

@@ -5,14 +5,13 @@ import SwiftUI
 /// summary (the week's line and the streak ribbon), the "Continue reading" card with "+N MIN TODAY",
 /// the shelf filter and the grid of book cards. A tapped card opens the reader; when the reader closes,
 /// the cards re-read their reading data (progress, excerpt). The screen is the summary's one `follow`
-/// caller (its `.task`) and refreshes it when the scene becomes active (Differs 10).
+/// caller (its `.task`); the summary refreshes itself when the app becomes active (Differs 10).
 struct LibraryScreen: View {
     @Bindable var viewModel: LibraryViewModel
     let summary: LibrarySummaryModel
     let appearance: LiveAppearance
     let makeReader: (String) -> ReaderViewModel
 
-    @Environment(\.scenePhase) private var scenePhase
     @State private var showImporter = false
     @State private var deleteSheet = DeleteBookSheetState()
 
@@ -83,9 +82,6 @@ struct LibraryScreen: View {
                 onCancel: { deleteSheet.cancel() })
         }
         .task { await summary.follow() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { summary.refresh() }
-        }
     }
 
     /// The summary once both its streams have delivered (no "Start your streak" flashing over a reader's

@@ -211,6 +211,15 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         #expect(repo.calls.isEmpty)
     }
 
+    @Test("a pack download the system cut during prepare ends the request as a cancellation does, with no error state")
+    func prepareCutBySystem() async {
+        let repo = ScriptedTranslationRepository(prepareProgress: [0.5], prepareError: BackgroundWorkCutError())
+        let states = await run(repo, ["a"], .bergamot)
+
+        #expect(states == [.downloadingModel(nil), .downloadingModel(0.5)], "the system's cut became a state: \(states)")
+        #expect(repo.calls.isEmpty)
+    }
+
     @Test("engine unavailable says Offline HQ is unavailable without promising ML Kit")
     func engineUnavailable() async {
         let repo = ScriptedTranslationRepository(failOn: ["a"], error: { _ in OfflineEngineUnavailableError(detail: "dlopen") })

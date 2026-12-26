@@ -20,8 +20,11 @@ import Observation
 ///   states and the reader's events and carries out its effects: the 300 ms timer (on the injected
 ///   clock), System's live check, and asking the engine again (`askEngineAgain`). Every banner write
 ///   is the rule's (`carryOut`), the close's included.
-/// - A "Download and translate" the system cut waits for the return while the app is away; cut while
-///   the app is active, it starts again at most once per tap.
+/// - A "Download and translate" the system cut (`BackgroundWorkCutError`) is started again as Core's
+///   `CutDownloadRule` decides (keyed by language): cut while the app is in the background — asked of
+///   the reader's one `AppActivity` at the cut — it waits for the return (every return); cut while
+///   not, it starts again at most once per tap, then fails. Its button says "Downloading…" while it
+///   waits.
 /// - After `close` nothing of the engine is read any more and no download runs.
 ///
 /// Open and close (a tab switch under the reader closes it; the return opens the same model
@@ -51,8 +54,8 @@ import Observation
 /// kept download button downloads for the engine its note names (`noteProvider` reads kept notes
 /// too), as the real one does. The banner, the rule's "more translations" and the fallback strip
 /// follow the engine alone. The banner rule starts again fresh (`.opened`); a download cancelled at the
-/// close is not resumed by itself (its `.part` resumes on the next tap); the app's activity is the
-/// caller's to tell again (a reopen begins with the app taken as active). Until the settings' first
+/// close is not resumed by itself (its `.part` resumes on the next tap); the background is the
+/// caller's to tell the banner rule again (a reopen begins with the rule fresh). Until the settings' first
 /// value of the reopen arrives (a few main-actor hops) the translator is the one of the close: a
 /// word, a download or a source choice in that window goes to it once, then a changed translator
 /// clears and resets as any provider change does. A word selected while reopening keeps its lookup
@@ -249,13 +252,14 @@ final class ReaderTranslationModel {
     @ObservationIgnored private var downloadJobs: [Language: (id: UUID, task: Task<Void, Never>)] = [:]
     /// The engine each "Download and translate" download is for (its note's provider).
     @ObservationIgnored private var downloadProviders: [Language: TranslationProvider] = [:]
-    /// "Download and translate" downloads the system cut in the background: asked again when active.
-    @ObservationIgnored private var cutDownloads: Set<Language> = []
-    /// Languages whose download was cut while the app was active and started again since the last tap.
-    @ObservationIgnored private var restartedOnce: Set<Language> = []
-    /// The download rule's own view of the app (a cut "Download and translate" waits for the return);
-    /// the banner's background flag is the rule's.
-    @ObservationIgnored private var appActive = true
+    /// "A download the system cut starts again" for the "Download and translate" downloads (Core's
+    /// `CutDownloadRule`, keyed by language): fed the cuts, taps, forgets and returns; its decisions
+    /// carried out by `downloadCut` and `foregrounded`.
+    @ObservationIgnored private var cutRule = CutDownloadRule<Language>()
+    /// The app's activity (the reader's one `AppActivity`, the view model's): asked whether the app is
+    /// in the background when a download is cut. The model keeps no copy of it; the banner's
+    /// background flag is the banner rule's.
+    @ObservationIgnored private let appActivity: any AppActivity
     /// The banner and its flags (Core's `TranslationBannerRule`): fed the engine's states and the
     /// reader's events, its effects carried out by `carryOut`.
     @ObservationIgnored private var rule = TranslationBannerRule()
@@ -310,12 +314,14 @@ final class ReaderTranslationModel {
     }
 
     /// `settings`: tests pass their own (one that holds a write); the app passes none and the
-    /// composition's are used.
+    /// composition's are used. `appActivity`: the reader's view model's (the container's one).
     init(
         uri: String, composition: TranslationComposition, preferences: any ReadingPreferences, appearance: LiveAppearance,
-        clock: any Clock<Duration> = ContinuousClock(), settings: (any TranslatorSettings)? = nil
+        appActivity: any AppActivity, clock: any Clock<Duration> = ContinuousClock(),
+        settings: (any TranslatorSettings)? = nil
     ) {
         self.uri = uri
+        self.appActivity = appActivity
         self.composition = composition
         self.preferences = preferences
         self.appearance = appearance
@@ -447,7 +453,6 @@ final class ReaderTranslationModel {
         (calls, callsConsumer) = Self.queue(for: engine)
         startFollowingSettings()
         paneVisible = appearance.value.showTranslation
-        appActive = true
         carryOut(rule.handle(.opened))
         if book != nil {
             let chosen = preferences.getSourceLanguage(uri)
@@ -584,7 +589,7 @@ final class ReaderTranslationModel {
             return
         }
         if case .running = downloads[language] { return }
-        restartedOnce.remove(language)
+        cutRule.handle(.tapped(language))
         downloadProviders[language] = engine
         startDownload(language)
     }
@@ -739,20 +744,20 @@ final class ReaderTranslationModel {
     }
 
     /// The app went to the background (did-enter-background from the app's `AppActivity`, forwarded
-    /// by the reader's view model): a download the system cuts meanwhile is asked again.
+    /// by the reader's view model): the banner rule's flag. (A download the system cuts meanwhile
+    /// asks `appActivity` itself.)
     func backgrounded() {
-        appActive = false
         carryOut(rule.handle(.backgrounded))
     }
 
     /// The app is active again. Back from the background (the flag is set): the engine retries a
-    /// segment the system may have cut, and every "Download and translate" the system cut starts
-    /// again (its `.part` resumes). Back from `.inactive`: nothing (a shown failure waits for Retry).
+    /// segment the system may have cut, and every "Download and translate" the system cut while away
+    /// starts again (its `.part` resumes). Back from `.inactive`: nothing (a shown failure waits for
+    /// Retry; no download waits).
     func foregrounded() {
-        appActive = true
         guard !closed else { return }
         carryOut(rule.handle(.foregrounded))
-        resumeCutDownloads()
+        carryOut(cutRule.handle(.returned), cut: nil)
     }
 
     /// The reader has gone: the engine shuts down, downloads are cancelled (and forgotten), the
@@ -1116,7 +1121,6 @@ final class ReaderTranslationModel {
         let id = UUID()
         let target = target
         downloads[language] = .running(nil)
-        cutDownloads.remove(language)
         publish()
         let stream = composition.download(language, target, provider: downloadProviders[language] ?? provider)
         let task = Task { [weak self] in
@@ -1128,7 +1132,7 @@ final class ReaderTranslationModel {
                 }
             } catch {
                 guard let self, self.isCurrent(language, id), !Task.isCancelled else { return }
-                if error is CancellationError {
+                if error is BackgroundWorkCutError {
                     self.downloadCut(language)
                 } else {
                     self.downloadJobs[language] = nil
@@ -1150,27 +1154,27 @@ final class ReaderTranslationModel {
         !closed && downloadJobs[language]?.id == id
     }
 
-    /// The system cut the download (background time ran out): not an error. Its button keeps saying
-    /// "Downloading…" and it is asked again when the app returns. Cut while the app is active, it
-    /// starts again at once, but only once per tap: a second such cut is a failure (no loop).
+    /// The system cut the download (background time ran out): not an error. Whether the app is away
+    /// is asked of `appActivity` now; `cutRule` decides.
     private func downloadCut(_ language: Language) {
         downloadJobs[language] = nil
-        guard appActive else {
-            cutDownloads.insert(language)
-            return
-        }
-        if restartedOnce.contains(language) {
-            downloads[language] = .failed
-            publish()
-        } else {
-            restartedOnce.insert(language)
-            startDownload(language)
-        }
+        carryOut(cutRule.handle(.cut(language, away: appActivity.phase == .background)), cut: language)
     }
 
-    private func resumeCutDownloads() {
-        let cut = cutDownloads
-        for language in Language.allCases where cut.contains(language) { startDownload(language) }
+    /// Carries out `cutRule`'s decision about `language`'s cut (nil: a return). Waiting, the button
+    /// keeps saying "Downloading…" (`downloads` stays `.running`, taps are ignored); started again,
+    /// each language downloads from its `.part`; given up, the button shows the failure.
+    private func carryOut(_ decision: CutDownloadRule<Language>.Decision, cut language: Language?) {
+        switch decision {
+        case .none, .wait:
+            break
+        case .startAgain(let languages):
+            languages.forEach(startDownload)
+        case .giveUp:
+            guard let language else { return }
+            downloads[language] = .failed
+            publish()
+        }
     }
 
     /// Downloads were asked for one target; under another their progress or failure would show for a
@@ -1178,8 +1182,7 @@ final class ReaderTranslationModel {
     private func forgetDownloads() {
         for job in downloadJobs.values { job.task.cancel() }
         downloadJobs = [:]
-        cutDownloads = []
-        restartedOnce = []
+        cutRule.handle(.forgottenAll)
         downloadProviders = [:]
         downloads = [:]
     }

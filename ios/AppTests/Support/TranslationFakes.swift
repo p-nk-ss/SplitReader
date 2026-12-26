@@ -434,6 +434,10 @@ final class TranslationRig {
     let database: AppDatabase
     let transport = RecordingTransport()
     let system = FakeSystemBackend()
+    /// The app's activity of the models made without one of their own (`model`, `opened`). A model
+    /// asks it whether the app is in the background when a download is cut; `toBackground` and
+    /// `toForeground` move it and tell the model, as the reader's view model does.
+    let activity = FakeAppActivity()
     private var models: [ReaderTranslationModel] = []
 
     init(root: URL, detector: any LanguageDetector, preferences: FakeReadingPreferences, appBackground: Bool) throws {
@@ -465,15 +469,29 @@ final class TranslationRig {
     }
 
     /// A reader's model for the book `uri`, closed with the rig; `settings` in place of the
-    /// composition's.
+    /// composition's; `activity` (a reader's view model passes its own) in place of the rig's.
     func model(
-        _ uri: String = "book", clock: any Clock<Duration> = ContinuousClock(), settings: (any TranslatorSettings)? = nil
+        _ uri: String = "book", clock: any Clock<Duration> = ContinuousClock(), settings: (any TranslatorSettings)? = nil,
+        activity: (any AppActivity)? = nil
     ) -> ReaderTranslationModel {
         let model = ReaderTranslationModel(
-            uri: uri, composition: composition, preferences: preferences, appearance: live, clock: clock,
-            settings: settings)
+            uri: uri, composition: composition, preferences: preferences, appearance: live,
+            appActivity: activity ?? self.activity, clock: clock, settings: settings)
         models.append(model)
         return model
+    }
+
+    /// The app enters the background (the rig's `activity`), and `model` is told, as the reader's
+    /// view model tells it.
+    func toBackground(_ model: ReaderTranslationModel) {
+        activity.send(.resignedActive, .enteredBackground)
+        model.backgrounded()
+    }
+
+    /// The app becomes active again (the rig's `activity`), and `model` is told.
+    func toForeground(_ model: ReaderTranslationModel) {
+        activity.send(.becameActive)
+        model.foregrounded()
     }
 
     /// A model with `book` loaded at its start.

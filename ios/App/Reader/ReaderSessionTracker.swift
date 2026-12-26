@@ -22,9 +22,10 @@ import Observation
 /// the main actor that is waiting.
 ///
 /// Differs 5: a failed write is reported ("Reading session write failed"), never shown. Background
-/// work's expiry (a `CancellationError`) is not reported; it cancels the write, which may still have
-/// stored the row (the write started beside background work, not inside it). Sessions under 15 s are dropped by
-/// `EndReadingSessionUseCase`, the only writer.
+/// work's expiry (`BackgroundWorkCutError`, reported by background work itself) is not reported; it
+/// cancels the write, which may still have stored the row (the write started beside background
+/// work, not inside it). Sessions under 15 s are dropped by `EndReadingSessionUseCase`, the only
+/// writer.
 @MainActor
 @Observable
 final class ReaderSessionTracker {
@@ -164,7 +165,7 @@ final class ReaderSessionTracker {
                 try await background.run(Self.backgroundTaskName) {
                     try await withTaskCancellationHandler { try await write.value } onCancel: { write.cancel() }
                 }
-            } catch is CancellationError {
+            } catch is BackgroundWorkCutError {
                 write.cancel()
             } catch {
                 crashReporter.recordNonFatal(error, message: Self.writeFailedMessage)
