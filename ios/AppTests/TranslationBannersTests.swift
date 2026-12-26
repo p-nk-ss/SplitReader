@@ -544,10 +544,13 @@ enum ChromeFrameProbe {
             Spacer(minLength: 0)
         }
         .onPreferenceChange(ReaderChromeFrames.self) { box.frames = $0 }
+        // Read while the window is up: the bench's teardown (controller taken off) can change both.
+        var measured: (frames: [CGRect], container: CGRect) = ([], .zero)
         try await HostedTree.host(UIHostingController(rootView: root), size: size) { tree in
             await tree.pump(passes: 40)
+            measured = (box.frames, box.container)
         }
-        return (box.frames, box.container)
+        return measured
     }
 }
 

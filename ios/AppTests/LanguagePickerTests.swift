@@ -233,17 +233,17 @@ struct LanguagePickerTests {
         let host = UIHostingController(rootView: sheet(.system, .unknown, fallbackFrom: nil))
         try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
             // Each step: until the count asked for (bounded: about 10 s), then ten more passes.
-            await tree.pump(until: { checks >= 1 })
+            await tree.pump(until: { checks >= 1 }, passes: 2_000)
             await tree.pump(passes: 10)
             #expect(checks == 1)
 
             host.rootView = sheet(.system, .notDownloaded, fallbackFrom: nil)  // its own answer arrives
-            await tree.pump(until: { checks >= 2 })
+            await tree.pump(until: { checks >= 2 }, passes: 2_000)
             await tree.pump(passes: 10)
             #expect(checks == 1, "a new state is no reason to ask again")
 
             host.rootView = sheet(.bergamot, .unknown, fallbackFrom: .system)  // the fallback starts
-            await tree.pump(until: { checks >= 2 })
+            await tree.pump(until: { checks >= 2 }, passes: 2_000)
             await tree.pump(passes: 10)
             #expect(checks == 2)
         }
