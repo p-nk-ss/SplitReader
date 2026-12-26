@@ -53,6 +53,9 @@ struct EntitlementContractTests {
         await withTaskGroup(of: Void.self) { group in
             for i in 0..<400 { group.addTask { e.setPremium(i % 3 == 0) } }
         }
+        // Catches a consumer left on a stale value only when the poll does not land at the moment
+        // it passes through the stored one (a Bool): probabilistic in catching, never failing a
+        // correct adapter.
         let stored = await e.isPremium()
         await waitUntil { updates.values.last == stored }
         let values = updates.values

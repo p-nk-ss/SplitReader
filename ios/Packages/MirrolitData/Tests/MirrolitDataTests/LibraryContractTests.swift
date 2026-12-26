@@ -201,6 +201,11 @@ struct BookLibraryContractTests {
 /// `ReadingPreferences`' rules, run against `FakeReadingPreferences` and `ReadingProgressManager`
 /// over `InMemoryKeyValueStore`. "Stored" is the manager's store seeded before it is made, and the
 /// fake's `init` arguments. The port has no `copyBook`.
+///
+/// Rules of the real manager this suite does not run (the fake does not model them): an unknown
+/// stored language code (the target reads English, a book's source reads nil); a stored value of
+/// the wrong type; values read back by a new instance over the same store (the fake has no store);
+/// "an equal appearance is not written again" is checked as "not published" (no recording store).
 struct ReadingPreferencesContractTests {
     /// What is stored before the adapter is made.
     private struct Stored {

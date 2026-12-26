@@ -5,7 +5,8 @@ import Testing
 @testable import MirrolitData
 
 /// `CatalogDownloads`' rules, run against `FakeCatalogDownloads` and `CatalogDownloadsStore` over
-/// `InMemoryKeyValueStore`. Not run: the fake's `lookups` count and `forgetAll` (test seams).
+/// `InMemoryKeyValueStore`. Not modelled by the fake: values read back by a new instance over the
+/// same store (the fake has no store). Not run: the fake's `lookups` count and `forgetAll` (test seams).
 struct CatalogDownloadsContractTests {
     private func downloads(_ adapter: PortAdapter) -> any CatalogDownloads {
         switch adapter {

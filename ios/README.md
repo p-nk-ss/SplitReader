@@ -129,7 +129,8 @@ unchanged: MirrolitCore is linked statically and the test-support library is not
 
 ### Fakes and contract tests
 
-- **A fake of a Core port lives in `MirrolitCoreTestSupport`** (`Packages/MirrolitCore/Sources/MirrolitCoreTestSupport`),
+- **A fake of a Core port that more than one test target needs, or that has a real adapter in
+  MirrolitData, lives in `MirrolitCoreTestSupport`** (`Packages/MirrolitCore/Sources/MirrolitCoreTestSupport`),
   a library of the MirrolitCore package that Core's, Data's and the app's test targets link and the app
   does not. It imports Foundation, CryptoKit and MirrolitCore only (no `Testing`, UIKit, SwiftUI or GRDB).
   In it: the library, its files and content keys, the preferences, the entitlement, the crash reporter,
@@ -148,14 +149,20 @@ unchanged: MirrolitCore is linked statically and the test-support library is not
   real one (`PortAdapter.inMemory` / `.real`): `LibraryContractTests.swift` (library, preferences),
   `StoredListsContractTests.swift` (saved words, sessions, bookmarks, the relations),
   `EntitlementAndFilesContractTests.swift` (entitlement, content keys, book files),
-  `CatalogDownloadsContractTests.swift`. Each suite lists the real adapter's rules its fake does not
-  model. A new rule of a real adapter gets a contract scenario; a new Core port gets its in-memory
+  `CatalogDownloadsContractTests.swift`. Each suite's header lists the real adapter's rules that its
+  fake does not model, or that the suite does not run. A new rule of a real adapter gets a contract scenario; a new Core port gets its in-memory
   adapter in the library (and a contract suite when it has a real adapter in MirrolitData).
 - **What stays in a test target:** fakes of ports defined in MirrolitData or the app (`HTTPTransport`,
   `CatalogTransport`, `KeychainItems`, `SystemTranslationBackend`, `NativeBridge`, `PackFetcher`,
   `BackgroundWork`, `AppActivity`, `ReaderListClock`), anything over the app's `#if DEBUG` doubles or
   UIKit, scripted single-purpose fakes private to one test file, and the waiting helpers (`eventually`,
-  `settle`, `waitUntil`), whose names mean different waits in each target.
+  `settle`, `waitUntil`), whose names mean different waits in each target. Fakes of Core ports that one
+  target alone uses, with no real adapter to keep them true, stay in that target until a second one
+  needs them: `FakeSpeechSynthesizer` (AppTests), `FakeEndpointStore`, `FakeUsageStats`, `NoDetector`,
+  `ByPrefixDetector` (Core's tests), the App's scripted language detectors, Data's
+  `HoldingCrashReporter`.
+- **No test target defines a type with a library name** (a local type would shadow the library's
+  silently): Data's pack-fetcher gate is `ReachGate`.
 
 ## The app's data
 

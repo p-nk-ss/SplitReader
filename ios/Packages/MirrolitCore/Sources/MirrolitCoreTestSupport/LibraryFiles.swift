@@ -44,7 +44,9 @@ public final class FakeBookContentKeys: BookContentKeys, @unchecked Sendable {
 /// `sweepOrphans` deletes the owned copies of books not in the list that are older than an hour
 /// (`StagedFiles.STALE_TEMP_MILLIS`) by `now`, and records every sweep.
 ///
-/// Not modelled: covers and pictures (the fake stores none; the real sweep and `deleteFor` take
+/// Not modelled: the sweep judges each owned copy by itself, by its name's part before the first
+/// "." (the real one judges only content-key names, and a book's files together: all or none);
+/// covers and pictures (the fake stores none; the real sweep and `deleteFor` take
 /// them, a book's files all or none), the sweep of stale import temps, a key that is not a content
 /// key (the real one finds nothing and refuses to adopt it), a folder or link given to
 /// `copyIncoming`, cancellation of a copy.

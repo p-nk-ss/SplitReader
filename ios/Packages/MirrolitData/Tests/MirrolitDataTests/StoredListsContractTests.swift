@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import MirrolitCore
 import MirrolitCoreTestSupport
 import Testing
@@ -101,13 +102,19 @@ private func expectGrowing(
 }
 
 /// Subscribes `consumers` times (each from its own task) while `writes` writes run one after another
-/// on another task, collecting each list's length.
+/// on another task, collecting each list's length. The writer yields between writes, so the
+/// subscriptions land among the writes rather than all before or after them.
 private func subscribeDuringWrites(
     consumers: Int, writes: Int,
     stream: @escaping @Sendable () -> AsyncStream<Int>,
     write: @escaping @Sendable (Int) async throws -> Void
 ) async throws -> [StreamCollector<Int>] {
-    let writer = Task.detached { for i in 0..<writes { try await write(i) } }
+    let writer = Task.detached {
+        for i in 0..<writes {
+            try await write(i)
+            await Task.yield()
+        }
+    }
     let collectors = await withTaskGroup(of: StreamCollector<Int>.self) { group in
         for _ in 0..<consumers {
             group.addTask { StreamCollector(stream()) }
@@ -130,30 +137,125 @@ private extension AsyncStream where Element: Collection, Element: Sendable {
     }
 }
 
-/// The streams' common rules for the three ports: live, never an equal list twice, and a first list
-/// no later list overtakes, with consumers subscribing while writes run. Made `.alone` in memory.
+/// The streams' common rules for the three ports, made `.alone` in memory.
+///
+/// The two-consumer scenarios are deterministic: consumer A subscribes and gets the current list;
+/// after a write consumer B subscribes and gets the list after that write as its first value; after a
+/// write that changes nothing either consumer lists and one that does, A has every list once in write
+/// order and B the lists from its first. They prove "the current list first, then later lists in order,
+/// never an equal list twice" for each port. They cannot prove that a first list is never overtaken by a
+/// write landing between a consumer's registration and its first yield: in the in-memory adapter the
+/// registration, the first read and the first yield are one critical section of the database lock, so
+/// no interleaving can be forced from a test without a hook inside that section, and a hook there would
+/// only test itself. That interleaving is what the stress scenarios try (20 consumers subscribing from
+/// their own tasks while 40 writes run on another, the writer yielding between writes); they pass on
+/// a correct adapter every time and catch an overtaking first list only when one happens in that run.
 struct StoredListStreamContractTests {
-    @Test("a consumer subscribing while words, sessions and bookmarks are written sees every list in write order", arguments: PortAdapter.allCases)
-    func firstListNeverOvertaken(_ adapter: PortAdapter) async throws {
+    @Test("words: a second consumer gets the current list first, then each later list once, in order", arguments: PortAdapter.allCases)
+    func wordsTwoConsumers(_ adapter: PortAdapter) async throws {
+        try await withPorts(adapter, .alone) { (p: Ports) async throws in
+            let a = StreamCollector(p.words.observeAll())
+            defer { a.stop() }
+            await a.waitFor(count: 1)
+            _ = try await p.words.insertIfAbsent(word("w1", savedAt: 1))
+            await a.waitFor(count: 2)
+
+            let b = StreamCollector(p.words.observeAll())
+            defer { b.stop() }
+            await b.waitFor(count: 1)
+            #expect(b.values.map { $0.map(\.word) } == [["w1"]], "the current list first")
+
+            _ = try await p.words.insertIfAbsent(word("w1", savedAt: 9))   // a duplicate: no row
+            _ = try await p.words.insertIfAbsent(word("w2", savedAt: 2))
+            await a.waitFor(count: 3)
+            await b.waitFor(count: 2)
+            #expect(a.values.map { $0.map(\.word) } == [[], ["w1"], ["w2", "w1"]])
+            #expect(b.values.map { $0.map(\.word) } == [["w1"], ["w2", "w1"]])
+        }
+    }
+
+    @Test("sessions: a second consumer gets the current list first, then each later list once, in order", arguments: PortAdapter.allCases)
+    func sessionsTwoConsumers(_ adapter: PortAdapter) async throws {
+        try await withPorts(adapter, .alone) { (p: Ports) async throws in
+            let a = StreamCollector(p.sessions.observeSessions(since: 1_000))
+            defer { a.stop() }
+            await a.waitFor(count: 1)
+            try await p.sessions.record(session(1_100))
+            await a.waitFor(count: 2)
+
+            let b = StreamCollector(p.sessions.observeSessions(since: 1_000))
+            defer { b.stop() }
+            await b.waitFor(count: 1)
+            #expect(b.values.map { $0.map(\.startedAt) } == [[1_100]], "the current list first")
+
+            try await p.sessions.record(session(500))   // outside the window
+            try await p.sessions.record(session(1_200))
+            await a.waitFor(count: 3)
+            await b.waitFor(count: 2)
+            #expect(a.values.map { $0.map(\.startedAt) } == [[], [1_100], [1_100, 1_200]])
+            #expect(b.values.map { $0.map(\.startedAt) } == [[1_100], [1_100, 1_200]])
+        }
+    }
+
+    @Test("bookmarks: a second consumer gets the current list first, then each later list once, in order", arguments: PortAdapter.allCases)
+    func bookmarksTwoConsumers(_ adapter: PortAdapter) async throws {
+        try await withPorts(adapter, .alone) { (p: Ports) async throws in
+            try await p.addBook("a")
+            try await p.addBook("b")
+            let a = StreamCollector(p.bookmarks.observeForBook("a"))
+            defer { a.stop() }
+            await a.waitFor(count: 1)
+            try await p.bookmarks.add("a", chapterIndex: 0, paragraphIndex: 1)
+            await a.waitFor(count: 2)
+
+            let b = StreamCollector(p.bookmarks.observeForBook("a"))
+            defer { b.stop() }
+            await b.waitFor(count: 1)
+            #expect(b.values.map { $0.map(\.paragraphIndex) } == [[1]], "the current list first")
+
+            try await p.bookmarks.add("a", chapterIndex: 0, paragraphIndex: 1)   // already there
+            try await p.bookmarks.add("b", chapterIndex: 0, paragraphIndex: 1)   // another book
+            try await p.bookmarks.add("a", chapterIndex: 0, paragraphIndex: 2)
+            await a.waitFor(count: 3)
+            await b.waitFor(count: 2)
+            #expect(a.values.map { $0.map(\.paragraphIndex) } == [[], [1], [1, 2]])
+            #expect(b.values.map { $0.map(\.paragraphIndex) } == [[1], [1, 2]])
+        }
+    }
+
+    // Stress scenarios (see the type's note).
+
+    @Test("words (stress): consumers subscribing while words are written see every list in write order", arguments: PortAdapter.allCases)
+    func wordsStress(_ adapter: PortAdapter) async throws {
+        try await withPorts(adapter, .alone) { (p: Ports) async throws in
+            let words = p.words
+            let streams = try await subscribeDuringWrites(
+                consumers: 20, writes: 40, stream: { words.observeAll().counts },
+                write: { i in _ = try await words.insertIfAbsent(word("w\(i)", savedAt: Int64(i))) })
+            await expectGrowing(streams, to: 40)
+        }
+    }
+
+    @Test("sessions (stress): consumers subscribing while sessions are recorded see every list in write order", arguments: PortAdapter.allCases)
+    func sessionsStress(_ adapter: PortAdapter) async throws {
+        try await withPorts(adapter, .alone) { (p: Ports) async throws in
+            let sessions = p.sessions
+            let streams = try await subscribeDuringWrites(
+                consumers: 20, writes: 40, stream: { sessions.observeSessions(since: 0).counts },
+                write: { i in try await sessions.record(session(Int64(i))) })
+            await expectGrowing(streams, to: 40)
+        }
+    }
+
+    @Test("bookmarks (stress): consumers subscribing while bookmarks are added see every list in write order", arguments: PortAdapter.allCases)
+    func bookmarksStress(_ adapter: PortAdapter) async throws {
         try await withPorts(adapter, .alone) { (p: Ports) async throws in
             try await p.addBook("b")
-            let (words, sessions, bookmarks) = (p.words, p.sessions, p.bookmarks)
-            let n = 40
-
-            let wordStreams = try await subscribeDuringWrites(
-                consumers: 20, writes: n, stream: { words.observeAll().counts },
-                write: { i in _ = try await words.insertIfAbsent(word("w\(i)", savedAt: Int64(i))) })
-            await expectGrowing(wordStreams, to: n)
-
-            let sessionStreams = try await subscribeDuringWrites(
-                consumers: 20, writes: n, stream: { sessions.observeSessions(since: 0).counts },
-                write: { i in try await sessions.record(session(Int64(i))) })
-            await expectGrowing(sessionStreams, to: n)
-
-            let bookmarkStreams = try await subscribeDuringWrites(
-                consumers: 20, writes: n, stream: { bookmarks.observeForBook("b").counts },
+            let bookmarks = p.bookmarks
+            let streams = try await subscribeDuringWrites(
+                consumers: 20, writes: 40, stream: { bookmarks.observeForBook("b").counts },
                 write: { i in try await bookmarks.add("b", chapterIndex: 0, paragraphIndex: i) })
-            await expectGrowing(bookmarkStreams, to: n)
+            await expectGrowing(streams, to: 40)
         }
     }
 }
@@ -357,6 +459,15 @@ struct BookmarkContractTests {
     }
 }
 
+/// The adapter's foreign-key failure: the fake's `ForeignKeyFailure`, GRDB's
+/// `SQLITE_CONSTRAINT_FOREIGNKEY`.
+private func isForeignKeyFailure(_ error: (any Error)?, _ adapter: PortAdapter) -> Bool {
+    switch adapter {
+    case .inMemory: error is ForeignKeyFailure
+    case .real: (error as? DatabaseError)?.extendedResultCode == .SQLITE_CONSTRAINT_FOREIGNKEY
+    }
+}
+
 /// The relations the schema's foreign keys keep between the library and the three ports. In memory
 /// they hold only among adapters made over one shared `InMemoryDatabase` (`.shared`); every scenario
 /// here needs it. The `notes` cascade is not run: no Core port holds notes.
@@ -407,8 +518,14 @@ struct RelationsContractTests {
     func missingBookRefused(_ adapter: PortAdapter) async throws {
         try await withPorts(adapter, .shared) { (p: Ports) async throws in
             try await p.addBook("a")
-            await #expect(throws: (any Error).self) { try await p.bookmarks.add("z", chapterIndex: 0, paragraphIndex: 0) }
-            await #expect(throws: (any Error).self) { _ = try await p.words.insertIfAbsent(word("w", bookUri: "z")) }
+            let bookmarkError = await #expect(throws: (any Error).self) {
+                try await p.bookmarks.add("z", chapterIndex: 0, paragraphIndex: 0)
+            }
+            let wordError = await #expect(throws: (any Error).self) {
+                _ = try await p.words.insertIfAbsent(word("w", bookUri: "z"))
+            }
+            #expect(isForeignKeyFailure(bookmarkError, adapter), "the foreign key refused it: \(String(describing: bookmarkError))")
+            #expect(isForeignKeyFailure(wordError, adapter), "the foreign key refused it: \(String(describing: wordError))")
             #expect(await current(p.bookmarks.observeForBook("z")).isEmpty)
             #expect(await current(p.words.observeAll()).isEmpty)
 
