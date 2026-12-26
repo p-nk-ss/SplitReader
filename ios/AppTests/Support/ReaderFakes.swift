@@ -1,5 +1,6 @@
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 @testable import Mirrolit
 
 /// Parses every `.epub` into the next of `results` (the last one repeats), counting the calls.

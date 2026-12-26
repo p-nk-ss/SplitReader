@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 private func http(_ status: Int, _ reason: String = "error") -> TranslationHTTPError {
     TranslationHTTPError(status: status, reason: reason)

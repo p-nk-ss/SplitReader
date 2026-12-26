@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// A port of `SweepOrphanBookFilesUseCaseTest.kt`.
 @Suite struct SweepOrphanBookFilesUseCaseTests {

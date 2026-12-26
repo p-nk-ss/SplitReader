@@ -1,7 +1,7 @@
-import CryptoKit
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 // A port of `fakes/LibraryFakes.kt` (and the per-book part of `FakeReadingPreferences.kt`). Every
 // fake records its calls in order and can fail on demand. State is behind a lock: the use cases
@@ -16,38 +16,6 @@ final class CallLog: @unchecked Sendable {
     var entries: [String] { lock.withLock { recorded } }
 }
 
-/// Holds a step until the test opens it (Kotlin: `CompletableDeferred.await()`). `reached` is set
-/// when the first caller arrives.
-final class Gate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var isOpen = false
-    private var arrived = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    var reached: Bool { lock.withLock { arrived } }
-
-    func wait() async {
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            let resumeNow = lock.withLock { () -> Bool in
-                arrived = true
-                if isOpen { return true }
-                waiters.append(c)
-                return false
-            }
-            if resumeNow { c.resume() }
-        }
-    }
-
-    func open() {
-        let toResume = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-            isOpen = true
-            defer { waiters = [] }
-            return waiters
-        }
-        toResume.forEach { $0.resume() }
-    }
-}
-
 /// Waits (bounded, about 2 s) until `condition` holds, yielding to the other tasks meanwhile; a
 /// timeout is recorded as an issue.
 func eventually(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
@@ -55,12 +23,6 @@ func eventually(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sour
         try? await Task.sleep(for: .milliseconds(1))
     }
     if !condition() { Issue.record("the condition never held", sourceLocation: sourceLocation) }
-}
-
-struct FakeFailure: Error, LocalizedError, Equatable {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
 }
 
 /// An in-memory library. A removed book is hidden from every read until it is saved again, as in
@@ -267,11 +229,6 @@ final class FakeBookContentKeys: BookContentKeys, @unchecked Sendable {
         guard let data = try? Data(contentsOf: file) else { return nil }
         return contentKey(data)
     }
-}
-
-/// The content key of `data`: what `FakeBookContentKeys` (and the real one) gives its file.
-func contentKey(_ data: Data) -> String {
-    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
 /// Book files on disk under `root` (a per-test temp dir): temps in `root/tmp`, owned copies in
@@ -512,35 +469,5 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
             _appearance = next
             for continuation in subscribers.values { continuation.yield(next) }
         }
-    }
-}
-
-/// The entitlement as a value with its subscribers.
-final class FakeEntitlement: EntitlementRepository, @unchecked Sendable {
-    private let lock = NSLock()
-    private var premium: Bool
-    private var subscribers: [UUID: AsyncStream<Bool>.Continuation] = [:]
-
-    init(premium: Bool = false) { self.premium = premium }
-
-    func isPremium() async -> Bool { lock.withLock { premium } }
-
-    func premiumUpdates() -> AsyncStream<Bool> {
-        let (stream, continuation) = AsyncStream.makeStream(of: Bool.self)
-        let id = UUID()
-        continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
-        lock.withLock {
-            subscribers[id] = continuation
-            continuation.yield(premium)
-        }
-        return stream
-    }
-
-    func setPremium(_ premium: Bool) {
-        let continuations = lock.withLock { () -> [AsyncStream<Bool>.Continuation] in
-            self.premium = premium
-            return Array(subscribers.values)
-        }
-        continuations.forEach { $0.yield(premium) }
     }
 }

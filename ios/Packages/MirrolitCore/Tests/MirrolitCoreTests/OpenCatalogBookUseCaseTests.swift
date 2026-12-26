@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// What one download call of `ScriptedCatalog` does.
 private enum DownloadStep {

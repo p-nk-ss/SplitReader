@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// The library's one lock: bodies run one at a time in arrival order, and a cancelled waiter is
 /// not dropped -- it runs in its turn and ends, so nothing behind it waits forever.

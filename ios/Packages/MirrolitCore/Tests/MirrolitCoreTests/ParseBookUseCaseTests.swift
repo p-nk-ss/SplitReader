@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ZIPFoundation
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// What a fake parser was asked, recorded across the `Sendable` boundary.
 private final class Received: @unchecked Sendable {

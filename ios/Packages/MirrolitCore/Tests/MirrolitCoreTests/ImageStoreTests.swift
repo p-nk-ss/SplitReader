@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// `ImageStore`: one case per `sniffExtension` branch (Kotlin has jpg / png / gif / webp and a jpg
 /// fallback -- no BMP or SVG branch), the final file name, and `stage` with and without `move`.

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// A port of `Fb2ParserOwnedFilesTest.kt`. FB2 books are re-parsed on every open, and a parse writes
 /// its cover/pictures to paths that are deterministic per book key -- the SAME files an owned book's

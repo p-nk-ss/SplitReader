@@ -1,5 +1,6 @@
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 @testable import Mirrolit
 
 /// A Gregorian calendar in UTC: the Words tests' injected calendar.

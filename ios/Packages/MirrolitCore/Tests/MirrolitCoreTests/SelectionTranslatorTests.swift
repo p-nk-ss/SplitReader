@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// Requests the test holds open. A held text's translate waits until the test answers it or its task
 /// is cancelled (Kotlin's `gates`, which a cancel interrupts); `finished` lists the held texts that

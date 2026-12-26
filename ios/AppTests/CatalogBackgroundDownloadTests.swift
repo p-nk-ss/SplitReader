@@ -1,5 +1,6 @@
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 import Testing
 import UIKit
 @testable import Mirrolit

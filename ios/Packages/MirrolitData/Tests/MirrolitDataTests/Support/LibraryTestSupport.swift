@@ -126,20 +126,6 @@ func libraryBook(
         filePath: path, coverPath: cover)
 }
 
-/// Records every non-fatal, in order.
-final class FakeCrashReporter: CrashReporter, @unchecked Sendable {
-    struct Call { let error: any Error; let message: String? }
-
-    private let lock = NSLock()
-    private var recorded: [Call] = []
-
-    var calls: [Call] { lock.withLock { recorded } }
-
-    func recordNonFatal(_ error: any Error, message: String?) {
-        lock.withLock { recorded.append(Call(error: error, message: message)) }
-    }
-}
-
 /// Which database a test runs on: in memory (`DatabaseQueue`) or the app's file-backed `DatabasePool`.
 enum Storage: String, CustomTestStringConvertible, CaseIterable, Sendable {
     case inMemory, file

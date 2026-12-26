@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// EPUBs are re-parsed on every open, and a parse writes its cover/pictures to paths that are
 /// deterministic per book key -- the SAME files an owned book's cover and chapter images point at.

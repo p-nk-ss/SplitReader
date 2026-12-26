@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// A call the test holds inside the repository: `arrived` opens when it starts, it returns once
 /// `release` is opened (Kotlin: `CompletableDeferred` gates).

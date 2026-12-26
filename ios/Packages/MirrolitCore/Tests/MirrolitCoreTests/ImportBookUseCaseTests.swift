@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// A parser that claims every file and parses it into a book titled after the source's name, or
 /// throws `failure`. Parses can be held at `gate`. With `log`, each parse appends "parse".

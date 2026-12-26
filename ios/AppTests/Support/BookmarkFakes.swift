@@ -1,5 +1,6 @@
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 @testable import Mirrolit
 
 /// An in-memory `BookmarkRepository` (after Data's `BookmarkRepositoryImpl`): `add` inserts only

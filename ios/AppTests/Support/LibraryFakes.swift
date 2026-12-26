@@ -1,43 +1,11 @@
-import CryptoKit
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 import Testing
 
 // Hand-written fakes of the Core ports for the view-model tests (after `fakes/LibraryFakes.kt` and
 // MirrolitCore's test fakes, which this target cannot import). State is behind a lock: the use
 // cases call the fakes from their own actors.
-
-/// Holds a step until the test opens it (Kotlin: `CompletableDeferred.await()`). `reached` is set
-/// when the first caller arrives.
-final class Gate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var isOpen = false
-    private var arrived = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    var reached: Bool { lock.withLock { arrived } }
-
-    func wait() async {
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            let resumeNow = lock.withLock { () -> Bool in
-                arrived = true
-                if isOpen { return true }
-                waiters.append(c)
-                return false
-            }
-            if resumeNow { c.resume() }
-        }
-    }
-
-    func open() {
-        let toResume = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-            isOpen = true
-            defer { waiters = [] }
-            return waiters
-        }
-        toResume.forEach { $0.resume() }
-    }
-}
 
 /// Waits (bounded, about 5 s) until `condition` holds, letting the other tasks run meanwhile; a
 /// timeout is recorded as an issue.
@@ -53,12 +21,6 @@ func eventually(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sour
 /// to land before the test looks.
 func settle(_ duration: Duration = .milliseconds(300)) async {
     try? await Task.sleep(for: duration)
-}
-
-struct FakeFailure: Error, LocalizedError, Equatable {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
 }
 
 /// An in-memory library; a removed book is hidden from every read until it is saved again. With
@@ -173,10 +135,6 @@ struct FakeBookContentKeys: BookContentKeys {
         guard let data = try? Data(contentsOf: file) else { return nil }
         return contentKey(data)
     }
-}
-
-func contentKey(_ data: Data) -> String {
-    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
 /// Book files on disk under `root` (a per-test temp dir): temps in `root/tmp`, owned copies in
@@ -320,53 +278,6 @@ final class FakeReadingPreferences: ReadingPreferences, @unchecked Sendable {
             _appearance = next
             for continuation in subscribers.values { continuation.yield(next) }
         }
-    }
-}
-
-/// The entitlement as a value with its subscribers: `setPremium` reaches every `premiumUpdates`.
-final class FakeEntitlement: EntitlementRepository, @unchecked Sendable {
-    private let lock = NSLock()
-    private var premium: Bool
-    private var subscribers: [UUID: AsyncStream<Bool>.Continuation] = [:]
-
-    init(premium: Bool = false) { self.premium = premium }
-
-    func isPremium() async -> Bool { lock.withLock { premium } }
-
-    func premiumUpdates() -> AsyncStream<Bool> {
-        let (stream, continuation) = AsyncStream.makeStream(of: Bool.self)
-        let id = UUID()
-        continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
-        lock.withLock {
-            subscribers[id] = continuation
-            continuation.yield(premium)
-        }
-        return stream
-    }
-
-    func setPremium(_ premium: Bool) {
-        let continuations = lock.withLock { () -> [AsyncStream<Bool>.Continuation] in
-            self.premium = premium
-            return Array(subscribers.values)
-        }
-        continuations.forEach { $0.yield(premium) }
-    }
-}
-
-/// Records every non-fatal, in order.
-final class FakeCrashReporter: CrashReporter, @unchecked Sendable {
-    struct Call {
-        let error: any Error
-        let message: String?
-    }
-
-    private let lock = NSLock()
-    private var recorded: [Call] = []
-
-    var calls: [Call] { lock.withLock { recorded } }
-
-    func recordNonFatal(_ error: any Error, message: String?) {
-        lock.withLock { recorded.append(Call(error: error, message: message)) }
     }
 }
 
