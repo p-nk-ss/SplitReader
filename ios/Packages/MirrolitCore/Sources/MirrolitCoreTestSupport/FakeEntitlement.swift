@@ -1,11 +1,21 @@
 import Foundation
 import MirrolitCore
 
-/// The entitlement as a value with its subscribers: `setPremium` reaches every `premiumUpdates`.
+/// The entitlement as a value with its subscribers, following `EntitlementRepositoryImpl`'s rules
+/// (its contract suite in Data's tests runs both): `premiumUpdates` gives the current value first,
+/// then only a change — never a value equal to the last it delivered — and `setPremium` reaches
+/// every stream. Every value is yielded under the lock that stores it, so two concurrent
+/// `setPremium` calls reach every consumer in the order they were stored (a consumer ends on the
+/// stored value).
 public final class FakeEntitlement: EntitlementRepository, @unchecked Sendable {
-    private let lock = NSLock()
+    private struct Subscriber {
+        let continuation: AsyncStream<Bool>.Continuation
+        var last: Bool
+    }
+
+    private let lock = NSRecursiveLock()
     private var premium: Bool
-    private var subscribers: [UUID: AsyncStream<Bool>.Continuation] = [:]
+    private var subscribers: [UUID: Subscriber] = [:]
 
     public init(premium: Bool = false) { self.premium = premium }
 
@@ -16,17 +26,19 @@ public final class FakeEntitlement: EntitlementRepository, @unchecked Sendable {
         let id = UUID()
         continuation.onTermination = { [weak self] _ in self?.lock.withLock { _ = self?.subscribers.removeValue(forKey: id) } }
         lock.withLock {
-            subscribers[id] = continuation
+            subscribers[id] = Subscriber(continuation: continuation, last: premium)
             continuation.yield(premium)
         }
         return stream
     }
 
     public func setPremium(_ premium: Bool) {
-        let continuations = lock.withLock { () -> [AsyncStream<Bool>.Continuation] in
+        lock.withLock {
             self.premium = premium
-            return Array(subscribers.values)
+            for (id, subscriber) in subscribers where subscriber.last != premium {
+                subscribers[id]?.last = premium
+                subscriber.continuation.yield(premium)
+            }
         }
-        continuations.forEach { $0.yield(premium) }
     }
 }

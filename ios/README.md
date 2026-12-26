@@ -120,6 +120,12 @@ the smoke test has its own scheme, `MirrolitUITests`. Simulators are named, neve
 BergamotKit simulator slice is arm64 only, so an x86_64 build does not link. Any installed iOS 26.5 simulator works
 (`xcrun simctl list devices available`). Build output goes to `ios/build` (gitignored).
 
+The Debug build that `xcodebuild test` makes for `MirrolitTests` embeds `MirrolitCore`, SwiftSoup and
+ZIPFoundation as dynamic frameworks in `Mirrolit.app/Frameworks`, because the app and its test bundle
+both link products of the MirrolitCore package (`MirrolitCore`, and `MirrolitCoreTestSupport` for the
+tests); the test bundle links the app's one copy and holds none of its own. A Release build is
+unchanged: MirrolitCore is linked statically and the test-support library is not in the app.
+
 ## The app's data
 
 Everything the app keeps lives in its own container; nothing outside it is ever written or

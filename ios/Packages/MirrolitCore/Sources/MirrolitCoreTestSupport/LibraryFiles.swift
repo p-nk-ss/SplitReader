@@ -1,8 +1,9 @@
 import Foundation
 import MirrolitCore
 
-/// Keys by content (the SHA-256 of the file, as the real one); nil when the file cannot be read or
-/// `unreadable` is set. Records the files read.
+/// Keys by content (the SHA-256 of the file, 64 lower-case hex characters, as the real one); nil when
+/// the file cannot be read, when the reading task is cancelled (the real one checks before every
+/// read) or when `unreadable` is set. Records the files read.
 public final class FakeBookContentKeys: BookContentKeys, @unchecked Sendable {
     private let lock = NSLock()
     private var _reads: [URL] = []
@@ -31,15 +32,25 @@ public final class FakeBookContentKeys: BookContentKeys, @unchecked Sendable {
             await withTaskCancellationHandler { await gate.wait() } onCancel: { gate.open() }
             if Task.isCancelled { return nil }
         }
-        if unreadable { return nil }
+        if unreadable || Task.isCancelled { return nil }
         guard let data = try? Data(contentsOf: file) else { return nil }
         return contentKey(data)
     }
 }
 
 /// Book files on disk under `root` (a per-test temp dir): temps in `root/tmp`, owned copies in
-/// `root/books/<key>.<ext>`. Without a root only `deleteFor` and `sweepOrphans` work (they record).
-/// `sweepOrphans` only records (it deletes nothing). With `log`, `deleteFor` appends `"files <uri>"`.
+/// `root/books/<key>.<ext>`, following `AppPrivateBookFiles`' rules a test can see through the port
+/// (its contract suite in Data's tests runs both): an adopted copy is dated `now`; adopting a key that has a copy keeps (and re-dates) that copy and deletes the temp;
+/// `sweepOrphans` deletes the owned copies of books not in the list that are older than an hour
+/// (`StagedFiles.STALE_TEMP_MILLIS`) by `now`, and records every sweep.
+///
+/// Not modelled: covers and pictures (the fake stores none; the real sweep and `deleteFor` take
+/// them, a book's files all or none), the sweep of stale import temps, a key that is not a content
+/// key (the real one finds nothing and refuses to adopt it), a folder or link given to
+/// `copyIncoming`, cancellation of a copy.
+///
+/// Without a root only `deleteFor` and `sweepOrphans` work (they record). With `log`, `deleteFor`
+/// appends `"files <uri>"`.
 public final class FakeBookFiles: BookFiles, @unchecked Sendable {
     private let lock = NSLock()
     private let root: URL?
@@ -55,9 +66,17 @@ public final class FakeBookFiles: BookFiles, @unchecked Sendable {
     private var _failCopy: (any Error)?
     private var _adoptions: [Adoption] = []
 
-    public init(root: URL? = nil, log: CallLog? = nil) {
+    private let now: @Sendable () -> Date
+
+    /// `now`: the clock that dates copies and judges a sweep's age (the real one's `now`).
+    public init(root: URL? = nil, log: CallLog? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
         self.root = root
         self.log = log
+        self.now = now
+    }
+
+    private func markFresh(_ file: URL) {
+        try? FileManager.default.setAttributes([.modificationDate: now()], ofItemAtPath: file.path)
     }
 
     /// Books whose files `deleteFor` deleted, in order.
@@ -145,10 +164,12 @@ public final class FakeBookFiles: BookFiles, @unchecked Sendable {
         if let existing = await bookFile(for: key) {
             lock.withLock { _adoptions.append(Adoption(key: key, keptExisting: true)) }
             try? FileManager.default.removeItem(at: temp)
+            markFresh(existing)
             return existing
         }
         lock.withLock { _adoptions.append(Adoption(key: key, keptExisting: false)) }
         try FileManager.default.moveItem(at: temp, to: target)
+        markFresh(target)
         return target
     }
 
@@ -173,5 +194,16 @@ public final class FakeBookFiles: BookFiles, @unchecked Sendable {
     public func sweepOrphans(_ libraryUris: [String]) async {
         if failSweep { return }
         lock.withLock { _sweeps.append(libraryUris) }
+        guard root != nil else { return }
+        let library = Set(libraryUris)
+        let nowMillis = Int64((now().timeIntervalSince1970 * 1000).rounded(.down))
+        for name in names(in: booksDir) {
+            guard let dot = name.firstIndex(of: "."), !library.contains(String(name[..<dot])) else { continue }
+            let file = booksDir.appendingPathComponent(name)
+            let modified = (try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? nil
+            guard let modified else { continue }
+            let age = nowMillis - Int64((modified.timeIntervalSince1970 * 1000).rounded(.down))
+            if age > StagedFiles.STALE_TEMP_MILLIS { try? FileManager.default.removeItem(at: file) }
+        }
     }
 }

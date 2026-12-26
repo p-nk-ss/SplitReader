@@ -94,6 +94,7 @@ struct BookLibraryContractTests {
         try await withLibrary(adapter) { s in
             let stream = StreamCollector(s.library.getAllBooks())
             defer { stream.stop() }
+            await stream.waitFor(count: 1)
             try await s.library.saveBook(book("a"))
             try await s.library.saveBook(book("b"))
             try await s.library.removeBook("a")
@@ -158,6 +159,7 @@ struct BookLibraryContractTests {
         try await withLibrary(adapter) { s in
             let first = StreamCollector(s.library.getAllBooks())
             defer { first.stop() }
+            await first.waitFor(count: 1)
             try await s.library.saveBook(book("a"))
             try await s.library.saveBook(book("b"))
             await first.waitFor(count: 3)
@@ -180,15 +182,17 @@ struct BookLibraryContractTests {
         try await withLibrary(adapter) { s in
             let stream = StreamCollector(s.library.getAllBooks())
             defer { stream.stop() }
+            await stream.waitFor(count: 1)
             try await s.library.saveBook(book("a"))
             try await s.library.saveBook(book("b"))
             try await s.library.saveBook(book("c"))
-            try await s.library.touchBook("a")
-            try await s.library.removeBook("b")
+            try await s.library.touchBook("b")
+            try await s.library.removeBook("c")
             await stream.waitFor(count: 6)
 
+            // Most recently opened first is [b, a]; insertion order would be [a, b].
             let read = try await s.library.allBooks()
-            #expect(uris(read) == ["a", "c"])
+            #expect(uris(read) == ["b", "a"])
             #expect(stream.values.last == read)
         }
     }
