@@ -38,14 +38,3 @@ final class FakeTransport: HTTPTransport, Sendable {
     }
 }
 
-/// Keys held in memory (the Keychain store is Task 3's).
-final class FakeKeyStore: TranslatorKeyStore, Sendable {
-    private let keys: Mutex<[TranslationProvider: String]>
-
-    init(_ keys: [TranslationProvider: String] = [:]) {
-        self.keys = Mutex(keys)
-    }
-
-    func getKey(_ p: TranslationProvider) -> String? { keys.withLock { $0[p] } }
-    func setKey(_ p: TranslationProvider, _ value: String?) { keys.withLock { $0[p] = value } }
-}

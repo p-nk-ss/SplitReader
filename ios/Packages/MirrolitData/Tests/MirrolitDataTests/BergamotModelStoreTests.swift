@@ -742,8 +742,8 @@ struct BergamotModelStoreTests {
     }
 
     /// Pauses the first scan that runs after this call, after it scanned and before it publishes.
-    static func pauseFirstScan(_ s: BergamotModelStore) -> Gate {
-        let gate = Gate()
+    static func pauseFirstScan(_ s: BergamotModelStore) -> ReachGate {
+        let gate = ReachGate()
         let first = Mutex(true)
         s.hooks.withLock {
             $0.afterScan = {

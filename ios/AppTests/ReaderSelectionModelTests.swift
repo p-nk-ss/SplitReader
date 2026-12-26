@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 import Testing
 @testable import Mirrolit
 

@@ -1,5 +1,6 @@
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 import Testing
 @testable import Mirrolit
 
@@ -125,7 +126,8 @@ struct ReaderBookmarksTests {
         await toggle.value
         #expect(!bookmarks.isWriting)
         #expect(repository.calls == [.add(uri, 1, 2), .remove(uri, 0, 4)])
-        await eventually { bookmarks.bookmarks == [bookmark(2, 1, 2)] }
+        // The add's row: the next id at (1, 2); its createdAt is the repository's clock.
+        await eventually { bookmarks.bookmarks.map { "\($0.id) \($0.bookUri) \($0.chapterIndex) \($0.paragraphIndex)" } == ["2 \(uri) 1 2"] }
     }
 
     @Test("the list's × on a paragraph that is no longer bookmarked removes and never adds")

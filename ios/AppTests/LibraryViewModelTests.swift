@@ -1,5 +1,6 @@
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 import Testing
 @testable import Mirrolit
 
@@ -438,7 +439,8 @@ struct LibraryViewModelTests {
         h.preferences.markFinished(key(1))
         h.preferences.saveProgress(key(2), 0.3)
         h.preferences.saveExcerpt(key(4), "It was") // started, at 0%
-        for n in 1...4 { library.put(key(n), title: "B\(n)") }
+        // Saved B4 first, B1 last: the library is most recently opened first, so it shows B1 … B4.
+        for n in (1...4).reversed() { library.put(key(n), title: "B\(n)") }
         let vm = h.viewModel
         await eventually { vm.books.count == 4 }
 

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// SaveWordUseCaseTest.kt, plus the context cut, the (word, source language) key and a failed write.
 /// The use case has no translator: it stores the translation the popup already shows.

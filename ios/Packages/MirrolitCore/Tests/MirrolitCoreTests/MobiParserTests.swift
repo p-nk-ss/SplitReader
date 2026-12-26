@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// Swift-only `MobiParser` cases no Kotlin test file covers: the failure messages of the fixtures,
 /// truncated files, hostile headers and a fuzz run. Every expected outcome is what the Kotlin code

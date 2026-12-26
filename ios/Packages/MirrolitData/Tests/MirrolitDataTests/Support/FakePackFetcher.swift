@@ -18,7 +18,7 @@ final class FakePackFetcher: PackFetcher {
         var modelOnce: Data?
         var urls: [String] = []
         var offsets: [Int64] = []
-        var pauses: [(suffix: String, chunk: Int, gate: Gate)] = []
+        var pauses: [(suffix: String, chunk: Int, gate: ReachGate)] = []
         var hooks: [(suffix: String, chunk: Int, action: @Sendable () -> Void)] = []
         /// Thrown, one per call and in order, by the next fetches of a URL ending with the key.
         var failures: [String: [any Error]] = [:]
@@ -50,8 +50,8 @@ final class FakePackFetcher: PackFetcher {
 
     /// The next fetch of a URL ending with `suffix` waits before handing over chunk `chunk` until the
     /// returned gate opens (once); after the gate it checks its task's cancellation.
-    func pause(_ suffix: String, atChunk chunk: Int) -> Gate {
-        let gate = Gate()
+    func pause(_ suffix: String, atChunk chunk: Int) -> ReachGate {
+        let gate = ReachGate()
         state.withLock { $0.pauses.append((suffix, chunk, gate)) }
         return gate
     }
@@ -85,8 +85,8 @@ final class FakePackFetcher: PackFetcher {
         var chunk = 0
         while index < body.count {
             let count = min(Self.chunkSize, body.count - index)
-            let (gate, action, cut) = state.withLock { state -> (Gate?, (@Sendable () -> Void)?, Bool) in
-                var gate: Gate?
+            let (gate, action, cut) = state.withLock { state -> (ReachGate?, (@Sendable () -> Void)?, Bool) in
+                var gate: ReachGate?
                 if let i = state.pauses.firstIndex(where: { key.hasSuffix($0.suffix) && $0.chunk == chunk }) {
                     gate = state.pauses.remove(at: i).gate
                 }
@@ -116,7 +116,7 @@ final class FakePackFetcher: PackFetcher {
 }
 
 /// A one-shot gate: `reach()` suspends until `open()`; `reached()` waits until someone is at it.
-final class Gate: Sendable {
+final class ReachGate: Sendable {
     private struct State {
         var isOpen = false
         var isReached = false

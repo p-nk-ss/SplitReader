@@ -24,6 +24,12 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift"),
             ]
         ),
-        .testTarget(name: "MirrolitDataTests", dependencies: ["MirrolitData"]),
+        .testTarget(
+            name: "MirrolitDataTests",
+            dependencies: [
+                "MirrolitData",
+                .product(name: "MirrolitCoreTestSupport", package: "MirrolitCore"),
+            ]
+        ),
     ]
 )

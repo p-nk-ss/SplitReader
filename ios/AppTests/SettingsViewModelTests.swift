@@ -1,5 +1,6 @@
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 import MirrolitData
 import Synchronization
 import Testing

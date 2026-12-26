@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// A port of `AddBookToLibraryUseCaseTest.kt`. Guards the free-tier chokepoint: the single place
 /// that decides whether a book may be added. The rules under test:

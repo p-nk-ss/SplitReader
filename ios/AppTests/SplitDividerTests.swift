@@ -1,4 +1,5 @@
 import MirrolitCore
+import MirrolitCoreTestSupport
 import Testing
 import UIKit
 import UIKit.UIGestureRecognizerSubclass

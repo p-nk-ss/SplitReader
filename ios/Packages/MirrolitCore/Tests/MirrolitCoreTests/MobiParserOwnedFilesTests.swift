@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// A port of `MobiParserOwnedFilesTest.kt`. MOBIs are re-parsed on every open, and the cover goes to
 /// `filesDir/covers/<stableId(key)>.<ext>` -- the SAME file an owned book's cover is. A failed or

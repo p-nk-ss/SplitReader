@@ -246,7 +246,7 @@ import Testing
             let file = try epub(dir, chapter(1, "a.png"), chapter(2, "a.png"), chapter(3, "a.png"))
             let images = try EpubFixtures.environment(dir).filesDir.appendingPathComponent("images", isDirectory: true)
             let hash = stableId(file.absoluteString)
-            let temps = Counter()
+            let temps = ClosureValue()
             let parser = EpubParser(afterPictures: {
                 let names = (try? FileManager.default.contentsOfDirectory(atPath: images.path)) ?? []
                 temps.set(names.filter { $0.hasPrefix(hash) && $0.kotlinContains(".part-") }.count)
@@ -295,7 +295,7 @@ import Testing
 }
 
 /// A value set from a `@Sendable` closure and read after it ran.
-final class Counter: @unchecked Sendable {
+final class ClosureValue: @unchecked Sendable {
     private let lock = NSLock()
     private var stored = -1
     var value: Int { lock.withLock { stored } }

@@ -40,18 +40,4 @@ func withTempDir<T>(_ body: (URL) async throws -> T) async throws -> T {
     return try await body(url)
 }
 
-/// A crash reporter that records every call.
-final class FakeCrashReporter: CrashReporter, @unchecked Sendable {
-    struct Call { let error: any Error; let message: String? }
-
-    private let lock = NSLock()
-    private var recorded: [Call] = []
-
-    var calls: [Call] { lock.withLock { recorded } }
-
-    func recordNonFatal(_ error: any Error, message: String?) {
-        lock.withLock { recorded.append(Call(error: error, message: message)) }
-    }
-}
-
 // `scalarsEqual` (text and lists of texts) is MirrolitCore's own (Parser/Util/ExactText.swift).

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// Parses a book with the Swift parsers and turns the result into a `GoldenBook`, as the Kotlin
 /// `GoldenExporter` (app/src/test/.../golden/GoldenExporter.kt) does for `golden/*.json`.

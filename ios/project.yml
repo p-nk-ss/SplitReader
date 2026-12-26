@@ -119,6 +119,9 @@ targets:
       - path: AppTests
     dependencies:
       - target: Mirrolit
+      # The shared test fakes; the app target must never list it.
+      - package: MirrolitCore
+        product: MirrolitCoreTestSupport
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.mirrolit.app.dev.tests

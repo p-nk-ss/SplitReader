@@ -1,5 +1,6 @@
 import Foundation
 import MirrolitCore
+import MirrolitCoreTestSupport
 @testable import Mirrolit
 
 /// A `LibraryViewModel` over the fakes, in a per-test temp folder (removed by `close`). The real

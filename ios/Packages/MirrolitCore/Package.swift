@@ -6,6 +6,9 @@ let package = Package(
     platforms: [.iOS(.v26), .macOS(.v15)],
     products: [
         .library(name: "MirrolitCore", targets: ["MirrolitCore"]),
+        // The in-memory adapters of Core's ports and the small tools the three test targets share
+        // (Core's, Data's and the app's unit tests). Never a dependency of the app target.
+        .library(name: "MirrolitCoreTestSupport", targets: ["MirrolitCoreTestSupport"]),
     ],
     dependencies: [
         .package(url: "https://github.com/scinfu/SwiftSoup.git", exact: "2.14.5"),
@@ -21,10 +24,13 @@ let package = Package(
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
             ]
         ),
+        // Imports Foundation, CryptoKit and MirrolitCore only: no Testing, UIKit, SwiftUI or GRDB.
+        .target(name: "MirrolitCoreTestSupport", dependencies: ["MirrolitCore"]),
         .testTarget(
             name: "MirrolitCoreTests",
             dependencies: [
                 "MirrolitCore",
+                "MirrolitCoreTestSupport",
                 // Tests build EPUBs (zip archives) with it.
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
             ],

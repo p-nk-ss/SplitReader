@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// What one download call of `ScriptedCatalog` does.
 private enum DownloadStep {
@@ -62,18 +63,6 @@ private final class ScriptedCatalog: CatalogRepository, @unchecked Sendable {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: file)
     }
-}
-
-/// `CatalogDownloads` in memory.
-private final class FakeCatalogDownloads: CatalogDownloads, @unchecked Sendable {
-    private let lock = NSLock()
-    private var keys: [String: String] = [:]
-
-    func libraryKey(of book: CatalogBook) -> String? { lock.withLock { keys[book.listKey] } }
-    func remember(_ libraryKey: String, for book: CatalogBook) { lock.withLock { keys[book.listKey] = libraryKey } }
-
-    /// Forgets everything: a memory that never heard of the book.
-    func forgetAll() { lock.withLock { keys = [:] } }
 }
 
 /// The real EPUB parser, recording the display name each parse was given.

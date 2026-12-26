@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// `TranslatorSettingsImplTest.kt`: the cases that survive "Differs from Android" 3 under their
 /// Kotlin names (ML Kit's stand-in for "some other provider" is Quick Translate), plus the iOS rules:

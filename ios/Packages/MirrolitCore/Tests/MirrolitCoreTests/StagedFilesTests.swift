@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// Port of `StagedFilesTest`, plus the temp-name, `isLiveTemp` and `sweepStale` rules.
 @Suite struct StagedFilesTests {

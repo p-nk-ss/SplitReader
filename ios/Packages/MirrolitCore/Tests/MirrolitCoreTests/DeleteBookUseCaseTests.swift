@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import MirrolitCore
+import MirrolitCoreTestSupport
 
 /// A port of `DeleteBookUseCaseTest.kt`. A delete keeps what the reader made in the book -- place,
 /// progress, bookmarks, notes -- unless the reader asks to delete that too; the book leaves the

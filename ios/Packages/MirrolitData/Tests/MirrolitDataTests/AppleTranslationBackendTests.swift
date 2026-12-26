@@ -111,7 +111,7 @@ struct AppleTranslationBackendMappingTests {
     /// must not leave "Translating…" for ever. Past the list's deadline it reads as unsupported.
     @Test("a status query that does not answer within the list deadline reads as unsupported")
     func statusTimeLimit() async {
-        let never = Gate()
+        let never = ReachGate()
         let asked = Mutex<[Duration]>([])
         let late = await AppleTranslationBackend.boundedStatus(
             sleep: { limit in asked.withLock { $0.append(limit) } },  // the limit passes at once
