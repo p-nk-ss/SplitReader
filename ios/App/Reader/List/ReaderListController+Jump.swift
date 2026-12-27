@@ -124,8 +124,6 @@ struct ReaderListPlace {
 extension ReaderListController {
     nonisolated static let jumpPasses = 6
     static let holdSeconds: TimeInterval = 10
-    /// The position's debounce (`ReaderListReports.positionDelay`).
-    static let reportDelay = ReaderListReports.positionDelay
     /// Off by no more than this, the list is at its target.
     static let holdTolerance: CGFloat = 0.25
     /// The most hold corrections in one turn of the run loop.
@@ -602,9 +600,9 @@ extension ReaderListController {
             position: top.position, range: visibleRange(), bookEnd: settling ? nil : bookEndView())
     }
 
-    /// Reports the place on top now (the reader is leaving, spec D1): if the list can observe, that
-    /// top unless it is the one last reported; otherwise the position waiting, if any. The range
-    /// and the end of the book are not flushed.
+    /// Reports the place on top now, within the call (spec D1; the owner's `ReaderListFlush`, or the
+    /// list's own going): if the list can observe, that top unless it is the one last reported;
+    /// otherwise the position waiting, if any. The range and the end of the book are not flushed.
     func flushPosition() {
         reports.flush(observe())
     }

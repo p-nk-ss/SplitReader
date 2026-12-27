@@ -109,3 +109,31 @@ func plainBook(chapters: Int = 3, paragraphs: Int = 10) -> Book {
         (title: "Chapter title \(c)", paragraphs: (0..<paragraphs).map { "c\(c)p\($0)" }, images: [])
     })
 }
+
+/// A list for a view model's `listFlush` (which holds it weakly: the test keeps it): counts the
+/// flushes and, as the real one, reports `place` within the flush when it is not the last reported.
+@MainActor
+final class FakeReaderList: ReaderPlaceReporting {
+    private(set) var flushes = 0
+    /// What is on top now.
+    var place: ReadingPosition?
+    private var reported: ReadingPosition?
+    private let onPosition: @MainActor (ReadingPosition) -> Void
+
+    init(onPosition: @escaping @MainActor (ReadingPosition) -> Void = { _ in }) {
+        self.onPosition = onPosition
+    }
+
+    /// Attached to `viewModel`, reporting to it as `ReaderScreen` wires it.
+    convenience init(for viewModel: ReaderViewModel) {
+        self.init { [weak viewModel] in viewModel?.onReadingPositionChanged($0) }
+        viewModel.listFlush.attach(self)
+    }
+
+    func flushPosition() {
+        flushes += 1
+        guard let place, place != reported else { return }
+        reported = place
+        onPosition(place)
+    }
+}

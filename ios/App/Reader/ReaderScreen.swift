@@ -5,7 +5,7 @@ import SwiftUI
 /// navigation bar, drawn in the reading palette. Loading shows a spinner and Back, a failure its message and
 /// "Go back", a book the row list with the top bar and the footer laid over it (they never resize
 /// the list). Leaving the screen or the app going to the background makes the list report its
-/// place at once (`ReaderViewModel.flushToken`). `onLeave` runs when the screen goes and again after
+/// place at once (`ReaderViewModel.listFlush`). `onLeave` runs when the screen goes and again after
 /// every save that arrives later (`ReaderViewModel.hidden`): the Library re-reads its cards whatever
 /// the order.
 /// Another `uri` makes another view model; the old book's list goes, reporting its place to the old
@@ -115,7 +115,7 @@ private struct ReaderReady: View {
                 OriginalLanguage.code(translatable: $0.translatable, source: $0.source, detection: $0.detection)
             },
             pendingJump: viewModel.pendingJump,
-            startsAtTop: viewModel.startsAtTop, flushToken: viewModel.flushToken,
+            startsAtTop: viewModel.startsAtTop, flush: viewModel.listFlush,
             onJumpConsumed: { viewModel.consumePendingJump() },
             onPositionChanged: { viewModel.onReadingPositionChanged($0) },
             onBookEndChanged: { viewModel.bookEndChanged($0) },

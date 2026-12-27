@@ -18,6 +18,26 @@ _Avoid_: scroll position, item index, anchor, current paragraph
 A Reading position the reader saved on purpose. It always opens at the start of its paragraph.
 _Avoid_: mark, saved position
 
+**Jump**:
+A move of the text to a place the app chose: the saved Reading position when a book opens, a chapter, a Bookmark, or the same place after the layout changed. The reader's own scrolling is never a Jump.
+_Avoid_: scroll to, navigation, seek
+
+**Hold**:
+The time after a Jump during which its target is kept at the top of the screen while the text around it settles. It ends when the reader scrolls, when another Jump replaces it, or after 10 seconds.
+_Avoid_: lock, pin, freeze
+
+**Visible range**:
+The first and the last paragraph at least partly on screen. It decides what is translated next; it is never saved.
+_Avoid_: viewport, visible items
+
+**End of book**:
+The state of having scrolled to the last line of the book. It lasts until the reader scrolls back from there, and a smaller screen area alone does not end it. Reaching it shows 100 % and marks the book finished; leaving it does not undo "finished".
+_Avoid_: bottom, last page
+
+**Flush**:
+Reporting the Reading position on screen at once instead of shortly after scrolling stops: when the reader leaves the book or the app, and when the Bookmarks open.
+_Avoid_: sync, force save
+
 ### Library
 
 **Removed book**:

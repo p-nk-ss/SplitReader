@@ -8,7 +8,7 @@ import UIKit
 /// safe area, so the viewport's top is the content offset. A tap anywhere on it calls `onTap` once.
 /// Where the list is (jumps, holding a place, the end of the book) is `ReaderListController+Jump`.
 @MainActor
-final class ReaderListController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
+final class ReaderListController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, ReaderPlaceReporting {
     static let endPadding: CGFloat = 48
     static let estimatedRowHeight: CGFloat = 160
 
