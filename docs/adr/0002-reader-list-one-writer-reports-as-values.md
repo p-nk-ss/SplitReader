@@ -12,5 +12,5 @@ A Jump stays a value the list picks up at SwiftUI's next update (`pendingJump`):
 ## Consequences
 
 - A reporting rule is tested as values with a manual clock; tests with a real list keep the wiring and what the list observes.
-- While a Jump waits for the list, a Flush reports nothing: the open reader's place is already the Jump's target, and the list still shows the place being left.
+- While a Jump waits for the list, the open reader asks for no Flush: its place is already the Jump's target, and the list still shows the place being left. A list taken off the screen before it picked the Jump up still reports the place it shows.
 - A Flush covers the Reading position only. The Visible range and the End of book keep their own timing.
