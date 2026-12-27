@@ -15,14 +15,25 @@ struct ReaderListReportsTests {
         var positions: [ReadingPosition] = []
         var ranges: [VisibleRange] = []
         var bookEnds: [Bool] = []
+        /// The callbacks in the order they ran.
+        var order: [String] = []
     }
 
     init() {
         reports = ReaderListReports(clock: clock)
         let log = log
-        reports.onPosition = { log.positions.append($0) }
-        reports.onRange = { log.ranges.append($0) }
-        reports.onBookEnd = { log.bookEnds.append($0) }
+        reports.onPosition = {
+            log.positions.append($0)
+            log.order.append("position")
+        }
+        reports.onRange = {
+            log.ranges.append($0)
+            log.order.append("range")
+        }
+        reports.onBookEnd = {
+            log.bookEnds.append($0)
+            log.order.append("bookEnd")
+        }
     }
 
     private static func p(_ paragraph: Int, _ offset: Int = 0) -> ReadingPosition {
@@ -312,5 +323,54 @@ struct ReaderListReportsTests {
         clock.advance(1)
         #expect(log.positions == [Self.p(4), Self.p(4)])
         #expect(log.ranges == [Self.r(5, 10)])
+    }
+
+    // MARK: Order and re-entry
+
+    @Test("one observation reports the range, then the end of the book; a flush reports the position after them")
+    func callbackOrder() {
+        reports.jumped()
+        see(Self.p(4), range: Self.r(4, 9), bookEnd: Self.atEnd)
+        #expect(log.order == ["range", "bookEnd"])
+
+        log.order = []
+        reports.jumped()
+        reports.flush(ReaderListObservation(position: Self.p(3), range: Self.r(3, 8), bookEnd: Self.notAtEnd))
+        #expect(log.order == ["range", "bookEnd", "position"])
+    }
+
+    /// The owner may flush, or make the list observe again, from inside any callback: all of a
+    /// report's state is written before its callback runs.
+    @Test("a callback that observes and flushes the same place again from inside itself reports nothing twice")
+    func reentry() {
+        let seen = ReaderListObservation(position: Self.p(4), range: Self.r(4, 9), bookEnd: Self.atEnd)
+        let (reports, log) = (reports, log)
+        var again = 6  // bounded: a report repeated from inside itself would never end
+        func reenter() {
+            guard again > 0 else { return }
+            again -= 1
+            reports.observe(seen)
+            reports.flush(seen)
+        }
+        let (onPosition, onRange, onBookEnd) = (reports.onPosition, reports.onRange, reports.onBookEnd)
+        reports.onPosition = {
+            onPosition?($0)
+            reenter()
+        }
+        reports.onRange = {
+            onRange?($0)
+            reenter()
+        }
+        reports.onBookEnd = {
+            onBookEnd?($0)
+            reenter()
+        }
+        reports.jumped()
+        reports.flush(seen)
+        clock.advance(1)
+        #expect(log.positions == [Self.p(4)])
+        #expect(log.ranges == [Self.r(4, 9)])
+        #expect(log.bookEnds == [true])
+        #expect(again < 6, "precondition: a callback did re-enter")
     }
 }

@@ -212,10 +212,11 @@ extension ReaderListController {
         place.holdTimer?.cancel()
         place.queueRetry?.cancel()
         place = ReaderListPlace(jumpPasses: place.jumpPasses)
-        reports.reset()
         // The count of selection gestures starts again at 0: a gesture held across the change must not
         // release a later gesture's hold when it ends (`+Selection`).
         forgetSelectionGestures()
+        // Last: it may call the owner (the old book's end is off), which finds the list's own state settled.
+        reports.reset()
     }
 
     /// Starts the list at the top of the book (the saved place is the book's start): reports begin.
