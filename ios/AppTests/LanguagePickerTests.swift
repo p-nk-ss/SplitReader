@@ -204,37 +204,24 @@ struct LanguagePickerTests {
     @Test("opening the language picker checks the model once")
     func opensChecksOnce() async throws {
         var checks = 0
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
         let host = UIHostingController(rootView: LanguagePickerSheet(
             tab: .target, detection: .supported(.english), chosenSource: nil, target: .russian, provider: .bergamot,
             modelStatus: .unknown,
             palette: ReaderPalette.of(.PAPER), onSelectSource: { _ in }, onSelectTarget: { _ in },
             onOpen: { checks += 1 }))
-        window.rootViewController = host
-        window.isHidden = false  // shown, not made key over the host app's window
-        defer { window.isHidden = true; window.rootViewController = nil }
-        // Until the sheet's task has run, with a generous limit (no fixed wait).
-        for _ in 0..<2_000 where checks == 0 {
-            window.layoutIfNeeded()
-            try? await Task.sleep(for: .milliseconds(5))
+        try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
+            // Until the sheet's task has run, with a generous limit (no fixed wait).
+            await tree.pump(until: { checks > 0 }, passes: 2_000)
+            #expect(checks == 1)
+            tree.window.frame = CGRect(origin: .zero, size: CGSize(width: 852, height: 393))
+            await tree.pump(passes: 10)
+            #expect(checks == 1)
         }
-        #expect(checks == 1)
-        window.frame = CGRect(origin: .zero, size: CGSize(width: 852, height: 393))
-        for _ in 0..<10 {
-            window.layoutIfNeeded()
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(checks == 1)
     }
 
     @Test("the picker asks again when the translator that answers changes while it is open, not on other changes")
     func checksAgainWhenAnsweringChanges() async throws {
         var checks = 0
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
         func sheet(_ provider: TranslationProvider, _ status: ReaderTranslationModel.ModelStatus,
                    fallbackFrom: TranslationProvider?) -> LanguagePickerSheet {
             LanguagePickerSheet(
@@ -244,28 +231,21 @@ struct LanguagePickerTests {
                 onOpen: { checks += 1 })
         }
         let host = UIHostingController(rootView: sheet(.system, .unknown, fallbackFrom: nil))
-        window.rootViewController = host
-        window.isHidden = false
-        defer { window.isHidden = true; window.rootViewController = nil }
-        func settle(until count: Int) async {
-            for _ in 0..<2_000 where checks < count {
-                window.layoutIfNeeded()
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-            for _ in 0..<10 {
-                window.layoutIfNeeded()
-                try? await Task.sleep(for: .milliseconds(5))
-            }
+        try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
+            // Each step: until the count asked for (bounded: about 10 s), then ten more passes.
+            await tree.pump(until: { checks >= 1 }, passes: 2_000)
+            await tree.pump(passes: 10)
+            #expect(checks == 1)
+
+            host.rootView = sheet(.system, .notDownloaded, fallbackFrom: nil)  // its own answer arrives
+            await tree.pump(until: { checks >= 2 }, passes: 2_000)
+            await tree.pump(passes: 10)
+            #expect(checks == 1, "a new state is no reason to ask again")
+
+            host.rootView = sheet(.bergamot, .unknown, fallbackFrom: .system)  // the fallback starts
+            await tree.pump(until: { checks >= 2 }, passes: 2_000)
+            await tree.pump(passes: 10)
+            #expect(checks == 2)
         }
-        await settle(until: 1)
-        #expect(checks == 1)
-
-        host.rootView = sheet(.system, .notDownloaded, fallbackFrom: nil)  // its own answer arrives
-        await settle(until: 2)
-        #expect(checks == 1, "a new state is no reason to ask again")
-
-        host.rootView = sheet(.bergamot, .unknown, fallbackFrom: .system)  // the fallback starts
-        await settle(until: 2)
-        #expect(checks == 2)
     }
 }

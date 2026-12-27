@@ -127,22 +127,14 @@ struct ApiKeySheetTests {
     private func withHostedField(
         existing: Bool, provider: TranslationProvider = .deepl, _ body: (UITextField) async throws -> Void
     ) async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 393, height: 800)
         let sheet = ApiKeySheet(
             provider: provider, existing: existing, storedSecondary: "", palette: ReaderPalette.of(.PAPER),
             onSave: { _, _ in }, onClear: {}, onCancel: {})
-        window.rootViewController = UIHostingController(rootView: sheet)
-        window.isHidden = false
-        defer { window.isHidden = true; window.rootViewController = nil }
-        var field: UITextField?
-        for _ in 0..<200 where field == nil {
-            window.layoutIfNeeded()
-            field = Self.textFields(in: window).first { $0.isSecureTextEntry }
-            if field == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        try await HostedTree.host(UIHostingController(rootView: sheet), size: CGSize(width: 393, height: 800)) { tree in
+            @MainActor func secureField() -> UITextField? { Self.textFields(in: tree.window).first { $0.isSecureTextEntry } }
+            await tree.pump(until: { secureField() != nil }, passes: 200)
+            try await body(try #require(secureField(), "no secure field drawn"))
         }
-        try await body(try #require(field, "no secure field drawn"))
     }
 
     private static func textFields(in view: UIView) -> [UITextField] {

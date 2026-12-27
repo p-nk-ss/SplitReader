@@ -83,9 +83,6 @@ struct ReaderScreenTests {
         var speeches: [String: FakeSpeechSynthesizer] = [:]
         var oldSpeechBeforeNewBook: [FakeSpeechSynthesizer.Call]?
 
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
         let host = UIHostingController(rootView: PushedHost(model: model, live: live) { uri in
             model.made.append(uri)
             if uri == "book-b" { oldSpeechBeforeNewBook = speeches["book-a"]?.calls }
@@ -97,43 +94,36 @@ struct ReaderScreenTests {
                 makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
                 appActivity: FakeAppActivity())
         })
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
 
-        func settle() async {
-            for _ in 0..<20 {
-                window.layoutIfNeeded()
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-        }
         func shownTitle() -> String? { Self.controller(in: host)?.content.book.title }
 
-        model.opened = "book-a"
-        for _ in 0..<100 where shownTitle() == nil { await settle() }
-        #expect(shownTitle() == "book-a")
-        try #require(Self.navigation(host)?.viewControllers.count == 2, "precondition: the reader is pushed")
-        let list = try #require(Self.controller(in: host))
-        list.scrollViewWillBeginDragging(list.collectionView)
-        list.collectionView.contentOffset.y += 600
-        await settle()
-        let seen = list.currentPosition()
-        #expect(seen != .START)
-        try #require(speeches["book-a"]?.calls == [], "precondition: nothing stopped the speech yet")
+        try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
+            model.opened = "book-a"
+            for _ in 0..<100 where shownTitle() == nil { await tree.pump(passes: 20) }
+            #expect(shownTitle() == "book-a")
+            try #require(Self.navigation(host)?.viewControllers.count == 2, "precondition: the reader is pushed")
+            let list = try #require(Self.controller(in: host))
+            list.scrollViewWillBeginDragging(list.collectionView)
+            list.collectionView.contentOffset.y += 600
+            await tree.pump(passes: 20)
+            let seen = list.currentPosition()
+            #expect(seen != .START)
+            try #require(speeches["book-a"]?.calls == [], "precondition: nothing stopped the speech yet")
 
-        model.opened = "book-b"
-        for _ in 0..<100 where shownTitle() != "book-b" { await settle() }
+            model.opened = "book-b"
+            for _ in 0..<100 where shownTitle() != "book-b" { await tree.pump(passes: 20) }
 
-        #expect(model.made == ["book-a", "book-b"])
-        #expect(shownTitle() == "book-b")
-        #expect(preferences.getReadingPosition("book-a") == seen)
-        #expect(preferences.getReadingPosition("book-b") == .START)
-        #expect(model.left >= 1)  // the old book's screen part went: the Library hears of it
-        // The old book's speech was cut before the new book's view model was made: by the same
-        // ReaderScreen's `.task(id:)` (its `viewModel` state kept A). A rebuilt screen (seen with
-        // `.id(uri)` on it) makes B first and stops A only in the old screen's `onDisappear`.
-        #expect(oldSpeechBeforeNewBook == [.stop])
-        #expect(speeches["book-b"]?.calls == [])
+            #expect(model.made == ["book-a", "book-b"])
+            #expect(shownTitle() == "book-b")
+            #expect(preferences.getReadingPosition("book-a") == seen)
+            #expect(preferences.getReadingPosition("book-b") == .START)
+            #expect(model.left >= 1)  // the old book's screen part went: the Library hears of it
+            // The old book's speech was cut before the new book's view model was made: by the same
+            // ReaderScreen's `.task(id:)` (its `viewModel` state kept A). A rebuilt screen (seen with
+            // `.id(uri)` on it) makes B first and stops A only in the old screen's `onDisappear`.
+            #expect(oldSpeechBeforeNewBook == [.stop])
+            #expect(speeches["book-b"]?.calls == [])
+        }
     }
 
     @Test("the shown book follows its bookmarks before any sheet opens: the stored list arrives, and a change after it")
@@ -156,9 +146,6 @@ struct ReaderScreenTests {
         repository.seed([bookmark(1, 0, 3, uri: "book-a")])
         var made: ReaderViewModel?
 
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
         let host = UIHostingController(rootView: Host(model: Model(), live: live) { uri in
             let model = ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
@@ -168,27 +155,20 @@ struct ReaderScreenTests {
             made = model
             return model
         })
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
 
-        func settle() async {
-            for _ in 0..<20 {
-                window.layoutIfNeeded()
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-        }
         func shown() -> Bool { Self.controller(in: host) != nil }
 
-        for _ in 0..<100 where !shown() { await settle() }
-        #expect(shown())
-        let bookmarks = try #require(made?.bookmarks)
-        for _ in 0..<100 where bookmarks.bookmarks.isEmpty { await settle() }
-        #expect(bookmarks.bookmarks == [bookmark(1, 0, 3, uri: "book-a")])
+        try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
+            for _ in 0..<100 where !shown() { await tree.pump(passes: 20) }
+            #expect(shown())
+            let bookmarks = try #require(made?.bookmarks)
+            for _ in 0..<100 where bookmarks.bookmarks.isEmpty { await tree.pump(passes: 20) }
+            #expect(bookmarks.bookmarks == [bookmark(1, 0, 3, uri: "book-a")])
 
-        repository.seed([bookmark(1, 0, 3, uri: "book-a"), bookmark(2, 0, 7, uri: "book-a")])
-        for _ in 0..<100 where bookmarks.bookmarks.count < 2 { await settle() }
-        #expect(bookmarks.bookmarks == [bookmark(1, 0, 3, uri: "book-a"), bookmark(2, 0, 7, uri: "book-a")])
+            repository.seed([bookmark(1, 0, 3, uri: "book-a"), bookmark(2, 0, 7, uri: "book-a")])
+            for _ in 0..<100 where bookmarks.bookmarks.count < 2 { await tree.pump(passes: 20) }
+            #expect(bookmarks.bookmarks == [bookmark(1, 0, 3, uri: "book-a"), bookmark(2, 0, 7, uri: "book-a")])
+        }
     }
 
     @Test("opening the Bookmarks sheet reports the place the list shows at once, not 300 ms later")
@@ -237,10 +217,7 @@ struct ReaderScreenTests {
             try #require(shown != .START, "the list moved (shown != START)")
             let scrolled = Date()
             _ = button.node.accessibilityActivate()
-            for _ in 0..<6 {
-                tree.window.layoutIfNeeded()
-                try? await Task.sleep(for: .milliseconds(5))
-            }
+            await tree.pump(passes: 6)
             let elapsed = Date().timeIntervalSince(scrolled)
             try #require(elapsed < ReaderListController.reportDelay, "checked \(elapsed) s after the scroll")
             #expect(viewModel.position == shown, "the place the list shows, at once: \(viewModel.position), shown \(shown)")
@@ -295,9 +272,6 @@ struct ReaderScreenTests {
         var model: ReaderViewModel?
         let synthesizer = FakeSpeechSynthesizer()
 
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: ReaderListHarness.phone)
         let host = UIHostingController(rootView: StackHost(stack: stack, live: live) { uri in
             let made = ReaderViewModel(
                 uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
@@ -307,32 +281,25 @@ struct ReaderScreenTests {
             model = made
             return made
         })
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
 
-        func settle() async {
-            for _ in 0..<20 {
-                window.layoutIfNeeded()
-                try? await Task.sleep(for: .milliseconds(5))
+        try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
+
+            for _ in 0..<100 where !parser.started { await tree.pump(passes: 20) }
+            #expect(parser.started)
+            try #require(synthesizer.calls == [], "precondition: nothing stopped the speech yet")
+
+            // What the loading screen's Back does (`dismiss`): the reader leaves the stack.
+            stack.path.removeAll()
+            for _ in 0..<100 where !parser.cancelled { await tree.pump(passes: 20) }
+            #expect(parser.cancelled, "the parse still runs after the reader left")
+            // Leaving while the book loads cuts the reader's speech too.
+            for _ in 0..<100 where synthesizer.calls.isEmpty { await tree.pump(passes: 20) }
+            #expect(synthesizer.calls == [.stop])
+            // The cancelled load changed nothing: no failure shown, no book, no jump (a later open loads again).
+            guard case .loading = model?.state else {
+                Issue.record("the state changed: \(String(describing: model?.state))")
+                return
             }
-        }
-
-        for _ in 0..<100 where !parser.started { await settle() }
-        #expect(parser.started)
-        try #require(synthesizer.calls == [], "precondition: nothing stopped the speech yet")
-
-        // What the loading screen's Back does (`dismiss`): the reader leaves the stack.
-        stack.path.removeAll()
-        for _ in 0..<100 where !parser.cancelled { await settle() }
-        #expect(parser.cancelled, "the parse still runs after the reader left")
-        // Leaving while the book loads cuts the reader's speech too.
-        for _ in 0..<100 where synthesizer.calls.isEmpty { await settle() }
-        #expect(synthesizer.calls == [.stop])
-        // The cancelled load changed nothing: no failure shown, no book, no jump (a later open loads again).
-        guard case .loading = model?.state else {
-            Issue.record("the state changed: \(String(describing: model?.state))")
-            return
         }
     }
 
