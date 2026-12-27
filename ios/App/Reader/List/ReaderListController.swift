@@ -82,10 +82,14 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
     private var heightStyle: HeightStyle
     /// The list size the rows were last laid out for; a different one re-jumps to the place.
     private(set) var laidOutSize: CGSize = .zero
-    /// The time source of the hold's deadline and of the position reports' debounce.
+    /// The time source of the hold's deadline, of the reports' debounces and of the row queue's retry.
     let clock: any ReaderListClock
-    /// Where the list is: the jump's hold, the reports, the end of book (`+Jump`).
+    /// Where the list is and how it writes its offset: the place decided, the jump's hold, the row
+    /// queue, the last place seen (`+Jump`).
     var place = ReaderListPlace()
+    /// What the list reports outward — the position, the visible range, the end of the book — from
+    /// the observations `+Jump` makes (`ReaderListReports`).
+    let reports: ReaderListReports
 
     /// Everything a cached height depends on besides the row, the width and what the row's own
     /// translation column draws (the cells' `heightVariant`).
@@ -133,8 +137,13 @@ final class ReaderListController: UIViewController, UICollectionViewDataSource, 
         self.sourceLanguage = sourceLanguage
         self.pictures = pictures
         self.clock = clock
+        reports = ReaderListReports(clock: clock)
         heightStyle = HeightStyle(content, appearance, translation, sourceLanguage, nil)
         super.init(nibName: nil, bundle: nil)
+        // The owner's callbacks are read when a report is made (`ReaderList` sets them on every update).
+        reports.onPosition = { [weak self] in self?.onPositionChanged?($0) }
+        reports.onRange = { [weak self] in self?.onVisibleRange?($0.first, $0.last) }
+        reports.onBookEnd = { [weak self] in self?.onBookEndChanged?($0) }
     }
 
     @available(*, unavailable)

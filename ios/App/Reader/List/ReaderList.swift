@@ -16,6 +16,8 @@ import SwiftUI
 /// calls `onWordPressed` unless `wordHighlightEnabled` is false; a handle's moves call
 /// `onSelectionDrag` and its release (or cancel) `onSelectionDragEnd`. `chromeFrames` are the frames
 /// (window coordinates) of the reader's chrome over the list: a touch there never reaches the list.
+/// `clock` is the list's time source, read once when the controller is made (nil: the system's
+/// clock; tests pass a manual one).
 struct ReaderList: UIViewControllerRepresentable {
     let content: ReaderContent
     let appearance: ReadingAppearance
@@ -38,6 +40,7 @@ struct ReaderList: UIViewControllerRepresentable {
     let onSelectionDragEnd: () -> Void
     let chromeFrames: [CGRect]
     var onTap: () -> Void
+    var clock: (any ReaderListClock)?
 
     final class Coordinator {
         var content: ReaderContent?
@@ -52,7 +55,8 @@ struct ReaderList: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> ReaderListController {
         let controller = ReaderListController(
-            content: content, appearance: appearance, translation: translation, sourceLanguage: sourceLanguage)
+            content: content, appearance: appearance, translation: translation, sourceLanguage: sourceLanguage,
+            clock: clock ?? SystemReaderListClock())
         context.coordinator.content = content
         context.coordinator.appearance = appearance
         context.coordinator.flushToken = flushToken

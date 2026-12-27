@@ -5,7 +5,9 @@ import UIKit
 @testable import Mirrolit
 
 /// `ReaderList` in a SwiftUI host: one controller, a pending jump passed once and consumed, the hold
-/// outliving the update that clears it, a flush token.
+/// outliving the update that clears it, a flush token, the clock it is given. Tests of the position's
+/// reports pass a manual clock: no debounce elapses unless the test advances it, so a report is the
+/// flush's.
 @MainActor
 struct ReaderListRepresentableTests {
     @Observable
@@ -35,6 +37,7 @@ struct ReaderListRepresentableTests {
     struct Host: View {
         let model: Model
         let content: ReaderContent
+        var clock: (any ReaderListClock)?
 
         var body: some View {
             if model.shown { list }
@@ -54,7 +57,8 @@ struct ReaderListRepresentableTests {
                 onVisibleRange: { _, _ in model.ranges += 1 }, onDownload: { model.downloads.append($0) },
                 selection: model.selection, wordHighlightEnabled: model.wordHighlight,
                 onWordPressed: { model.pressed.append([$0, $1, $2]) }, onSelectionDrag: { model.drags.append([$0, $1]) },
-                onSelectionDragEnd: { model.dragEnds += 1 }, chromeFrames: model.chromeFrames, onTap: { model.taps += 1 })
+                onSelectionDragEnd: { model.dragEnds += 1 }, chromeFrames: model.chromeFrames, onTap: { model.taps += 1 },
+                clock: clock)
         }
     }
 
@@ -70,7 +74,7 @@ struct ReaderListRepresentableTests {
         defer { files.close() }
         let content = await ReaderContent.make(book: generatedBook(files: files), showIllustrations: true, sizes: PictureSizes())
         let model = Model()
-        let host = UIHostingController(rootView: Host(model: model, content: content))
+        let host = UIHostingController(rootView: Host(model: model, content: content, clock: ManualClock()))
 
         try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
             await tree.pump(passes: 20)
@@ -96,9 +100,10 @@ struct ReaderListRepresentableTests {
             list.scrollViewWillBeginDragging(list.collectionView)
             list.collectionView.contentOffset.y += 200
             await tree.pump(passes: 20)
+            #expect(model.positions.isEmpty, "no time passed on the list's clock: nothing reported yet")
             model.flush += 1
             await tree.pump(passes: 20)
-            #expect(model.positions.last == list.currentPosition())
+            #expect(model.positions == [list.currentPosition()])
             #expect(model.positions.last != target)
         }
     }
@@ -109,7 +114,7 @@ struct ReaderListRepresentableTests {
         defer { files.close() }
         let content = await ReaderContent.make(book: generatedBook(files: files), showIllustrations: true, sizes: PictureSizes())
         let model = Model()
-        let host = UIHostingController(rootView: Host(model: model, content: content))
+        let host = UIHostingController(rootView: Host(model: model, content: content, clock: ManualClock()))
 
         try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
             await tree.pump(passes: 20)
@@ -140,10 +145,11 @@ struct ReaderListRepresentableTests {
         let otherContent = await ReaderContent.make(book: other, showIllustrations: true, sizes: PictureSizes())
         let model = Model()
         model.startsAtTop = true
-        let host = UIHostingController(rootView: Host(model: model, content: content))
+        let host = UIHostingController(rootView: Host(model: model, content: content, clock: ManualClock()))
 
         try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
             await tree.pump(passes: 20)
+            #expect(model.positions.isEmpty)
             model.flush += 1
             await tree.pump(passes: 20)
             #expect(model.positions == [.START])
@@ -153,6 +159,31 @@ struct ReaderListRepresentableTests {
             model.flush += 1
             await tree.pump(passes: 20)
             #expect(model.positions == [.START, .START])
+        }
+    }
+
+    @Test("the list's reports run on the clock it is given (spec D3b)")
+    func clockReachesList() async throws {
+        let book = makeBook([("One", prose(60), [])])
+        let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        let model = Model()
+        model.startsAtTop = true
+        let clock = ManualClock()
+        let host = UIHostingController(rootView: Host(model: model, content: content, clock: clock))
+
+        try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
+            await tree.pump(passes: 20)
+            let list = try #require(Self.controller(in: host))
+            #expect(model.positions.isEmpty)
+            clock.advance(ReaderListReports.positionDelay)
+            #expect(model.positions == [.START])
+
+            list.scrollViewWillBeginDragging(list.collectionView)
+            list.collectionView.contentOffset.y += 300
+            await tree.pump(passes: 20)
+            #expect(model.positions == [.START])
+            clock.advance(ReaderListReports.positionDelay)
+            #expect(model.positions == [.START, list.currentPosition()])
         }
     }
 
