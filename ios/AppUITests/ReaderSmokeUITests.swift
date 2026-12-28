@@ -18,8 +18,10 @@ import XCTest
 /// `LibrarySmokeUITests`).
 @MainActor
 final class ReaderSmokeUITests: XCTestCase {
-    private let novel = "The River Crossing" // en-novel.epub: chapters of 42, 8, 60, then 19 × 8 paragraphs
-    private let novelChapters = 22
+    private let novel = "The River Crossing" // en-novel.epub
+    /// en-novel.epub's paragraphs, chapter by chapter.
+    private static let novelChapterSizes = [42, 8, 60] + Array(repeating: 8, count: 19)
+    private var novelChapters: Int { Self.novelChapterSizes.count }
     private let shortBook = "A Short Crossing" // short-novel.epub
     /// short-novel.epub's last paragraph (one chapter of 30).
     private let shortBookLastParagraph = 29
@@ -63,6 +65,9 @@ final class ReaderSmokeUITests: XCTestCase {
 
         // 8, first half. The bars hide by themselves 3.5 s after they show; then one tap shows them
         // and the next (well inside the 3.5 s) hides them, and they stay hidden: one toggle per tap.
+        // This is the UI tests' one wall-clock check of the bars' timer. What holds the bars (a sheet,
+        // the word bubble, a persistent failure, the needs-download card) is proved on a manual clock
+        // by `ReaderViewModelLifecycleTests` and `ReaderChromeTests`.
         XCTAssertTrue(waitForAbsence(back(app), timeout: 6), "the bars hide by themselves")
         screenshot(app, "paper-nobars")
         // Without the bars the failure is the compact pill (both forms carry `translation_retry`
@@ -609,9 +614,6 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(translatorRow(app, "bergamot").isSelected, "Offline HQ is selected")
         XCTAssertFalse(translatorRow(app, "quick_translate").isSelected, "… and only it")
         screenshot(app, "translator-picker")
-        // c. The bars do not hide while the picker is open (their 3.5 s are paused).
-        Thread.sleep(forTimeInterval: 5)
-        XCTAssertTrue(back(app).exists, "the bars stay while the picker is open")
 
         // 2. Quick Translate: the picker closes by itself (d); the paragraph on top becomes the canned
         // text, and the place did not move.
@@ -646,10 +648,6 @@ final class ReaderSmokeUITests: XCTestCase {
         // the tree, so this is the place the search can reach them.
         assertNothingShows(app, "bad", "the persistent failure")
         screenshot(app, "translator-invalid-key")
-        // The bars do not hide by themselves while the persistent failure's card shows (past their
-        // 3.5 s).
-        Thread.sleep(forTimeInterval: 5)
-        XCTAssertTrue(back(app).exists, "the bars stay while the persistent failure's card shows")
         app.buttons["translation_switch"].firstMatch.tap()
         XCTAssertTrue(translatorRow(app, "deepl").isThere(within: 5), "Switch translator opens the picker")
         XCTAssertTrue(translatorRow(app, "deepl").isSelected, "DeepL is current")
@@ -693,9 +691,6 @@ final class ReaderSmokeUITests: XCTestCase {
         let needs = "System translation needs the English and German languages — tap Download"
         XCTAssertTrue(app.staticTexts[needs].isThere(within: 5), "the needs-download card: \(needs)")
         screenshot(app, "translator-system-download")
-        // The bars do not hide by themselves while the needs-download card shows (past their 3.5 s).
-        Thread.sleep(forTimeInterval: 5)
-        XCTAssertTrue(back(app).exists, "the bars stay while the needs-download card shows")
         app.buttons["translation_system_download"].tap()
         XCTAssertTrue(waitUntil(timeout: 30) { topTranslation.label == "[SYSTEM] \(original)" },
                       "System's text on top: \(topTranslation.label.prefix(80))")
@@ -892,12 +887,9 @@ final class ReaderSmokeUITests: XCTestCase {
         }
         XCTAssertEqual(settledPosition(app), beforeChromeDrag, "a drag that starts on the top bar does not scroll the list")
 
-        // The bars do not hide while the bubble is open; a tap on its text and Close leave them; they
-        // hide 3.5 s after it closed.
+        // Bars shown: a tap on the bubble's text and Close leave them.
         showBars(app)
         pressWord(app, wordTarget(app))
-        Thread.sleep(forTimeInterval: 5)
-        XCTAssertTrue(back(app).exists, "the bars stay while the bubble is open")
         selected.tap()
         Thread.sleep(forTimeInterval: 1)
         XCTAssertTrue(popup.exists, "a tap on the bubble keeps it (bars shown)")
@@ -907,8 +899,6 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(waitForAbsence(popup, timeout: 3), "Close closes the bubble (bars shown)")
         Thread.sleep(forTimeInterval: max(0, 2 - Date().timeIntervalSince(closed)))
         XCTAssertTrue(back(app).exists, "Close leaves the bars shown")
-        XCTAssertTrue(waitForAbsence(back(app), timeout: 4.5), "the bars hide by themselves after the bubble closed")
-        print("ReaderSmokeUITests.wordPopup: the bars hid \(String(format: "%.1f", Date().timeIntervalSince(closed))) s after Close")
 
         // Bars shown: a tap on the list closes the bubble and leaves the bars; the next tap hides them.
         showBars(app)
@@ -1185,8 +1175,8 @@ final class ReaderSmokeUITests: XCTestCase {
     /// the real synthesizer over a silent output, whose last utterance is the Debug-only `debug_speech`
     /// element's value ("<voice>|<rate>|<pitch>|<text>|speaking" or "…|stopped"). German has no voice
     /// (`-debugSpeechNoVoice de`). Settings' section order and sliders, Test voice's no-voice notice,
-    /// Listen in the bubble at the rate set, the stops on leaving the reader and going to the
-    /// background, Pronounce in Words. Existence, labels and values only: no frames, no sizes.
+    /// Listen in the bubble, the stops on leaving the reader and going to the background, Pronounce in
+    /// Words. Existence, labels and values only: no frames, no sizes.
     func testReadAloud() throws {
         guard let packs = ProcessInfo.processInfo.environment["BERGAMOT_PACKS"], !packs.isEmpty else {
             throw XCTSkip("testReadAloud needs the en→de pack: TEST_RUNNER_BERGAMOT_PACKS=<repo>/ios/tools/bergamot/packs")
@@ -1194,12 +1184,9 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: "\(packs)/ende/model.bin"), "no en→de pack in \(packs)")
         XCUIDevice.shared.orientation = .portrait
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
-        // On the iPad the synthesized slider drag stops short of the end (×1.98 seen): the rate is set at
-        // launch there instead (`-debugTtsRate`), and only the phone drags the slider.
-        let pad = UIDevice.current.userInterfaceIdiom == .pad
         let app = launch(
             ["-debugFreshData", "-debugImport", books("en-novel.epub"), "-debugTarget", "de", "-debugTranslators",
-             "-debugSpeech", "-debugSpeechNoVoice", "de"] + (pad ? ["-debugTtsRate", "2.0"] : []),
+             "-debugSpeech", "-debugSpeechNoVoice", "de"],
             packs: packs)
         waitForCards(app, [novel])
         let probe = element(app, "debug_speech")
@@ -1216,7 +1203,7 @@ final class ReaderSmokeUITests: XCTestCase {
         let rateSlider = app.sliders["settings_tts_rate"]
         let rateValue = { rateSlider.value as? String ?? "-" }
         XCTAssertEqual(rateSlider.label, "Speech rate")
-        XCTAssertEqual(rateValue(), pad ? "×2.00" : "×1.00", pad ? "the rate set at launch" : "the default rate")
+        XCTAssertEqual(rateValue(), "×1.00", "the default rate")
         XCTAssertEqual(app.sliders["settings_tts_pitch"].value as? String, "×1.00", "the default pitch")
         // The tree holds the rows on screen only: Read aloud and About after short drags down (until
         // About is in the tree), then Storage and Read aloud after short drags back up.
@@ -1232,18 +1219,13 @@ final class ReaderSmokeUITests: XCTestCase {
         }
         XCTAssertEqual(Array(settingsHeaders(app).prefix(2)), ["storage", "read aloud"], "Read aloud below Storage")
         scrollSettings(app, to: testVoice)
-        var rate = 0.0
-        if pad {
-            rate = Double(rateValue().dropFirst()) ?? 0
-            XCTAssertEqual(rateValue(), "×2.00", "the rate from -debugTtsRate")
-        } else {
-            rateSlider.adjust(toNormalizedSliderPosition: 1.0)
-            // Moved to its end the slider reads ×2.00 on the iPhone.
-            XCTAssertTrue(waitUntil(timeout: 3) {
-                rate = Double(rateValue().dropFirst()) ?? 0
-                return rate >= 1.9
-            }, "the rate slider moved near its end: \(rateValue())")
-        }
+        // A real drag moves the slider and its value. How far is not checked: the synthesized drag to the
+        // end stops short of it by a varying amount (×1.98 seen on the iPad, ×1.14 on the iPhone under load).
+        // That Listen speaks at the rate set here is `AppContainerTests`' "the speech rate set in
+        // Settings is the rate the open reader's Listen speaks with".
+        rateSlider.adjust(toNormalizedSliderPosition: 1.0)
+        XCTAssertTrue(waitUntil(timeout: 3) { (Double(rateValue().dropFirst()) ?? 0) > 1 },
+                      "a drag moves the rate slider: \(rateValue())")
         print("ReaderSmokeUITests.readAloud: rate \(rateValue())")
         testVoice.tap()
         XCTAssertTrue(
@@ -1251,7 +1233,7 @@ final class ReaderSmokeUITests: XCTestCase {
             "Test voice speaks the target, German: no voice")
         XCTAssertEqual(speechNow(app), "", "… and nothing is spoken")
 
-        // 2. Listen: the selected original, in English, at the rate set; the bubble stays.
+        // 2. Listen: the selected original, in English; the bubble stays.
         app.buttons["Library"].firstMatch.tap()
         openTranslated(app)
         let popup = element(app, "reader_word_popup")
@@ -1260,15 +1242,10 @@ final class ReaderSmokeUITests: XCTestCase {
         print("ReaderSmokeUITests.readAloud: \"\(w)\"")
         XCTAssertTrue(listen.exists, "the bubble has Listen")
         listen.tap()
-        // The utterance's rate is 0.5 × the stored rate (at most 1.00). The label rounds the stored
-        // value to 0.005 and the probe its own to 0.005, so they agree within 0.0025 + 0.005.
-        let expected = min(0.5 * rate, 1.0)
         XCTAssertTrue(waitUntil(timeout: 3) {
-            let parts = self.speechNow(app).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 5, let spoken = Double(parts[1]) else { return false }
-            return parts[0] == "debug.en" && abs(spoken - expected) <= 0.0075 && parts[2] == "1.00"
-                && parts[3] == w && parts[4] == "speaking"
-        }, "Listen speaks \"\(w)\" in English at about \(expected): \(speechNow(app))")
+            let now = self.speechNow(app)
+            return now.hasPrefix("debug.en|") && now.hasSuffix("|1.00|\(w)|speaking")
+        }, "Listen speaks \"\(w)\" in English: \(speechNow(app))")
         XCTAssertTrue(popup.exists, "the bubble stays after Listen")
 
         // 3. The stops: leaving the reader, then the app going to the background.
@@ -1323,11 +1300,6 @@ final class ReaderSmokeUITests: XCTestCase {
     /// The `debug_speech` probe's value now ("" before the first utterance).
     private func speechNow(_ app: XCUIApplication) -> String {
         snapshotElements(app) { $0 == "debug_speech" }["debug_speech"]?.value ?? "-"
-    }
-
-    /// Whether the probe reads `value` within 3 s.
-    private func speechReads(_ app: XCUIApplication, _ value: String) -> Bool {
-        waitUntil(timeout: 3) { self.speechNow(app) == value }
     }
 
     /// Whether the probe's value ends with `suffix` within 3 s.
@@ -1599,11 +1571,9 @@ final class ReaderSmokeUITests: XCTestCase {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(firstRow.value as? String, preview, "the preview: the paragraph's first 80 characters, trimmed")
 
-        // 3. Longer than the bars' 3.5 s with the sheet open (the one wall-clock wait: the bars' real
-        // timer is under test): the sheet paused them, so they show when it closes.
-        Thread.sleep(forTimeInterval: 5)
+        // 3. Closed again: the bars still show, and the button is filled.
         closeBookmarks(app)
-        XCTAssertTrue(back(app).exists, "the sheet paused the bars: they still show when it closes")
+        XCTAssertTrue(back(app).exists, "the bars still show when the sheet closes")
         XCTAssertEqual(bookmarkValue(app), "Bookmarked", "the paragraph on top is bookmarked")
 
         // 4. A second bookmark in chapter 3, listed below the first.
@@ -2302,8 +2272,7 @@ final class ReaderSmokeUITests: XCTestCase {
 
     /// en-novel's paragraphs before chapter `c`, plus `p`.
     private func paragraphOrdinal(_ place: Place) -> Int {
-        let sizes = [42, 8, 60] + Array(repeating: 8, count: 19)
-        return sizes.prefix(place.chapter).reduce(0, +) + place.paragraph
+        Self.novelChapterSizes.prefix(place.chapter).reduce(0, +) + place.paragraph
     }
 
     private func probe(_ app: XCUIApplication) -> XCUIElement { element(app, "reader_position") }
@@ -2450,8 +2419,7 @@ final class ReaderSmokeUITests: XCTestCase {
             place = settledPosition(app)
             bottom = element(app, "original_\(place.chapter)_\(place.paragraph)").frame.maxY - topOfList(app)
         }
-        let sizes = [42, 8, 60] + Array(repeating: 8, count: 19)
-        let next = place.paragraph + 1 < sizes[place.chapter] ? (place.chapter, place.paragraph + 1) : (place.chapter + 1, 0)
+        let next = place.paragraph + 1 < Self.novelChapterSizes[place.chapter] ? (place.chapter, place.paragraph + 1) : (place.chapter + 1, 0)
         let nextText = element(app, "original_\(next.0)_\(next.1)")
         XCTAssertTrue(nextText.isThere(within: 5), "the next paragraph is laid out")
         let expected = nextText.label
@@ -2535,7 +2503,7 @@ final class ReaderSmokeUITests: XCTestCase {
     }
 
     /// Sets the Display sheet's switch `id` (labelled `name`) on or off.
-    private func setSwitch(_ app: XCUIApplication, _ id: String, _ name: String, on: Bool, settle: Bool = true) {
+    private func setSwitch(_ app: XCUIApplication, _ id: String, _ name: String, on: Bool) {
         showBars(app)
         app.buttons["reader:displaySettingsButton"].tap()
         let toggle = app.switches[id]
@@ -2549,7 +2517,7 @@ final class ReaderSmokeUITests: XCTestCase {
         let set = expectation(for: NSPredicate(format: "value == %@", on ? "1" : "0"), evaluatedWith: toggle)
         XCTAssertEqual(XCTWaiter().wait(for: [set], timeout: 3), .completed, "\(name) \(on ? "on" : "off")")
         closeSheet(app)
-        if settle { _ = settledPosition(app) }
+        _ = settledPosition(app)
     }
 
     // MARK: - Elements

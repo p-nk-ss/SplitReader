@@ -507,11 +507,11 @@ without `TEST_RUNNER_BERGAMOT_PACKS`) launches with `-debugTranslators`, so no e
 network or Apple's framework and no key reaches the Keychain (debug launch arguments, below).
 Offline HQ is real, from the local pack, served with `-debugPackDelay 5` so its download lasts long
 enough to be seen. It checks: the picker from the top bar (both sections, System
-listed, Offline HQ selected, the bars kept); Quick Translate's canned text with the place unmoved;
+listed, Offline HQ selected); Quick Translate's canned text with the place unmoved;
 DeepL with the key `bad` (both sheets close, the key is never an element's value or label, the
-persistent failure; its pill shows the bars and the card, which are still there 5 s later), then Switch translator → the pencil → `good-key:fx` (DeepL's text, "KEY
+persistent failure; its pill shows the bars and the card), then Switch translator → the pencil → `good-key:fx` (DeepL's text, "KEY
 CONFIGURED", the usage line, no key text in the reopened picker); Clear (Offline HQ's own text again,
-no strip); System's needs-download card (still there with the bars 5 s later) and Download (System's text with no second tap); Settings
+no strip); System's needs-download card and Download (System's text with no second tap); Settings
 (the translator row, the en→de pack, the cache count, Clear → 0 after a tab switch, Delete the pack,
 "Preparing translation…" in the reader and the translation back, Settings still live); and a key
 saved in Settings gone after a relaunch that keeps the data (the keys are in memory only).
@@ -609,8 +609,7 @@ selects one word (Android selects the whole run between spaces, punctuation incl
 long press on the bubble keep it and the bars; Close; a quick drag scrolls and opens nothing; a tap
 on the list closes the bubble with the bars shown and hidden, and the next tap toggles them; a long
 press on the footer or the top bar over text opens nothing, a tap on the footer leaves the bars,
-and a drag that starts on the top bar does not scroll; the bars stay while the bubble is open and
-hide 3.5 s after it closed; the end handle dragged along the line ("SENTENCE", a longer text, a new
+and a drag that starts on the top bar does not scroll; the end handle dragged along the line ("SENTENCE", a longer text, a new
 translation, no scroll), then a tap and a still press on it (the selection and the bubble
 unchanged); Display and the translator picker close the bubble; Quick Translate's canned answer for
 a new press; "Word highlight on tap" in Display, on, absent from Settings, off (a press opens
@@ -666,7 +665,7 @@ bookmark list outside the reader (Android has none).
 
 **Smoke test.** `ReaderSmokeUITests.testBookmarks` (on the iPhone and the iPad, no packs):
 a book never read is not bookmarked and its sheet is empty; the toggle adds (0,0) and the row's
-caption and preview; the sheet open for 5 s and closed with the bars still shown; a second bookmark
+caption and preview; the sheet closed with the bars still shown; a second bookmark
 in chapter 3 listed below; a rotation with the sheet open keeps the rows and the toggle; a jump from
 chapter 2 to it (the paragraph on top, the button filled); a word bubble closed by opening the
 sheet, the × removing one bookmark; after a relaunch the button filled before the sheet opens and
@@ -921,9 +920,10 @@ under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the la
 **Smoke test.** `ReaderSmokeUITests.testReadAloud` (on the iPhone and the iPad; the real en→de
 pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`; `-debugSpeech -debugSpeechNoVoice de`, so no
 sound and no German voice): Settings' headers Storage, Read aloud, About in that order, both values
-"×1.00", the rate slider moved to its end (on the iPad the rate comes from `-debugTtsRate 2.0` instead), Test voice saying "No German voice on this device — add one in Settings › Accessibility › Spoken Content" with
-nothing spoken; Listen on a pressed word speaking it in English at half the rate shown (the bubble
-stays); the speech stopped by leaving the reader, and again by Home after a second Listen; a saved
+"×1.00", the rate slider moved by a drag (how far is not checked: XCUITest's drag to its end can stop short), Test voice saying "No German voice on this device — add one in Settings › Accessibility › Spoken Content" with
+nothing spoken; Listen on a pressed word speaking it in English (the bubble stays; that it speaks at
+the rate set in Settings is `AppContainerTests`' "the speech rate set in Settings is the rate the open
+reader's Listen speaks with"); the speech stopped by leaving the reader, and again by Home after a second Listen; a saved
 word's Pronounce speaking it in English.
 
 ## Translation core
@@ -1071,7 +1071,6 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 | `-debugTranslators` | No translator reaches the network or Apple's Translation framework (`App/Debug/DebugTranslators.swift`). The online engines' transport is `DebugTranslationTransport`: it answers Quick Translate, Google Cloud, DeepL and Azure each in that service's own response format (so the engines' real parsing runs) with the translation `[<PROVIDER>] <original text>` (`[DEEPL] Hello.`), and answers 401 to the key `bad`; it logs nothing. System (Apple) is `DebugSystemBackend`: English, German and Russian; every pair of them is "supported, not installed" until `DebugSystemDownloads.install(source:target:)` marks both languages downloaded (where iOS's sheet would), then it translates as `[SYSTEM] <text>`; before that a translate throws "not downloaded"; any other pair is unsupported. The keys go through the app's one key store as in production, but its items are `DebugKeychainItems`, kept in the process's memory: nothing is written to the Keychain, and the keys are gone when the app ends. Without the flag the Keychain is the real one (`SecItemKeychain`). |
 | `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
 | `-debugSpeech` | Nothing is heard (`App/Debug/DebugSpeech.swift`): the app's real `SystemSpeechSynthesizer` (the trim, the voice choice, the rate mapping, the stops) runs over `DebugSpeechOutput`, which has a voice `debug.<code>` for every language and records each utterance without sound, and over an audio session that does nothing. A Debug-only 1 × 1 element `debug_speech` over the tabs (label "Last speech") reads the last utterance: `<voice>\|<rate>\|<pitch>\|<text>\|speaking`, or `…\|stopped` once it was cut (rate and pitch with two decimals; empty before the first). |
-| `-debugTtsRate <rate>` | Stores that speech rate at launch, clamped through `SpeechTuning` (0.5…2.0); not a finite number (also `nan`, `inf`): ignored. `testReadAloud` passes `2.0` on the iPad, whose synthesized slider drag stops short of the end; the iPhone drags the slider. |
 | `-debugSpeechNoVoice <code>[,<code>…]` | With `-debugSpeech`, those language codes have no voice (`testReadAloud` passes `de`: Test voice and a German word say "No German voice on this device — …"). |
 | `-debugSessionHeadStart <seconds>` | Every reading session starts that long before it really began (the readers' session clock reads early; the end's is the wall clock), so a session lasts that much more than the time really spent and the smoke test can count minutes without waiting. Absent, empty, not a number, not finite or negative: none. |
 
