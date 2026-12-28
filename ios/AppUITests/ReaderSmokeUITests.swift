@@ -37,6 +37,8 @@ final class ReaderSmokeUITests: XCTestCase {
     private let awaited = "Translating"
     /// `testTranslators`' `-debugPackDelay`: a pack's download lasts at least this long.
     private static let packDelaySeconds = 5
+    /// The same for `testTranslation`'s drags over awaited rows (step 3).
+    private static let dragsPackDelaySeconds = 12
 
     override func setUp() {
         continueAfterFailure = false
@@ -184,8 +186,6 @@ final class ReaderSmokeUITests: XCTestCase {
         // fling back, then a tap while it still moves: the tap stops it and leaves the bars alone.
         hideBars(app)
         flingAndCatch(app)
-        Thread.sleep(forTimeInterval: 1)
-        XCTAssertFalse(back(app).exists, "a tap that stops a fling does not show the bars")
 
         // 5. Display → Night, the largest font size: the same paragraph on top.
         let beforeLook = settledPosition(app)
@@ -385,7 +385,9 @@ final class ReaderSmokeUITests: XCTestCase {
         // 3. Two screens forward with slow drags from the moment the book shows, while the pack installs
         // and the translations arrive: the paragraph on top after each drag moved exactly with the
         // finger (± 10 pt of the yardstick), and it stays put while the rows below it fill at rest.
-        app = launchFresh(packs: packs)
+        // The pack's model comes `dragsPackDelaySeconds` late: several drags (about 3 s each) run while the
+        // screen is awaited, and the translations still arrive among them.
+        app = launchFresh(packs: packs, packDelay: Self.dragsPackDelaySeconds)
         _ = openFast(app, novel)
         var travelled: CGFloat = 0
         var dragsWhileAwaited = 0
@@ -398,7 +400,9 @@ final class ReaderSmokeUITests: XCTestCase {
             travelled += travel
             step += 1
         }
+        print("ReaderSmokeUITests.translationDrag: \(dragsWhileAwaited) of \(step) drags ran while translations were awaited")
         XCTAssertGreaterThan(dragsWhileAwaited, 0, "some drags ran while translations were still awaited")
+        XCTAssertLessThan(dragsWhileAwaited, step, "the translations arrived among the drags")
         let restingTop = settledPosition(app)
         let restingFrame = element(app, "original_\(restingTop.chapter)_\(restingTop.paragraph)").frame
         XCTAssertTrue(waitUntil(timeout: 120) { self.awaitedOnScreen(app).isEmpty }, "the screen fills at rest")
@@ -2055,10 +2059,12 @@ final class ReaderSmokeUITests: XCTestCase {
         return (travel, awaitedBefore)
     }
 
-    /// Fresh data, the three books of `testTranslation` imported, the target German, packs from `packs`.
-    private func launchFresh(packs: String) -> XCUIApplication {
+    /// Fresh data, the three books of `testTranslation` imported, the target German, packs from
+    /// `packs`, each pack's model `packDelay` seconds late.
+    private func launchFresh(packs: String, packDelay: Int = 0) -> XCUIApplication {
         let app = launch(
-            ["-debugFreshData", "-debugImport", books("en-novel.epub", "mixed-lang.epub", "fi-book.epub"), "-debugTarget", "de"],
+            ["-debugFreshData", "-debugImport", books("en-novel.epub", "mixed-lang.epub", "fi-book.epub"),
+             "-debugTarget", "de", "-debugPackDelay", "\(packDelay)"],
             packs: packs)
         waitForCards(app, [novel, mixedBook, finnishBook])
         return app
@@ -2389,22 +2395,47 @@ final class ReaderSmokeUITests: XCTestCase {
     /// `dragText`'s press before it moves: well under the long press's 0.5 s.
     private static let dragPressSeconds: TimeInterval = 0.2
 
-    /// A fast fling back untouched, then the same fling with a tap at once: the tap only stops it.
-    /// Checks the tap did land on a moving list: the caught fling went less far than the free one.
+    /// A fast fling back and a tap while it still runs: the tap stops it and leaves the hidden bars
+    /// alone. That the tap landed on a moving list is read from the rows' tops, in snapshots around it:
+    /// they still moved fast just before the tap, and right after it they are where they stay (a fling
+    /// nobody caught runs on; a tap on a list already at rest shows the bars).
     private func flingAndCatch(_ app: XCUIApplication) {
-        let start = settledPosition(app)
-        app.swipeDown(velocity: .fast)
-        let free = settledPosition(app)
-        let freeDistance = paragraphOrdinal(start) - paragraphOrdinal(free)
-        XCTAssertGreaterThan(freeDistance, 2, "an untouched fling goes back several paragraphs: \(start) → \(free)")
+        var earlier: [String: CGFloat] = [:], before = earlier, after = earlier
+        var readEarlier = Date(), readBefore = readEarlier, tapped = readEarlier
         withoutIdleWait {
             app.swipeDown(velocity: .fast)
+            earlier = rowTops(app)
+            readEarlier = Date()
+            before = rowTops(app)
+            readBefore = Date()
             tapText(app)
+            tapped = Date()
+            after = rowTops(app)
         }
-        let caught = settledPosition(app)
-        let caughtDistance = paragraphOrdinal(free) - paragraphOrdinal(caught)
-        print("ReaderSmokeUITests.flingAndCatch: \(start) → free \(free) (\(freeDistance) paragraphs) → caught \(caught) (\(caughtDistance))")
-        XCTAssertLessThan(caughtDistance, freeDistance, "the tap landed while the list still moved, and stopped it")
+        // No row in both snapshots: the list moved by more than a screen between them. No row at all in
+        // one of them (a failed snapshot) shows no movement.
+        let moved = earlier.isEmpty || before.isEmpty ? 0 : travel(from: earlier, to: before) ?? .infinity
+        let speed = moved / readBefore.timeIntervalSince(readEarlier)
+        XCTAssertGreaterThan(speed, 200, "the list still moved just before the tap")
+        // Looked at within the 3.5 s that bars shown by the tap would stay.
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(back(app).exists, "a tap that stops a fling does not show the bars")
+        XCTAssertLessThan(Date().timeIntervalSince(readBefore), 3, "precondition: looked at the bars in time")
+        _ = settledPosition(app)
+        let ranOn = travel(from: after, to: rowTops(app)) ?? .infinity
+        print(String(format: "ReaderSmokeUITests.flingAndCatch: %.0f pt/s just before the tap, the tap done %.0f ms later, ran on %.1f pt after it",
+                     speed, tapped.timeIntervalSince(readBefore) * 1000, ranOn))
+        XCTAssertLessThanOrEqual(ranOn, 1, "the tap stopped the list: it ran on by \(ranOn) pt")
+    }
+
+    /// The paragraphs' tops, read in one snapshot.
+    private func rowTops(_ app: XCUIApplication) -> [String: CGFloat] {
+        snapshotElements(app) { $0.hasPrefix("original_") }.mapValues { $0.frame.minY }
+    }
+
+    /// How far the rows in both `from` and `to` moved (the farthest); nil when they share none.
+    private func travel(from: [String: CGFloat], to: [String: CGFloat]) -> CGFloat? {
+        from.compactMap { id, top in to[id].map { abs($0 - top) } }.max()
     }
 
     /// Brings the end of the paragraph on top near the top edge (slow drags that rest before they
