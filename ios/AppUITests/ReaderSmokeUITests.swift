@@ -111,9 +111,9 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertGreaterThan(dragged, p, "after Home and a kill, the reopened place is the one the drag reached, not P")
 
         // 3. Rotation there and back: the same paragraph on top.
-        XCUIDevice.shared.orientation = .landscapeLeft
+        rotate(app, to: .landscapeLeft)
         _ = settledPosition(app)
-        XCUIDevice.shared.orientation = .portrait
+        rotate(app, to: .portrait)
         let rotated = settledPosition(app)
         XCTAssertTrue(rotated.sameParagraph(dragged), "after rotation \(rotated), before \(dragged)")
         assertOnTop(app, rotated, "after rotation")
@@ -2178,7 +2178,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // At least 120 pt in portrait: four lines or more, so landscape's wider columns take a line off.
         let (before, portraitRow) = aim(app, minRow: deep ? 120 : 60) { row in deep ? Int(row) - 15 : 15 }
         let rotated = Date()
-        XCUIDevice.shared.orientation = .landscapeLeft
+        rotate(app, to: .landscapeLeft)
         let landscape = settledPosition(app)
         let landscapeRow = rowHeight(app, landscape)
         let lastPoint = max(0, Int(landscapeRow) - 1)
@@ -2199,7 +2199,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // place before the rotation. After the hold the place seen in landscape is kept. Around the
         // deadline (the hold starts a little after `rotated`) either may come.
         let elapsed = Date().timeIntervalSince(rotated)
-        XCUIDevice.shared.orientation = .portrait
+        rotate(app, to: .portrait)
         let portrait = settledPosition(app)
         print("ReaderSmokeUITests.rotation \(deep ? "deep" : "shallow"): portrait again \(portrait), \(String(format: "%.1f", elapsed)) s after the rotation")
         if elapsed < 8.5 {
@@ -2298,7 +2298,7 @@ final class ReaderSmokeUITests: XCTestCase {
 
     private func position(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Place {
         let probe = probe(app)
-        XCTAssertTrue(probe.waitForExistence(timeout: 10), "reader_position", file: file, line: line)
+        XCTAssertTrue(probe.isThere(within: 10), "reader_position", file: file, line: line)
         guard let value = probe.value as? String, let place = Place(value) else {
             XCTFail("reader_position reads \(String(describing: probe.value))", file: file, line: line)
             return Place(-1, -1, -1)
@@ -2306,27 +2306,52 @@ final class ReaderSmokeUITests: XCTestCase {
         return place
     }
 
-    /// The reported place once it has not changed for a second (scrolling and the 300 ms report
-    /// delay are over).
+    /// The reported place once neither it nor its paragraph on screen has changed for a second. The
+    /// paragraph's frame is watched too because the place is reported 300 ms after it last changed:
+    /// while a fling still runs (after `withoutIdleWait`) or a new layout is under way the probe can
+    /// read the old place for longer than the quiet second.
     private func settledPosition(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Place {
-        var last = position(app, file: file, line: line)
+        var last = placeOnScreen(app, file: file, line: line)
         var since = Date()
         let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 0.25)
-            let now = position(app, file: file, line: line)
+            let now = placeOnScreen(app, file: file, line: line)
             if now != last {
                 last = now
                 since = Date()
             } else if Date().timeIntervalSince(since) >= 1 {
-                return now
+                return now.place
             }
         }
-        XCTFail("the place did not settle: \(last)", file: file, line: line)
-        return last
+        XCTFail("the place did not settle: \(last.place)", file: file, line: line)
+        return last.place
+    }
+
+    /// The reported place and the frame of its paragraph (nil when it is not laid out), from one snapshot.
+    private func placeOnScreen(_ app: XCUIApplication, file: StaticString, line: UInt) -> PlaceOnScreen {
+        let elements = snapshotElements(app) { $0 == "reader_position" || $0.hasPrefix("original_") }
+        // No probe in the snapshot: `position` waits for it, and fails without it.
+        let place = elements["reader_position"].flatMap { Place($0.value) } ?? position(app, file: file, line: line)
+        return PlaceOnScreen(place: place, frame: elements["original_\(place.chapter)_\(place.paragraph)"]?.frame)
+    }
+
+    private struct PlaceOnScreen: Equatable {
+        let place: Place
+        let frame: CGRect?
     }
 
     // MARK: - Gestures
+
+    /// Turns the device and waits until the app's window has turned: everything read before that is
+    /// the old orientation's.
+    private func rotate(_ app: XCUIApplication, to orientation: UIDeviceOrientation) {
+        XCUIDevice.shared.orientation = orientation
+        XCTAssertTrue(waitUntil(timeout: 5, every: 0.1) {
+            let frame = app.windows.firstMatch.frame
+            return (frame.width > frame.height) == orientation.isLandscape
+        }, "precondition: the window turned: \(app.windows.firstMatch.frame)")
+    }
 
     private func center(_ app: XCUIApplication) -> XCUICoordinate {
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
