@@ -359,7 +359,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // The yardstick for step 3: a slow drag over translated rows (the touch slop makes the text
         // travel less than the finger).
         let screen = app.windows.firstMatch.frame.height
-        let dragTravel = dragForwardAndMeasure(app, what: "yardstick").travel
+        let dragTravel = dragAndMeasure(app, by: -200, what: "yardstick").travel
         XCTAssertGreaterThan(dragTravel, 150, "a slow drag moves the text")
 
         // Once the pack is in, the simulator translates a screen in well under a second and the
@@ -382,27 +382,43 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertEqual(element(app, "original_0_0").frame.minY, atPress["original_0_0"]?.frame.minY ?? 0, accuracy: 1,
                        "the paragraph on top kept its top")
 
-        // 3. Two screens forward with slow drags from the moment the book shows, while the pack installs
-        // and the translations arrive: the paragraph on top after each drag moved exactly with the
-        // finger (± 10 pt of the yardstick), and it stays put while the rows below it fill at rest.
-        // The pack's model comes `dragsPackDelaySeconds` late: several drags (about 3 s each) run while the
-        // screen is awaited, and the translations still arrive among them.
+        // 3. Slow drags from the moment the book shows, while the pack installs and the translations
+        // arrive: each moves the text exactly with the finger (± 10 pt of the yardstick). They go forward
+        // and back at the book's start, where paragraph 0 stays on top: only there is every drag's travel
+        // exact whenever the translations come. A row they make taller while it is on top pushes the rows
+        // below it down by a line, so across two rows a drag they arrive in measures a line less, rightly.
+        // They start a little below the book's top: a drag back never reaches it, where the list stops and
+        // a shift could not show. The pack's model comes `dragsPackDelaySeconds` late, for several drags
+        // (about 3 s each) over awaited rows.
         app = launchFresh(packs: packs, packDelay: Self.dragsPackDelaySeconds)
         _ = openFast(app, novel)
-        var travelled: CGFloat = 0
         var dragsWhileAwaited = 0
+        dragText(app, by: -35, hold: true)
+        _ = settledPosition(app)
+        for step in 0..<30 {
+            let forward = step.isMultiple(of: 2)
+            if forward && awaitedOnScreen(app).isEmpty { break }
+            let what = "awaited drag \(step)"
+            let (travel, awaitedBefore) = dragAndMeasure(app, by: forward ? -200 : 200, what: what)
+            if awaitedBefore > 0 { dragsWhileAwaited += 1 }
+            XCTAssertEqual(travel, forward ? dragTravel : -dragTravel, accuracy: 10,
+                           "\(what): the paragraph on top moved \(travel) pt, the yardstick \(dragTravel) pt")
+            XCTAssertTrue(position(app).sameParagraph(Place(0, 0, 0)), "\(what): paragraph 0 is on top")
+        }
+        print("ReaderSmokeUITests.translationDrag: \(dragsWhileAwaited) drags ran while translations were awaited")
+        XCTAssertGreaterThan(dragsWhileAwaited, 0, "some drags ran while translations were still awaited")
+        XCTAssertTrue(awaitedOnScreen(app).isEmpty, "the translations arrived among the drags")
+
+        // Then two screens forward over the filled rows, and at rest the place stays.
+        var travelled: CGFloat = 0
         var step = 0
         while travelled < 2 * screen, step < 30 {
-            let (travel, awaitedBefore) = dragForwardAndMeasure(app, what: "drag \(step)")
-            if awaitedBefore > 0 { dragsWhileAwaited += 1 }
+            let (travel, _) = dragAndMeasure(app, by: -200, what: "drag \(step)")
             XCTAssertEqual(travel, dragTravel, accuracy: 10,
                            "drag \(step): the paragraph on top moved \(travel) pt, the yardstick \(dragTravel) pt")
             travelled += travel
             step += 1
         }
-        print("ReaderSmokeUITests.translationDrag: \(dragsWhileAwaited) of \(step) drags ran while translations were awaited")
-        XCTAssertGreaterThan(dragsWhileAwaited, 0, "some drags ran while translations were still awaited")
-        XCTAssertLessThan(dragsWhileAwaited, step, "the translations arrived among the drags")
         let restingTop = settledPosition(app)
         let restingFrame = element(app, "original_\(restingTop.chapter)_\(restingTop.paragraph)").frame
         XCTAssertTrue(waitUntil(timeout: 120) { self.awaitedOnScreen(app).isEmpty }, "the screen fills at rest")
@@ -2038,12 +2054,15 @@ final class ReaderSmokeUITests: XCTestCase {
         return condition()
     }
 
-    /// One slow 200 pt drag forward that rests before it lifts; returns how far the paragraph on top
-    /// afterwards moved (positive), and how many translations on screen were awaited before it.
-    private func dragForwardAndMeasure(_ app: XCUIApplication, what: String) -> (travel: CGFloat, awaitedBefore: Int) {
+    /// One slow drag by `dy` points (negative: forward) that rests before it lifts; returns how far the
+    /// paragraph on top afterwards moved (forward: positive), and how many translations on screen were
+    /// awaited before it.
+    private func dragAndMeasure(
+        _ app: XCUIApplication, by dy: CGFloat, what: String
+    ) -> (travel: CGFloat, awaitedBefore: Int) {
         let before = rowsOnScreen(app, "original_")
         let awaitedBefore = awaitedOnScreen(app).count
-        dragText(app, by: -200, hold: true)
+        dragText(app, by: dy, hold: true)
         let top = settledPosition(app)
         let id = "original_\(top.chapter)_\(top.paragraph)"
         guard let start = before[id]?.frame.minY else {
