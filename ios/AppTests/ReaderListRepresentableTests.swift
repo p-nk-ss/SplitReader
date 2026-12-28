@@ -5,14 +5,20 @@ import UIKit
 @testable import Mirrolit
 
 /// `ReaderList` in a SwiftUI host: one controller, a pending jump passed once and consumed, the hold
-/// outliving the update that clears it, a flush token.
+/// outliving the update that clears it, the flush handle, the clock it is given. Tests of the position's
+/// reports pass a manual clock: no debounce elapses unless the test advances it, so a report is the
+/// flush's.
 @MainActor
 struct ReaderListRepresentableTests {
+    @MainActor
     @Observable
     final class Model {
         var jump: ReaderJump?
         var appearance = ReadingAppearance.defaults
-        var flush = 0
+        /// The owner's handle to the list (`ReaderList.flush`); replaced: the list moves to the new one.
+        var flush = ReaderListFlush()
+        /// Another value makes SwiftUI replace the list by a new one.
+        var generation = 0
         var consumed = 0
         var positions: [ReadingPosition] = []
         var shown = true
@@ -35,9 +41,10 @@ struct ReaderListRepresentableTests {
     struct Host: View {
         let model: Model
         let content: ReaderContent
+        var clock: (any ReaderListClock)?
 
         var body: some View {
-            if model.shown { list }
+            if model.shown { list.id(model.generation) }
         }
 
         private var list: some View {
@@ -45,7 +52,7 @@ struct ReaderListRepresentableTests {
                 content: model.content ?? content, appearance: model.appearance,
                 translation: model.translation, sourceLanguage: model.sourceLanguage, pendingJump: model.jump,
                 startsAtTop: model.startsAtTop,
-                flushToken: model.flush,
+                flush: model.flush,
                 onJumpConsumed: {
                     model.consumed += 1
                     model.jump = nil
@@ -54,7 +61,8 @@ struct ReaderListRepresentableTests {
                 onVisibleRange: { _, _ in model.ranges += 1 }, onDownload: { model.downloads.append($0) },
                 selection: model.selection, wordHighlightEnabled: model.wordHighlight,
                 onWordPressed: { model.pressed.append([$0, $1, $2]) }, onSelectionDrag: { model.drags.append([$0, $1]) },
-                onSelectionDragEnd: { model.dragEnds += 1 }, chromeFrames: model.chromeFrames, onTap: { model.taps += 1 })
+                onSelectionDragEnd: { model.dragEnds += 1 }, chromeFrames: model.chromeFrames, onTap: { model.taps += 1 },
+                clock: clock)
         }
     }
 
@@ -64,13 +72,13 @@ struct ReaderListRepresentableTests {
         return nil
     }
 
-    @Test("a pending jump is applied once and consumed; the hold survives the update that clears it; one controller; a new flush token reports at once")
+    @Test("a pending jump is applied once and consumed; the hold survives the update that clears it; one controller; a flush reports within the call")
     func pendingJump() async throws {
         let files = try ReaderTestFiles()
         defer { files.close() }
         let content = await ReaderContent.make(book: generatedBook(files: files), showIllustrations: true, sizes: PictureSizes())
         let model = Model()
-        let host = UIHostingController(rootView: Host(model: model, content: content))
+        let host = UIHostingController(rootView: Host(model: model, content: content, clock: ManualClock()))
 
         try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
             await tree.pump(passes: 20)
@@ -92,13 +100,13 @@ struct ReaderListRepresentableTests {
             await tree.pump(passes: 20)
             #expect(model.consumed == 1)
 
-            // A drag, then a flush token: the waiting position is reported at once.
+            // A drag, then a flush: the position is reported before the call returns.
             list.scrollViewWillBeginDragging(list.collectionView)
             list.collectionView.contentOffset.y += 200
             await tree.pump(passes: 20)
-            model.flush += 1
-            await tree.pump(passes: 20)
-            #expect(model.positions.last == list.currentPosition())
+            #expect(model.positions.isEmpty, "no time passed on the list's clock: nothing reported yet")
+            model.flush.flush()
+            #expect(model.positions == [list.currentPosition()])
             #expect(model.positions.last != target)
         }
     }
@@ -109,7 +117,7 @@ struct ReaderListRepresentableTests {
         defer { files.close() }
         let content = await ReaderContent.make(book: generatedBook(files: files), showIllustrations: true, sizes: PictureSizes())
         let model = Model()
-        let host = UIHostingController(rootView: Host(model: model, content: content))
+        let host = UIHostingController(rootView: Host(model: model, content: content, clock: ManualClock()))
 
         try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
             await tree.pump(passes: 20)
@@ -140,19 +148,142 @@ struct ReaderListRepresentableTests {
         let otherContent = await ReaderContent.make(book: other, showIllustrations: true, sizes: PictureSizes())
         let model = Model()
         model.startsAtTop = true
-        let host = UIHostingController(rootView: Host(model: model, content: content))
+        let host = UIHostingController(rootView: Host(model: model, content: content, clock: ManualClock()))
 
         try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
             await tree.pump(passes: 20)
-            model.flush += 1
-            await tree.pump(passes: 20)
+            #expect(model.positions.isEmpty)
+            model.flush.flush()
             #expect(model.positions == [.START])
 
             model.content = otherContent
             await tree.pump(passes: 20)
-            model.flush += 1
-            await tree.pump(passes: 20)
+            model.flush.flush()
             #expect(model.positions == [.START, .START])
+        }
+    }
+
+    /// Scrolls `list` by `points` as a finger does, with no pass of the run loop.
+    private static func drag(_ list: ReaderListController, by points: CGFloat) {
+        list.scrollViewWillBeginDragging(list.collectionView)
+        list.collectionView.contentOffset.y += points
+        list.scrollViewDidEndDragging(list.collectionView, willDecelerate: false)
+    }
+
+    @Test("a flush before the list exists and after it has gone does nothing; the list's going still reports its place itself")
+    func flushWithoutList() async throws {
+        let book = makeBook([("One", prose(60), [])])
+        let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        let model = Model()
+        model.startsAtTop = true
+        model.shown = false
+        let host = UIHostingController(rootView: Host(model: model, content: content, clock: ManualClock()))
+
+        try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
+            await tree.pump(passes: 20)
+            model.flush.flush()
+            #expect(model.positions.isEmpty)
+
+            model.shown = true
+            await tree.pump(passes: 20)
+            // Held here: the handle's weak reference alone would not make the calls below do nothing.
+            let list = try #require(Self.controller(in: host))
+            Self.drag(list, by: 300)
+            let shown = list.currentPosition()
+            model.shown = false
+            await tree.pump(passes: 20)
+            #expect(model.positions == [shown], "the list's going reported its place, once")
+
+            Self.drag(list, by: 300)
+            try #require(list.currentPosition() != shown, "precondition: the gone list has something to report")
+            model.flush.flush()
+            #expect(model.positions == [shown], "a flush reached a list that has gone")
+        }
+    }
+
+    @Test("a list SwiftUI replaces by a new one: the old one reports its place as it goes, and a flush then reaches the new one")
+    func replacedListKeepsTheHandle() async throws {
+        let book = makeBook([("One", prose(60), [])])
+        let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        let model = Model()
+        model.startsAtTop = true
+        let host = UIHostingController(rootView: Host(model: model, content: content, clock: ManualClock()))
+
+        try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
+            await tree.pump(passes: 20)
+            let old = try #require(Self.controller(in: host))
+            Self.drag(old, by: 300)
+            let oldPlace = old.currentPosition()
+
+            model.generation += 1
+            await tree.pump(passes: 20)
+            let new = try #require(Self.controller(in: host))
+            try #require(new !== old, "precondition: another list")
+            #expect(model.positions == [oldPlace])
+            Self.drag(new, by: 600)
+            let newPlace = new.currentPosition()
+            try #require(newPlace != oldPlace)
+            model.flush.flush()
+            #expect(model.positions == [oldPlace, newPlace])
+        }
+    }
+
+    @Test("two lists alive, each with its own handle: a flush reaches its own list only; a list given another handle answers that one only")
+    func twoListsFlushTheirOwn() async throws {
+        let book = makeBook([("One", prose(60), [])])
+        let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        let (a, b) = (Model(), Model())
+        a.startsAtTop = true
+        b.startsAtTop = true
+        let host = UIHostingController(rootView: HStack(spacing: 0) {
+            Host(model: a, content: content, clock: ManualClock())
+            Host(model: b, content: content, clock: ManualClock())
+        })
+
+        try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
+            await tree.pump(passes: 20)
+            a.flush.flush()
+            #expect(a.positions == [.START])
+            #expect(b.positions.isEmpty, "a's flush reached b's list")
+            b.flush.flush()
+            #expect(b.positions == [.START])
+            #expect(a.positions == [.START])
+
+            let list = try #require(Self.controller(in: host))
+            Self.drag(list, by: 300)
+            let owner = a.positions.count
+            let before = a.flush
+            a.flush = ReaderListFlush()
+            await tree.pump(passes: 20)
+            before.flush()
+            #expect(a.positions.count == owner, "the handle taken away still reaches the list")
+            a.flush.flush()
+            #expect(a.positions == [.START, list.currentPosition()])
+        }
+    }
+
+    @Test("the list's reports run on the clock it is given (spec D3b)")
+    func clockReachesList() async throws {
+        let book = makeBook([("One", prose(60), [])])
+        let content = await ReaderContent.make(book: book, showIllustrations: true, sizes: PictureSizes())
+        let model = Model()
+        model.startsAtTop = true
+        let clock = ManualClock()
+        let host = UIHostingController(rootView: Host(model: model, content: content, clock: clock))
+
+        try await HostedTree.host(host, size: ReaderListHarness.phone, key: true) { tree in
+            await tree.pump(passes: 20)
+            let list = try #require(Self.controller(in: host))
+            #expect(model.positions.isEmpty)
+            clock.advance(ReaderListReports.positionDelay)
+            #expect(model.positions == [.START])
+
+            list.scrollViewWillBeginDragging(list.collectionView)
+            list.collectionView.contentOffset.y += 300
+            await tree.pump(passes: 20)
+            #expect(model.positions == [.START])
+            clock.advance(ReaderListReports.positionDelay)
+            #expect(model.positions == [.START, list.currentPosition()])
         }
     }
 

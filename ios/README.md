@@ -264,15 +264,21 @@ open reader; the views forward SwiftUI's triggers and render its state (`ReaderS
 (`ReaderReady.task`), `hidden()` (`ReaderReady.onDisappear`) and `close()` (`ReaderScreen.onDisappear`
 and `.task(id:)` before another book's view model is made). Intentions: `tapped()`, `showBars()`,
 `open(_:)`, `listen()`, `save()`, `retrySelection()`, `closeSelection()`. State: `barsVisible`
-(the bars, `ReaderBars`, held inside it), `flushToken`, `bubble`, `listSelection`, `noticeText`,
-`isCurrentBookmarked`, and two-way `sheet` and `wordHighlight`. Its rules, each with a test in
+(the bars, `ReaderBars`, held inside it), `bubble`, `listSelection`, `noticeText`,
+`isCurrentBookmarked`, and two-way `sheet` and `wordHighlight`. Its way to the list is `listFlush`
+(`ReaderListFlush`, attached by `ReaderList` for the list's life, held weakly): a flush is a call, and
+when it returns `position` is the place on top. With no list it does nothing, and while a jump still
+waits for the list (`pendingJump`) none is made: `position` is already its target. When the list
+reports by itself (the place 300 ms after it last changed, the visible range, the end of the book) is
+decided by `ReaderListReports`, tested without a window
+(`docs/adr/0002-reader-list-one-writer-reports-as-values.md`). The module's rules, each with a test in
 `AppTests/ReaderViewModelLifecycleTests.swift` (no hosting: a `ManualClock`, a VoiceOver probe, an
 announcer recorder, `FakeAppActivity`):
 
 1. A tap closes a shown selection, otherwise toggles the bars; never both.
 2. `sheet` nil → a sheet: the selection is cleared, then the bars pause (`.bookmarks` also makes the
-   list report its place); → nil: the bars' full 3.5 s start again. At the write itself, so SwiftUI's
-   drag-dismiss counts too.
+   list report its place, before the sheet is built); → nil: the bars' full 3.5 s start again. At the
+   write itself, so SwiftUI's drag-dismiss counts too.
 3. iOS's own download sheet opening clears the selection and does not pause the bars.
 4. "Word highlight on tap" turned off clears the selection.
 5. The bubble shown pauses the bars; a persistent failure or System's needs-download card holds them.
@@ -288,9 +294,9 @@ announcer recorder, `FakeAppActivity`):
    session tracker for the view model's whole life.
 8. `shown()` starts the bars (once), then the session (unless the app is in the background), with
    the view model's own place and language.
-9. `hidden()` makes the list report its place (on a tab switch this is the only report: the list is
-   not dismantled), ends the session, then closes the translation and calls `onLeave`, again after
-   every later save.
+9. `hidden()` makes the list report its place, so the session's end reads it (on a tab switch this is
+   the only report: the list is not dismantled), ends the session, then closes the translation and
+   calls `onLeave`, again after every later save.
 10. `close()` closes the translation, then stops the speech; idempotent, legal in any state.
 11. Leaving while the book loads or from its failure calls no `onLeave`.
 
@@ -303,8 +309,8 @@ changes in one frame, a rare double announcement now); the needs-download card h
 return after a tab switch the bars show for the full delay and a persistent failure's card is
 announced again (the reopened translation meets it anew). The hosted `ReaderScreenTests` keep only the
 wiring (another item opening another book in the same pushed screen, the bookmarks followed before
-any sheet, Bookmarks reaching the list's report, Back while loading, a sheet not hiding the reader,
-the bubble's Listen and Close through the accessibility tree).
+any sheet, Bookmarks and leaving reaching the real list's flush, Back while loading, a sheet not
+hiding the reader, the bubble's Listen and Close through the accessibility tree).
 
 **Leaving the reader.** `ReaderViewModel` owns the order; the view only forwards SwiftUI's triggers.
 `ReaderScreen`'s `onDisappear` calls `close()` (from any state: the book, its loading, its failure;
@@ -774,8 +780,8 @@ write still running; a failed write is reported
 A session stores the book's content key and title, the language at its end (the translation's
 source when the book is translatable, else the unsupported code it was detected as, else "und") and
 `paragraphsRead`, the advance from where it started (never shown). The end reads
-`viewModel.position`, the last place the list reported: a scroll in the last 300 ms before leaving
-may be missed, which changes only `paragraphsRead`.
+`viewModel.position`, which the list has just reported: leaving the book and entering the background
+flush the list's place before the session ends, so a scroll just before leaving counts.
 
 **The maths is Core's.** Data observes the rows only (`observeSessions(since:)`, `startedAt >= since`
 ordered by `startedAt`, then id, on `index_reading_sessions_startedAt`); every figure is computed in

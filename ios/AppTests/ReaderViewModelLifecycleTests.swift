@@ -280,6 +280,7 @@ struct ReaderViewModelLifecycleTests {
             let translation = try #require(viewModel.translation)
             viewModel.shown()
             #expect(viewModel.sheet == nil)
+            let list = FakeReaderList(for: viewModel)
             clock.advance(3)
             translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
             try #require(translation.selection != nil)
@@ -287,7 +288,7 @@ struct ReaderViewModelLifecycleTests {
             viewModel.open(sheet)
             #expect(viewModel.sheet == sheet)
             #expect(translation.selection == nil, "\(sheet): the selection stayed under the sheet")
-            #expect(viewModel.flushToken == (sheet == .bookmarks ? 1 : 0))
+            #expect(list.flushes == (sheet == .bookmarks ? 1 : 0))
             clock.advance(60)
             #expect(viewModel.barsVisible, "\(sheet): the bars hid under the sheet")
 
@@ -296,7 +297,7 @@ struct ReaderViewModelLifecycleTests {
             #expect(viewModel.barsVisible, "\(sheet): the sheet's closing hid the bars before the full delay")
             clock.advance(0.1)
             #expect(!viewModel.barsVisible)
-            #expect(viewModel.flushToken == (sheet == .bookmarks ? 1 : 0), "closing reported the place")
+            #expect(list.flushes == (sheet == .bookmarks ? 1 : 0), "closing reported the place")
         }
     }
 
@@ -309,15 +310,16 @@ struct ReaderViewModelLifecycleTests {
             let viewModel = try await Self.reader(rig, files: files, clock: clock)
             let translation = try #require(viewModel.translation)
             viewModel.shown()
+            let list = FakeReaderList(for: viewModel)
             viewModel.open(first)
-            let flushes = viewModel.flushToken
+            let flushes = list.flushes
             translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
             try #require(translation.selection != nil)
 
             viewModel.open(second)
             #expect(translation.selection != nil, "\(first) → \(second) cleared the selection again")
-            let bumped = second == .bookmarks && first != .bookmarks
-            #expect(viewModel.flushToken == flushes + (bumped ? 1 : 0), "\(first) → \(second)")
+            let flushed = second == .bookmarks && first != .bookmarks
+            #expect(list.flushes == flushes + (flushed ? 1 : 0), "\(first) → \(second)")
             translation.clearSelection()  // the bubble's own pause goes: only the sheet's is left
             clock.advance(60)
             #expect(viewModel.barsVisible, "\(first) → \(second): the bars hid under the second sheet")
@@ -335,6 +337,7 @@ struct ReaderViewModelLifecycleTests {
             let viewModel = try await Self.reader(rig, files: files, clock: clock)
             let translation = try #require(viewModel.translation)
             viewModel.shown()
+            let list = FakeReaderList(for: viewModel)
             translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
             try #require(translation.selection != nil)
 
@@ -344,7 +347,7 @@ struct ReaderViewModelLifecycleTests {
             #expect(viewModel.barsVisible)
             clock.advance(0.1)
             #expect(!viewModel.barsVisible, "iOS's sheet paused the bars")
-            #expect(viewModel.flushToken == 0)
+            #expect(list.flushes == 0)
 
             translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
             translation.systemDownloadRequest = SystemDownloadRequest(source: .english, target: .french)
@@ -379,7 +382,7 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
-    // MARK: - The bubble's actions and the list's flush
+    // MARK: - The bubble's actions
 
     @Test("the bubble's Close clears the selection")
     func closeSelection() async throws {
@@ -504,10 +507,11 @@ struct ReaderViewModelLifecycleTests {
             let tracker = try #require(viewModel.sessions)
             viewModel.shown()
             try #require(tracker.startedAt == Self.t0, "precondition: the session runs")
+            let list = FakeReaderList(for: viewModel)
             sessions.at(20)
 
             activity.send(.resignedActive)
-            #expect(viewModel.flushToken == 1)
+            #expect(list.flushes == 1)
             #expect(tracker.startedAt == Self.t0, "inactive ended the session")
             #expect(sessions.repository.calls.isEmpty)
             #expect(!Self.heardBackground(translation), "inactive told the translation the app went to the background")
@@ -526,17 +530,18 @@ struct ReaderViewModelLifecycleTests {
             let translation = try #require(viewModel.translation)
             let tracker = try #require(viewModel.sessions)
             viewModel.shown()
+            let list = FakeReaderList(for: viewModel)
             sessions.at(30)
             let log = EventLog()
             sessions.clock.onRead = {
-                log.add("end flushes=\(viewModel.flushToken) backgrounded=\(Self.heardBackground(translation))")
+                log.add("end flushes=\(list.flushes) backgrounded=\(Self.heardBackground(translation))")
             }
 
             activity.send(.enteredBackground)
             sessions.clock.onRead = nil
             #expect(log.all == ["end flushes=1 backgrounded=true"])
             #expect(tracker.startedAt == nil)
-            #expect(viewModel.flushToken == 1)
+            #expect(list.flushes == 1)
             await eventually { !sessions.repository.recorded.isEmpty }
             #expect(sessions.spans == [[Self.t0, 30]])
         }
@@ -557,7 +562,7 @@ struct ReaderViewModelLifecycleTests {
             sessions.at(30)
             activity.send(.resignedActive, .enteredBackground)
             await eventually { !sessions.repository.recorded.isEmpty }
-            let flushes = viewModel.flushToken
+            let list = FakeReaderList(for: viewModel)
             let retries = translation.engineRetries
             sessions.at(100)
             let log = EventLog()
@@ -568,7 +573,7 @@ struct ReaderViewModelLifecycleTests {
             sessions.clock.onRead = nil
             #expect(log.all == ["start retries=1"])
             #expect(tracker.startedAt == Self.t0 + 100_000)
-            #expect(viewModel.flushToken == flushes, "becoming active made the list report its place")
+            #expect(list.flushes == 0, "becoming active made the list report its place")
             sessions.at(160)
             viewModel.hidden()
             await eventually { sessions.repository.recorded.count == 2 }
@@ -603,17 +608,18 @@ struct ReaderViewModelLifecycleTests {
             let viewModel = try await Self.reader(rig, files: files, clock: ManualClock(), activity: activity)
             let translation = try #require(viewModel.translation)
             let retries = translation.engineRetries
+            let list = FakeReaderList(for: viewModel)
 
             activity.send(.resignedActive, .enteredBackground, .becameActive)
-            #expect(viewModel.flushToken == 0, "flushed before the book was shown")
+            #expect(list.flushes == 0, "flushed before the book was shown")
             #expect(translation.engineRetries == retries, "the translation heard the return before the book was shown")
             #expect(!Self.heardBackground(translation), "the translation heard the background before the book was shown")
 
             viewModel.shown()
             viewModel.hidden()
-            try #require(viewModel.flushToken == 1, "precondition: hidden() flushed once")
+            try #require(list.flushes == 1, "precondition: hidden() flushed once")
             activity.send(.resignedActive, .enteredBackground, .becameActive)
-            #expect(viewModel.flushToken == 1, "flushed after the book was hidden")
+            #expect(list.flushes == 1, "flushed after the book was hidden")
         }
     }
 
@@ -653,10 +659,11 @@ struct ReaderViewModelLifecycleTests {
             var left = 0
             viewModel.onLeft = { left += 1 }
             viewModel.shown()
+            let list = FakeReaderList(for: viewModel)
             sessions.at(40)
             let log = EventLog()
             sessions.clock.onRead = {
-                log.add("end flushes=\(viewModel.flushToken) closed=\(translation.isClosed) left=\(viewModel.hasLeft)")
+                log.add("end flushes=\(list.flushes) closed=\(translation.isClosed) left=\(viewModel.hasLeft)")
             }
 
             viewModel.hidden()
@@ -672,6 +679,132 @@ struct ReaderViewModelLifecycleTests {
             viewModel.onReadingPositionChanged(ReadingPosition(chapter: 0, paragraph: 0, offset: 5))
             #expect(left == 2, "a save after hidden() did not call onLeft again")
         }
+    }
+
+    // MARK: - The flush: the place on top before the next statement
+
+    /// Paragraph 2 of chapter 1, reached inside the last 0.3 s: the list has not reported it yet.
+    private static let onTop = ReadingPosition(chapter: 1, paragraph: 2, offset: 7)
+
+    enum SessionEnd: CaseIterable { case hidden, background }
+
+    @Test("rules 7 and 9: a session's end counts a scroll the list had not reported yet: the place on top is in, and saved, before the session ends", arguments: SessionEnd.allCases)
+    func sessionEndHasThePlaceOnTop(_ end: SessionEnd) async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let sessions = Sessions()
+        let activity = FakeAppActivity()
+        let h = try ReaderHarness(
+            files: files, results: [.success(plainBook())], makeSessions: { sessions.make($0) }, activity: activity)
+        let viewModel = h.viewModel
+        await viewModel.load()
+        let advanced = try #require(h.content?.book).paragraphsAdvanced(from: .START, to: Self.onTop)
+        try #require(advanced > 0)
+        viewModel.shown()
+        let list = FakeReaderList(for: viewModel)
+        list.place = Self.onTop
+        sessions.at(20)
+        let log = EventLog()
+        sessions.clock.onRead = { log.add("end at=\(viewModel.position == Self.onTop) saved=\(h.preferences.getReadingPosition(ReaderHarness.uri) == Self.onTop)") }
+
+        switch end {
+        case .hidden: viewModel.hidden()
+        case .background: activity.send(.enteredBackground)
+        }
+        sessions.clock.onRead = nil
+        #expect(log.all == ["end at=true saved=true"])
+        await eventually { !sessions.repository.recorded.isEmpty }
+        #expect(sessions.repository.recorded.map(\.paragraphsRead) == [advanced])
+        #expect(list.flushes == 1)
+    }
+
+    @Test("resigning active while shown saves the place on top within the event")
+    func resignActiveSavesThePlaceOnTop() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let activity = FakeAppActivity()
+        let h = try ReaderHarness(files: files, results: [.success(plainBook())], activity: activity)
+        await h.viewModel.load()
+        h.viewModel.shown()
+        let list = FakeReaderList(for: h.viewModel)
+        list.place = Self.onTop
+        activity.send(.resignedActive)
+        #expect(h.preferences.getReadingPosition(ReaderHarness.uri) == Self.onTop)
+        #expect(list.flushes == 1)
+    }
+
+    @Test("opening Bookmarks: the toggle and the top bar's button read the place on top at once")
+    func bookmarksReadThePlaceOnTop() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let repository = FakeBookmarkRepository()
+        repository.seed([bookmark(1, Self.onTop.chapter, Self.onTop.paragraph, uri: ReaderHarness.uri)])
+        let h = try ReaderHarness(
+            files: files, results: [.success(plainBook())],
+            makeBookmarks: { ReaderBookmarks(uri: $0, repository: repository, crashReporter: .none) })
+        let viewModel = h.viewModel
+        await viewModel.load()
+        viewModel.shown()
+        let following = Task { await viewModel.whileShown() }
+        defer { following.cancel() }
+        await eventually { viewModel.bookmarks?.bookmarks.count == 1 }
+        let list = FakeReaderList(for: viewModel)
+        list.place = Self.onTop
+        try #require(!viewModel.isCurrentBookmarked, "precondition: the place reported so far is not bookmarked")
+
+        viewModel.open(.bookmarks)
+        #expect(viewModel.position == Self.onTop)
+        #expect(viewModel.isCurrentBookmarked, "the toggle reads an older place")
+        #expect(list.flushes == 1)
+    }
+
+    /// The list has not heard of the jump yet (SwiftUI's next update hands it over): what it shows is
+    /// the place being left, and reporting that would save it over the jump's target.
+    @Test("while a jump waits for the list a flush reports nothing: the place stays the jump's target; once the list has taken it, a flush reports again")
+    func flushDuringPendingJump() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let activity = FakeAppActivity()
+        let h = try ReaderHarness(files: files, results: [.success(plainBook())], activity: activity)
+        let viewModel = h.viewModel
+        await viewModel.load()
+        viewModel.shown()
+        let list = FakeReaderList(for: viewModel)
+        list.place = Self.onTop
+        viewModel.selectChapter(2)
+        let target = ReadingPosition(chapter: 2, paragraph: 0, offset: 0)
+        try #require(viewModel.pendingJump != nil && viewModel.position == target)
+
+        activity.send(.resignedActive)
+        #expect(viewModel.position == target, "the place being left replaced the jump's target")
+        #expect(h.preferences.getReadingPosition(ReaderHarness.uri) == .START)
+
+        list.place = target
+        viewModel.consumePendingJump()
+        activity.send(.resignedActive)
+        #expect(h.preferences.getReadingPosition(ReaderHarness.uri) == target)
+    }
+
+    @Test("with no list, before it is made or after it has gone, leaving and Bookmarks report nothing")
+    func flushWithoutAList() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let activity = FakeAppActivity()
+        let h = try ReaderHarness(files: files, results: [.success(plainBook())], activity: activity)
+        let viewModel = h.viewModel
+        await viewModel.load()
+        viewModel.shown()
+        activity.send(.resignedActive)
+        viewModel.open(.bookmarks)
+        #expect(viewModel.position == .START)
+
+        let list = FakeReaderList(for: viewModel)
+        list.place = Self.onTop
+        viewModel.listFlush.detach(list)
+        activity.send(.enteredBackground)
+        viewModel.hidden()
+        #expect(list.flushes == 0, "a list that has gone was asked for its place")
+        #expect(viewModel.position == .START)
     }
 
     @Test("rule 8: the session reads the view model's own place and language (\"und\" without a translation); shown again after hidden(), a new session starts")

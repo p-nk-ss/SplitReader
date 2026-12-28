@@ -134,6 +134,24 @@ struct ReaderListPositionTests {
         #expect(h.positions.count == 2)
     }
 
+    @Test("a flush at a size not laid out yet sends the last place seen, not what the new size shows (spec D1)")
+    func flushAtNewSize() async {
+        let clock = ManualClock()
+        let h = await harness(clock)
+        defer { h.close(); files.close() }
+        h.controller.startAtTop()
+        clock.advance(1)
+        h.drag(by: 500)
+        let seen = topOnScreen(h)
+        // Another size and place, before the controller's own layout re-jumps to the place seen.
+        h.list.bounds = CGRect(x: 0, y: h.list.bounds.minY + 400, width: h.list.bounds.width, height: 500)
+        #expect(topOnScreen(h) != seen)
+        h.controller.flushPosition()
+        #expect(h.positions == [.START, seen])
+        h.controller.flushPosition()
+        #expect(h.positions == [.START, seen])
+    }
+
     @Test("another book starts unplaced: no jump to the old book's place, nothing reported until placed")
     func anotherBook() async {
         let clock = ManualClock()

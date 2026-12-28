@@ -680,7 +680,7 @@ struct WordBubbleTests {
         try await Self.hosted(
             ChromeHost(chrome: chrome) {
                 ReaderList(
-                    content: content, appearance: .defaults, pendingJump: nil, startsAtTop: true, flushToken: 0,
+                    content: content, appearance: .defaults, pendingJump: nil, startsAtTop: true, flush: ReaderListFlush(),
                     onJumpConsumed: {}, onPositionChanged: { _ in }, onBookEndChanged: { _ in },
                     selection: nil, wordHighlightEnabled: true, onWordPressed: { _, _, _ in }, onSelectionDrag: { _, _ in },
                     onSelectionDragEnd: {}, chromeFrames: chrome.chromeFrames, onTap: {})

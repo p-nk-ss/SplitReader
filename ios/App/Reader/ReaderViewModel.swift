@@ -22,14 +22,14 @@ import UIKit
 /// moment the book is shown.
 ///
 /// It owns the one sheet over the reader (`sheet`): one opening clears the selection, then pauses
-/// the bars (Bookmarks also makes the list report its place now, `flushToken`); every sheet closed
+/// the bars, and Bookmarks then makes the list report its place (`flushPlace`); every sheet closed
 /// starts the bars' full delay again. iOS's own download sheet clears the selection without pausing
 /// the bars, and Display's "Word highlight on tap" turned off clears it too.
 ///
 /// It drives the reading sessions and hears the app's activity from one injected source
 /// (`AppActivity`, delivered synchronously). While the book is shown (`shown` … `hidden`)
-/// will-resign-active and did-enter-background make the list report its place (`flushToken`;
-/// becoming active does not); entering the background then
+/// will-resign-active and did-enter-background make the list report its place (`flushPlace`: a call,
+/// so what follows it reads the place on top; becoming active does not); entering the background then
 /// tells the translation (`backgrounded`) and ends the session; becoming active tells the
 /// translation (`foregrounded`) and starts the next session. Entering the background and
 /// terminating reach the sessions for the view model's whole life, so a write started at `hidden`
@@ -80,7 +80,7 @@ final class ReaderViewModel {
 
     /// The one sheet over the reader, nil when none shows (SwiftUI's drag-dismiss writes nil). Every
     /// write applies the rules at once: nil → a sheet clears the selection, then pauses the bars
-    /// (`.bookmarks` also bumps `flushToken`); a sheet → another changes neither again; → nil starts
+    /// (`.bookmarks` also flushes the list's place); a sheet → another changes neither again; → nil starts
     /// the bars' full delay. A new case needs no rule of its own.
     var sheet: ReaderSheet? {
         didSet { sheetChanged(from: oldValue, to: sheet) }
@@ -95,9 +95,8 @@ final class ReaderViewModel {
         }
     }
 
-    /// A command to the list: each change makes it report its place at once (the list's interface
-    /// keeps it a command-as-state).
-    private(set) var flushToken = 0
+    /// The way to the list that shows the book (`ReaderList` attaches it): `flushPlace` calls it.
+    @ObservationIgnored let listFlush = ReaderListFlush()
 
     /// The paragraph on top is bookmarked (the top bar's button, the Bookmarks sheet's toggle).
     var isCurrentBookmarked: Bool { bookmarks?.isBookmarked(position) ?? false }
@@ -279,7 +278,7 @@ final class ReaderViewModel {
     func hidden() {
         isShown = false
         away = true
-        flushToken += 1
+        flushPlace()  // before the session ends: it stores how far the reader came
         sessions?.bookHidden()
         hasLeft = true
         closeTranslation()
@@ -335,10 +334,10 @@ final class ReaderViewModel {
     private func activityChanged(_ event: AppActivityEvent) {
         switch event {
         case .resignedActive:
-            if isShown { flushToken += 1 }
+            if isShown { flushPlace() }
         case .enteredBackground:
             if isShown {
-                flushToken += 1
+                flushPlace()
                 translation?.backgrounded()
             }
             sessions?.appActiveChanged(false)
@@ -405,8 +404,16 @@ final class ReaderViewModel {
             break  // one sheet replaced by another: the selection is gone, the bars stay paused
         }
         // The button and the sheet's toggle read `position`, which the list reports 300 ms after it
-        // last moved: opening Bookmarks reports the place it shows now (as leaving does).
-        if new == .bookmarks { flushToken += 1 }
+        // last moved: opening Bookmarks reports the place it shows now, before the sheet is built.
+        if new == .bookmarks { flushPlace() }
+    }
+
+    /// The list reports the place on top now (`onReadingPositionChanged`, within this call), unless it
+    /// is the one last reported. Nothing while a jump waits for the list: `position` is already the
+    /// jump's target, and the list still shows the place being left.
+    private func flushPlace() {
+        guard pendingJump == nil else { return }
+        listFlush.flush()
     }
 
     /// The model's selection was written: the bubble's pause, then its announcement.

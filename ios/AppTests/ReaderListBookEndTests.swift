@@ -123,6 +123,22 @@ struct ReaderListBookEndTests {
         #expect(h.bookEnds == [true])
     }
 
+    @Test("another book shown at the end reports the end off, once (spec D3a)")
+    func anotherBook() async {
+        let h = await harness()
+        defer { h.close() }
+        scroll(h, viewportEndAt: lastRow(h).maxY)
+        #expect(h.bookEnds == [true])
+        var other = makeBook([("Other", prose(40), [])])
+        other.filePath = "other-book"
+        h.update(content: await ReaderContent.make(book: other, showIllustrations: true, sizes: PictureSizes()), appearance: .defaults)
+        #expect(h.bookEnds == [true, false])
+        #expect(!h.controller.isAtBookEnd)
+        h.controller.startAtTop()
+        h.layout()
+        #expect(h.bookEnds == [true, false])
+    }
+
     @Test("a shorter viewport after the end keeps it")
     func shorterViewport() async {
         let h = await harness()

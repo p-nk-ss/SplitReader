@@ -5,8 +5,9 @@ import SwiftUI
 /// reach it only when they really changed (`updateUIViewController` runs on every update of the
 /// screen). A new `pendingJump` is passed to the controller's `jump` once, then `onJumpConsumed`
 /// is called; the hold belongs to the controller and outlives the update that clears the jump.
-/// `startsAtTop` places the list at the book's start instead of a jump. A change of `flushToken`
-/// makes the list report a waiting position at once (`flushPosition`). `translation` and
+/// `startsAtTop` places the list at the book's start instead of a jump. The controller is attached to
+/// `flush` for as long as it lives: the owner's `flush.flush()` makes it report the place on top within
+/// the call (`flushPosition`). `translation` and
 /// `sourceLanguage` reach the controller when they changed (`update(translation:)`,
 /// `update(sourceLanguage:)`). While the translation is shown the divider's grip lies over the
 /// columns: prominent while `barsVisible`; a drag's release (or a VoiceOver step) hands
@@ -16,6 +17,8 @@ import SwiftUI
 /// calls `onWordPressed` unless `wordHighlightEnabled` is false; a handle's moves call
 /// `onSelectionDrag` and its release (or cancel) `onSelectionDragEnd`. `chromeFrames` are the frames
 /// (window coordinates) of the reader's chrome over the list: a touch there never reaches the list.
+/// `clock` is the list's time source, read once when the controller is made (nil: the system's
+/// clock; tests pass a manual one).
 struct ReaderList: UIViewControllerRepresentable {
     let content: ReaderContent
     let appearance: ReadingAppearance
@@ -23,7 +26,7 @@ struct ReaderList: UIViewControllerRepresentable {
     var sourceLanguage: String?
     let pendingJump: ReaderJump?
     let startsAtTop: Bool
-    let flushToken: Int
+    let flush: ReaderListFlush
     var onJumpConsumed: () -> Void
     var onPositionChanged: (ReadingPosition) -> Void
     var onBookEndChanged: (Bool) -> Void
@@ -38,13 +41,15 @@ struct ReaderList: UIViewControllerRepresentable {
     let onSelectionDragEnd: () -> Void
     let chromeFrames: [CGRect]
     var onTap: () -> Void
+    var clock: (any ReaderListClock)?
 
     final class Coordinator {
         var content: ReaderContent?
         var appearance: ReadingAppearance?
         /// The jump last passed to the controller; nil once the owner cleared it.
         var handledJump: ReaderJump?
-        var flushToken: Int?
+        /// The handle the controller is attached to.
+        var flush: ReaderListFlush?
         var startedAtTop = false
     }
 
@@ -52,10 +57,10 @@ struct ReaderList: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> ReaderListController {
         let controller = ReaderListController(
-            content: content, appearance: appearance, translation: translation, sourceLanguage: sourceLanguage)
+            content: content, appearance: appearance, translation: translation, sourceLanguage: sourceLanguage,
+            clock: clock ?? SystemReaderListClock())
         context.coordinator.content = content
         context.coordinator.appearance = appearance
-        context.coordinator.flushToken = flushToken
         return controller
     }
 
@@ -73,6 +78,13 @@ struct ReaderList: UIViewControllerRepresentable {
         controller.onSelectionDrag = onSelectionDrag
         controller.onSelectionDragEnd = onSelectionDragEnd
         controller.chromeFrames = chromeFrames
+        // Once per handle: an update of a list that is being replaced never takes the handle back from
+        // the new one.
+        if seen.flush !== flush {
+            seen.flush?.detach(controller)
+            seen.flush = flush
+            flush.attach(controller)
+        }
         if let old = seen.content, let oldAppearance = seen.appearance,
            !Self.sameContent(old, content) || oldAppearance != appearance {
             if old.book.filePath != content.book.filePath {
@@ -104,17 +116,14 @@ struct ReaderList: UIViewControllerRepresentable {
                 controller.startAtTop()
             }
         }
-
-        if flushToken != seen.flushToken {
-            seen.flushToken = flushToken
-            controller.flushPosition()
-        }
     }
 
-    /// The list is leaving the screen: a waiting position is reported now (a state change made
-    /// while the screen goes away may never reach `updateUIViewController`).
+    /// The list is leaving the screen: it reports its place itself (SwiftUI may dismantle it before
+    /// the owner hears that the screen has gone, or replace it with the owner hearing nothing), then
+    /// lets go of the handle.
     static func dismantleUIViewController(_ controller: ReaderListController, coordinator: Coordinator) {
         if controller.isViewLoaded { controller.flushPosition() }
+        coordinator.flush?.detach(controller)
     }
 
     /// The same book with the same rows (a picture shown or hidden makes new rows).

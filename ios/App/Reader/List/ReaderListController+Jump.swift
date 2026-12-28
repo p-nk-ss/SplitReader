@@ -1,8 +1,9 @@
 import MirrolitCore
 import UIKit
 
-/// The time source of the reader list: the hold's deadline and the position reports' debounce. The
-/// app uses `SystemReaderListClock`; tests drive a manual one.
+/// The time source of the reader list: the hold's deadline, the reports' debounces
+/// (`ReaderListReports`) and the row queue's retry. The app uses `SystemReaderListClock`; tests drive
+/// a manual one.
 @MainActor
 protocol ReaderListClock: AnyObject {
     /// Seconds on a monotonic clock.
@@ -53,8 +54,11 @@ final class SystemReaderListClock: ReaderListClock {
     }
 }
 
-/// Where the reader list is: whether its place was decided, the running hold, the reports waiting
-/// and sent, the end-of-book state. Stored by the controller; only `+Jump` reads or writes it.
+/// Where the reader list is and how it writes its offset: whether its place was decided, the running
+/// hold, the row queue, the place last seen on top. What it reports outward (waiting and sent
+/// positions and ranges, the end of the book) is `ReaderListReports`'s. Stored by the controller;
+/// only `+Jump` writes it (tests set its hooks), and the layout's `compensates`
+/// (`ReaderListController.viewDidLoad`) reads `jumping` and `anchoring`.
 struct ReaderListPlace {
     /// A jump's hold: the row and offset it keeps at the top, until `deadline`.
     struct Hold {
@@ -101,17 +105,6 @@ struct ReaderListPlace {
     /// The chapter whose masthead was the row on top on that pass; nil for any other row. The
     /// place a size change keeps is then that masthead, not the paragraph below it that `lastSeen` names.
     var lastSeenMasthead: Int?
-    /// A changed position not yet reported, and the last one reported.
-    var waiting: ReadingPosition?
-    var reported: ReadingPosition?
-    var reportTimer: (any ReaderListTimer)?
-    var bookEnd: BookEnd = .notAtEnd
-    /// The visible range (`+VisibleRange`): waiting for its delay, last reported, and whether the
-    /// next one read is reported at once (a jump was just applied).
-    var rangeWaiting: VisibleRange?
-    var rangeReported: VisibleRange?
-    var rangeTimer: (any ReaderListTimer)?
-    var rangeDue = false
     /// Synchronous layout + set-offset passes a jump makes (tests lower it to leave the rest to the hold).
     var jumpPasses = ReaderListController.jumpPasses
 }
@@ -124,12 +117,13 @@ struct ReaderListPlace {
 /// not UIKit's own offset moves inside its layout pass while cells size themselves
 /// (`ReaderCollectionView.isLayingOut`). A jump that arrives while a finger is on the list moves it
 /// once and does not hold. `setOffset` is the one writer of the offset: the jump, its hold, and
-/// `rowsChanged` putting the row on top back after a re-configure at rest; nothing else sets it. The position at the top is reported 300 ms after it last changed;
-/// the end of the book is a state with an anchor (`bookEndAfter`), not the viewport.
+/// `rowsChanged` putting the row on top back after a re-configure at rest; nothing else sets it. After
+/// a layout pass or a scroll the list observes what is on top (`observe`) and hands it to
+/// `ReaderListReports`, which owns when the position (300 ms after it last changed), the visible range
+/// and the end of the book (a state with an anchor, `bookEndAfter`, not the viewport) are reported.
 extension ReaderListController {
     nonisolated static let jumpPasses = 6
     static let holdSeconds: TimeInterval = 10
-    static let reportDelay: TimeInterval = 0.3
     /// Off by no more than this, the list is at its target.
     static let holdTolerance: CGFloat = 0.25
     /// The most hold corrections in one turn of the run loop.
@@ -182,7 +176,7 @@ extension ReaderListController {
         } else {
             armHoldTimer(Self.holdSeconds)
         }
-        place.rangeDue = true  // the engine hears of the new place at once
+        reports.jumped()  // the engine hears of the new place at once
         readPlace()
     }
 
@@ -216,13 +210,13 @@ extension ReaderListController {
     /// owner decides the new place with `jump` or `startAtTop`.
     func forgetPlace() {
         place.holdTimer?.cancel()
-        place.reportTimer?.cancel()
         place.queueRetry?.cancel()
-        place.rangeTimer?.cancel()
         place = ReaderListPlace(jumpPasses: place.jumpPasses)
         // The count of selection gestures starts again at 0: a gesture held across the change must not
         // release a later gesture's hold when it ends (`+Selection`).
         forgetSelectionGestures()
+        // Last: it may call the owner (the old book's end is off), which finds the list's own state settled.
+        reports.reset()
     }
 
     /// Starts the list at the top of the book (the saved place is the book's start): reports begin.
@@ -234,7 +228,7 @@ extension ReaderListController {
             return
         }
         place.placed = true
-        place.rangeDue = true
+        reports.jumped()
         readPlace()
     }
 
@@ -583,55 +577,41 @@ extension ReaderListController {
         return (content.index.positionAt(itemIndex: item, itemOffset: offset), masthead)
     }
 
-    /// Reads the position and the end of the book after a layout pass or a scroll, at the laid-out
-    /// size only (a pass at a new size comes before the controller re-jumps to the place).
+    /// Observes the place after a layout pass or a scroll and hands it to the reports.
     private func readPlace() {
+        if let observation = observe() { reports.observe(observation) }
+    }
+
+    /// What is on top now, at the laid-out size only (a pass at a new size comes before the
+    /// controller re-jumps to the place), with the place decided and no jump under way; nil
+    /// otherwise. Notes the place seen (`lastSeen`, the re-jump target of `placeBeforeChange`).
+    private func observe() -> ReaderListObservation? {
         guard place.placed, isViewLoaded, !place.jumping, place.deferredJump == nil,
               collectionView.bounds.size == laidOutSize, laidOutSize != .zero,
-              let top = readableTop() else { return }
+              let top = readableTop() else { return nil }
         place.lastSeen = top.position
         place.lastSeenMasthead = top.masthead
-        positionSeen(top.position)
-        visibleRangeSeen()
         // While the hold is still correcting, the list is not where it is going: no end state yet.
-        if isHolding, let y = holdY(), abs(collectionView.contentOffset.y - y) > Self.holdTolerance { return }
-        checkBookEnd()
-    }
-
-    /// Debounce + distinct: a position different from the last reported is sent 300 ms after the
-    /// top last changed.
-    private func positionSeen(_ position: ReadingPosition) {
-        if position == place.reported {
-            place.waiting = nil
-            place.reportTimer?.cancel()
-            place.reportTimer = nil
-            return
+        let settling = if isHolding, let y = holdY() {
+            abs(collectionView.contentOffset.y - y) > Self.holdTolerance
+        } else {
+            false
         }
-        guard position != place.waiting else { return }
-        place.waiting = position
-        place.reportTimer?.cancel()
-        place.reportTimer = clock.after(Self.reportDelay) { [weak self] in self?.report() }
+        return ReaderListObservation(
+            position: top.position, range: visibleRange(), bookEnd: settling ? nil : bookEndView())
     }
 
-    private func report() {
-        place.reportTimer?.cancel()
-        place.reportTimer = nil
-        guard let position = place.waiting else { return }
-        place.waiting = nil
-        place.reported = position
-        onPositionChanged?(position)
-    }
-
-    /// Reports a waiting change now (the reader is leaving); does nothing when none waits.
+    /// Reports the place on top now, within the call (spec D1; the owner's `ReaderListFlush`, or the
+    /// list's own going): if the list can observe, that top unless it is the one last reported;
+    /// otherwise the position waiting, if any. The range and the end of the book are not flushed.
     func flushPosition() {
-        readPlace()
-        report()
+        reports.flush(observe())
     }
 
     // MARK: End of book
 
-    /// `bookEndAfter` on the list as it is; `onBookEndChanged` on entering or leaving the state.
-    private func checkBookEnd() {
+    /// The list as `bookEndAfter` reads it.
+    private func bookEndView() -> BookEndView {
         let total = content.index.rows.count
         let top = collectionView.contentOffset.y
         let last = IndexPath(item: total - 2, section: 0)
@@ -640,17 +620,13 @@ extension ReaderListController {
             lastRowBottom = Double(row.maxY - top)
         }
         let first = topRow()
-        let view = BookEndView(
+        return BookEndView(
             lastRowBottom: lastRowBottom, totalItems: total, viewportEnd: Double(collectionView.bounds.height),
             // Not a bottom bounce of a list that cannot scroll.
             scrolledDown: top > 0 && collectionView.contentSize.height > collectionView.bounds.height,
             firstIndex: first?.item ?? 0, firstOffset: Int((first?.offset ?? 0).rounded()))
-        let wasAtEnd = place.bookEnd != .notAtEnd
-        place.bookEnd = bookEndAfter(place.bookEnd, view)
-        let atEnd = place.bookEnd != .notAtEnd
-        if atEnd != wasAtEnd { onBookEndChanged?(atEnd) }
     }
 
     /// The end-of-book state (test hook).
-    var isAtBookEnd: Bool { place.bookEnd != .notAtEnd }
+    var isAtBookEnd: Bool { reports.isAtBookEnd }
 }

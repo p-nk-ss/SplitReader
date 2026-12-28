@@ -8,8 +8,8 @@ import UIKit
 /// `ReaderScreen` in a SwiftUI host: the wiring only. The ordering rules live in `ReaderViewModel`
 /// and are pinned there (`ReaderViewModelLifecycleTests`); these check that the view's triggers reach
 /// it — another item opens another book (the old book's list reports its last place to the old
-/// book as it goes), the bookmarks are followed before any sheet, opening Bookmarks reaches the
-/// list's flush, Back while loading closes, and the bubble's Listen / Close through the
+/// book as it goes), the bookmarks are followed before any sheet, opening Bookmarks and
+/// leaving reach the real list's flush, Back while loading closes, and the bubble's Listen / Close through the
 /// accessibility tree.
 @MainActor
 struct ReaderScreenTests {
@@ -171,7 +171,9 @@ struct ReaderScreenTests {
         }
     }
 
-    @Test("opening the Bookmarks sheet reports the place the list shows at once, not 300 ms later")
+    /// No clock is read and nothing is awaited between the scroll and the check: the list's own report
+    /// (300 ms on the main actor) cannot come in between, however slow the run.
+    @Test("opening the Bookmarks sheet reports the place the list shows within the tap, not 300 ms later")
     func bookmarksFlushesPosition() async throws {
         let files = try ReaderTestFiles()
         defer { files.close() }
@@ -203,10 +205,9 @@ struct ReaderScreenTests {
             await tree.settle { _ in Self.controller(in: host) != nil && tree.element("reader:bookmarksButton") != nil }
             let list = try #require(Self.controller(in: host))
             let viewModel = try #require(made)
-            // The button found before the scroll: walking the tree takes time the 300 ms do not have.
             let button = try #require(tree.element("reader:bookmarksButton"))
             // Preconditions of the test, not claims about the app: a fresh book at its start, a
-            // scroll that really moved the list, and a check made inside the 300 ms.
+            // scroll that really moved the list, and no report of it before the tap.
             try #require(viewModel.position == .START, "position is START before")
 
             list.scrollViewWillBeginDragging(list.collectionView)
@@ -215,11 +216,9 @@ struct ReaderScreenTests {
             tree.window.layoutIfNeeded()
             let shown = list.currentPosition()
             try #require(shown != .START, "the list moved (shown != START)")
-            let scrolled = Date()
+            try #require(viewModel.position == .START, "the scroll is not reported yet")
             _ = button.node.accessibilityActivate()
-            await tree.pump(passes: 6)
-            let elapsed = Date().timeIntervalSince(scrolled)
-            try #require(elapsed < ReaderListController.reportDelay, "checked \(elapsed) s after the scroll")
+            try #require(viewModel.sheet == .bookmarks, "the tap opened the sheet within the call")
             #expect(viewModel.position == shown, "the place the list shows, at once: \(viewModel.position), shown \(shown)")
         }
     }
@@ -533,6 +532,75 @@ extension ReaderScreenTests {
             try #require(tree.element("bookmarks_toggle") != nil, "precondition: the Bookmarks sheet is open")
             #expect(tracker.startedAt == Self.t0)
             #expect(rig.repository.calls.isEmpty)
+        }
+    }
+
+    enum Leave: CaseIterable { case hidden, background, resignActive }
+
+    /// The real list behind the view model's calls: nothing is awaited between the scroll and the
+    /// check, so only the flush can have reported the place.
+    @Test("leaving right after a scroll: the real list's place on top is saved within the call, and a session's end counts it", .timeLimit(.minutes(1)), arguments: Leave.allCases)
+    func leavingRightAfterAScroll(_ leave: Leave) async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let rig = SessionRig()
+        let book = Self.book("book-a")
+        let harness = try ReaderHarness(files: files, results: [.success(book)], makeSessions: { rig.make($0) })
+        let model = SessionModel()
+        let viewModel = harness.viewModel
+        let tracker = try #require(viewModel.sessions)
+        try await Self.hostSessions(harness, model: model) { host, tree in
+            await tree.settle { _ in Self.controller(in: host) != nil && tracker.startedAt != nil }
+            let list = try #require(Self.controller(in: host))
+            rig.clock.now = Self.t0 + 30_000
+            list.scrollViewWillBeginDragging(list.collectionView)
+            list.collectionView.contentOffset.y += 600
+            list.scrollViewDidEndDragging(list.collectionView, willDecelerate: false)
+            tree.window.layoutIfNeeded()
+            let shown = list.currentPosition()
+            let advanced = book.paragraphsAdvanced(from: .START, to: shown)
+            try #require(advanced > 0 && viewModel.position == .START, "precondition: scrolled, not reported yet")
+
+            switch leave {
+            case .hidden: viewModel.hidden()
+            case .background: harness.activity.send(.enteredBackground)
+            case .resignActive: harness.activity.send(.resignedActive)
+            }
+            #expect(viewModel.position == shown)
+            #expect(harness.preferences.getReadingPosition(ReaderHarness.uri) == shown)
+            guard leave != .resignActive else { return }
+            await eventually { !rig.repository.recorded.isEmpty }
+            #expect(rig.repository.recorded.map(\.paragraphsRead) == [advanced])
+        }
+    }
+
+    /// The same through SwiftUI's own teardown, whichever of the list's dismantling and the screen's
+    /// `onDisappear` comes first. A run slower than 300 ms between the scroll and the teardown would
+    /// pass without the flush, never fail with it.
+    @Test("the reader taken off the screen right after a scroll: the session counts the scroll", .timeLimit(.minutes(1)))
+    func teardownRightAfterAScroll() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let rig = SessionRig()
+        let book = Self.book("book-a")
+        let harness = try ReaderHarness(files: files, results: [.success(book)], makeSessions: { rig.make($0) })
+        let model = SessionModel()
+        let tracker = try #require(harness.viewModel.sessions)
+        try await Self.hostSessions(harness, model: model) { host, tree in
+            await tree.settle { _ in Self.controller(in: host) != nil && tracker.startedAt != nil }
+            let list = try #require(Self.controller(in: host))
+            rig.clock.now = Self.t0 + 30_000
+            list.scrollViewWillBeginDragging(list.collectionView)
+            list.collectionView.contentOffset.y += 600
+            list.scrollViewDidEndDragging(list.collectionView, willDecelerate: false)
+            tree.window.layoutIfNeeded()
+            let advanced = book.paragraphsAdvanced(from: .START, to: list.currentPosition())
+            try #require(advanced > 0, "precondition: scrolled")
+
+            model.shown = false
+            await tree.settle { _ in !rig.repository.recorded.isEmpty }
+            #expect(rig.repository.recorded.map(\.paragraphsRead) == [advanced])
+            #expect(model.left == 1, "the Library hears of the leave once: the place was saved before it")
         }
     }
 }
