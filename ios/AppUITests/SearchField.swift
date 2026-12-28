@@ -7,6 +7,6 @@ import XCTest
 @MainActor
 func searchField(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
     let field = app.searchFields.firstMatch
-    XCTAssertTrue(field.waitForExistence(timeout: 10), "the search field", file: file, line: line)
+    XCTAssertTrue(field.isThere(within: 10), "the search field", file: file, line: line)
     return field
 }

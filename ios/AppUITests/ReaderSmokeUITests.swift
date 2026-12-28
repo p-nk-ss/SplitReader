@@ -50,7 +50,7 @@ final class ReaderSmokeUITests: XCTestCase {
         open(app, novel)
         XCTAssertEqual(position(app), Place(0, 0, 0), "a book never read opens at its start")
         let firstMasthead = element(app, "masthead_0")
-        XCTAssertTrue(firstMasthead.waitForExistence(timeout: 5))
+        XCTAssertTrue(firstMasthead.isThere(within: 5))
         XCTAssertTrue(onScreen(app, firstMasthead), "the first masthead is on screen")
         XCTAssertEqual(firstMasthead.label, "Chapter 1, Chapter 1 — The Ferry")
         showBars(app)
@@ -58,7 +58,7 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertEqual(element(app, "footer_percent").label, "0%")
         screenshot(app, "paper-bars")
         // No pack can download here (`noPacks`): the failure shows as the full card under the bars.
-        XCTAssertTrue(element(app, "translation_error_banner").waitForExistence(timeout: 10), "the failure's card")
+        XCTAssertTrue(element(app, "translation_error_banner").isThere(within: 10), "the failure's card")
         screenshot(app, "translation-error-card")
 
         // 8, first half. The bars hide by themselves 3.5 s after they show; then one tap shows them
@@ -67,10 +67,10 @@ final class ReaderSmokeUITests: XCTestCase {
         screenshot(app, "paper-nobars")
         // Without the bars the failure is the compact pill (both forms carry `translation_retry`
         // and overlap while the bars animate: the container first).
-        XCTAssertTrue(element(app, "translation_error_pill").waitForExistence(timeout: 5), "the failure's pill")
+        XCTAssertTrue(element(app, "translation_error_pill").isThere(within: 5), "the failure's pill")
         screenshot(app, "translation-error-pill")
         tapText(app)
-        XCTAssertTrue(back(app).waitForExistence(timeout: 2), "a tap shows the bars")
+        XCTAssertTrue(back(app).isThere(within: 2), "a tap shows the bars")
         tapText(app)
         XCTAssertTrue(waitForAbsence(back(app), timeout: 2), "a tap hides the bars")
         Thread.sleep(forTimeInterval: 1)
@@ -122,12 +122,12 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         app.buttons["reader:chaptersButton"].tap()
         let row3 = app.buttons["reader:chapterRow:2"]
-        XCTAssertTrue(row3.waitForExistence(timeout: 5))
+        XCTAssertTrue(row3.isThere(within: 5))
         screenshot(app, "chapters")
         row3.tap()
         XCTAssertEqual(settledPosition(app), Place(2, 0, 0))
         let masthead3 = element(app, "masthead_2")
-        XCTAssertTrue(masthead3.waitForExistence(timeout: 5))
+        XCTAssertTrue(masthead3.isThere(within: 5))
         XCTAssertTrue(onScreen(app, masthead3))
         XCTAssertLessThanOrEqual(masthead3.frame.minY, topOfList(app) + 1, "the masthead is on top")
         XCTAssertFalse(onScreenBelowTop(app, element(app, "original_1_7")), "nothing of chapter 2 shows below the top")
@@ -137,14 +137,14 @@ final class ReaderSmokeUITests: XCTestCase {
         // 4b. A far jump (Chapters → chapter 21); the sheet reopens scrolled to it.
         app.buttons["reader:chaptersButton"].tap()
         let row21 = app.buttons["reader:chapterRow:20"]
-        if !row21.waitForExistence(timeout: 3) || !row21.isHittable {
+        if !row21.isThere(within: 3) || !row21.isHittable {
             for _ in 0..<10 where !(row21.exists && row21.isHittable) { app.swipeUp() }
         }
         row21.tap()
         XCTAssertEqual(settledPosition(app), Place(20, 0, 0))
         showBars(app)
         app.buttons["reader:chaptersButton"].tap()
-        XCTAssertTrue(row21.waitForExistence(timeout: 5))
+        XCTAssertTrue(row21.isThere(within: 5))
         XCTAssertTrue(row21.isHittable, "the Chapters sheet opens at the current chapter")
         XCTAssertFalse(app.buttons["reader:chapterRow:0"].isHittable, "… not at the first")
         row21.tap()
@@ -187,12 +187,12 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         app.buttons["reader:displaySettingsButton"].tap()
         let night = app.buttons["theme_NIGHT"]
-        XCTAssertTrue(night.waitForExistence(timeout: 5))
+        XCTAssertTrue(night.isThere(within: 5))
         screenshot(app, "display")
         night.tap()
         let size = app.sliders["font_size_slider"]
         scrollDisplaySheet(app, until: size)
-        XCTAssertTrue(size.waitForExistence(timeout: 5))
+        XCTAssertTrue(size.isThere(within: 5))
         // A continuous slider: adjust(1) stops a hair short (29.9…); the thumb, now at the end, is
         // then dragged past it (the thumb's centre sits a little inside the track's end, so the
         // press point steps inwards until one catches it).
@@ -219,9 +219,9 @@ final class ReaderSmokeUITests: XCTestCase {
         // the unit tests, not here.
         let (expectedExcerpt, beforeLeave) = dragIntoNextParagraphAndLeave(app)
         let continueCard = element(app, "continue_reading_card")
-        XCTAssertTrue(continueCard.waitForExistence(timeout: 10))
+        XCTAssertTrue(continueCard.isThere(within: 10))
         let excerpt = continueCard.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", String(expectedExcerpt.prefix(40))))
-        XCTAssertTrue(excerpt.firstMatch.waitForExistence(timeout: 5),
+        XCTAssertTrue(excerpt.firstMatch.isThere(within: 5),
                       "the card shows the paragraph after \(beforeLeave): \(continueCard.staticTexts.allElementsBoundByIndex.map(\.label))")
 
         // 6. A short book to its end: 100 %; its card finished; en-novel's card above 0 %.
@@ -236,8 +236,10 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         XCTAssertEqual(element(app, "footer_percent").label, "100%", "the end of the book")
         back(app).tap()
-        XCTAssertTrue(card(app, shortBook).waitForExistence(timeout: 10))
-        XCTAssertTrue(card(app, shortBook).label.hasSuffix(", Finished"), card(app, shortBook).label)
+        // The Library's cards are in the tree under the reader: their labels are waited for.
+        let finished = card(app, shortBook)
+        XCTAssertTrue(finished.isThere(within: 10))
+        XCTAssertTrue(waitUntil(timeout: 5) { finished.label.hasSuffix(", Finished") }, finished.label)
         XCTAssertGreaterThan(percentValue(card(app, novel).label), 0, card(app, novel).label)
 
         // 7. full-features.fb2: chapter 2 has a picture row between its paragraphs 1 and 2; off: none;
@@ -276,7 +278,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // 8. A tap shows the bars, a tap hides them (the fling half is after 4c).
         hideBars(app)
         tapText(app)
-        XCTAssertTrue(back(app).waitForExistence(timeout: 2), "a tap shows the bars")
+        XCTAssertTrue(back(app).isThere(within: 2), "a tap shows the bars")
         tapText(app)
         XCTAssertTrue(waitForAbsence(back(app), timeout: 2), "a tap hides them again")
         Thread.sleep(forTimeInterval: 1)
@@ -286,7 +288,7 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         back(app).tap()
         app.buttons["Settings"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["theme_NIGHT"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["theme_NIGHT"].isThere(within: 5))
         screenshot(app, "settings")
     }
 
@@ -437,7 +439,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // change re-jumps to the place shown is pinned by ReaderListTranslationTests' "a change of
         // the ratio, of shown or of the target re-lays every row out through the place-kept path".
         let divider = element(app, "split_divider")
-        XCTAssertTrue(divider.waitForExistence(timeout: 5), "the divider")
+        XCTAssertTrue(divider.isThere(within: 5), "the divider")
         let ratioBefore = divider.value as? String
         let ruleBefore = divider.frame.midX
         let beforeScroll = settledPosition(app)
@@ -485,9 +487,9 @@ final class ReaderSmokeUITests: XCTestCase {
         let german = topTranslation.label
         openLanguagePicker(app)
         let fromTab = app.buttons["language_tab_source"]
-        XCTAssertTrue(fromTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(fromTab.isThere(within: 5))
         fromTab.tap()
-        XCTAssertTrue(app.staticTexts["Book's language"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Book's language"].isThere(within: 5))
         screenshot(app, "picker-from")
         pickLanguage(app, "language_de")
         XCTAssertTrue(waitUntil(timeout: 30) { topTranslation.label != german }, "another source discards the translations")
@@ -498,9 +500,9 @@ final class ReaderSmokeUITests: XCTestCase {
         pickLanguage(app, "language_auto")
         openLanguagePicker(app)
         app.buttons["language_tab_target"].tap()
-        XCTAssertTrue(app.staticTexts["Translate into"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Translate into"].isThere(within: 5))
         let status = element(app, "language_model_status")
-        XCTAssertTrue(status.waitForExistence(timeout: 10), "the pack's line")
+        XCTAssertTrue(status.isThere(within: 10), "the pack's line")
         screenshot(app, "picker-to")
         pickLanguage(app, "language_de")
         XCTAssertTrue(waitUntil(timeout: 60) { topTranslation.label == german }, "AUTO and Deutsch again: the translations return")
@@ -552,7 +554,7 @@ final class ReaderSmokeUITests: XCTestCase {
         back(app).tap()
         open(app, finnishBook)
         showBars(app)
-        XCTAssertTrue(element(app, "untranslated_banner").waitForExistence(timeout: 10), "the untranslated banner")
+        XCTAssertTrue(element(app, "untranslated_banner").isThere(within: 10), "the untranslated banner")
         XCTAssertTrue(app.staticTexts["NOT TRANSLATED"].exists)
         XCTAssertEqual(element(app, "footer_languages").label, "FI → —")
         XCTAssertEqual(rowsOnScreen(app, "translation_").count, 0, "one column")
@@ -625,7 +627,7 @@ final class ReaderSmokeUITests: XCTestCase {
         openTranslatorPicker(app)
         translatorRow(app, "deepl").tap()
         let field = element(app, "api_key_field")
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "a key provider without a key opens the key sheet")
+        XCTAssertTrue(field.isThere(within: 5), "a key provider without a key opens the key sheet")
         enterKeyAndSave(app, "bad")
         assertSheetsGone(app, "after Save")
         let invalid = "Invalid DeepL API key — tap Switch translator to update it"
@@ -634,11 +636,11 @@ final class ReaderSmokeUITests: XCTestCase {
         // translator (it never retries a failure that cannot succeed).
         hideBars(app)
         let pillButton = app.buttons["translation_show_bars"].firstMatch
-        XCTAssertTrue(pillButton.waitForExistence(timeout: 5), "the persistent failure's pill shows the bars")
+        XCTAssertTrue(pillButton.isThere(within: 5), "the persistent failure's pill shows the bars")
         pillButton.tap()
-        XCTAssertTrue(back(app).waitForExistence(timeout: 3), "the pill's tap shows the bars")
-        XCTAssertTrue(app.buttons["translation_switch"].firstMatch.waitForExistence(timeout: 3), "… and the card's Switch translator")
-        XCTAssertTrue(app.staticTexts[invalid].waitForExistence(timeout: 5), "the persistent failure's card: \(invalid)")
+        XCTAssertTrue(back(app).isThere(within: 3), "the pill's tap shows the bars")
+        XCTAssertTrue(app.buttons["translation_switch"].firstMatch.isThere(within: 3), "… and the card's Switch translator")
+        XCTAssertTrue(app.staticTexts[invalid].isThere(within: 5), "the persistent failure's card: \(invalid)")
         // The failure (card or pill) never shows the key. While a sheet is open the banners are not in
         // the tree, so this is the place the search can reach them.
         assertNothingShows(app, "bad", "the persistent failure")
@@ -648,10 +650,10 @@ final class ReaderSmokeUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 5)
         XCTAssertTrue(back(app).exists, "the bars stay while the persistent failure's card shows")
         app.buttons["translation_switch"].firstMatch.tap()
-        XCTAssertTrue(translatorRow(app, "deepl").waitForExistence(timeout: 5), "Switch translator opens the picker")
+        XCTAssertTrue(translatorRow(app, "deepl").isThere(within: 5), "Switch translator opens the picker")
         XCTAssertTrue(translatorRow(app, "deepl").isSelected, "DeepL is current")
         app.buttons["translator_edit_deepl"].tap()
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "the pencil opens the key sheet")
+        XCTAssertTrue(field.isThere(within: 5), "the pencil opens the key sheet")
         XCTAssertEqual(field.value as? String, "•••••••••• (existing key hidden)", "the stored key is never shown")
         let goodKey = "good-key:fx"
         enterKeyAndSave(app, goodKey)
@@ -668,7 +670,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // 4. Clear DeepL's key (at once, no confirmation): the key sheet goes, the picker stays; no
         // choice is left, so the reader is back on Offline HQ's own text, with no fallback strip.
         app.buttons["translator_edit_deepl"].tap()
-        _ = field.waitForExistence(timeout: 5)
+        _ = field.isThere(within: 5)
         app.buttons["api_key_clear"].tap()
         XCTAssertTrue(waitForAbsence(field, timeout: 5), "Clear closes the key sheet")
         XCTAssertTrue(waitUntil(timeout: 10) { self.translatorRow(app, "deepl").label.contains("TAP TO ADD API KEY") },
@@ -688,7 +690,7 @@ final class ReaderSmokeUITests: XCTestCase {
         _ = waitForFailure(app)
         showBars(app)
         let needs = "System translation needs the English and German languages — tap Download"
-        XCTAssertTrue(app.staticTexts[needs].waitForExistence(timeout: 5), "the needs-download card: \(needs)")
+        XCTAssertTrue(app.staticTexts[needs].isThere(within: 5), "the needs-download card: \(needs)")
         screenshot(app, "translator-system-download")
         // The bars do not hide by themselves while the needs-download card shows (past their 3.5 s).
         Thread.sleep(forTimeInterval: 5)
@@ -726,7 +728,7 @@ final class ReaderSmokeUITests: XCTestCase {
         scrollSettings(app, to: cacheCount)
         app.buttons["settings_cache_clear"].tap()
         let confirm = app.alerts.buttons["Clear"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Clear asks first")
+        XCTAssertTrue(confirm.isThere(within: 5), "Clear asks first")
         confirm.tap()
         XCTAssertTrue(waitUntil(timeout: 10) { self.cachedCount(cacheCount) == 0 }, "the cache is empty: \(cacheCount.label)")
 
@@ -765,7 +767,7 @@ final class ReaderSmokeUITests: XCTestCase {
         scrollSettings(app, to: change)
         change.tap()
         translatorRow(app, "google_cloud").tap()
-        _ = field.waitForExistence(timeout: 5)
+        _ = field.isThere(within: 5)
         enterKeyAndSave(app, "kept-in-memory")
         assertSheetsGone(app, "after Save in Settings")
         sendToBackgroundAndTerminate(app)
@@ -776,7 +778,7 @@ final class ReaderSmokeUITests: XCTestCase {
         _ = waitUntil(timeout: 10) { change.isEnabled }  // the settings are read
         change.tap()
         let google = translatorRow(app, "google_cloud")
-        XCTAssertTrue(google.waitForExistence(timeout: 5) && google.isSelected, "the choice outlived the relaunch")
+        XCTAssertTrue(google.isThere(within: 5) && google.isSelected, "the choice outlived the relaunch")
         XCTAssertTrue(google.label.contains("TAP TO ADD API KEY"), "the key did not: \(google.label)")
     }
 
@@ -854,7 +856,7 @@ final class ReaderSmokeUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         XCTAssertFalse(back(app).exists, "… without showing the bars")
         tapList(app)
-        XCTAssertTrue(back(app).waitForExistence(timeout: 2), "the next tap shows the bars")
+        XCTAssertTrue(back(app).isThere(within: 2), "the next tap shows the bars")
 
         // Bars shown: a long press on the footer where a line of the original lies under it selects
         // nothing (the list's text under the footer is not reached).
@@ -963,7 +965,7 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         pressWord(app, wordTarget(app))
         app.buttons["reader:displaySettingsButton"].tap()
-        _ = app.buttons["theme_NIGHT"].waitForExistence(timeout: 5)
+        _ = app.buttons["theme_NIGHT"].isThere(within: 5)
         closeSheet(app)
         XCTAssertFalse(popup.exists, "opening Display closed the bubble")
 
@@ -972,7 +974,7 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         pressWord(app, wordTarget(app))
         app.buttons["reader:translatorPickerButton"].tap()
-        _ = translatorRow(app, "quick_translate").waitForExistence(timeout: 5)
+        _ = translatorRow(app, "quick_translate").isThere(within: 5)
         XCTAssertFalse(popup.exists, "the picker's opening closed the bubble")
         translatorRow(app, "quick_translate").tap()
         _ = waitForAbsence(translatorRow(app, "quick_translate"), timeout: 5)
@@ -986,7 +988,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // 5. Display's "Word highlight on tap": there and on; off, a long press opens nothing.
         showBars(app)
         app.buttons["reader:displaySettingsButton"].tap()
-        _ = app.buttons["theme_NIGHT"].waitForExistence(timeout: 5)
+        _ = app.buttons["theme_NIGHT"].isThere(within: 5)
         let highlight = app.switches["word_highlight_switch"]
         scrollDisplaySheet(app, until: highlight)
         XCTAssertTrue(highlight.exists, "Word highlight on tap is in Display")
@@ -1036,10 +1038,10 @@ final class ReaderSmokeUITests: XCTestCase {
         openWordsTab(app)
         let empty = element(app, "words_empty")
         let count = element(app, "words_count")
-        XCTAssertTrue(empty.waitForExistence(timeout: 10), "no words yet")
+        XCTAssertTrue(empty.isThere(within: 10), "no words yet")
         XCTAssertEqual(empty.label, "No saved words yet")
         XCTAssertEqual(element(app, "words_empty_hint").label, "Long-press any word in the reader\nto save it to your words.")
-        XCTAssertEqual(count.label, "0 saved words")
+        XCTAssertTrue(waitForLabel(count, "0 saved words"), count.label)
 
         // 2. Save: in the bubble of a word whose translation arrived, then "Saved to dictionary"; the
         // bubble stays.
@@ -1073,12 +1075,13 @@ final class ReaderSmokeUITests: XCTestCase {
         openWordsTab(app)
         let rowID = "word_row_en_\(word)"
         let row = element(app, rowID)
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "the saved word's row \(rowID)")
-        XCTAssertEqual(count.label, "1 saved word")
+        XCTAssertTrue(row.isThere(within: 10), "the saved word's row \(rowID)")
+        // The count and the pills come from another list than the row, which may arrive after it.
+        XCTAssertTrue(waitForLabel(count, "1 saved word"), count.label)
         XCTAssertTrue(app.staticTexts["TODAY"].exists, "the group of today")
         XCTAssertEqual(row.label, "\(word), \(t)")
         XCTAssertEqual(row.value as? String, "EN")
-        XCTAssertTrue(element(app, "words_pill_en").exists, "the EN pill")
+        XCTAssertTrue(element(app, "words_pill_en").isThere(within: 5), "the EN pill")
         screenshot(app, "words-list")
         // The row's swipe action asks first; Cancel keeps the word. On the iPhone the swipe stops at
         // its Delete button; on the iPad's wider row the same swipe goes all the way, which performs
@@ -1090,7 +1093,7 @@ final class ReaderSmokeUITests: XCTestCase {
         row.swipeLeft()
         XCTAssertTrue(waitUntil(timeout: 5) { alert.exists || swipeDelete.exists }, "a swipe on the row shows Delete")
         if !alert.exists { swipeDelete.tap() }
-        XCTAssertTrue(alert.waitForExistence(timeout: 5), "the swipe's Delete asks first")
+        XCTAssertTrue(alert.isThere(within: 5), "the swipe's Delete asks first")
         alert.buttons["Cancel"].tap()
         // A precondition, not a claim about the app: the system closes an alert on any of its
         // buttons, even with Cancel's action emptied (seen). What the app owns is that the alert
@@ -1105,20 +1108,23 @@ final class ReaderSmokeUITests: XCTestCase {
         field.typeText("zz")
         // The screen changed under the closed alert: a delete still pending would show it again. A
         // query, not an action: an action would let XCUITest's interruption monitor close it.
-        XCTAssertFalse(alert.waitForExistence(timeout: 2), "the cancelled delete's alert does not come back")
+        XCTAssertFalse(alert.isThere(within: 2), "the cancelled delete's alert does not come back")
         // A search that hides every saved word: "No words match", no hint, the count of every word.
         let noMatch = element(app, "words_no_match")
-        XCTAssertTrue(noMatch.waitForExistence(timeout: 5), "\"zz\" finds nothing")
+        XCTAssertTrue(noMatch.isThere(within: 5), "\"zz\" finds nothing")
         XCTAssertEqual(noMatch.label, "No words match")
         XCTAssertFalse(empty.exists, "… which is not \"No saved words yet\"")
         XCTAssertFalse(element(app, "words_empty_hint").exists, "… and has no hint")
         XCTAssertEqual(count.label, "1 saved word")
         let prefix = String(word.prefix(2))
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2) + prefix)
+        // XCUITest's own wait on purpose: on the way from "zz" the field was empty for a moment and that
+        // list holds the row too. Its first look comes about a second later, when the list of the
+        // prefix is there; nothing on screen tells the two lists apart.
         XCTAssertTrue(row.waitForExistence(timeout: 5), "\"\(prefix)\" finds the word")
         XCTAssertFalse(noMatch.exists, "… and the list is not empty")
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: prefix.count) + "%")
-        XCTAssertTrue(noMatch.waitForExistence(timeout: 5), "\"%\" is literal and finds nothing")
+        XCTAssertTrue(noMatch.isThere(within: 5), "\"%\" is literal and finds nothing")
         // The search ends as a user ends it. On the iPhone (iOS 26) the focused field has a "Close"
         // button beside it in the navigation bar (the old "Cancel"), which empties the search. It is
         // the system's button, not the app's: its absence is a precondition failure, not an app
@@ -1126,21 +1132,21 @@ final class ReaderSmokeUITests: XCTestCase {
         // emptied.
         if UIDevice.current.userInterfaceIdiom == .phone {
             let close = app.navigationBars["Words"].buttons["Close"]
-            guard close.waitForExistence(timeout: 5) else {
+            guard close.isThere(within: 5) else {
                 XCTFail("precondition: the system's Close button beside the focused search field is missing (iOS changed it?)")
                 return
             }
             close.tap()
-            XCTAssertTrue(row.waitForExistence(timeout: 5), "Close ends the search and lists the word again")
+            XCTAssertTrue(row.isThere(within: 5), "Close ends the search and lists the word again")
         } else {
             field.typeText(XCUIKeyboardKey.delete.rawValue)
-            XCTAssertTrue(row.waitForExistence(timeout: 5), "the search emptied lists the word again")
+            XCTAssertTrue(row.isThere(within: 5), "the search emptied lists the word again")
         }
 
         // 6. The detail.
         row.tap()
         let detailWord = element(app, "word_detail_word")
-        XCTAssertTrue(detailWord.waitForExistence(timeout: 5), "the row opens the detail")
+        XCTAssertTrue(detailWord.isThere(within: 5), "the row opens the detail")
         XCTAssertEqual(detailWord.label, word)
         XCTAssertEqual(element(app, "word_detail_translation").label, t)
         let chapter = Int(target.id.split(separator: "_")[1]) ?? -1
@@ -1151,26 +1157,26 @@ final class ReaderSmokeUITests: XCTestCase {
         // 7. The note.
         element(app, "word_detail_add_note").tap()
         let noteField = element(app, "word_note_field")
-        XCTAssertTrue(noteField.waitForExistence(timeout: 5), "Add note opens the note sheet")
+        XCTAssertTrue(noteField.isThere(within: 5), "Add note opens the note sheet")
         noteField.tap()
         noteField.typeText("remember the ferry")
         // The toolbar button and its inner button share the identifier.
         app.buttons["word_note_save"].firstMatch.tap()
         XCTAssertTrue(noticeReads(app, "Note saved"), "the notice after the note's Save")
         let note = element(app, "word_detail_note")
-        XCTAssertTrue(note.waitForExistence(timeout: 5), "the note shows in the detail")
+        XCTAssertTrue(note.isThere(within: 5), "the note shows in the detail")
         XCTAssertEqual(note.label, "remember the ferry")
 
         // 8. The delete: the alert, then "Word deleted" and the empty list (the iPhone's detail pops
         // back to it; the iPad's list column shows it).
         element(app, "word_detail_delete").tap()
-        XCTAssertTrue(alert.waitForExistence(timeout: 5), "Delete asks first")
+        XCTAssertTrue(alert.isThere(within: 5), "Delete asks first")
         XCTAssertTrue(alert.staticTexts["\"\(word)\" will be removed from your dictionary."].exists,
                       "the alert's message: \(alert.staticTexts.allElementsBoundByIndex.map(\.label))")
         alert.buttons["Delete"].tap()
         XCTAssertTrue(noticeReads(app, "Word deleted"), "the notice after the delete")
-        XCTAssertTrue(empty.waitForExistence(timeout: 5), "no words left")
-        XCTAssertEqual(count.label, "0 saved words")
+        XCTAssertTrue(empty.isThere(within: 5), "no words left")
+        XCTAssertTrue(waitForLabel(count, "0 saved words"), count.label)
     }
 
     /// Read aloud (Plan 4C) on `en-novel.epub`, translated en→de by the real Offline HQ pack
@@ -1196,7 +1202,7 @@ final class ReaderSmokeUITests: XCTestCase {
             packs: packs)
         waitForCards(app, [novel])
         let probe = element(app, "debug_speech")
-        XCTAssertTrue(probe.waitForExistence(timeout: 10), "-debugSpeech's probe")
+        XCTAssertTrue(probe.isThere(within: 10), "-debugSpeech's probe")
         XCTAssertEqual(speechNow(app), "", "nothing spoken yet")
 
         // 1. Settings: the section after Storage and before About, the two values, the rate moved,
@@ -1302,10 +1308,10 @@ final class ReaderSmokeUITests: XCTestCase {
         back(app).tap()
         openWordsTab(app)
         let row = element(app, "word_row_en_\(word)")
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "the saved word's row")
+        XCTAssertTrue(row.isThere(within: 10), "the saved word's row")
         row.tap()
         let pronounce = element(app, "word_detail_pronounce")
-        XCTAssertTrue(pronounce.waitForExistence(timeout: 5), "the detail has Pronounce")
+        XCTAssertTrue(pronounce.isThere(within: 5), "the detail has Pronounce")
         pronounce.tap()
         XCTAssertTrue(waitUntil(timeout: 3) {
             let now = self.speechNow(app)
@@ -1376,9 +1382,9 @@ final class ReaderSmokeUITests: XCTestCase {
 
     private func openWordsTab(_ app: XCUIApplication) {
         let tab = app.buttons["Words"].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 10), "the Words tab")
+        XCTAssertTrue(tab.isThere(within: 10), "the Words tab")
         tab.tap()
-        XCTAssertTrue(element(app, "words_count").waitForExistence(timeout: 10), "the Words tab opens")
+        XCTAssertTrue(element(app, "words_count").isThere(within: 10), "the Words tab opens")
     }
 
     /// Whether the transient notice reads `text` within 3 s (it shows for 2 s).
@@ -1418,7 +1424,7 @@ final class ReaderSmokeUITests: XCTestCase {
         openAlmanacTab(app)
         let emptyTitle = element(app, "almanac_empty_title")
         let weekChart = element(app, "almanac_week_chart")
-        XCTAssertTrue(emptyTitle.waitForExistence(timeout: 10), "the empty Almanac")
+        XCTAssertTrue(emptyTitle.isThere(within: 10), "the empty Almanac")
         XCTAssertEqual(emptyTitle.label, "Open a book to start tracking your reading.")
         XCTAssertFalse(weekChart.exists, "no week chart while empty")
         for range in ["Month", "Year", "All time", "Week"] {
@@ -1431,7 +1437,7 @@ final class ReaderSmokeUITests: XCTestCase {
         app.buttons["Library"].firstMatch.tap()
         let streak = element(app, "library_streak")
         let statsLine = element(app, "library_stats_line")
-        XCTAssertTrue(streak.waitForExistence(timeout: 10), "the streak ribbon")
+        XCTAssertTrue(streak.isThere(within: 10), "the streak ribbon")
         XCTAssertFalse(statsLine.exists, "no summary line before any reading")
         XCTAssertEqual(streak.label, "Start your streak")
         XCTAssertEqual(streak.value as? String, "0/180m")
@@ -1440,11 +1446,15 @@ final class ReaderSmokeUITests: XCTestCase {
         let started = Date()
         open(app, novel)
         dragText(app, by: -200, hold: true) // the book is started: the Continue card shows later
+        let probeFrame = probe(app).frame
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended,
                       "precondition: the app went to the background")
         app.activate()
-        XCTAssertTrue(probe(app).waitForExistence(timeout: 10), "precondition: the reader is back")
+        // The reader never left the tree, and `activate()` returns while the system still zooms the app
+        // in: it is back once the probe is where it was (a tap during the zoom may miss).
+        XCTAssertTrue(waitUntil(timeout: 10) { self.probe(app).exists && self.probe(app).frame == probeFrame },
+                      "precondition: the reader is back")
         showBars(app)
         back(app).tap()
         var elapsed = Date().timeIntervalSince(started)
@@ -1464,10 +1474,10 @@ final class ReaderSmokeUITests: XCTestCase {
         // earlier day count in the week but not today. Strict when the first one began today.
         let today = element(app, "continue_minutes_today")
         if Self.sessionsStartedToday(since: started) {
-            XCTAssertTrue(today.waitForExistence(timeout: 5), "+N MIN TODAY on the Continue card")
+            XCTAssertTrue(today.isThere(within: 5), "+N MIN TODAY on the Continue card")
             XCTAssertEqual(today.label, "+\(n) MIN TODAY")
         } else {
-            _ = today.waitForExistence(timeout: 5)
+            _ = today.isThere(within: 5)
             if today.exists {
                 let m = Int(today.label.dropFirst().prefix { $0.isNumber }) ?? -1
                 XCTAssertTrue((0...n).contains(m), "across midnight at most \(n) today: \(today.label)")
@@ -1479,7 +1489,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // 4. The Almanac (k = 2).
         openAlmanacTab(app)
         let minutes = element(app, "almanac_stat_minutes")
-        XCTAssertTrue(minutes.waitForExistence(timeout: 10), "the minutes block")
+        XCTAssertTrue(minutes.isThere(within: 10), "the minutes block")
         XCTAssertEqual(minutes.label, "\(n) minutes")
         XCTAssertEqual(minutes.value as? String, "of 180 this week")
         XCTAssertEqual(element(app, "almanac_stat_pages").label, "\(2 * n) pages")
@@ -1523,9 +1533,9 @@ final class ReaderSmokeUITests: XCTestCase {
 
     private func openAlmanacTab(_ app: XCUIApplication) {
         let tab = app.buttons["Almanac"].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 10), "the Almanac tab")
+        XCTAssertTrue(tab.isThere(within: 10), "the Almanac tab")
         tab.tap()
-        XCTAssertTrue(element(app, "almanac_range").waitForExistence(timeout: 10), "the Almanac tab opens")
+        XCTAssertTrue(element(app, "almanac_range").isThere(within: 10), "the Almanac tab opens")
     }
 
     /// The range picker's segment `label`.
@@ -1569,18 +1579,18 @@ final class ReaderSmokeUITests: XCTestCase {
         open(app, novel)
         XCTAssertEqual(settledPosition(app), Place(0, 0, 0), "a book never read opens at its start")
         let first = element(app, "original_0_0")
-        XCTAssertTrue(first.waitForExistence(timeout: 5), "the first paragraph")
+        XCTAssertTrue(first.isThere(within: 5), "the first paragraph")
         let firstText = first.label
         showBars(app)
         XCTAssertNotEqual(bookmarkValue(app), "Bookmarked", "nothing is bookmarked yet")
         openBookmarks(app)
         XCTAssertEqual(toggle.label, "Bookmark this page")
-        XCTAssertTrue(empty.waitForExistence(timeout: 5), "no bookmarks yet")
+        XCTAssertTrue(empty.isThere(within: 5), "no bookmarks yet")
 
         // 2. The toggle adds (0,0) and the sheet stays; the row's caption and preview.
         toggle.tap()
         XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "the toggle now removes: \(toggleLabel(app))")
-        XCTAssertTrue(firstRow.waitForExistence(timeout: 5), "the bookmark is listed")
+        XCTAssertTrue(firstRow.isThere(within: 5), "the bookmark is listed")
         XCTAssertTrue(toggle.exists, "the sheet stays open")
         XCTAssertFalse(empty.exists, "no empty text with a bookmark")
         XCTAssertEqual(firstRow.label, "Chapter 1 — The Ferry · ¶ 1")
@@ -1599,7 +1609,7 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         app.buttons["reader:chaptersButton"].tap()
         let row3 = app.buttons["reader:chapterRow:2"]
-        XCTAssertTrue(row3.waitForExistence(timeout: 5))
+        XCTAssertTrue(row3.isThere(within: 5))
         row3.tap()
         XCTAssertEqual(settledPosition(app), Place(2, 0, 0))
         for _ in 0..<4 { app.swipeUp() }
@@ -1609,19 +1619,19 @@ final class ReaderSmokeUITests: XCTestCase {
         openBookmarks(app)
         XCTAssertEqual(toggle.label, "Bookmark this page", "\(p) is not bookmarked yet")
         toggle.tap()
-        XCTAssertTrue(pRow.waitForExistence(timeout: 5), "the bookmark at \(p) is listed")
+        XCTAssertTrue(pRow.isThere(within: 5), "the bookmark at \(p) is listed")
         XCTAssertEqual(pRow.label, "Chapter 3 — The Long Crossing · ¶ \(p.paragraph + 1)")
         XCTAssertTrue(firstRow.exists, "the first bookmark is still listed")
         XCTAssertGreaterThan(pRow.frame.minY, firstRow.frame.minY, "ordered by chapter: chapter 3's below chapter 1's")
         screenshot(app, "bookmarks")
 
         // 5. A rotation there and back with the sheet open keeps its rows and the toggle's state.
-        XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "the sheet is open in landscape")
+        rotate(app, to: .landscapeLeft)
+        XCTAssertTrue(toggle.isThere(within: 5), "the sheet is open in landscape")
         XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "landscape: \(toggleLabel(app))")
-        XCUIDevice.shared.orientation = .portrait
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "the sheet is open in portrait again")
-        XCTAssertTrue(firstRow.waitForExistence(timeout: 5) && pRow.waitForExistence(timeout: 5), "both rows are still listed")
+        rotate(app, to: .portrait)
+        XCTAssertTrue(toggle.isThere(within: 5), "the sheet is open in portrait again")
+        XCTAssertTrue(firstRow.isThere(within: 5) && pRow.isThere(within: 5), "both rows are still listed")
         XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "portrait again: \(toggleLabel(app))")
         closeBookmarks(app)
         _ = settledPosition(app)
@@ -1631,12 +1641,12 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         app.buttons["reader:chaptersButton"].tap()
         let row2 = app.buttons["reader:chapterRow:1"]
-        XCTAssertTrue(row2.waitForExistence(timeout: 5))
+        XCTAssertTrue(row2.isThere(within: 5))
         row2.tap()
         XCTAssertEqual(settledPosition(app), Place(1, 0, 0))
         openBookmarks(app)
         XCTAssertEqual(toggle.label, "Bookmark this page", "chapter 2's start is not bookmarked")
-        XCTAssertTrue(pRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(pRow.isThere(within: 5))
         pRow.tap()
         XCTAssertTrue(waitForAbsence(toggle, timeout: 5), "a tap on a bookmark closes the sheet")
         let jumped = settledPosition(app)
@@ -1651,7 +1661,7 @@ final class ReaderSmokeUITests: XCTestCase {
         let bubbleTarget = paragraphToPress(app)
         showBars(app)
         pressOn(app, bubbleTarget)
-        XCTAssertTrue(popup.waitForExistence(timeout: 3), "a long press on \(bubbleTarget.id) opens the bubble")
+        XCTAssertTrue(popup.isThere(within: 3), "a long press on \(bubbleTarget.id) opens the bubble")
         XCTAssertTrue(back(app).exists, "the bars still show with the bubble")
         openBookmarks(app, showingBars: false)
         app.buttons["bookmark_remove_0_0"].tap()
@@ -1679,7 +1689,7 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 2) { self.bookmarkValue(app) == "Bookmarked" },
                       "after a relaunch the button shows the bookmark before the sheet opens: \(bookmarkValue(app))")
         openBookmarks(app)
-        XCTAssertTrue(pRow.waitForExistence(timeout: 5), "the bookmark is kept")
+        XCTAssertTrue(pRow.isThere(within: 5), "the bookmark is kept")
         let listed = snapshotElements(app) { $0.hasPrefix("bookmark_row_") }.keys.sorted()
         XCTAssertEqual(listed, ["bookmark_row_2_\(p.paragraph)"], "exactly the one bookmark left")
         XCTAssertEqual(toggle.label, "Remove bookmark here")
@@ -1694,7 +1704,7 @@ final class ReaderSmokeUITests: XCTestCase {
         if pRow.exists { swipeDelete.tap() }
         XCTAssertTrue(waitForAbsence(pRow, timeout: 5), "the swipe's Delete removes the bookmark")
         XCTAssertTrue(toggle.exists, "the sheet stays open")
-        XCTAssertTrue(empty.waitForExistence(timeout: 5), "no bookmark left")
+        XCTAssertTrue(empty.isThere(within: 5), "no bookmark left")
         closeBookmarks(app)
 
         // 9. A bookmark made on the short book's last screen: the jump lands on the same paragraph on
@@ -1719,16 +1729,16 @@ final class ReaderSmokeUITests: XCTestCase {
         let qRow = app.buttons["bookmark_row_0_\(q.paragraph)"]
         openBookmarks(app)
         toggle.tap()
-        XCTAssertTrue(qRow.waitForExistence(timeout: 5), "the bookmark at \(q) is listed")
+        XCTAssertTrue(qRow.isThere(within: 5), "the bookmark at \(q) is listed")
         closeBookmarks(app)
         showBars(app)
         app.buttons["reader:chaptersButton"].tap()
         let row1 = app.buttons["reader:chapterRow:0"]
-        XCTAssertTrue(row1.waitForExistence(timeout: 5))
+        XCTAssertTrue(row1.isThere(within: 5))
         row1.tap()
         XCTAssertEqual(settledPosition(app), Place(0, 0, 0))
         openBookmarks(app)
-        XCTAssertTrue(qRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(qRow.isThere(within: 5))
         qRow.tap()
         XCTAssertTrue(waitForAbsence(toggle, timeout: 5), "a tap on a bookmark closes the sheet")
         let atEnd = settledPosition(app)
@@ -1746,7 +1756,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // 10. Its × leaves the book with no bookmarks.
         openBookmarks(app)
         app.buttons["bookmark_remove_0_\(q.paragraph)"].tap()
-        XCTAssertTrue(empty.waitForExistence(timeout: 5), "no bookmarks again")
+        XCTAssertTrue(empty.isThere(within: 5), "no bookmarks again")
         XCTAssertFalse(qRow.exists)
         closeBookmarks(app)
     }
@@ -1771,7 +1781,7 @@ final class ReaderSmokeUITests: XCTestCase {
     private func openBookmarks(_ app: XCUIApplication, showingBars: Bool = true) {
         if showingBars { showBars(app) }
         app.buttons["reader:bookmarksButton"].tap()
-        XCTAssertTrue(app.buttons["bookmarks_toggle"].waitForExistence(timeout: 5), "the Bookmarks sheet")
+        XCTAssertTrue(app.buttons["bookmarks_toggle"].isThere(within: 5), "the Bookmarks sheet")
     }
 
     /// Drags the Bookmarks sheet down by its title until it closes.
@@ -1787,8 +1797,9 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertTrue(waitForAbsence(toggle, timeout: 5), "the Bookmarks sheet closed")
     }
 
-    /// Waits until `element`'s label is `label`.
+    /// Waits until `element`'s label is `label` (looks first, as `isThere`).
     private func waitForLabel(_ element: XCUIElement, _ label: String, timeout: TimeInterval = 5) -> Bool {
+        if element.exists, element.label == label { return true }
         let matches = expectation(for: NSPredicate(format: "label == %@", label), evaluatedWith: element)
         return XCTWaiter().wait(for: [matches], timeout: timeout) == .completed
     }
@@ -1851,7 +1862,7 @@ final class ReaderSmokeUITests: XCTestCase {
     private func pressWord(_ app: XCUIApplication, _ target: (id: String, text: String, frame: CGRect)) -> String {
         pressOn(app, target)
         let popup = element(app, "reader_word_popup")
-        XCTAssertTrue(popup.waitForExistence(timeout: 3), "a long press on \(target.id) opens the bubble")
+        XCTAssertTrue(popup.isThere(within: 3), "a long press on \(target.id) opens the bubble")
         return element(app, "word_popup_text").label
     }
 
@@ -1924,7 +1935,7 @@ final class ReaderSmokeUITests: XCTestCase {
     private func openTranslatorPicker(_ app: XCUIApplication) {
         showBars(app)
         app.buttons["reader:translatorPickerButton"].tap()
-        _ = translatorRow(app, "bergamot").waitForExistence(timeout: 5)
+        _ = translatorRow(app, "bergamot").isThere(within: 5)
     }
 
     /// Drags the picker down by its title until it closes.
@@ -1985,7 +1996,7 @@ final class ReaderSmokeUITests: XCTestCase {
 
     private func openSettings(_ app: XCUIApplication) {
         app.buttons["Settings"].firstMatch.tap()
-        _ = app.navigationBars["Settings"].waitForExistence(timeout: 5)
+        _ = app.navigationBars["Settings"].isThere(within: 5)
     }
 
     /// Scrolls Settings until `target` is on screen: down first, then back up.
@@ -2087,7 +2098,7 @@ final class ReaderSmokeUITests: XCTestCase {
     /// screen is translated within a few seconds).
     private func openFast(_ app: XCUIApplication, _ title: String) -> [String: (frame: CGRect, label: String, value: String)] {
         let book = card(app, title)
-        XCTAssertTrue(book.waitForExistence(timeout: 30), "no card for \(title)")
+        XCTAssertTrue(book.isThere(within: 30), "no card for \(title)")
         book.tap()
         let ids: Set = ["reader_position", "original_0_0", "translation_0_0"]
         var first: [String: (frame: CGRect, label: String, value: String)] = [:]
@@ -2220,7 +2231,7 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         app.buttons["reader:displaySettingsButton"].tap()
         let theme = app.buttons[id]
-        XCTAssertTrue(theme.waitForExistence(timeout: 5))
+        XCTAssertTrue(theme.isThere(within: 5))
         theme.tap()
         closeSheet(app)
         _ = settledPosition(app)
@@ -2230,13 +2241,13 @@ final class ReaderSmokeUITests: XCTestCase {
     private func openLanguagePicker(_ app: XCUIApplication) {
         showBars(app)
         app.buttons["reader:languageChip"].tap()
-        XCTAssertTrue(app.buttons["language_tab_source"].waitForExistence(timeout: 5), "the language picker")
+        XCTAssertTrue(app.buttons["language_tab_source"].isThere(within: 5), "the language picker")
     }
 
     /// Picks the tile `id` (scrolled to if needed); picking closes the sheet.
     private func pickLanguage(_ app: XCUIApplication, _ id: String) {
         let tile = app.buttons[id]
-        XCTAssertTrue(tile.waitForExistence(timeout: 5), id)
+        XCTAssertTrue(tile.isThere(within: 5), id)
         let screen = app.windows.firstMatch.frame
         for _ in 0..<6 where !tile.isHittable || tile.frame.maxY > screen.maxY - 60 {
             app.scrollViews.containing(.button, identifier: id).firstMatch.swipeUp(velocity: .slow)
@@ -2414,7 +2425,7 @@ final class ReaderSmokeUITests: XCTestCase {
         let sizes = [42, 8, 60] + Array(repeating: 8, count: 19)
         let next = place.paragraph + 1 < sizes[place.chapter] ? (place.chapter, place.paragraph + 1) : (place.chapter + 1, 0)
         let nextText = element(app, "original_\(next.0)_\(next.1)")
-        XCTAssertTrue(nextText.waitForExistence(timeout: 5), "the next paragraph is laid out")
+        XCTAssertTrue(nextText.isThere(within: 5), "the next paragraph is laid out")
         let expected = nextText.label
         showBars(app)
         let backButton = back(app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -2457,7 +2468,7 @@ final class ReaderSmokeUITests: XCTestCase {
     private func showBars(_ app: XCUIApplication) {
         hideBars(app)
         tapText(app)
-        XCTAssertTrue(back(app).waitForExistence(timeout: 3), "a tap shows the bars")
+        XCTAssertTrue(back(app).isThere(within: 3), "a tap shows the bars")
     }
 
     private func hideBars(_ app: XCUIApplication) {
@@ -2484,7 +2495,7 @@ final class ReaderSmokeUITests: XCTestCase {
     /// sheet to its large detent; a swipe at the end of the content moves nothing.
     private func scrollDisplaySheet(_ app: XCUIApplication, until control: XCUIElement) {
         let sheet = app.scrollViews.containing(.button, identifier: "theme_NIGHT").firstMatch
-        XCTAssertTrue(sheet.waitForExistence(timeout: 5), "the Display sheet's scroll view")
+        XCTAssertTrue(sheet.isThere(within: 5), "the Display sheet's scroll view")
         let screen = app.windows.firstMatch.frame
         for _ in 0..<8 where !(control.exists && control.isHittable) || control.frame.maxY > screen.maxY - 120 {
             sheet.swipeUp(velocity: .slow)
@@ -2500,7 +2511,7 @@ final class ReaderSmokeUITests: XCTestCase {
         showBars(app)
         app.buttons["reader:displaySettingsButton"].tap()
         let toggle = app.switches[id]
-        XCTAssertTrue(app.buttons["theme_NIGHT"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["theme_NIGHT"].isThere(within: 5))
         scrollDisplaySheet(app, until: toggle)
         XCTAssertTrue(toggle.isHittable)
         if (toggle.value as? String == "1") != on {
@@ -2538,7 +2549,7 @@ final class ReaderSmokeUITests: XCTestCase {
         _ app: XCUIApplication, _ place: Place, _ what: String, file: StaticString = #filePath, line: UInt = #line
     ) {
         let text = element(app, "original_\(place.chapter)_\(place.paragraph)")
-        guard text.waitForExistence(timeout: 5) else {
+        guard text.isThere(within: 5) else {
             return XCTFail("\(what): the probe says \(place), but that paragraph is not on screen", file: file, line: line)
         }
         let rowTop = text.frame.minY + 4
@@ -2571,7 +2582,7 @@ final class ReaderSmokeUITests: XCTestCase {
     private func pictureGap(_ app: XCUIApplication) -> CGFloat {
         let first = element(app, "original_1_0")
         let second = element(app, "original_1_1")
-        XCTAssertTrue(first.waitForExistence(timeout: 5) && second.waitForExistence(timeout: 5), "chapter 2's paragraphs")
+        XCTAssertTrue(first.isThere(within: 5) && second.isThere(within: 5), "chapter 2's paragraphs")
         return second.frame.minY - first.frame.maxY
     }
 
@@ -2617,14 +2628,16 @@ final class ReaderSmokeUITests: XCTestCase {
 
     private func open(_ app: XCUIApplication, _ title: String) {
         let card = card(app, title)
-        XCTAssertTrue(card.waitForExistence(timeout: 30), "no card for \(title)")
+        XCTAssertTrue(card.isThere(within: 30), "no card for \(title)")
+        // The card is in the tree under a reader being left, whose probe must not pass for the new one's.
+        XCTAssertTrue(!probe(app).exists || waitForAbsence(probe(app), timeout: 5), "precondition: no reader is open")
         card.tap()
-        XCTAssertTrue(probe(app).waitForExistence(timeout: 30), "\(title) opens")
+        XCTAssertTrue(probe(app).isThere(within: 30), "\(title) opens")
     }
 
     private func waitForCards(_ app: XCUIApplication, _ titles: [String]) {
         for title in titles {
-            XCTAssertTrue(card(app, title).waitForExistence(timeout: 60), "no card for \(title)")
+            XCTAssertTrue(card(app, title).isThere(within: 60), "no card for \(title)")
         }
         let loading = app.descendants(matching: .any)["library_loading"]
         XCTAssertTrue(waitForAbsence(loading, timeout: 60), "imports ended")
