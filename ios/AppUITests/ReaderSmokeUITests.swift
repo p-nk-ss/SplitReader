@@ -247,6 +247,7 @@ final class ReaderSmokeUITests: XCTestCase {
         open(app, fb2Book)
         // One column (off since step 5), as this step was measured: two columns make chapter 2 tall
         // enough for its masthead to reach the top, and the clamped jump is what this step is about.
+        _ = settledPosition(app) // the book is laid out: a divider would be there by now
         XCTAssertFalse(element(app, "split_divider").exists, "one column")
         showBars(app)
         app.buttons["reader:chaptersButton"].tap()
@@ -1626,10 +1627,10 @@ final class ReaderSmokeUITests: XCTestCase {
         screenshot(app, "bookmarks")
 
         // 5. A rotation there and back with the sheet open keeps its rows and the toggle's state.
-        rotate(app, to: .landscapeLeft)
+        rotate(app, to: .landscapeLeft, settling: toggle)
         XCTAssertTrue(toggle.isThere(within: 5), "the sheet is open in landscape")
         XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "landscape: \(toggleLabel(app))")
-        rotate(app, to: .portrait)
+        rotate(app, to: .portrait, settling: toggle)
         XCTAssertTrue(toggle.isThere(within: 5), "the sheet is open in portrait again")
         XCTAssertTrue(firstRow.isThere(within: 5) && pRow.isThere(within: 5), "both rows are still listed")
         XCTAssertTrue(waitForLabel(toggle, "Remove bookmark here"), "portrait again: \(toggleLabel(app))")
@@ -2320,7 +2321,8 @@ final class ReaderSmokeUITests: XCTestCase {
     /// The reported place once neither it nor its paragraph on screen has changed for a second. The
     /// paragraph's frame is watched too because the place is reported 300 ms after it last changed:
     /// while a fling still runs (after `withoutIdleWait`) or a new layout is under way the probe can
-    /// read the old place for longer than the quiet second.
+    /// read the old place for longer than the quiet second. A paragraph that is not in the tree (its
+    /// row left the screen, the place not reported yet) is never settled: nothing shows it stands still.
     private func settledPosition(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Place {
         var last = placeOnScreen(app, file: file, line: line)
         var since = Date()
@@ -2328,14 +2330,15 @@ final class ReaderSmokeUITests: XCTestCase {
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 0.25)
             let now = placeOnScreen(app, file: file, line: line)
-            if now != last {
+            if now != last || now.frame == nil {
                 last = now
                 since = Date()
             } else if Date().timeIntervalSince(since) >= 1 {
                 return now.place
             }
         }
-        XCTFail("the place did not settle: \(last.place)", file: file, line: line)
+        XCTFail("the place did not settle: \(last.place)\(last.frame == nil ? ", its paragraph is not on screen" : "")",
+                file: file, line: line)
         return last.place
     }
 
@@ -2355,13 +2358,38 @@ final class ReaderSmokeUITests: XCTestCase {
     // MARK: - Gestures
 
     /// Turns the device and waits until the app's window has turned: everything read before that is
-    /// the old orientation's.
+    /// the old orientation's. The window's frame flips at the turn's start: what is read next must wait
+    /// for the turn's end itself (`settledPosition`, or `rotate(_:to:settling:)`).
     private func rotate(_ app: XCUIApplication, to orientation: UIDeviceOrientation) {
         XCUIDevice.shared.orientation = orientation
         XCTAssertTrue(waitUntil(timeout: 5, every: 0.1) {
             let frame = app.windows.firstMatch.frame
             return (frame.width > frame.height) == orientation.isLandscape
         }, "precondition: the window turned: \(app.windows.firstMatch.frame)")
+    }
+
+    /// `rotate`, then waits until `element` has another frame than before the turn and has kept it for a
+    /// second: the turn is over, and what it might do to `element`'s screen a moment later has had its
+    /// time. Fails when `element` is gone.
+    private func rotate(
+        _ app: XCUIApplication, to orientation: UIDeviceOrientation, settling element: XCUIElement,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let before = element.frame
+        rotate(app, to: orientation)
+        var last: CGRect?
+        var since = Date()
+        let settled = waitUntil(timeout: 10) {
+            let now = element.exists ? (try? element.snapshot())?.frame : nil
+            if now == nil || now == before || now != last {
+                last = now
+                since = Date()
+                return false
+            }
+            return Date().timeIntervalSince(since) >= 1
+        }
+        XCTAssertTrue(settled, "after the turn \(element) is there and stands still: \(before) → \(last.map { "\($0)" } ?? "gone")",
+                      file: file, line: line)
     }
 
     private func center(_ app: XCUIApplication) -> XCUICoordinate {
@@ -2626,13 +2654,14 @@ final class ReaderSmokeUITests: XCTestCase {
         app.buttons["book_card_\(title)"]
     }
 
-    private func open(_ app: XCUIApplication, _ title: String) {
+    private func open(_ app: XCUIApplication, _ title: String, file: StaticString = #filePath, line: UInt = #line) {
         let card = card(app, title)
-        XCTAssertTrue(card.isThere(within: 30), "no card for \(title)")
+        XCTAssertTrue(card.isThere(within: 30), "no card for \(title)", file: file, line: line)
         // The card is in the tree under a reader being left, whose probe must not pass for the new one's.
-        XCTAssertTrue(!probe(app).exists || waitForAbsence(probe(app), timeout: 5), "precondition: no reader is open")
+        XCTAssertTrue(!probe(app).exists || waitForAbsence(probe(app), timeout: 5), "precondition: no reader is open",
+                      file: file, line: line)
         card.tap()
-        XCTAssertTrue(probe(app).isThere(within: 30), "\(title) opens")
+        XCTAssertTrue(probe(app).isThere(within: 30), "\(title) opens", file: file, line: line)
     }
 
     private func waitForCards(_ app: XCUIApplication, _ titles: [String]) {

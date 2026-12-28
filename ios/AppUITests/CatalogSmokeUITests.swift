@@ -140,8 +140,11 @@ final class CatalogSmokeUITests: XCTestCase {
         newBook.tap()
         let full = app.alerts["Library is full"]
         XCTAssertTrue(full.isThere(within: 30), "7: Library is full")
-        XCTAssertFalse(app.descendants(matching: .any)["catalog_error_banner"].exists, "7: nothing was fetched")
         full.buttons["Got it"].tap()
+        // A hold: a download asked beside the alert would fail offline and show its banner a moment
+        // later; nothing on screen says that none was asked.
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(app.descendants(matching: .any)["catalog_error_banner"].exists, "7: nothing was fetched")
         openTab(app, "Library")
         assertCards(app, three, "7")
     }

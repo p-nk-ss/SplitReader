@@ -49,6 +49,9 @@ final class LibrarySmokeUITests: XCTestCase {
         let full = app.alerts["Library is full"]
         XCTAssertTrue(full.isThere(within: 30), "the free tier holds three books")
         full.buttons["Got it"].tap()
+        // A hold: the three cards are there under the alert already, and nothing on screen says that a
+        // fourth, wrongly added, would have been listed by now.
+        Thread.sleep(forTimeInterval: 1)
         assertCards(app, [coverBook, fb2Book, mobiBook], absent: [fourthBook])
 
         // Delete one, the reading-data toggle left off: two cards.
@@ -63,7 +66,7 @@ final class LibrarySmokeUITests: XCTestCase {
         app.buttons["Delete"].tap()
         // The other cards are there already: the delete shows by its own card going.
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: card(app, fb2Book))
-        wait(for: [gone], timeout: 10)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 10), .completed, "the deleted book's card goes")
         assertCards(app, [coverBook, mobiBook], absent: [fb2Book])
 
         // Premium (debug) on in Settings: past the free limit.
