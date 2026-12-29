@@ -52,6 +52,28 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the start removes leftover language packs, in a task the imports do not wait for")
+    func startRemovesLeftoverPacks() async throws {
+        try await withContainer(plant: { paths in
+            func folder(_ name: String, _ files: [String: String]) throws -> URL {
+                let dir = paths.bergamotDir.appendingPathComponent(name, isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                for (file, text) in files { try Data(text.utf8).write(to: dir.appendingPathComponent(file)) }
+                return dir
+            }
+            let version = String(try TranslationAssets.bundled().manifest.version)
+            // Everything was changed just now; the container's clock is 8 days ahead.
+            return (
+                cut: try folder("en-ru", ["manifest.version": version, "model.bin.gz.part": "abc"]),
+                installed: try folder("en-de", ["manifest.version": version, "installed.v1": version]))
+        }, now: { Date().addingTimeInterval(8 * 24 * 3600) }) { container, packs in
+            await container.packCleanUp.value
+            #expect(!FileManager.default.fileExists(atPath: packs.cut.path))
+            #expect(FileManager.default.fileExists(atPath: packs.installed.appendingPathComponent("installed.v1").path))
+            #expect(container.packCleanUp != container.startupSweep)
+        }
+    }
+
     @Test("imports, adds and deletes share the container's one library lock")
     func oneLibraryLock() async throws {
         try await withContainer(plant: { _ in () }) { container, _ in

@@ -963,7 +963,8 @@ it again; cut otherwise it starts again once per tap, then the button shows the 
   `NLLanguageDetector`, and Offline HQ — `BergamotManifest` (Android's
   `app/src/main/assets/bergamot/manifest.json`, read as it is), `BergamotModelStore` (packs in
   `AppPaths.bergamotDir/<src>-<tgt>/`, downloaded resumably, every file hash-checked into
-  `hashes.v1`, installed when the marker `installed.v1` is written last), `BergamotEngine` (the
+  `hashes.v1`, installed when the marker `installed.v1` is written last; leftovers go at the app's
+  start, below), `BergamotEngine` (the
   library on one thread of its own, two models resident), `SplitPrefixes` (Moses' prefix lists,
   read in place from a folder: Android's `app/src/main/assets/bergamot/ssplit`) and
   `BergamotTranslationProvider` (a pair through English when neither side is English).
@@ -974,6 +975,15 @@ through the store before its first load; a pack it finds damaged is deleted only
 install the provider saw (`markCorrupt(_:observed:)`), and the provider downloads it again once in
 the same call. Give `OfflineHQ.provider` to `TranslationRepositoryImpl` under `.bergamot` and
 `OfflineHQ.prefixes` as its `AbbreviationSource`, so both sentence splitters read the same lists.
+
+**Leftover packs.** Once at each start of the app, in a background task nothing waits for,
+`BergamotModelStore.removeLeftovers` removes the pack folders nobody will use again: one stamped by
+another manifest version (or without a stamp) at once, an unfinished download of the current version
+once nothing in it has changed for 7 days (until then the next download resumes its `.part`). An
+installed pack is never removed, nor a folder whose marker, stamp or dates cannot be read, nor a
+name that is not `<src>-<tgt>` of a pair the app knows. Each folder is judged under its pair's lock;
+a pair being downloaded is skipped. A folder that cannot be removed is tried again at the next start;
+nothing is shown. (Android keeps such folders.)
 
 **Tests.** The simulator run of MirrolitData (commands above) includes `OfflineHQEndToEndTests`:
 `TranslateTextUseCase` over the first chapter of `e2e/books/en-novel.epub`, en→de, with the real
