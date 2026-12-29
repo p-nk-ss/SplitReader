@@ -54,12 +54,15 @@ import MirrolitCoreTestSupport
         try withTempDir { (tmp: URL) throws in
             let png = data([0x89, 0x50, 0x4E, 0x47])
             let images = tmp.appendingPathComponent("images", isDirectory: true)
-            #expect(ImageStore.targetFile(filesDir: tmp, bytes: png, baseName: "ab12_c 𠀋é/..").path
+            let names = PictureNames()
+            #expect(ImageStore.targetFile(filesDir: tmp, bytes: png, baseName: "ab12_c 𠀋é/..", names: names, source: "1").path
                 == images.appendingPathComponent("ab12_c____...png").path)
             #expect(fm.fileExists(atPath: images.path))
-            #expect(ImageStore.targetFile(filesDir: tmp, bytes: png, baseName: String(repeating: "x", count: 150)).lastPathComponent
+            #expect(ImageStore.targetFile(filesDir: tmp, bytes: png, baseName: String(repeating: "x", count: 150), names: names, source: "2").lastPathComponent
                 == String(repeating: "x", count: 100) + ".png")
-            #expect(ImageStore.targetFile(filesDir: tmp, bytes: Data(), baseName: "").lastPathComponent == "img.jpg")
+            #expect(ImageStore.targetFile(filesDir: tmp, bytes: png, baseName: "ab12_c____..", names: names, source: "4").lastPathComponent
+                == "ab12_c____.._\(stableId("4")).png", "another picture's name")
+            #expect(ImageStore.targetFile(filesDir: tmp, bytes: Data(), baseName: "", names: names, source: "3").lastPathComponent == "img.jpg")
         }
     }
 
@@ -89,7 +92,7 @@ import MirrolitCoreTestSupport
             let src = try source(tmp, png)
             let staged = StagedFiles()
 
-            let path = ImageStore.stage(filesDir: tmp, source: src, baseName: "book_p 1", staged: staged, move: true)
+            let path = ImageStore.stage(filesDir: tmp, source: src, baseName: "book_p 1", staged: staged, names: PictureNames(), sourceName: "e0", move: true)
 
             let final = tmp.appendingPathComponent("images/book_p_1.png")
             #expect(path == final.path)
@@ -108,7 +111,7 @@ import MirrolitCoreTestSupport
             let src = try source(tmp, gif)
             let staged = StagedFiles()
 
-            let path = ImageStore.stage(filesDir: tmp, source: src, baseName: "cover", staged: staged, move: false)
+            let path = ImageStore.stage(filesDir: tmp, source: src, baseName: "cover", staged: staged, names: PictureNames(), sourceName: "e0", move: false)
 
             #expect(path == tmp.appendingPathComponent("images/cover.gif").path)
             #expect(try Data(contentsOf: src) == gif)
@@ -121,31 +124,33 @@ import MirrolitCoreTestSupport
     func stageEmptySource() throws {
         try withTempDir { (tmp: URL) throws in
             let staged = StagedFiles()
-            #expect(ImageStore.stage(filesDir: tmp, source: try source(tmp, Data()), baseName: "a", staged: staged, move: true) == nil)
-            #expect(ImageStore.stage(filesDir: tmp, source: tmp.appendingPathComponent("gone"), baseName: "a", staged: staged, move: false) == nil)
+            #expect(ImageStore.stage(filesDir: tmp, source: try source(tmp, Data()), baseName: "a", staged: staged, names: PictureNames(), sourceName: "e0", move: true) == nil)
+            #expect(ImageStore.stage(filesDir: tmp, source: tmp.appendingPathComponent("gone"), baseName: "a", staged: staged, names: PictureNames(), sourceName: "e0", move: false) == nil)
             let crashes = FakeCrashReporter()
             staged.reportLost(crashes, book: "an EPUB")
             #expect(crashes.calls.isEmpty)
         }
     }
 
-    @Test("stage whose copy fails keeps an owned final file's path, and notes the loss")
-    func stageFailedCopyKeepsOwnedFile() throws {
+    @Test("stage whose copy fails keeps the path of an owned file that holds the same picture, and notes the loss", arguments: [true, false])
+    func stageFailedCopyKeepsOwnedFile(isSame: Bool) throws {
         try withTempDir { (tmp: URL) throws in
             let images = tmp.appendingPathComponent("images", isDirectory: true)
             try fm.createDirectory(at: images, withIntermediateDirectories: true)
             let owned = images.appendingPathComponent("a.jpg")
-            try Data("old".utf8).write(to: owned)
-            let src = try source(tmp, data([0xFF, 0xD8, 0xFF]))
+            let picture = data([0xFF, 0xD8, 0xFF])
+            let old = isSame ? picture : Data("old".utf8)
+            try old.write(to: owned)
+            let src = try source(tmp, picture)
             // The temp name is taken by a directory: neither rename nor copy can create it.
             try fm.createDirectory(at: images.appendingPathComponent("blocked/x", isDirectory: true), withIntermediateDirectories: true)
             let staged = StagedFiles(tempNameFor: { _ in "blocked" })
 
-            #expect(ImageStore.stage(filesDir: tmp, source: src, baseName: "a", staged: staged, move: false) == owned.path)
+            #expect(ImageStore.stage(filesDir: tmp, source: src, baseName: "a", staged: staged, names: PictureNames(), sourceName: "e0", move: false) == (isSame ? owned.path : nil))
             let crashes = FakeCrashReporter()
             staged.reportLost(crashes, book: "an EPUB")
             #expect(crashes.calls.map(\.message) == ["1 picture of an EPUB book could not be saved"])
-            #expect(try Data(contentsOf: owned) == Data("old".utf8))
+            #expect(try Data(contentsOf: owned) == old)
         }
     }
 }

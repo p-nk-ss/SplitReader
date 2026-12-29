@@ -27,17 +27,17 @@ import Testing
     }
 
     /// How many fixtures each format has in `e2e/books`, so a fixture that a wrong filter drops cannot
-    /// disappear from the golden check silently. 43 in all.
-    static let expectedFixtureCounts: [String: Int] = ["epub": 29, "fb2": 4, "mobi": 9, "azw3": 1]
+    /// disappear from the golden check silently. 62 in all.
+    static let expectedFixtureCounts: [String: Int] = ["epub": 42, "fb2": 9, "mobi": 10, "azw3": 1]
 
     /// The fixtures Android cannot open either (`"fails": true`); each is compared like any other.
     static let expectedFailing: [String] = [
-        "corrupt.epub", "corrupt.fb2", "corrupt.mobi", "drm.mobi", "huffcdic.mobi", "kf8.azw3", "no-chapters.fb2", "short-header.epub",
+        "corrupt.epub", "corrupt.fb2", "corrupt.mobi", "drm.mobi", "huffcdic.mobi", "kf8.azw3", "no-chapters.fb2", "protected.epub", "short-header.epub",
     ]
 
-    @Test("every fixture is compared: 43 books, the expected number per format")
+    @Test("every fixture is compared: 62 books, the expected number per format")
     func fixturesFound() {
-        #expect(Self.fixtures.count >= 43, "only \(Self.fixtures.count) fixtures found in \(Self.fixtureDir.path)")
+        #expect(Self.fixtures.count >= 62, "only \(Self.fixtures.count) fixtures found in \(Self.fixtureDir.path)")
         var counts: [ExactKey: Int] = [:]
         for name in Self.fixtures { counts[ExactKey((name as NSString).pathExtension.asciiLowercased()), default: 0] += 1 }
         let expected = Dictionary(uniqueKeysWithValues: Self.expectedFixtureCounts.map { (ExactKey($0.key), $0.value) })
@@ -53,7 +53,7 @@ import Testing
         #expect(noFixture.isEmpty, "golden files without a fixture in e2e/books: \(noFixture)")
     }
 
-    @Test("the goldens that record a failure are the expected eight")
+    @Test("the goldens that record a failure are the expected nine")
     func failingGoldens() throws {
         let failing = try Self.goldenNames.filter { try Self.golden($0).fails }
         #expect(scalarsEqual(failing, Self.expectedFailing), "\(failing)")
@@ -69,6 +69,7 @@ import Testing
         ("huffcdic.mobi", "This MOBI uses HUFF/CDIC compression, which isn't supported yet."),
         ("kf8.azw3", "This looks like an AZW3/KF8 file, which isn't supported yet."),
         ("no-chapters.fb2", "No chapters found in fb2 file"),
+        ("protected.epub", "This EPUB is DRM-protected and can't be opened."),
         ("short-header.epub", "Invalid EPUB: missing META-INF/container.xml"),
     ]
 

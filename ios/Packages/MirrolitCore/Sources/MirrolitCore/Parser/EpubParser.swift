@@ -15,6 +15,12 @@ final class EpubParser: BookParser {
 
     private static let SPILL_PREFIX = "epub-"
     private static let STALE_SPILL_AGE_MILLIS: Int64 = 60 * 60 * 1000 // 1 hour
+    private static let ENCRYPTION_XML = "META-INF/encryption.xml"
+
+    /// Not protection: these only keep a font from being taken out of the book (IDPF's and Adobe's).
+    private static let FONT_OBFUSCATION: Set<ExactKey> = [
+        ExactKey("http://www.idpf.org/2008/embedding"), ExactKey("http://ns.adobe.com/pdf/enc#RC"),
+    ]
 
     /// Test seam: name of the temp file a picture is staged in next to its final file.
     let tempNameFor: @Sendable (URL) -> String
@@ -99,29 +105,32 @@ final class EpubParser: BookParser {
         // so cancellation (the reader was closed, the book deleted) is checked as it streams.
         // Kotlin reads a stream from the ContentResolver ("Cannot open file" when there is none);
         // here the archive is the file URL, and a file that cannot be opened throws from the read.
+        let memoryBudget = effectiveMaxDecompressed(maxMemory: env.memoryLimit)
         let contents = try readZipEntries(
             source.file,
-            memoryBudget: effectiveMaxDecompressed(maxMemory: env.memoryLimit),
+            memoryBudget: memoryBudget,
             totalBudget: MAX_DECOMPRESSED,
             spillDir: spillDir,
             spill: { imageExtensions.contains(ext($0)) },
             beforeChunk: { try Task.checkCancellation() }
         ) { name in textExtensions.contains(ext(name)) || imageExtensions.contains(ext(name)) }
         let entryMap = contents.inMemory
-        let imageMap = ImageMap(files: contents.onDisk, order: contents.onDiskOrder)
+        let textNames = EntryNames(contents.inMemoryOrder)
+        let imageMap = ImageMap(files: contents.onDisk, names: EntryNames(contents.onDiskOrder))
+        // Asked before every tree that is built, of a chapter or of the book's own XML files.
+        let budget = MarkupBudget(limit: memoryBudget, held: contents.inMemoryOrder.reduce(0) { $0 + Int64(entryMap[$1]?.count ?? 0) })
 
-        // The case-insensitive fallbacks take the FIRST match in zip order (Kotlin's LinkedHashMap).
-        func entry(_ name: String) -> Data? {
-            entryMap[name] ?? contents.inMemoryOrder.first { $0.kotlinEqualsIgnoringCase(name) }.flatMap { entryMap[$0] }
-        }
+        func entry(_ name: String) -> Data? { textNames.named(name).flatMap { entryMap[$0] } }
         guard let containerXml = entry("META-INF/container.xml") else {
             throw IllegalStateException(message: "Invalid EPUB: missing META-INF/container.xml")
         }
+        try budget.beforeTree(containerXml)
         let rootfilePath = try parseContainerXml(containerXml)
 
         guard let opfContent = entry(rootfilePath) else {
             throw IllegalStateException(message: "Invalid EPUB: missing \(rootfilePath)")
         }
+        try budget.beforeTree(opfContent)
         let opf = try parseOpf(opfContent)
 
         let opfDir: String = {
@@ -129,8 +138,21 @@ final class EpubParser: BookParser {
             return it.isEmpty ? "" : "\(it)/"
         }()
 
+        let spineDocs = spineDocs(opf, opfDir, textNames)
+        if let encryptionXml = entry(Self.ENCRYPTION_XML) {
+            try budget.beforeTree(encryptionXml)
+            let encrypted = encryptedFiles(encryptionXml)
+            // Listed is not enough: the list may have outlived the protection.
+            if spineDocs.contains(where: { encrypted.contains(ExactKey($0.entry)) && looksEncrypted(entryMap[$0.entry] ?? Data()) }) {
+                throw IllegalStateException(message: "This EPUB is DRM-protected and can't be opened.")
+            }
+        }
+
         let bookHash = stableId(source.key)
         var chapters: [Chapter] = []
+        let coverKeyThen = opf.coverHref.flatMap { pathsOf(opfDir, $0).last }
+        // The covers versionCode 32 took for pictures: they are the book when there is nothing else in it.
+        var shownCovers: [() -> String?] = []
         // Images from image-only files (plates, cover/title pages). They never become chapters:
         // that would renumber the chapters of every book with an image cover page, and saved
         // positions, bookmarks and excerpts address chapters by index. They open the next chapter.
@@ -142,30 +164,29 @@ final class EpubParser: BookParser {
         // The library already shows the cover; an image-only cover page must not repeat it in chapter 1.
         let coverKey = opf.coverHref.map { normalizePath(opfDir + decodeSrc($0)) }
         let fullCoverPath = opf.coverHref.map { href in opfDir.isEmpty ? href : "\(opfDir)\(href)" }
-        let coverSource = opf.coverHref.flatMap { href in resolveImage(href, opfDir, imageMap) ?? fullCoverPath.flatMap { imageMap.files[$0] } }
+        let coverSource = opf.coverHref.flatMap { href in resolveImage(href, opfDir, imageMap) ?? fullCoverPath.flatMap { imageMap.picture($0) } }
         // One picture is staged once per parse however often it is used (an ornament under every
         // chapter heading was a temp copy per chapter), and its scratch file is moved into the temp
         // rather than copied -- so nothing may read that file again: what the SVG check needs is
         // remembered here. The cover's file is copied: saveCover reads it after the chapters.
         var stagedPictures: [URL: String?] = [:]
         var markupFiles: [URL: Bool] = [:]
+        let pictureNames = PictureNames()
 
-        for id in opf.spineIds where !opf.navItemIds.contains(ExactKey(id)) {
+        for spineDoc in spineDocs {
             try Task.checkCancellation()
-            guard let href = opf.manifestMap[ExactKey(id)] else { continue }
-            let fullPath = "\(opfDir)\(href)"
-            guard let htmlContent = entryMap[fullPath] ?? entryMap[href] else { continue }
-            let result = try HtmlChapterExtractor.parse(htmlContent)
-            // The XHTML file's directory is the base for relative image src URLs.
-            let contentDir: String = {
-                let it = fullPath.kotlinSubstringBeforeLast("/", missing: "")
-                return it.isEmpty ? "" : "\(it)/"
-            }()
+            guard let html = entryMap[spineDoc.entry] else { continue }
+            try budget.beforeTree(html)
+            let result = try HtmlChapterExtractor.parse(html, budget: budget)
+            try budget.keep(result.itemCount)
+            let contentDir = spineDoc.contentDir
             func key(_ ref: HtmlChapterExtractor.ImageRef) -> String { normalizePath(contentDir + decodeSrc(ref.src)) }
-            func save(_ ref: HtmlChapterExtractor.ImageRef) -> String? {
-                guard let file = resolveImage(ref.src, contentDir, imageMap) else { return nil }
-                // The reader can't draw SVG; a newly collected one (title pages) would be an empty
-                // slot. Images the old parser produced stay as they were (legacy layout).
+            /// The picture's entry, if the reader shows it.
+            func shown(_ ref: HtmlChapterExtractor.ImageRef) -> Picture? {
+                guard let picture = resolveImage(ref.src, contentDir, imageMap) else { return nil }
+                let file = picture.file
+                // The reader can't draw SVG: one on a title page or before the heading would open the
+                // chapter with an empty slot. After the heading such a slot has always been there, and stays.
                 let isMarkup: Bool
                 if let known = markupFiles[file] {
                     isMarkup = known
@@ -175,17 +196,38 @@ final class EpubParser: BookParser {
                     markupFiles[file] = isMarkup
                 }
                 if !ref.isAfterHeading && (key(ref).kotlinHasSuffixIgnoringCase(".svg") || isMarkup) { return nil }
+                return picture
+            }
+            func save(_ ref: HtmlChapterExtractor.ImageRef) -> String? {
+                guard let picture = shown(ref) else { return nil }
+                let file = picture.file
                 if let known = stagedPictures[file] { return known }
                 let path = ImageStore.stage(
                     filesDir: env.filesDir, source: file,
-                    baseName: "\(bookHash)_\(key(ref).kotlinSubstringAfterLast("/"))", staged: staged, move: file != coverSource
+                    baseName: "\(bookHash)_\(key(ref).kotlinSubstringAfterLast("/"))", staged: staged,
+                    names: pictureNames, sourceName: picture.name, move: file != coverSource?.file
                 )
                 stagedPictures[file] = .some(path)
                 return path
             }
 
             if result.isImageOnly {
-                pendingImages.append(contentsOf: result.imageRefs.filter { ref in !(coverKey.map { scalarsEqual(key(ref), $0) } ?? false) }.compactMap { save($0) })
+                // The page may spell the cover's path unlike the manifest does: with a space for its plus,
+                // or, on a page found only by the resolved href, in any way that leads to the same file.
+                func isCover(_ ref: HtmlChapterExtractor.ImageRef) -> Bool {
+                    if let coverKey, scalarsEqual(key(ref), coverKey) { return true }
+                    guard let coverSource, let coverKeyThen else { return false }
+                    let spelledAlike = !spineDoc.asWritten || scalarsEqual(pathsOf(contentDir, ref.src).last!, coverKeyThen)
+                    return spelledAlike && resolveImage(ref.src, contentDir, imageMap)?.file == coverSource.file
+                }
+                for ref in result.imageRefs where !isCover(ref) {
+                    if let path = save(ref) { pendingImages.append(path) }
+                }
+                // versionCode 32 knew the cover only by the very path, a plus read as a space in both.
+                for ref in result.imageRefs where isCover(ref) && spineDoc.asWritten {
+                    let isPathThen = coverKeyThen.map { scalarsEqual(pathsOf(contentDir, ref.src).last!, $0) } ?? false
+                    if !isPathThen && shown(ref) != nil { shownCovers.append { save(ref) } }
+                }
                 continue
             }
 
@@ -199,7 +241,7 @@ final class EpubParser: BookParser {
                 ))
             }
 
-            // Main chapter: epigraph paragraphs first, then body paragraphs
+            // Main chapter: the epigraph it opens with, then the rest
             let allParagraphs = result.epigraphParagraphs + result.mainParagraphs
             if result.headingTitle != nil || !allParagraphs.isEmpty {
                 let images = result.imageRefs.compactMap { ref in
@@ -216,6 +258,7 @@ final class EpubParser: BookParser {
         }
         // Image-only files after the last text: they close the book. A book of only images (a
         // picture book) gets one chapter, "Chapter 1" — it had none before, so nothing is renumbered.
+        if chapters.isEmpty && pendingImages.isEmpty { pendingImages = shownCovers.compactMap { $0() } }
         if !pendingImages.isEmpty {
             if let last = chapters.last {
                 chapters[chapters.count - 1].images = last.images +
@@ -225,10 +268,10 @@ final class EpubParser: BookParser {
             }
         }
 
-        let coverPath = coverSource.flatMap { saveCover(env, $0, source.key, fullCoverPath ?? "", staged) }
+        let coverPath = coverSource.flatMap { saveCover(env, $0.file, source.key, fullCoverPath ?? "", staged) }
 
         try await afterPictures()
-        let synopsis = SynopsisExtractor.build(description: opf.description, paragraphs: chapters.flatMap(\.paragraphs))
+        let synopsis = SynopsisExtractor.build(description: opf.description, paragraphs: chapters.flatMap(\.paragraphs), maxWeight: memoryBudget)
         return Book(title: opf.title, author: opf.author, chapters: chapters, filePath: source.key, coverPath: coverPath, synopsis: synopsis)
     }
 
@@ -284,10 +327,90 @@ final class EpubParser: BookParser {
                        coverHref: coverHref, navItemIds: navItemIds, description: description)
     }
 
-    /// Strips fragment/query and URL-decodes an image src.
-    private func decodeSrc(_ src: String) -> String {
+    /// The archive files `META-INF/encryption.xml` lists as encrypted, obfuscated fonts left out, each
+    /// under its name as written and as a decoded path. Only an EncryptedData's own children are read:
+    /// the key inside it has a method of its own. A file that makes no sense lists nothing.
+    private func encryptedFiles(_ encryptionXml: Data) -> Set<ExactKey> {
+        func isNamed(_ el: Element, _ name: String) -> Bool {
+            el.tagName().kotlinSubstringAfterLast(":").kotlinEqualsIgnoringCase(name)
+        }
+        func child(_ el: Element, _ name: String) -> Element? { el.children().array().first { isNamed($0, name) } }
+        guard let doc = try? parseXml(encryptionXml) else { return [] }
+        var files: Set<ExactKey> = []
+        for data in JsoupCompat.descendants(doc, where: { isNamed($0, "EncryptedData") }) {
+            if let method = child(data, "EncryptionMethod"), let algorithm = try? method.attr("Algorithm"),
+               Self.FONT_OBFUSCATION.contains(ExactKey(algorithm.kotlinTrim())) { continue }
+            guard let reference = child(data, "CipherData").flatMap({ child($0, "CipherReference") }),
+                  let uri = try? reference.attr("URI") else { continue }
+            for path in pathsOf("", uri) + [uri] { files.insert(ExactKey(path)) }
+        }
+        return files
+    }
+
+    /// One text file of the spine, to be read as a chapter or an image page.
+    private struct SpineDoc {
+        /// Its name in the archive.
+        let entry: String
+        /// The base for its relative picture `src`s: "" or a path ending in "/".
+        let contentDir: String
+        /// The manifest names the file exactly as the archive does.
+        let asWritten: Bool
+    }
+
+    /// The files of the spine in reading order, without the navigation document. An href is looked up
+    /// as it is written (under the package's folder, then from the archive's root) and only when that
+    /// finds nothing as a path: percent-decoded, without its fragment, `./` and `../` resolved -- by
+    /// exact name, then in any case (and once more with a space for each plus, see `pathsOf`).
+    ///
+    /// Chapter indices are saved, so a file found only the second way must not disturb a book that
+    /// reads whole: it is left out when the spine names it as written anywhere (it is read there),
+    /// when another such href already led to it, or when it is the navigation document.
+    private func spineDocs(_ opf: OpfData, _ opfDir: String, _ entries: EntryNames) -> [SpineDoc] {
+        func asWritten(_ href: String) -> String? {
+            ["\(opfDir)\(href)", href].first { entries.contains($0) }
+        }
+        func resolved(_ href: String) -> String? {
+            pathsOf(opfDir, href).lazy.compactMap { entries.named($0) }.first
+        }
+        func dirOf(_ path: String) -> String {
+            let it = path.kotlinSubstringBeforeLast("/", missing: "")
+            return it.isEmpty ? "" : "\(it)/"
+        }
+
+        let hrefs = opf.spineIds.filter { !opf.navItemIds.contains(ExactKey($0)) }.compactMap { opf.manifestMap[ExactKey($0)] }
+        var taken = Set(hrefs.compactMap { asWritten($0).map(ExactKey.init) })
+        for id in opf.navItemIds {
+            if let href = opf.manifestMap[id], let entry = asWritten(href) ?? resolved(href) { taken.insert(ExactKey(entry)) }
+        }
+        return hrefs.compactMap { href in
+            if let written = asWritten(href) {
+                return SpineDoc(entry: written, contentDir: dirOf("\(opfDir)\(href)"), asWritten: true)
+            }
+            guard let found = resolved(href), taken.insert(ExactKey(found)).inserted else { return nil }
+            return SpineDoc(entry: found, contentDir: dirOf(found), asWritten: false)
+        }
+    }
+
+    /// Strips fragment/query and percent-decodes a path. Java's URLDecoder is made for forms, where `+`
+    /// is a space; in a path it is a plus, so it is escaped first, unless `plusIsSpace`. A malformed
+    /// escape leaves the path as written.
+    private func decodeSrc(_ src: String, plusIsSpace: Bool = false) -> String {
         let clean = src.kotlinSubstringBefore("#").kotlinSubstringBefore("?")
-        return javaURLDecode(clean) ?? clean
+        if plusIsSpace { return javaURLDecode(clean) ?? clean }
+        var escaped = String.UnicodeScalarView()
+        for c in clean.unicodeScalars {
+            if c == "+" { escaped.append(contentsOf: "%2B".unicodeScalars) } else { escaped.append(c) }
+        }
+        return javaURLDecode(String(escaped)) ?? clean
+    }
+
+    /// The archive paths `href` may mean, in the order to try them: its plus signs as they are, then --
+    /// for a book whose tool wrote a plus for a space -- as spaces. A lookup goes through all its steps
+    /// with the first before it turns to the second. One or two paths, never none.
+    private func pathsOf(_ baseDir: String, _ href: String) -> [String] {
+        let plus = normalizePath(baseDir + decodeSrc(href))
+        let space = normalizePath(baseDir + decodeSrc(href, plusIsSpace: true))
+        return scalarsEqual(plus, space) ? [plus] : [plus, space]
     }
 
     /// Resolves a relative path against [base], collapsing "./" and "../" segments.
@@ -303,36 +426,56 @@ final class EpubParser: BookParser {
         return out.joined(separator: "/")
     }
 
-    /// The streamed-out pictures by entry name, with the zip order the "first match" lookups walk.
-    /// One per parse; `resolved` remembers each resolved path (a hit or a miss), so many broken
-    /// `src` against many pictures do not scan every picture once per reference (final review M2).
-    private final class ImageMap {
-        let files: ExactNameMap<URL>
-        let order: [String]
-        var resolved: [ExactKey: URL?] = [:]
+    /// The names of an archive's entries, looked up as Kotlin's walks over its LinkedHashMap do: of
+    /// several names that match, the FIRST in zip order. Looked up in tables, so that many broken links
+    /// do not each scan every name (final review M2).
+    private struct EntryNames {
+        private var exact: Set<ExactKey> = []
+        private var anyCase: [ExactKey: String] = [:]
+        private var anyCaseBasename: [ExactKey: String] = [:]
 
-        init(files: ExactNameMap<URL>, order: [String]) {
-            self.files = files
-            self.order = order
+        init(_ order: [String]) {
+            for name in order {
+                exact.insert(ExactKey(name))
+                let folded = name.kotlinCaseFolded
+                if anyCase[folded] == nil { anyCase[folded] = name }
+                if name.unicodeScalars.contains("/") {
+                    let basename = name.kotlinSubstringAfterLast("/").kotlinCaseFolded
+                    if anyCaseBasename[basename] == nil { anyCaseBasename[basename] = name }
+                }
+            }
         }
+
+        func contains(_ name: String) -> Bool { exact.contains(ExactKey(name)) }
+
+        /// The entry named `name`, or else the first that is in any case.
+        func named(_ name: String) -> String? { contains(name) ? name : anyCase[name.kotlinCaseFolded] }
+
+        /// The first entry in a folder whose last segment is `basename` in any case.
+        func inAnyFolder(_ basename: String) -> String? { anyCaseBasename[basename.kotlinCaseFolded] }
     }
 
-    /// Resolves an image src to its streamed-out file in `imageMap`, trying exact, case-insensitive,
-    /// then basename match -- the first match in zip order. The answer depends on the resolved path
-    /// only, so it is kept per path.
-    private func resolveImage(_ src: String, _ contentDir: String, _ imageMap: ImageMap) -> URL? {
-        let key = normalizePath(contentDir + decodeSrc(src))
-        if let known = imageMap.resolved[ExactKey(key)] { return known }
-        let file = lookUpImage(key, imageMap)
-        imageMap.resolved[ExactKey(key)] = .some(file)
-        return file
+    /// A picture of the book: its entry's name and its streamed-out file.
+    private struct Picture {
+        let name: String
+        let file: URL
     }
 
-    private func lookUpImage(_ key: String, _ imageMap: ImageMap) -> URL? {
-        if let file = imageMap.files[key] { return file }
-        if let name = imageMap.order.first(where: { $0.kotlinEqualsIgnoringCase(key) }) { return imageMap.files[name] }
-        let basename = key.kotlinSubstringAfterLast("/")
-        return imageMap.order.first { $0.kotlinHasSuffixIgnoringCase("/\(basename)") }.flatMap { imageMap.files[$0] }
+    /// The streamed-out pictures by entry name.
+    private struct ImageMap {
+        let files: ExactNameMap<URL>
+        let names: EntryNames
+
+        func picture(_ name: String) -> Picture? { files[name].map { Picture(name: name, file: $0) } }
+    }
+
+    /// Resolves an image src to its streamed-out file in `imageMap`, trying exact, case-insensitive, then basename match.
+    private func resolveImage(_ src: String, _ contentDir: String, _ imageMap: ImageMap) -> Picture? {
+        for key in pathsOf(contentDir, src) {
+            let name = imageMap.names.named(key) ?? imageMap.names.inAnyFolder(key.kotlinSubstringAfterLast("/"))
+            if let name, let picture = imageMap.picture(name) { return picture }
+        }
+        return nil
     }
 
     /// Stages a copy of the cover `source` for filesDir/covers/<stableId>.<ext>; returns that final path.

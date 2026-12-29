@@ -10,8 +10,7 @@ import Testing
 /// book with an image cover page, and saved positions/bookmarks/excerpts address chapters by index.
 /// Their images go to the start of the next text chapter (the end of the previous one at the end).
 ///
-/// Kotlin's "only images the old parser produced are marked as legacy layout" is not ported:
-/// `ChapterImage.inLegacyLayout` is a non-goal. Its two `ImageStore.stage` cases (move / copy) are
+/// Kotlin's two `ImageStore.stage` cases (move / copy) are
 /// `ImageStoreTests.stageWithMove` / `stageWithoutMove`.
 @Suite struct EpubParserImagesTests {
     private let png = Data(EpubFixtures.png + [1, 2, 3])
@@ -154,13 +153,25 @@ import Testing
         }
     }
 
-    // Swift only (Kotlin has no test of EpubParser.kt:165): an SVG or markup picture is kept only in
-    // the legacy layout -- an image after the heading of a text chapter (HtmlChapterExtractor.kt:215).
+    @Test("an SVG is skipped before the heading and without one, and stays a slot after it")
+    func svgOnlyAfterTheHeading() async throws {
+        try await withTempDir { dir in
+            let book = try await parse(try epub(
+                dir, p(1, "A") + img("t.svg") + p(1, "B"),
+                img("t.svg") + "<h1>Two</h1>" + p(1, "C") + img("t.svg") + p(1, "D"),
+                svg: true
+            ), dir)
+            #expect(book.chapters[0].images == [])
+            #expect(book.chapters[1].images.map(\.anchorParagraph) == [1])
+        }
+    }
+
+    // Swift only: an SVG or markup picture is kept only after the heading of a text chapter.
     @Test("an SVG after a heading is kept; on a page of its own it is dropped; a .png of markup is dropped")
     func svgAndMarkupRule() async throws {
         try await withTempDir { dir in
             let afterHeading = try await parse(try epub(dir, "<h1>One</h1>" + p(1, "A") + img("t.svg") + p(1, "B"), svg: true), dir)
-            #expect(afterHeading.chapters.first?.images.map(\.anchorParagraph) == [1], "legacy layout keeps the SVG")
+            #expect(afterHeading.chapters.first?.images.map(\.anchorParagraph) == [1], "after a heading the SVG stays")
 
             let ownPage = try await parse(try epub(dir, img("t.svg"), "<h1>One</h1>" + p(1, "A"), svg: true), dir)
             #expect(ownPage.chapters.first?.images.isEmpty == true, "an SVG page of its own is dropped")
@@ -278,7 +289,7 @@ import Testing
 
     @Test("a picture used after a heading and again on a page of its own is in both places")
     func pictureInBothPlaces() async throws {
-        // The second use is not in the legacy layout: its file is looked at again (SVG check) after
+        // The second use is not after a heading: its file is looked at again (SVG check) after
         // the first use has already taken it out of the scratch folder.
         try await withTempDir { dir in
             let book = try await parse(try epub(dir, chapter(1, "a.png"), img("a.png"), chapter(2, "b.png")), dir)
@@ -286,7 +297,7 @@ import Testing
             #expect(book.chapters.count == 2)
             let a = try #require(book.chapters[0].images.first?.path)
             #expect(book.chapters[0].images.count == 1)
-            // Kotlin filters out the legacy-layout image (b.png after the heading); here it is the second.
+            // b.png, after the heading, is the second.
             #expect(book.chapters[1].images.count == 2)
             #expect(book.chapters[1].images.first?.path == a)
             #expect(try Data(contentsOf: URL(fileURLWithPath: a)) == png + Data("a".utf8))

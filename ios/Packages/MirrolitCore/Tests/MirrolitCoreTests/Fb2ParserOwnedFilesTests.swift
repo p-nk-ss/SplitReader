@@ -166,6 +166,7 @@ import MirrolitCoreTestSupport
             let file = try bookFile(dir, fb2("\n</FictionBook>\n"))
             let k = key(file)
             try ownBook(env, k)
+            try Data("newimage".utf8).write(to: imageFile(env, k)) // the picture itself: only that may stay
             // A directory squatting on the temp path makes the temp write throw (like a disk-full write).
             let tempName = "blocked.part-test"
             for f in [coverFile(env, k), imageFile(env, k)] {
@@ -184,8 +185,8 @@ import MirrolitCoreTestSupport
             }
 
             #expect(book.chapters.count == 1)
-            for f in [coverFile(env, k), imageFile(env, k)] {
-                #expect(isFile(f) && (try? Data(contentsOf: f)) == oldBytes, "owned \(f.lastPathComponent) must still be a file with its original bytes")
+            for (f, bytes) in [(coverFile(env, k), oldBytes), (imageFile(env, k), Data("newimage".utf8))] {
+                #expect(isFile(f) && (try? Data(contentsOf: f)) == bytes, "owned \(f.lastPathComponent) must still be a file with its original bytes")
             }
             #expect(book.coverPath == coverFile(env, k).path, "the owned cover is still the book's cover")
             #expect(book.chapters.flatMap { $0.images.map(\.path) } == [imageFile(env, k).path], "the owned picture is still in the book")
@@ -284,6 +285,25 @@ import MirrolitCoreTestSupport
             #expect(!fm.fileExists(atPath: coverFile(env, k).path), "no cover from a failed first import")
             #expect(!fm.fileExists(atPath: imageFile(env, k).path), "no picture from a failed first import")
             #expect(tempFilesOf(env, k) == [], "no temp files left")
+        }
+    }
+
+    // Kotlin's "a parse that runs out of memory keeps the owned files" has no counterpart: Swift cannot
+    // catch that; the budgets are there to keep a parse from it.
+    @Test("a book of pictures alone opens when one can be read, and not otherwise")
+    func picturesAlone() async throws {
+        try await withTempDir { dir in
+            let env = try EpubFixtures.environment(dir)
+            func book(_ binary: String) throws -> BookSource {
+                EpubFixtures.source(try bookFile(dir, "<FictionBook><body><section><image l:href=\"#img1\"/></section></body>\(binary)</FictionBook>"))
+            }
+            let read = try await Fb2Parser().parse(try book("<binary id=\"img1\">\(newImage)</binary>"), in: env)
+            try #require(read.chapters.count == 1)
+            #expect(scalarsEqual(read.chapters[0].title, "Chapter 1"))
+            #expect(read.chapters[0].images.count == 1)
+            let empty = try book("")
+            let error = await thrown { _ = try await Fb2Parser().parse(empty, in: env) }
+            #expect((error as? IllegalStateException)?.errorDescription == "No chapters found in fb2 file")
         }
     }
 }

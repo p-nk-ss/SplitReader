@@ -141,6 +141,7 @@ import MirrolitCoreTestSupport
             let file = try epub(dir)
             let k = key(file)
             try ownBook(env, k)
+            try newImage.write(to: imageFile(env, k)) // the picture itself: only that may stay
             // A directory squatting on the temp path makes the temp write throw (like a disk-full write).
             let tempName = "blocked.part-test"
             for f in [coverFile(env, k), imageFile(env, k)] {
@@ -153,8 +154,8 @@ import MirrolitCoreTestSupport
             let book = try await EpubParser(crashReporter: crashes, tempNameFor: { _ in tempName }).parse(EpubFixtures.source(file), in: env)
 
             #expect(book.chapters.count == 1)
-            for f in [coverFile(env, k), imageFile(env, k)] {
-                #expect(isFile(f) && (try? Data(contentsOf: f)) == oldBytes, "owned \(f.lastPathComponent) must still be a file with its original bytes")
+            for (f, bytes) in [(coverFile(env, k), oldBytes), (imageFile(env, k), newImage)] {
+                #expect(isFile(f) && (try? Data(contentsOf: f)) == bytes, "owned \(f.lastPathComponent) must still be a file with its original bytes")
             }
             for f in [coverFile(env, k), imageFile(env, k)] {
                 try? fm.removeItem(at: f.deletingLastPathComponent().appendingPathComponent(tempName))

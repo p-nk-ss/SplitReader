@@ -1,7 +1,7 @@
 # MirrolitCore: parity evidence
 
 The Swift parsers reproduce what the Android parsers (Kotlin on the JVM, Jsoup 1.17.2, Android's
-KXmlParser) produce: `golden/*.json` for the 43 fixture books and the corpus check prove it on real
+KXmlParser) produce: `golden/*.json` for the 62 fixture books and the corpus check prove it on real
 books. This document keeps the evidence behind the compat layers (`KotlinText`, `JsoupCompat`,
 `KXmlCompat`, `ZipReading`, the MOBI code): the facts they rely on, the decisive probe inputs with
 both outputs, and how to re-run a probe. Source comments point here by section (`PARITY.md §n`).
@@ -222,17 +222,14 @@ Each is a thrown error where Android would run on, chosen so that no real book c
   input + 65,536 paragraphs → `BookTooLargeException`. Over the golden's and the corpus's 163 HTML
   documents the most was 1.98 × input. v25's and v26's paragraph lists are each held to it (the
   larger total counts, not their sum: both read the same text), and the factor is 64, not 32
-  (Plan 1B ruling R4), so 150 nested `<blockquote>`s around 300-unit paragraphs (48 KB, 3.4 M
-  units per list), a file Android opens, open.
+  (Plan 1B ruling R4). Since every text is read once, nested `<blockquote>`s no longer come near it.
 - HTML work budget (Plan 1B Task 1): per document, the extractor's per-element helpers (a block's
-  text and blank check, a list item's copy, a blockquote's and a cell's walks, a pre's text, the
+  text and blank check, a list item's copy, a cell's walks, a pre's text, the
   glyph rule's replacement — as many as the image has ancestors) may visit, copy or move under at
   most 32 × nodes + 100,000 nodes → `BookTooLargeException`. Over the golden's and the corpus's
   163 HTML documents the most was 1.99 per node (0.99 in the golden); 32 is 16× that. It ends the
-  shapes that are quadratic without producing output, which the output budget cannot see: nested
-  empty blockquotes (`blockquoteTexts` re-reads the subtree at each level — the output budget
-  bounds that only when each level has text), list items nested through tables (`liOwnClone`),
-  nested tables behind a blank row (`textIsBlank`) or with a link in every row
+  shapes that are quadratic without producing output, which the output budget cannot see: list
+  items nested through tables (`liOwnClone`), nested tables with a link in every row
   (`isLinkTargetCell`), `p`s nested through `button`s, glyphs replaced under deep ancestors.
 - `hr` repair (R23): at most 8 re-parses, a re-parse at most 8 levels deeper than the plain
   parse, and an undo of the reopened formatting elements walking at most 4 × nodes + 100,000
@@ -242,3 +239,18 @@ Each is a thrown error where Android would run on, chosen so that no real book c
 - FB2: more than 4,096 open elements (R25) → `IllegalStateException`; more than 1,024 attributes
   in one tag → `XmlPullParserException` (libxml2 is quadratic in them); strings made from the
   text buffer count against the text budget a second time (`Fb2DocumentBuilder.madeBytes`).
+- Markup budget (`MarkupBudget`): NOT Swift only. The weights are Android's, so that both refuse the
+  same shapes at the same share of the memory limit. SwiftSoup's tree takes two to three times its
+  weight and a whole extraction up to six times (a page of `<br>` alone, macOS, release); the budget
+  lets through 1/16 of the device's memory. Android's repeated reading of nested quotes
+  (`countRepeats`) is only counted here, never done.
+
+## §10 Random documents, both parsers (reading order, December 2026)
+
+The same files read by Kotlin and by Swift, every field compared: 36,000 HTML documents (12,000 well
+formed, 24,000 tag soup) and 24,000 FB2 event streams for the extractor and the builder; 6,300 whole
+books (EPUB and FB2) for the parsers. No difference where the trees are the same, but for two soups:
+an element that Jsoup made as SVG/MathML (or as HTML) and then moved out of (into) foreign content keeps
+its first namespace, where `JsoupNamespaces` goes by its place, so `text()` has a space more or less
+around it (`<math>..</object><br>..<nav>..</i>`). In 1.4 % of the soups SwiftSoup builds another tree
+(`select` and block tags in foreign content, headings and formatting left open: §4).

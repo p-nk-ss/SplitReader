@@ -73,9 +73,9 @@ import Testing
             let xml = "<FictionBook><body><section>" + String(repeating: "<p>", count: depth) + "deep" +
                 String(repeating: "</p>", count: depth) + "</section></body></FictionBook>"
             let book = try await Fb2Parser().parse(EpubFixtures.source(try bookFile(dir, Array(xml.utf8))), in: env)
-            // Kotlin's builder: the innermost </p> flushes "deep", the 3 999 outer ones flush the same text again.
+            // The innermost </p> takes the text; the outer ones have none left of their own.
             #expect(book.chapters.count == 1)
-            #expect(book.chapters.first?.paragraphs.count == depth)
+            #expect(book.chapters.first?.paragraphs == ["deep"])
         }
     }
 
@@ -84,12 +84,12 @@ import Testing
     @Test("nested text leaves that each copy one long text hit the text budget (C4)")
     func nestedLeavesCopyingTextThrow() async throws {
         try await withTempDir { dir in
-            // The reviewer's 1 MB book: 2 000 open <p>, one 1 MB text, 2 000 </p>. Each </p> copied the
+            // The reviewer's 1 MB book: 2 000 open <p>, one 1 MB text, 2 000 </p>x. Each </p> copies the
             // whole text: 1.3 GB. A text budget of 4 000 000 bytes (memory / 4) holds the text
             // (2 000 002 bytes) but not a second copy of it.
             let env = try EpubFixtures.environment(dir, memoryLimit: 16_000_000)
             let xml = "<FictionBook><body><section>" + String(repeating: "<p>", count: 2_000) + " " +
-                String(repeating: "a", count: 1_000_000) + String(repeating: "</p>", count: 2_000) + "</section></body></FictionBook>"
+                String(repeating: "a", count: 1_000_000) + String(repeating: "</p>x", count: 2_000) + "</section></body></FictionBook>"
             await #expect(throws: BookTooLargeException(message: "Book is too large to open safely.")) {
                 try await Fb2Parser().parse(EpubFixtures.source(try bookFile(dir, Array(xml.utf8))), in: env)
             }
