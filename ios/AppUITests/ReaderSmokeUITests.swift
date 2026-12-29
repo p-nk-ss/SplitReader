@@ -359,7 +359,7 @@ final class ReaderSmokeUITests: XCTestCase {
         // The yardstick for step 3: a slow drag over translated rows (the touch slop makes the text
         // travel less than the finger).
         let screen = app.windows.firstMatch.frame.height
-        let dragTravel = dragAndMeasure(app, by: -200, what: "yardstick").travel
+        let dragTravel = dragAndMeasure(app, by: -200, what: "yardstick", from: rowTops(app)).travel
         XCTAssertGreaterThan(dragTravel, 150, "a slow drag moves the text")
 
         // Once the pack is in, the simulator translates a screen in well under a second and the
@@ -388,18 +388,21 @@ final class ReaderSmokeUITests: XCTestCase {
         // exact whenever the translations come. A row they make taller while it is on top pushes the rows
         // below it down by a line, so across two rows a drag they arrive in measures a line less, rightly.
         // They start a little below the book's top: a drag back never reaches it, where the list stops and
-        // a shift could not show. The pack's model comes `dragsPackDelaySeconds` late, for several drags
+        // a shift could not show. Each drag is measured from where the one before it left the text, so a
+        // shift between two drags shows too. The pack's model comes `dragsPackDelaySeconds` late, for several drags
         // (about 3 s each) over awaited rows.
         app = launchFresh(packs: packs, packDelay: Self.dragsPackDelaySeconds)
         _ = openFast(app, novel)
         var dragsWhileAwaited = 0
         dragText(app, by: -35, hold: true)
         _ = settledPosition(app)
+        var tops = rowTops(app)
         for step in 0..<30 {
             let forward = step.isMultiple(of: 2)
             if forward && awaitedOnScreen(app).isEmpty { break }
             let what = "awaited drag \(step)"
-            let (travel, awaitedBefore) = dragAndMeasure(app, by: forward ? -200 : 200, what: what)
+            let (travel, awaitedBefore, end) = dragAndMeasure(app, by: forward ? -200 : 200, what: what, from: tops)
+            tops = end
             if awaitedBefore > 0 { dragsWhileAwaited += 1 }
             XCTAssertEqual(travel, forward ? dragTravel : -dragTravel, accuracy: 10,
                            "\(what): the paragraph on top moved \(travel) pt, the yardstick \(dragTravel) pt")
@@ -409,11 +412,17 @@ final class ReaderSmokeUITests: XCTestCase {
         XCTAssertGreaterThan(dragsWhileAwaited, 0, "some drags ran while translations were still awaited")
         XCTAssertTrue(awaitedOnScreen(app).isEmpty, "the translations arrived among the drags")
 
+        // Nothing moved after the last of them either: paragraph 0 is where it left it.
+        XCTAssertEqual(element(app, "original_0_0").frame.minY, tops["original_0_0"] ?? .infinity, accuracy: 1,
+                       "the text stayed after the last awaited drag")
+
         // Then two screens forward over the filled rows, and at rest the place stays.
+        tops = rowTops(app)
         var travelled: CGFloat = 0
         var step = 0
         while travelled < 2 * screen, step < 30 {
-            let (travel, _) = dragAndMeasure(app, by: -200, what: "drag \(step)")
+            let (travel, _, end) = dragAndMeasure(app, by: -200, what: "drag \(step)", from: tops)
+            tops = end
             XCTAssertEqual(travel, dragTravel, accuracy: 10,
                            "drag \(step): the paragraph on top moved \(travel) pt, the yardstick \(dragTravel) pt")
             travelled += travel
@@ -1239,13 +1248,13 @@ final class ReaderSmokeUITests: XCTestCase {
         }
         XCTAssertEqual(Array(settingsHeaders(app).prefix(2)), ["storage", "read aloud"], "Read aloud below Storage")
         scrollSettings(app, to: testVoice)
-        // A real drag moves the slider and its value. How far is not checked: the synthesized drag to the
-        // end stops short of it by a varying amount (×1.98 seen on the iPad, ×1.14 on the iPhone under load).
+        // A real drag to the end moves the slider and its value well up. The synthesized drag may stop
+        // just short of the end (×1.86 seen on the iPad), so ×1.50 is enough.
         // That Listen speaks at the rate set here is `AppContainerTests`' "the speech rate set in
         // Settings is the rate the open reader's Listen speaks with".
         rateSlider.adjust(toNormalizedSliderPosition: 1.0)
-        XCTAssertTrue(waitUntil(timeout: 3) { (Double(rateValue().dropFirst()) ?? 0) > 1 },
-                      "a drag moves the rate slider: \(rateValue())")
+        XCTAssertTrue(waitUntil(timeout: 3) { (Double(rateValue().dropFirst()) ?? 0) >= 1.5 },
+                      "a drag to the end moves the rate slider to ×1.50 or more: \(rateValue())")
         print("ReaderSmokeUITests.readAloud: rate \(rateValue())")
         testVoice.tap()
         XCTAssertTrue(
@@ -1253,7 +1262,8 @@ final class ReaderSmokeUITests: XCTestCase {
             "Test voice speaks the target, German: no voice")
         XCTAssertEqual(speechNow(app), "", "… and nothing is spoken")
 
-        // 2. Listen: the selected original, in English; the bubble stays.
+        // 2. Listen: the selected original, in English, not at the default rate ("0.50", the utterance's
+        // rate at ×1.00): the slider's change reached the app's own synthesizer. The bubble stays.
         app.buttons["Library"].firstMatch.tap()
         openTranslated(app)
         let popup = element(app, "reader_word_popup")
@@ -1266,6 +1276,8 @@ final class ReaderSmokeUITests: XCTestCase {
             let now = self.speechNow(app)
             return now.hasPrefix("debug.en|") && now.hasSuffix("|1.00|\(w)|speaking")
         }, "Listen speaks \"\(w)\" in English: \(speechNow(app))")
+        XCTAssertFalse(speechNow(app).hasPrefix("debug.en|0.50|"),
+                       "Listen does not speak at the default rate: \(speechNow(app))")
         XCTAssertTrue(popup.exists, "the bubble stays after Listen")
 
         // 3. The stops: leaving the reader, then the app going to the background.
@@ -2054,28 +2066,31 @@ final class ReaderSmokeUITests: XCTestCase {
         return condition()
     }
 
-    /// One slow drag by `dy` points (negative: forward) that rests before it lifts; returns how far the
-    /// paragraph on top afterwards moved (forward: positive), and how many translations on screen were
-    /// awaited before it.
+    /// One slow drag by `dy` points (negative: forward) that rests before it lifts. `start`: the rows'
+    /// tops before it (the previous drag's `end`, so a shift between the two is measured too). Returns how
+    /// far the paragraph on top afterwards moved (forward: positive), how many translations on screen were
+    /// awaited just before the finger went down, and the rows' tops at the end.
     private func dragAndMeasure(
-        _ app: XCUIApplication, by dy: CGFloat, what: String
-    ) -> (travel: CGFloat, awaitedBefore: Int) {
-        let before = rowsOnScreen(app, "original_")
+        _ app: XCUIApplication, by dy: CGFloat, what: String, from start: [String: CGFloat]
+    ) -> (travel: CGFloat, awaitedBefore: Int, end: [String: CGFloat]) {
         let awaitedBefore = awaitedOnScreen(app).count
         dragText(app, by: dy, hold: true)
+        let awaitedAtLift = awaitedOnScreen(app).count
         let top = settledPosition(app)
+        let end = rowTops(app)
         let id = "original_\(top.chapter)_\(top.paragraph)"
-        guard let start = before[id]?.frame.minY else {
+        guard let from = start[id], let to = end[id] else {
             XCTFail("\(what): \(id), now on top, was not on screen before the drag")
-            return (0, awaitedBefore)
+            return (0, awaitedBefore, end)
         }
-        let travel = start - element(app, id).frame.minY
-        print("ReaderSmokeUITests.translationDrag \(what): \(id) moved \(travel) pt, \(awaitedBefore) awaited before")
+        let travel = from - to
+        // Which side of the drag the translations came on: awaited before the finger, after it, at rest.
+        print("ReaderSmokeUITests.translationDrag \(what): \(id) moved \(travel) pt, awaited \(awaitedBefore) before the finger, \(awaitedAtLift) after the lift, \(awaitedOnScreen(app).count) at rest")
         // A masthead on top names the paragraph below it (offset 0), which is then not at the top edge.
         let masthead = element(app, "masthead_\(top.chapter)")
         let mastheadOnTop = top.paragraph == 0 && masthead.exists && masthead.frame.maxY > topOfList(app) + 1
         if !mastheadOnTop { assertOnTop(app, top, what) }
-        return (travel, awaitedBefore)
+        return (travel, awaitedBefore, end)
     }
 
     /// Fresh data, the three books of `testTranslation` imported, the target German, packs from
@@ -2417,12 +2432,18 @@ final class ReaderSmokeUITests: XCTestCase {
     /// A fast fling back and a tap while it still runs: the tap stops it and leaves the hidden bars
     /// alone. That the tap landed on a moving list is read from the rows' tops, in snapshots around it:
     /// they still moved fast just before the tap, and right after it they are where they stay (a fling
-    /// nobody caught runs on; a tap on a list already at rest shows the bars).
+    /// nobody caught runs on; a tap on a list already at rest shows the bars). The stroke is the long fast
+    /// one of `assertTranslationsStillArrive`, backwards: `swipeDown(velocity: .fast)` had slowed to
+    /// 450 pt/s when the snapshots were slow.
     private func flingAndCatch(_ app: XCUIApplication) {
         var earlier: [String: CGFloat] = [:], before = earlier, after = earlier
         var readEarlier = Date(), readBefore = readEarlier, tapped = readEarlier
+        let window = app.windows.firstMatch
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
         withoutIdleWait {
-            app.swipeDown(velocity: .fast)
+            start.press(forDuration: 0.05, thenDragTo: end,
+                        withVelocity: XCUIGestureVelocity(rawValue: 5000), thenHoldForDuration: 0)
             earlier = rowTops(app)
             readEarlier = Date()
             before = rowTops(app)
@@ -2436,6 +2457,7 @@ final class ReaderSmokeUITests: XCTestCase {
         let moved = earlier.isEmpty || before.isEmpty ? 0 : travel(from: earlier, to: before) ?? .infinity
         let speed = moved / readBefore.timeIntervalSince(readEarlier)
         XCTAssertGreaterThan(speed, 200, "the list still moved just before the tap")
+        XCTAssertLessThan(tapped.timeIntervalSince(readBefore), 1, "the tap came soon after the speed was read")
         // Looked at within the 3.5 s that bars shown by the tap would stay.
         Thread.sleep(forTimeInterval: 1)
         XCTAssertFalse(back(app).exists, "a tap that stops a fling does not show the bars")
