@@ -330,6 +330,40 @@ struct SavedWordContractTests {
         }
     }
 
+    /// Written by scalars, as they are typed one by one: a letter and the sign it carries are two.
+    @Test("search finds a word by its first letters as typed, before the signs they carry", arguments: PortAdapter.allCases)
+    func searchBaseLetters(_ adapter: PortAdapter) async throws {
+        let ka = "\u{915}", kitab = "\u{915}\u{93F}\u{924}\u{93E}\u{92C}"  // Hindi "kitab": ka + the sign i ...
+        let kaf = "\u{643}", vowelled = "\u{643}\u{650}\u{62A}\u{627}\u{628}"  // Arabic "kitab": kaf + kasra ...
+        let decomposed = "\u{E9}t\u{E9}".decomposedStringWithCanonicalMapping  // "été", e + acute
+        let words = [kitab, vowelled, decomposed, "\u{E9}cole", "Hello", "50%off", "a_b", "back\\slash", "Привіт"]
+        try await withPorts(adapter, .alone) { (p: Ports) async throws in
+            for (i, text) in words.enumerated() {
+                _ = try await p.words.insertIfAbsent(word(text, savedAt: Int64(20 - i)))
+            }
+            _ = try await p.words.insertIfAbsent(word("book", translation: kitab, savedAt: 1))
+
+            func found(_ query: String) async -> Set<String> { Set(await current(p.words.search(query)).map(\.word)) }
+            #expect(await found(ka) == [kitab, "book"])
+            #expect(await found(kaf) == [vowelled])
+            #expect(await found("\u{92C}").isEmpty, "a prefix, not a substring")
+            #expect(await found(kaf + "\u{62A}").isEmpty, "the sign between two letters counts")
+            #expect(await found("E") == [decomposed], "a decomposed accent is a sign too; a composed one is not")
+            #expect(await found("\u{C9}") == [decomposed, "\u{E9}cole"], "either form finds both")
+            // What `LIKE` found: every word by every run of scalars it starts with, ASCII case ignored.
+            for text in words {
+                for count in 1...text.unicodeScalars.count {
+                    let start = String(String.UnicodeScalarView(text.unicodeScalars.prefix(count)))
+                    #expect(await found(start).contains(text), "\(start) of \(text)")
+                    let raised = String(String.UnicodeScalarView(start.unicodeScalars.map {
+                        ("a"..."z").contains($0) ? Unicode.Scalar($0.value - 32)! : $0
+                    }))
+                    #expect(await found(raised).contains(text), "\(raised) of \(text)")
+                }
+            }
+        }
+    }
+
     @Test("updateNote changes the note; delete removes the row; a missing row is neither", arguments: PortAdapter.allCases)
     func noteAndDelete(_ adapter: PortAdapter) async throws {
         try await withPorts(adapter, .alone) { (p: Ports) async throws in

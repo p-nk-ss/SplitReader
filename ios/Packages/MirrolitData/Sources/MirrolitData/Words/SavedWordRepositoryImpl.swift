@@ -9,7 +9,7 @@ import MirrolitCore
 /// result says whether a row was written (2; Android finds, then inserts, with no transaction, and
 /// there is no unique index here either); search ignores case in every script
 /// (Android's `LIKE` folds ASCII letters only) and reads `%`, `_` and `\` as plain characters: the
-/// rows are matched here, not in SQL (6); equal `savedAt` are ordered by `id DESC` (7); a note change
+/// rows are matched by `SavedWordSearch`, not in SQL (6); equal `savedAt` are ordered by `id DESC` (7); a note change
 /// writes only the note (8).
 public final class SavedWordRepositoryImpl: SavedWordRepository {
     private let database: AppDatabase
@@ -28,12 +28,6 @@ public final class SavedWordRepositoryImpl: SavedWordRepository {
 
     private static let everyWord = "SELECT * FROM saved_words ORDER BY savedAt DESC, id DESC"
 
-    /// Whether `text` starts with `query`: Swift's matching with no locale, so every script's case is
-    /// ignored, every character is plain and accents count. An empty query starts every text.
-    private static func matches(_ text: String, _ query: String) -> Bool {
-        query.isEmpty || text.range(of: query, options: [.caseInsensitive, .anchored]) != nil
-    }
-
     public func observeAll() -> AsyncStream<[SavedWord]> {
         observe(sql: Self.everyWord, arguments: [])
     }
@@ -45,9 +39,7 @@ public final class SavedWordRepositoryImpl: SavedWordRepository {
     }
 
     public func search(_ query: String) -> AsyncStream<[SavedWord]> {
-        observe(sql: Self.everyWord, arguments: []) {
-            Self.matches($0.word, query) || Self.matches($0.translation, query)
-        }
+        observe(sql: Self.everyWord, arguments: []) { SavedWordSearch.matches($0, query) }
     }
 
     /// Every observed query: the current list (the rows `isIncluded` keeps), then each change that
