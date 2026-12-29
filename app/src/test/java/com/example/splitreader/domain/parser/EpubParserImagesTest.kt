@@ -147,13 +147,14 @@ class EpubParserImagesTest {
     }
 
     @Test
-    fun `only images the old parser produced are marked as legacy layout`() = runTest {
+    fun `an SVG is skipped before the heading and without one, and stays a slot after it`() = runTest {
         val book = parse(epub(
-            p(1, "A") + img("a.png") + p(1, "B"),                       // heading-less: new
-            img("c.png") + "<h1>Two</h1>" + p(1, "C") + img("b.png") + p(1, "D"), // before heading: new; after: old
+            p(1, "A") + img("t.svg") + p(1, "B"),
+            img("t.svg") + "<h1>Two</h1>" + p(1, "C") + img("t.svg") + p(1, "D"),
+            svg = true,
         ))
-        assertEquals(listOf(false), book.chapters[0].images.map { it.inLegacyLayout })
-        assertEquals(listOf(false, true), book.chapters[1].images.map { it.inLegacyLayout })
+        assertEquals(emptyList<Any>(), book.chapters[0].images)
+        assertEquals(listOf(1), book.chapters[1].images.map { it.anchorParagraph })
     }
 
     // ── One picture used many times (an ornament under every chapter heading) ────────────────────
@@ -189,13 +190,13 @@ class EpubParserImagesTest {
 
     @Test
     fun `a picture used after a heading and again on a page of its own is in both places`() = runTest {
-        // The second use is not in the legacy layout: its file is looked at again (SVG check) after
+        // The second use is not after a heading: its file is looked at again (SVG check) after
         // the first use has already taken it out of the scratch folder.
         val book = EpubParser().parse(epub(chapter(1, "a.png"), img("a.png"), chapter(2, "b.png")), context)
 
         assertEquals(2, book.chapters.size)
         val a = book.chapters[0].images.single().path
-        assertEquals(listOf(a), book.chapters[1].images.filterNot { it.inLegacyLayout }.map { it.path })
+        assertEquals(a, book.chapters[1].images.first().path)
         org.junit.Assert.assertArrayEquals(png + "a".toByteArray(), File(a).readBytes())
     }
 

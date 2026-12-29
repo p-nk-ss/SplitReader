@@ -32,8 +32,8 @@ object HtmlChapterExtractor {
     data class ImageRef(
         val src: String,
         val anchorParagraph: Int,
-        /** Produced before 2026-10 too (an image after the heading) — see ChapterImage.inLegacyLayout. */
-        val inLegacyLayout: Boolean = false,
+        /** It stands after the file's chapter heading. (Not: before it, or in a file without one.) */
+        val isAfterHeading: Boolean = false,
     )
 
     data class Result(
@@ -313,7 +313,7 @@ object HtmlChapterExtractor {
         }
 
         fun image(src: String) {
-            images.add(ImageRef(src, paragraphs.size, inLegacyLayout = true))
+            images.add(ImageRef(src, paragraphs.size, isAfterHeading = true))
         }
 
         /** The quotes before the first other text; a picture does not end them. */
@@ -443,7 +443,7 @@ object HtmlChapterExtractor {
                 tag == "h1" || tag == "h2" || tag == "h3" -> foundHeading = true
                 tag == "tr" -> if (foundHeading && el.closest("blockquote") == null) rowText(el, contentsTables)?.let(main::add)
                 (tag == "img" || tag == "image") && foundHeading -> {
-                    imageSrc(el)?.let { imageRefs.add(ImageRef(it, main.size, inLegacyLayout = true)) }
+                    imageSrc(el)?.let { imageRefs.add(ImageRef(it, main.size, isAfterHeading = true)) }
                 }
                 tag == "img" || tag == "image" -> imageSrc(el)?.let { leadingImageRefs.add(ImageRef(it, 0)) }
                 !foundHeading && tag == "p" && el.closest("blockquote") == null -> {

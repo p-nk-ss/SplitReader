@@ -167,7 +167,7 @@ class EpubParser @Inject constructor(
         // positions, bookmarks and excerpts address chapters by index. They open the next chapter.
         val pendingImages = mutableListOf<String>()
         fun leading(): List<ChapterImage> =
-            pendingImages.map { ChapterImage(0, it, inLegacyLayout = false) }.also { pendingImages.clear() }
+            pendingImages.map { ChapterImage(0, it) }.also { pendingImages.clear() }
         // The library already shows the cover; an image-only cover page must not repeat it in chapter 1.
         val coverKey = opf.coverHref?.let { normalizePath(opfDir + decodeSrc(it)) }
         val fullCoverPath = opf.coverHref?.let { href -> if (opfDir.isEmpty()) href else "$opfDir$href" }
@@ -192,12 +192,12 @@ class EpubParser @Inject constructor(
             /** The picture's file, if the reader shows it. */
             fun shown(ref: HtmlChapterExtractor.ImageRef): File? {
                 val file = resolveImage(ref.src, contentDir, imageMap) ?: return null
-                // The reader can't draw SVG; a newly collected one (title pages) would be an empty
-                // slot. Images the old parser produced stay as they were (legacy layout).
+                // The reader can't draw SVG: one on a title page or before the heading would open the
+                // chapter with an empty slot. After the heading such a slot has always been there, and stays.
                 val isMarkup = markupFiles.getOrPut(file) {
                     try { ImageStore.header(file).firstOrNull() == '<'.code.toByte() } catch (_: java.io.IOException) { false }
                 }
-                if (!ref.inLegacyLayout && (key(ref).endsWith(".svg", true) || isMarkup)) return null
+                if (!ref.isAfterHeading && (key(ref).endsWith(".svg", true) || isMarkup)) return null
                 return file
             }
             fun save(ref: HtmlChapterExtractor.ImageRef): String? {
@@ -246,7 +246,7 @@ class EpubParser @Inject constructor(
             if (result.headingTitle != null || allParagraphs.isNotEmpty()) {
                 if (spineDoc.asWritten) earlier.add(EarlierChapter(chapters.size, result.earlier))
                 val images = result.imageRefs.mapNotNull { ref ->
-                    save(ref)?.let { ChapterImage(ref.anchorParagraph, it, ref.inLegacyLayout) }
+                    save(ref)?.let { ChapterImage(ref.anchorParagraph, it) }
                 }
                 chapters.add(Chapter(
                     index = chapters.size,
@@ -264,7 +264,7 @@ class EpubParser @Inject constructor(
             if (chapters.isNotEmpty()) {
                 val last = chapters.last()
                 chapters[chapters.lastIndex] = last.copy(
-                    images = last.images + pendingImages.map { ChapterImage(last.paragraphs.size, it, inLegacyLayout = false) },
+                    images = last.images + pendingImages.map { ChapterImage(last.paragraphs.size, it) },
                 )
             } else {
                 chapters.add(Chapter(index = 0, title = "Chapter 1", paragraphs = emptyList(), images = leading()))

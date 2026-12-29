@@ -179,7 +179,9 @@ class CarriedBooksTest {
             (text == chapters[c].paragraphs[p] || (p < chapters[c].epigraphCount && squeezed(chapters[c].paragraphs[p]) in squeezed(text)))
 
         oldRow(uri)
-        db.bookmarkDao().insertAll(marked.mapIndexed { i, (c, p) -> BookmarkEntity(bookUri = uri, chapterIndex = c, paragraphIndex = p, createdAt = i.toLong()) })
+        marked.forEachIndexed { i, (c, p) ->
+            db.bookmarkDao().insert(BookmarkEntity(bookUri = uri, chapterIndex = c, paragraphIndex = p, createdAt = i.toLong()))
+        }
         carryOver(book)
         val now = db.bookmarkDao().listForBook(uri).associateBy { it.createdAt.toInt() }
         val texts = now.values.mapNotNull { book.textAt(it.chapterIndex, it.paragraphIndex) }.toSet()
