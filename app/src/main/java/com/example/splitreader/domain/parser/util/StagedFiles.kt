@@ -3,6 +3,7 @@ package com.example.splitreader.domain.parser.util
 import com.example.splitreader.domain.CrashReporter
 import com.example.splitreader.domain.model.Book
 import java.io.File
+import java.io.InputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -100,7 +101,7 @@ class StagedFiles(
                 }
                 others -= s.target
             } catch (e: Exception) {
-                if (s.ownOnly && !sameContent(s.temp, s.target)) others += s.target
+                if (s.ownOnly) { if (sameContent(s.temp, s.target)) others -= s.target else others += s.target }
                 try { s.temp.delete() } catch (_: Exception) { /* best-effort */ }
                 noteLost(e)
                 failed += s.target
@@ -140,15 +141,33 @@ class StagedFiles(
     companion object {
         /** Whether two files hold the same bytes; false when either cannot be read. */
         fun sameContent(a: File, b: File): Boolean = try {
-            a.length() == b.length() && a.inputStream().buffered().use { x ->
-                b.inputStream().buffered().use { y ->
-                    var c: Int
-                    do { c = x.read() } while (c == y.read() && c != -1)
-                    c == -1
+            a.length() == b.length() && a.inputStream().use { x ->
+                b.inputStream().use { y ->
+                    val ofA = ByteArray(BLOCK)
+                    val ofB = ByteArray(BLOCK)
+                    var same: Boolean
+                    do {
+                        val n = readFully(x, ofA)
+                        same = n == readFully(y, ofB) && (0 until n).all { ofA[it] == ofB[it] }
+                    } while (same && n == BLOCK)
+                    same
                 }
             }
         } catch (_: Exception) {
             false
+        }
+
+        private const val BLOCK = 64 * 1024
+
+        /** Fills [block], or as much of it as is left; returns how much. */
+        private fun readFully(from: InputStream, block: ByteArray): Int {
+            var n = 0
+            while (n < block.size) {
+                val read = from.read(block, n, block.size - n)
+                if (read < 0) break
+                n += read
+            }
+            return n
         }
 
         /** Marks a staged file's temp name: `<final name>.part-<UUID>`. */

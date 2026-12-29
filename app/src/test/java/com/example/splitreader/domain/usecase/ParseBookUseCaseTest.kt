@@ -11,6 +11,8 @@ import com.example.splitreader.domain.parser.BookParser
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -23,7 +25,7 @@ private class FakeCrashReporter : CrashReporter {
     override fun recordNonFatal(throwable: Throwable, message: String?) { recorded.add(throwable) }
 }
 
-private class ThrowingParser(private val toThrow: Exception) : BookParser {
+private class ThrowingParser(private val toThrow: Throwable) : BookParser {
     override val supportedExtensions = listOf("epub")
     override suspend fun parse(uri: Uri, context: Context): Book = throw toThrow
 }
@@ -37,8 +39,9 @@ private class ThrowingParser(private val toThrow: Exception) : BookParser {
 @Config(sdk = [34], application = Application::class)
 class ParseBookUseCaseTest {
 
+    private val crashes = FakeCrashReporter()
     private fun useCase(parser: BookParser) =
-        ParseBookUseCase(setOf(parser), ApplicationProvider.getApplicationContext(), FakeCrashReporter())
+        ParseBookUseCase(setOf(parser), ApplicationProvider.getApplicationContext(), crashes)
 
     private fun uriForEpub(): Uri {
         val f = File.createTempFile("book", ".epub")
@@ -65,5 +68,11 @@ class ParseBookUseCaseTest {
             .invoke(uriForEpub()).toList()
         val error = results.last() as ParseResult.Error
         assertEquals("No chapters found in fb2 file", error.message)
+    }
+
+    @Test fun outOfMemoryInAParser_isABookTooLarge_andReported() = runTest {
+        val results = useCase(ThrowingParser(OutOfMemoryError("Java heap space"))).invoke(uriForEpub()).toList()
+        assertEquals("Book is too large to open safely.", (results.last() as ParseResult.Error).message)
+        assertTrue(crashes.recorded.single().cause is OutOfMemoryError)
     }
 }

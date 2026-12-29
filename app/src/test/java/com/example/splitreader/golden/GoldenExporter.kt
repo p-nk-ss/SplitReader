@@ -34,7 +34,7 @@ object GoldenExporter {
 
     /**
      * Any exception the parse raises becomes `fails = true` (the use case maps it to an error result);
-     * `OutOfMemoryError` and cancellation are not exceptions it catches, so they propagate.
+     * so does running out of memory while parsing. Cancellation propagates.
      */
     suspend fun export(file: File, workDir: File): GoldenBook =
         parse(file, workDir)?.let { golden(file.name, it) } ?: GoldenBook(file = file.name, fails = true)

@@ -248,4 +248,22 @@ class Fb2ParserOwnedFilesTest {
             assertEquals("No chapters found in fb2 file", e.message)
         }
     }
+
+    @Test
+    fun `a parse that runs out of memory keeps the owned files and leaves no temps`() = runTest {
+        val uri = Uri.parse("content://books/oom-${System.nanoTime()}.fb2")
+        ownBook(uri)
+        val bytes = (fb2("") + " ".repeat(100_000)).toByteArray()
+        shadowOf(context.contentResolver).registerInputStream(uri, object : InputStream() {
+            private var at = 0
+            override fun read(): Int = if (at < bytes.size) bytes[at++].toInt() and 0xFF else throw OutOfMemoryError("test")
+        })
+        try {
+            Fb2Parser().parse(uri, context)
+            fail("must not be caught here")
+        } catch (e: OutOfMemoryError) {
+            assertEquals("test", e.message)
+        }
+        assertOwnedFilesIntact(uri)
+    }
 }

@@ -7,6 +7,7 @@ import android.util.Log
 import com.example.splitreader.domain.CrashReporter
 import com.example.splitreader.domain.model.ParseResult
 import com.example.splitreader.domain.parser.BookParser
+import com.example.splitreader.domain.parser.util.BookTooLargeException
 import com.example.splitreader.domain.parser.util.readUpTo
 import com.example.splitreader.domain.parser.util.selectParser
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -47,7 +48,13 @@ class ParseBookUseCase @Inject constructor(
                             .joinToString(", ") { ".$it" }
                 )
 
-            val book = parser.parse(uri, context)
+            // The budgets are estimates; past them the parser has let go of everything by the time the
+            // error is here, its temp files included. Nowhere else: an error elsewhere is not the book's.
+            val book = try {
+                parser.parse(uri, context)
+            } catch (e: OutOfMemoryError) {
+                throw BookTooLargeException("Book is too large to open safely.", e)
+            }
             emit(ParseResult.Success(book))
         } catch (e: CancellationException) {
             throw e

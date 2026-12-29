@@ -36,7 +36,7 @@ fun effectiveMaxBinaryBytes(maxMemory: Long = Runtime.getRuntime().maxMemory()):
 private const val BINARY_HEAP_BUDGET_DIVISOR: Long = 16
 
 /** Thrown when a book's content exceeds the effective budget; surfaced to the user as a parse error. */
-class BookTooLargeException(message: String) : Exception(message)
+class BookTooLargeException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
  * Reads up to [n] bytes, looping until [n] is reached or EOF. InputStream.read(byte[]) may return
