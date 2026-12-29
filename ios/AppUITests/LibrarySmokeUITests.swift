@@ -10,16 +10,12 @@ import XCTest
 /// `TEST_RUNNER_MIRROLIT_APPEARANCE` (default `light`; the simulator's own setting decides what it
 /// looks like: `xcrun simctl ui <device> appearance dark`).
 @MainActor
-final class LibrarySmokeUITests: XCTestCase {
+final class LibrarySmokeUITests: SmokeTestCase {
     private let coverBook = "The Blue Cover Book" // cover-b.epub
     private let fb2Book = "The Complete Letters" // full-features.fb2
     private let mobiBook = "Plain MOBI Test" // plain.mobi
     private let fourthBook = "Tiny Book" // tiny.epub
     private let fifthBook = "A Short Crossing" // short-novel.epub
-
-    override func setUp() {
-        continueAfterFailure = false
-    }
 
     func testLibrary() {
         // Three books, one of each format: three cards.
@@ -65,8 +61,7 @@ final class LibrarySmokeUITests: XCTestCase {
         screenshot(app, "delete-sheet")
         app.buttons["Delete"].tap()
         // The other cards are there already: the delete shows by its own card going.
-        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: card(app, fb2Book))
-        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 10), .completed, "the deleted book's card goes")
+        XCTAssertTrue(waitForAbsence(card(app, fb2Book), timeout: 10), "the deleted book's card goes")
         assertCards(app, [coverBook, mobiBook], absent: [fb2Book])
 
         // Premium (debug) on in Settings: past the free limit.
@@ -98,75 +93,9 @@ final class LibrarySmokeUITests: XCTestCase {
             NSPredicate(format: "identifier == 'reader_title' AND label BEGINSWITH %@", fourthBook + " · ")).firstMatch
         let shown = title.isThere(within: 2)
         if !shown {
-            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            tapText(app)
             XCTAssertTrue(title.isThere(within: 5), "the reader's top bar shows the book's title")
         }
         screenshot(app, "reader")
-    }
-
-    // MARK: - Helpers
-
-    private func launch(_ arguments: [String]) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.terminate()
-        // The app translates an open book now: every pack comes from a folder that does not exist, so a
-        // download fails at once on the device and no test reaches the network (ruling R8).
-        app.launchArguments = arguments + ["-debugPacks", "/var/empty/mirrolit-ui-test-no-packs"]
-        app.launch()
-        return app
-    }
-
-    private func card(_ app: XCUIApplication, _ title: String) -> XCUIElement {
-        app.buttons["book_card_\(title)"]
-    }
-
-    /// Waits for the cards of `titles` (imports run at start), then checks none of `absent` shows.
-    private func assertCards(
-        _ app: XCUIApplication, _ titles: [String], absent: [String] = [], file: StaticString = #filePath, line: UInt = #line
-    ) {
-        for title in titles {
-            XCTAssertTrue(card(app, title).isThere(within: 60), "no card for \(title)", file: file, line: line)
-        }
-        // Loading has ended: no import is still running.
-        let loading = app.descendants(matching: .any)["library_loading"]
-        let ended = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: loading)
-        wait(for: [ended], timeout: 60)
-        for title in absent {
-            XCTAssertFalse(card(app, title).exists, "\(title) must not be in the Library", file: file, line: line)
-        }
-        let shown = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'book_card_'")).count
-        XCTAssertEqual(shown, titles.count, "cards in the Library", file: file, line: line)
-    }
-
-    /// The host paths of fixtures from `e2e/books`, comma-separated for `-debugImport`.
-    private func books(_ names: String...) -> String {
-        names.map { repoRoot.appendingPathComponent("e2e/books/\($0)").path }.joined(separator: ",")
-    }
-
-    private var repoRoot: URL {
-        var url = URL(fileURLWithPath: #filePath)
-        while url.path != "/" {
-            url.deleteLastPathComponent()
-            if FileManager.default.fileExists(atPath: url.appendingPathComponent("golden/README.md").path) { return url }
-        }
-        XCTFail("repository root not found above \(#filePath)")
-        return url
-    }
-
-    /// Attaches a screenshot named `<name>-<iphone|ipad>-<appearance>` and, when asked, writes it to
-    /// the screenshot folder.
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let environment = ProcessInfo.processInfo.environment
-        let device = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
-        let fullName = "\(name)-\(device)-\(environment["MIRROLIT_APPEARANCE"] ?? "light")"
-        let shot = app.screenshot()
-        let attachment = XCTAttachment(screenshot: shot)
-        attachment.name = fullName
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        if let folder = environment["MIRROLIT_SCREENSHOT_DIR"] {
-            let file = URL(fileURLWithPath: folder).appendingPathComponent("\(fullName).png")
-            XCTAssertNoThrow(try shot.pngRepresentation.write(to: file))
-        }
     }
 }

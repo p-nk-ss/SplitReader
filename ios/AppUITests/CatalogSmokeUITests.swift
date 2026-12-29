@@ -11,7 +11,7 @@ import XCTest
 /// "<title>, <author>"; its value is the languages line ("EN"), with ", Downloading" added during a
 /// download.
 @MainActor
-final class CatalogSmokeUITests: XCTestCase {
+final class CatalogSmokeUITests: SmokeTestCase {
     private let pride = "Pride and Prejudice"
     private let prideRow = "catalog_read_GUTENBERG/1342"
     private let aliceRow = "catalog_read_GUTENBERG/11"
@@ -34,7 +34,7 @@ final class CatalogSmokeUITests: XCTestCase {
     private var folder: URL!
 
     override func setUpWithError() throws {
-        continueAfterFailure = false
+        try super.setUpWithError()
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("mirrolit-catalog-smoke-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -43,12 +43,11 @@ final class CatalogSmokeUITests: XCTestCase {
     }
 
     func testCatalog() throws {
-        XCUIDevice.shared.orientation = .portrait
-        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        keepPortrait()
 
         // 1. Fresh data: the Catalog's first search is the popular list.
         try writeManifest(working())
-        var app = launch(["-debugFreshData"])
+        var app = launchOnCatalog(["-debugFreshData"])
         openTab(app, "Catalog")
         XCTAssertTrue(app.staticTexts["POPULAR"].isThere(within: 30), "1: the popular label")
         XCTAssertTrue(row(app, titled: pride).isThere(within: 10), "1: Pride and Prejudice is listed")
@@ -113,11 +112,11 @@ final class CatalogSmokeUITests: XCTestCase {
             ["url": opdsPopular, "status": 503],
             ["url": gutendexPopular, "file": catalogFixture("gutendex-popular.json")],
         ])
-        app = launch([])
+        app = launchOnCatalog([])
         openTab(app, "Catalog")
         XCTAssertTrue(row(app, titled: gutendexOnly).isThere(within: 30), "6: a title from gutendex-popular.json")
         try writeManifest([["url": opdsPopular, "status": 503], ["url": gutendexPopular, "status": 503]])
-        app = launch([])
+        app = launchOnCatalog([])
         openTab(app, "Catalog")
         XCTAssertTrue(app.staticTexts[unavailable].isThere(within: 30), "6: the centred unavailable message")
         let retry = app.buttons["Retry"]
@@ -129,9 +128,9 @@ final class CatalogSmokeUITests: XCTestCase {
 
         // 7. Three books already: a new catalog book is refused before any download. Its EPUB is
         // offline, so a download asked before the limit check would end in the banner, not the alert.
-        app = launch(["-debugFreshData", "-debugImport", books("cover-b.epub", "full-features.fb2", "plain.mobi")])
+        app = launchOnCatalog(["-debugFreshData", "-debugImport", books("cover-b.epub", "full-features.fb2", "plain.mobi")])
         let three = ["The Blue Cover Book", "The Complete Letters", "Plain MOBI Test"]
-        assertCards(app, three, "7")
+        assertCards(app, three, step: "7")
         openTab(app, "Catalog")
         let newBook = app.buttons[aliceRow]
         // The popular list of a fresh launch, already asserted in step 1.
@@ -146,7 +145,7 @@ final class CatalogSmokeUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         XCTAssertFalse(app.descendants(matching: .any)["catalog_error_banner"].exists, "7: nothing was fetched")
         openTab(app, "Library")
-        assertCards(app, three, "7")
+        assertCards(app, three, step: "7")
     }
 
     // MARK: - The manifest
@@ -175,28 +174,11 @@ final class CatalogSmokeUITests: XCTestCase {
         return repoRoot.appendingPathComponent("app/src/test/resources/catalog/\(name)").path
     }
 
-    private func book(_ name: String) -> String {
-        repoRoot.appendingPathComponent("e2e/books/\(name)").path
-    }
-
     // MARK: - Helpers
 
-    private func launch(_ arguments: [String]) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.terminate()
-        // No pack download reaches the network either (ruling R8 of 2B).
-        app.launchArguments = arguments + [
-            "-debugCatalog", folder.path, "-debugPacks", "/var/empty/mirrolit-ui-test-no-packs",
-        ]
-        app.launch()
-        return app
-    }
-
-    /// A tab bar at the bottom on iPhone, tab buttons at the top on iPad: any button of that name.
-    private func openTab(_ app: XCUIApplication, _ name: String) {
-        let tab = app.buttons[name].firstMatch
-        XCTAssertTrue(tab.isThere(within: 30), "the \(name) tab")
-        tab.tap()
+    /// Launches on this test's folder. No pack download reaches the network either (`noPacks`).
+    private func launchOnCatalog(_ arguments: [String]) -> XCUIApplication {
+        launch(arguments + ["-debugCatalog", folder.path])
     }
 
     /// The row whose label starts with "<title>, ".
@@ -235,68 +217,9 @@ final class CatalogSmokeUITests: XCTestCase {
         XCTAssertEqual(first.label, tinyFirstText, "\(step): the book's first text")
     }
 
-    /// Back from the reader. The bars hide by themselves 3.5 s after they show, so (as the reader
-    /// smoke test does) bars still shown are hidden first, and a tap then shows them for 3.5 s.
+    /// Back from the reader, the bars shown first.
     private func leaveReader(_ app: XCUIApplication) {
-        let back = app.buttons["reader:backButton"]
-        let page = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        if back.exists {
-            page.tap()
-            XCTAssertTrue(waitForAbsence(back, timeout: 5), "a tap hides the bars")
-        }
-        page.tap()
-        XCTAssertTrue(back.isThere(within: 3), "a tap shows the reader's Back")
-        back.tap()
-    }
-
-    private func card(_ app: XCUIApplication, _ title: String) -> XCUIElement {
-        app.buttons["book_card_\(title)"]
-    }
-
-    /// Exactly these cards, once the imports have ended.
-    private func assertCards(_ app: XCUIApplication, _ titles: [String], _ step: String) {
-        for title in titles {
-            XCTAssertTrue(card(app, title).isThere(within: 60), "\(step): no card for \(title)")
-        }
-        XCTAssertTrue(waitForAbsence(app.descendants(matching: .any)["library_loading"], timeout: 60), "\(step): imports ended")
-        let shown = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'book_card_'")).count
-        XCTAssertEqual(shown, titles.count, "\(step): cards in the Library")
-    }
-
-    private func waitForAbsence(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
-        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: element)
-        return XCTWaiter().wait(for: [gone], timeout: timeout) == .completed
-    }
-
-    /// The host paths of fixtures from `e2e/books`, comma-separated for `-debugImport`.
-    private func books(_ names: String...) -> String {
-        names.map(book).joined(separator: ",")
-    }
-
-    private var repoRoot: URL {
-        var url = URL(fileURLWithPath: #filePath)
-        while url.path != "/" {
-            url.deleteLastPathComponent()
-            if FileManager.default.fileExists(atPath: url.appendingPathComponent("golden/README.md").path) { return url }
-        }
-        XCTFail("repository root not found above \(#filePath)")
-        return url
-    }
-
-    /// Attaches a screenshot named `<name>-<iphone|ipad>-light` and, when asked, writes it to the
-    /// screenshot folder (as `LibrarySmokeUITests` does).
-    private func screenshot(_ app: XCUIApplication, _ name: String) {
-        let environment = ProcessInfo.processInfo.environment
-        let device = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
-        let fullName = "\(name)-\(device)-\(environment["MIRROLIT_APPEARANCE"] ?? "light")"
-        let shot = app.screenshot()
-        let attachment = XCTAttachment(screenshot: shot)
-        attachment.name = fullName
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        if let folder = environment["MIRROLIT_SCREENSHOT_DIR"] {
-            let file = URL(fileURLWithPath: folder).appendingPathComponent("\(fullName).png")
-            XCTAssertNoThrow(try shot.pngRepresentation.write(to: file))
-        }
+        showBars(app)
+        back(app).tap()
     }
 }
