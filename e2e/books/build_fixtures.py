@@ -775,6 +775,48 @@ def build_same_name_fb2(out_dir: str) -> str:
     return "same-name-pictures.fb2"
 
 
+def _encryption_xml(entries: list[tuple[str, str]]) -> bytes:
+    """META-INF/encryption.xml listing (archive path, algorithm)."""
+    data = "".join(
+        f'<enc:EncryptedData><enc:EncryptionMethod Algorithm="{algorithm}"/>'
+        f'<enc:CipherData><enc:CipherReference URI="{uri}"/></enc:CipherData></enc:EncryptedData>'
+        for uri, algorithm in entries
+    )
+    return ('<?xml version="1.0" encoding="UTF-8"?><encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" '
+            f'xmlns:enc="http://www.w3.org/2001/04/xmlenc#">{data}</encryption>').encode("utf-8")
+
+
+def build_protected_epub(out_dir: str) -> str:
+    """F-DRM-EPUB: both chapters are listed as encrypted (and are noise): refused with a message."""
+    name = "protected.epub"
+    noise = b"".join(hashlib.sha256(bytes([n])).digest() for n in range(12))
+    files = {"c1.xhtml": noise, "c2.xhtml": noise[::-1]}
+    the_opf = opf("mirrolit-e2e-protected", "A Protected Book", "Test Author", "en", ["c1", "c2"], ["c1", "c2"])
+    aes = "http://www.w3.org/2001/04/xmlenc#aes128-cbc"
+    entries = epub_entries(the_opf, nav_xhtml([("c1", "One"), ("c2", "Two")]), files)
+    entries.insert(2, ("META-INF/encryption.xml", _encryption_xml([("OEBPS/c1.xhtml", aes), ("OEBPS/c2.xhtml", aes)]),
+                       zipfile.ZIP_DEFLATED))
+    write_zip(os.path.join(out_dir, name), entries)
+    return name
+
+
+def build_obfuscated_fonts(out_dir: str) -> str:
+    """F-FONTS: encryption.xml lists only fonts, obfuscated both known ways: an ordinary book."""
+    name = "obfuscated-fonts.epub"
+    files = {"c1.xhtml": chapter_html("Chapter One", RIVER_PARAGRAPHS[:2])}
+    fonts = {"fonts/a.otf": b"not a real font", "fonts/b.otf": b"nor is this one"}
+    the_opf = opf("mirrolit-e2e-fonts", "A Book with Its Own Fonts", "Test Author", "en", ["c1"], ["c1"],
+                  extra_items='<item id="fa" href="fonts/a.otf" media-type="font/otf"/>'
+                              '<item id="fb" href="fonts/b.otf" media-type="font/otf"/>')
+    entries = epub_entries(the_opf, nav_xhtml([("c1", "One")]), files, extra_files=fonts)
+    entries.insert(2, ("META-INF/encryption.xml", _encryption_xml([
+        ("OEBPS/fonts/a.otf", "http://www.idpf.org/2008/embedding"),
+        ("OEBPS/fonts/b.otf", "http://ns.adobe.com/pdf/enc#RC"),
+    ]), zipfile.ZIP_DEFLATED))
+    write_zip(os.path.join(out_dir, name), entries)
+    return name
+
+
 def build_empty_first_chapter(out_dir: str) -> str:
     """F-EMPTY-CH1 / `empty-chapter.epub`: first chapter has zero paragraphs; chapter 2 has content."""
     files = {
@@ -1220,6 +1262,8 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_spine_hrefs(out_dir))
     built.append(build_same_name_pictures(out_dir))
     built.append(build_same_name_fb2(out_dir))
+    built.append(build_protected_epub(out_dir))
+    built.append(build_obfuscated_fonts(out_dir))
     built.append(build_empty_first_chapter(out_dir))
     built.append(build_empty_book(out_dir))
     built.append(build_short_header(out_dir))

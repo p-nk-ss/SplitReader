@@ -13,6 +13,7 @@ import com.example.splitreader.domain.parser.util.readZipEntries
 import com.example.splitreader.domain.parser.util.stableId
 import com.example.splitreader.domain.parser.util.sweepStaleSpillDirs
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.io.File
 import javax.inject.Inject
@@ -32,6 +33,10 @@ class EpubParser @Inject constructor(
     companion object {
         private const val SPILL_PREFIX = "epub-"
         private const val STALE_SPILL_AGE_MILLIS = 60 * 60 * 1000L // 1 hour
+        private const val ENCRYPTION_XML = "META-INF/encryption.xml"
+
+        /** Not protection: these only keep a font from being taken out of the book (IDPF's and Adobe's). */
+        private val FONT_OBFUSCATION = setOf("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC")
     }
 
     /** The process heap limit the memory budget is derived from; a seam so tests can simulate a small heap. */
@@ -127,6 +132,16 @@ class EpubParser @Inject constructor(
             if (it.isEmpty()) "" else "$it/"
         }
 
+        val spineDocs = spineDocs(opf, opfDir, entryMap.keys)
+        val encryptionXml = entryMap[ENCRYPTION_XML]
+            ?: entryMap.entries.firstOrNull { it.key.equals(ENCRYPTION_XML, ignoreCase = true) }?.value
+        if (encryptionXml != null) {
+            val encrypted = encryptedFiles(encryptionXml)
+            if (spineDocs.any { it.entry in encrypted }) {
+                throw IllegalStateException("This EPUB is DRM-protected and can't be opened.")
+            }
+        }
+
         val bookHash = stableId(uri.toString())
         val chapters = mutableListOf<Chapter>()
         // Images from image-only files (plates, cover/title pages). They never become chapters:
@@ -148,7 +163,7 @@ class EpubParser @Inject constructor(
         val pictureNames = PictureNames()
         val entryNames = imageMap.entries.associate { (name, file) -> file to name }
 
-        spineDocs(opf, opfDir, entryMap.keys).forEach { spineDoc ->
+        spineDocs.forEach { spineDoc ->
             coroutineContext.ensureActive()
             val result = HtmlChapterExtractor.parse(entryMap.getValue(spineDoc.entry))
             val contentDir = spineDoc.contentDir
@@ -254,6 +269,25 @@ class EpubParser @Inject constructor(
             ?: doc.selectFirst("item[id=cover], item[id=cover-image]")?.attr("href")
 
         return OpfData(title, author, spineIds, manifestMap, coverHref, navItemIds, description)
+    }
+
+    /**
+     * The archive files `META-INF/encryption.xml` lists as encrypted, obfuscated fonts left out, each
+     * under its name as written and as a decoded path. Only an EncryptedData's own children are read:
+     * the key inside it has a method of its own. A file that makes no sense lists nothing.
+     */
+    private fun encryptedFiles(encryptionXml: ByteArray): Set<String> {
+        fun Element.isNamed(name: String) = tagName().substringAfterLast(':').equals(name, ignoreCase = true)
+        fun Element.child(name: String) = children().firstOrNull { it.isNamed(name) }
+        val doc = try {
+            Jsoup.parse(encryptionXml.inputStream(), "UTF-8", "", Parser.xmlParser())
+        } catch (_: Exception) {
+            return emptySet()
+        }
+        return doc.allElements.filter { it.isNamed("EncryptedData") }
+            .filter { it.child("EncryptionMethod")?.attr("Algorithm")?.trim() !in FONT_OBFUSCATION }
+            .mapNotNull { it.child("CipherData")?.child("CipherReference")?.attr("URI") }
+            .flatMapTo(HashSet()) { listOf(it, normalizePath(decodeSrc(it))) }
     }
 
     /** One text file of the spine, to be read as a chapter or an image page. */
