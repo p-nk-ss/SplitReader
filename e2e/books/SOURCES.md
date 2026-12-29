@@ -40,6 +40,7 @@ point).
 | `same-name-pictures.fb2` | 1135 | `703f783d05cd69999d1b7ec9d974c23298da2884e26d8e5d62535755cffa739d` | Binaries of One Name | "The old mill still stood…"; binaries `рис.png` (red) and `дом.png` (blue) | parser golden only |
 | `protected.epub` | 2495 | `3d899733e1f581eede595758b6c62a05e02e64f89100b87faf6d047c58aa980d` | — | n/a (both chapters noise and listed in `META-INF/encryption.xml`; refused) | parser golden only |
 | `quotes-in-place.epub` | 3803 | `3f70d1e56a7254678c5e2e625eb1d6486c46566186a3868f33af3fb7a11cc6f7` | Quotes in Their Places | "Opening quote, first line."; quotes and verse at the start, in the middle, in one another, in a list | parser golden only |
+| `blocks-in-quotes.epub` | 2614 | `0a07ce68158ea74d16a5c5000dc89a7f7864d2a34777e1c4a2fcf7f530cfaefe` | What Is in a Quote | "The rules."; lists, pre and a heading beside a quote's paragraphs, quotes before, around and without a heading | parser golden only |
 | `leftover-encryption.epub` | 2246 | `cac245c90bca5f982a5a88989b6762109ec97756bcbe82db84e73a133be1ba45` | A Freed Book | "The old mill still stood…"; `encryption.xml` lists both chapters, but they are plain pages (the second in UTF-16): it opens | parser golden only |
 | `obfuscated-fonts.epub` | 2211 | `0f444eee3d82edae00b656e40f21530efcbe79df959044dd985e77b5b0036e55` | A Book with Its Own Fonts | "The old mill still stood…"; `encryption.xml` lists only fonts, so it opens | parser golden only |
 | `no-description.epub` | 2560 | `c510d2c9ed95ccee1403e2ad5f505dc0c6fd053c3a21aa647281b7830e27d987` | No Description Here | "The old mill still stood at the bend of the river…" | F-NODESC (J-LIB-01, J-LIB-08) |
@@ -70,6 +71,7 @@ point).
 | `every-text.fb2` | 2745 | `d0a977830e2e29565652646e843e2be23c65a70b305b1d18513918353cd480f9` | Every Text in Its Place | "The book's epigraph."; a part's epigraph and picture, plates and tables in sections of their own, author's lines, a section's annotation | parser golden only |
 | `pictures-only.fb2` | 733 | `c6d4136caf99667878a45094604ee1941f41254c1453e66837471849c7ac426e` | Two Plates | (two pictures and one title, no text) | parser golden only |
 | `table-epigraph.fb2` | 1068 | `886a756404309bdaf941e5136a5d2555ede31b96abd1be866b1251b6e3be31d7` | An Epigraph in a Table | "Then — now"; the notes have an epigraph too | parser golden only |
+| `more-text.fb2` | 2242 | `b6ea553456eec60725a52a6b05399f0bad5111de04967479ba288fc879f374c1` | More Text in Its Place | "The book's epigraph."; titles alone, dates, a poem's epigraph, text in no paragraph, notes with an epigraph and an empty footnote | parser golden only |
 | `no-chapters.fb2` | 487 | `c61f3d52e7ffcfc0d3f789bdafab9fd72fa9e4db3752b8c8a89c58123892e688` | No Qualifying Chapters | (sections exist, none has a paragraph) | F-FB2-NOCH (J-LIB-03) |
 | `russian-1251.fb2` | 611 | `f4cc6881583da3f367a9b5a4accb85dc08d95245717e4d7e14418dfce0d5de4b` | Ветер над рекой | "В тот вечер над городом долго висел тёплый туман…" | F-FB2-1251 (J-LIB-05) |
 | `corrupt.fb2` | 120 | `281175d43e0e900b45073774e03b65af01cfceb27c16ae4205898a95e98905a5` | — | n/a (cut off mid-tag, no closing tags) | F-CORRUPT-FB2 (J-LIB-03) |

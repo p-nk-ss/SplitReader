@@ -108,7 +108,12 @@ class Fb2Parser internal constructor(
             coroutineContext.ensureActive()
             when (eventType) {
                 XmlPullParser.START_TAG -> builder.accept(
-                    Fb2Event.Start(parser.name.lowercase(), hrefOf(parser), parser.getAttributeValue(null, "id")?.trim()),
+                    Fb2Event.Start(
+                        name = parser.name.lowercase(),
+                        href = hrefOf(parser),
+                        id = parser.getAttributeValue(null, "id")?.trim(),
+                        label = parser.getAttributeValue(null, "name"),
+                    ),
                 )
                 XmlPullParser.TEXT -> builder.accept(Fb2Event.Text(parser.text ?: ""))
                 XmlPullParser.END_TAG -> builder.accept(Fb2Event.End(parser.name?.lowercase() ?: ""))

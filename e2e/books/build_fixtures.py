@@ -863,6 +863,26 @@ def build_quotes_epub(out_dir: str) -> str:
     return name
 
 
+def build_blocks_in_quotes(out_dir: str) -> str:
+    """F-QUOTES: lists, pre, headings and divs beside the paragraphs of a quote; quotes before and around
+    a heading; quotes without paragraphs in a file without a heading."""
+    river = RIVER_PARAGRAPHS
+    blocks = ("<ul><li>First item<ul><li>its own item</li></ul></li><li><p>Second item</p></li></ul>"
+              "<pre>a line\n  and one set in</pre><h4>A quoted heading</h4><div>A quoted div</div><dl><dt>Term</dt><dd>meaning</dd></dl>")
+    bodies = [
+        f"<h1>A Rule Book</h1><blockquote><p>The rules.</p>{blocks}<p>So be it.</p></blockquote><p>{river[0]}</p>"
+        f"<blockquote><p>Again.</p><ol><li>An item later on</li></ol><p>And again.</p></blockquote><p>{river[1]}</p>",
+        f"<p>{river[2]}</p><blockquote>A quote before the heading.</blockquote><p>Before it too.</p>"
+        f"<blockquote><p>Around it, before.</p><h2>In a Quote</h2><p>Around it, after.</p></blockquote><p>{river[0]}</p>",
+        f"<p>No heading here.</p><blockquote>A quote without a paragraph.</blockquote><blockquote><div>A div in a quote.</div></blockquote><p>{river[1]}</p>",
+    ]
+    ids = [f"c{n}" for n in range(1, 4)]
+    files = {f"c{n}.xhtml": chapter_html(None, [], extra_body=b) for n, b in enumerate(bodies, 1)}
+    the_opf = opf("mirrolit-e2e-blocks-in-quotes", "What Is in a Quote", "Test Author", "en", ids, ids)
+    write_zip(os.path.join(out_dir, "blocks-in-quotes.epub"), epub_entries(the_opf, nav_xhtml([("c1", "One")]), files))
+    return "blocks-in-quotes.epub"
+
+
 def _write_fb2(path: str, title: str, bodies: str) -> None:
     """An FB2 with two binaries, #red and #blue."""
     import base64
@@ -923,6 +943,26 @@ def build_table_epigraph_fb2(out_dir: str) -> str:
                "<section><title><p>One</p></title><p>A letter.</p><cite><text-author>Its writer</text-author></cite><section><epigraph><p>Over nothing.</p></epigraph></section><p>A postscript.</p></section></body>"
                '<body name="notes"><epigraph><p>Before the notes.</p></epigraph><section><title><p>1</p></title><p>A note.</p><cite><text-author>Its reader</text-author></cite></section></body>')
     return "table-epigraph.fb2"
+
+
+def build_more_text_fb2(out_dir: str) -> str:
+    """F-FB2-TEXT: titles alone, dates, a poem's epigraph, every body's epigraph and picture, text in no
+    paragraph, an author's `<p>`; in the notes an empty footnote, whose number is no text."""
+    t = "<title><p>{}</p></title>".format
+    red, blue = '<image l:href="#red"/>', '<image l:href="#blue"/>'
+    _write_fb2(
+        os.path.join(out_dir, "more-text.fb2"), "More Text in Its Place",
+        f"<body>{red}{t('The Book')}<epigraph><p>The book's epigraph.</p><text-author><p>Its author</p></text-author><date>1812</date></epigraph>"
+        f"<section>{t('CHAPTER I')}</section>"
+        f"<section>{t('A Sergeant of the Guard')}<epigraph><p>A proverb.</p><text-author><p>The people</p></text-author></epigraph>"
+        f"<p>{RIVER_PARAGRAPHS[0]}</p><poem>{t('A Song')}<epigraph><p>To the river.</p><text-author>A friend</text-author></epigraph>"
+        "<stanza><v>The river does not wait,</v><v>nor does the spring.</v></stanza><date>1831</date></poem>"
+        f"Text in <emphasis>no</emphasis> paragraph.<cite><p>Dear mother, all is well.</p><date>5 May</date></cite><p>{RIVER_PARAGRAPHS[1]}</p></section>"
+        f"<section>{t('Part Two')}<section>{t('CHAPTER II')}</section><section>{t('The Guide')}<p>{RIVER_PARAGRAPHS[2]}</p></section></section>"
+        f"<section>{t('THE END')}</section></body>"
+        f'<body name="notes">{t("Notes")}{blue}<epigraph><p>Before the notes.</p></epigraph>'
+        f"<section>{t('1')}</section><section>{t('2')}<p>The second note.</p></section></body>")
+    return "more-text.fb2"
 
 
 def _encryption_xml(entries: list[tuple[str, str]]) -> bytes:
@@ -1445,6 +1485,7 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_same_name_pictures(out_dir))
     built.append(build_same_name_fb2(out_dir))
     built.append(build_quotes_epub(out_dir))
+    built.append(build_blocks_in_quotes(out_dir))
     built.append(build_protected_epub(out_dir))
     built.append(build_leftover_encryption(out_dir))
     built.append(build_obfuscated_fonts(out_dir))
@@ -1456,6 +1497,7 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_every_text_fb2(out_dir))
     built.append(build_pictures_only_fb2(out_dir))
     built.append(build_table_epigraph_fb2(out_dir))
+    built.append(build_more_text_fb2(out_dir))
     built.append(build_full_features_xml(out_dir))
     built.append(build_no_chapters_fb2(out_dir))
     built.append(build_russian_1251_fb2(out_dir))

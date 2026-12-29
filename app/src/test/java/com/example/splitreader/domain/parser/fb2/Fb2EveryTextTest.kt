@@ -21,7 +21,7 @@ class Fb2EveryTextTest {
         val events = mutableListOf<Fb2Event>()
         SAXParserFactory.newInstance().newSAXParser().parse(InputSource(StringReader("<FictionBook>$xml</FictionBook>")), object : DefaultHandler() {
             override fun startElement(uri: String, local: String, name: String, a: Attributes) =
-                events.plusAssign(Fb2Event.Start(name, a.getValue("href"), a.getValue("id")))
+                events.plusAssign(Fb2Event.Start(name, a.getValue("href"), a.getValue("id"), a.getValue("name")))
             override fun characters(ch: CharArray, start: Int, length: Int) = events.plusAssign(Fb2Event.Text(String(ch, start, length)))
             override fun endElement(uri: String, local: String, name: String) = events.plusAssign(Fb2Event.End(name))
         })
@@ -81,7 +81,7 @@ class Fb2EveryTextTest {
 
     @Test fun `an epigraph out of its place joins the one the part has, in their order`() {
         assertEquals(
-            listOf("Part: EPI | AUTH | late | [pic] | tail (3)"),
+            listOf("Part: EPI | AUTH | [pic] | late | tail (3)"),
             read("<section>${title("Part")}$epigraph<section>${image("pic")}</section><epigraph><p>late</p></epigraph><p>tail</p></section>"),
         )
     }
@@ -152,9 +152,25 @@ class Fb2EveryTextTest {
         assertEquals(listOf("One: [pic] | after"), read("<section>${title("One")}<section>${image("pic")}</section><p>after</p></section>"))
     }
 
-    @Test fun `a section of a title alone adds nothing, as before`() {
-        assertEquals(listOf("One: text One"), read("<section>${title("Empty")}</section>" + chapter("One")))
-        assertEquals(emptyList<String>(), read("<section>${title("Empty")}<section>${title("Too")}</section></section>"))
+    @Test fun `a section of a title alone opens the next chapter with it, or closes the last`() {
+        assertEquals(
+            listOf("One: I | II | text One", "Part · Two: III | text Two | Part 2 | End"),
+            read(
+                "<section>${title("I")}</section><section>${title("II")}</section>" + chapter("One") +
+                    "<section>${title("Part")}<section>${title("III")}</section>${chapter("Two")}</section>" +
+                    "<section>${title("Part 2")}<section>${title("End")}</section></section>",
+            ),
+        )
+        assertEquals(listOf("One: a | I | [pic] | b"), read("<section>${title("One")}<p>a</p><section>${title("I")}</section>${image("pic")}<p>b</p></section>"))
+        // The number of an empty footnote is not text; one with a picture has something to number.
+        assertEquals(
+            listOf("One" to listOf("text One"), "2" to listOf("note"), "4" to listOf("3", "note")),
+            document(
+                "<body>${chapter("One")}</body><body name=\"notes\"><section>${title("1")}</section>${chapter("2", "note")}" +
+                    "<section>${title("3")}${image("p")}</section>${chapter("4", "note")}<section>${title("5")}</section></body>",
+            ).chapters.map { it.title to it.paragraphs },
+        )
+        assertEquals("titles alone are no book", emptyList<String>(), read("<section>${title("Empty")}<section>${title("Too")}</section></section>"))
     }
 
     @Test fun `a book of nothing else is one chapter`() {
@@ -247,5 +263,95 @@ class Fb2EveryTextTest {
         assertThrows(BookTooLargeException::class.java) { document(table(10), Fb2DocumentBuilder(maxBytes = 74)) }
         assertThrows(BookTooLargeException::class.java) { document("<body><section><annotation><p>${"a".repeat(50)}</p></annotation></section></body>", Fb2DocumentBuilder(maxBytes = 98)) }
         assertTrue(document("<body/>").chapters.isEmpty())
+    }
+
+    // ── (f) the rest ──
+
+    @Test fun `an epigraph after other text stays after it`() {
+        assertEquals(listOf("One: a | EPI | AUTH | b"), read("<section>${title("One")}<p>a</p>$epigraph<p>b</p></section>"))
+        assertEquals(
+            listOf("Part · One: text One", "Part: row | EPI | AUTH | tail"),
+            read("<section>${title("Part")}<table><tr><td>row</td></tr></table>${chapter("One")}$epigraph<p>tail</p></section>"),
+        )
+        // One at the end of a body was the next body's, so it still is.
+        val doc = document("<body>${chapter("One")}<epigraph><p>late</p></epigraph></body><body>${chapter("Two")}</body>")
+        assertEquals(listOf(listOf("text One"), listOf("late", "text Two")), doc.chapters.map { it.paragraphs })
+        assertEquals(2, doc.earlier.paragraphCount(1))
+    }
+
+    @Test fun `a title in the epigraph of a body is read, as it was not`() {
+        val doc = document("<body><epigraph><poem>${title("Song")}<stanza><v>verse</v></stanza></poem></epigraph>${chapter("One")}</body>")
+        assertEquals(listOf("Song", "verse", "text One"), doc.chapters.single().paragraphs)
+        assertEquals(listOf(1, 2), (0 until doc.earlier.paragraphCount(0)).map { doc.earlier.placeOf(0, it)!!.paragraph })
+    }
+
+    @Test fun `a date of a poem, a letter or an epigraph is a paragraph in its place`() {
+        assertEquals(
+            listOf("One: EPI | 1820 | verse | poet | 1831 | letter | 5 May | end (2)"),
+            read(
+                "<section>${title("One")}<epigraph><p>EPI</p><date>1820</date></epigraph><poem><stanza><v>verse</v></stanza><text-author>poet</text-author>" +
+                    "<date value=\"1831-01-01\">1831</date></poem><cite><p>letter</p><date>5 May</date></cite><p>end</p></section>",
+            ),
+        )
+        assertEquals("a <p> in it is read already", listOf("One: x | 1831"), read("<section>${title("One")}<p>x</p><date><p>1831</p></date></section>"))
+        assertEquals("in a text it is that text", listOf("On a day: on 5 May then"), read("<section><title><p>On <date>a day</date></p></title><p>on <date>5 May</date> then</p></section>"))
+    }
+
+    @Test fun `every body's epigraph and pictures open its first chapter`() {
+        val body = { n: Int, name: String -> "<body$name><image href=\"p$n\"/><title><p>B$n</p></title><epigraph><p>e$n</p></epigraph><section>${title("Map $n")}</section>${chapter("One $n")}${chapter("Two $n")}</body>" }
+        val chapters = document(body(1, "") + body(2, " name=\"notes\"")).chapters
+        assertEquals(
+            listOf(listOf("e1", "Map 1", "text One 1"), listOf("text Two 1"), listOf("e2", "text One 2"), listOf("text Two 2")),
+            chapters.map { it.paragraphs },
+        )
+        assertEquals(listOf(1, 0, 1, 0), chapters.map { it.epigraphCount })
+        assertEquals(listOf(listOf(0 to "p1"), emptyList(), listOf(0 to "p2"), emptyList()), chapters.map { it.imageRefs })
+        assertEquals(listOf("Chapter 1: [p]"), read(image("p")))
+    }
+
+    @Test fun `a poem's epigraph stays in the poem`() {
+        assertEquals(
+            listOf("One: before | Poem | EPI | AUTH | verse"),
+            read("<section>${title("One")}<p>before</p><poem>${title("Poem")}$epigraph<stanza><v>verse</v></stanza></poem></section>"),
+        )
+        assertEquals(
+            "even when the section begins with it",
+            listOf("One: EPI | AUTH | verse"),
+            read("<section>${title("One")}<poem>$epigraph<stanza><v>verse</v></stanza></poem></section>"),
+        )
+        assertEquals(
+            listOf("One: verse | EPI | text (2)"),
+            read("<section>${title("One")}<epigraph><poem><stanza><v>verse</v></stanza><epigraph><p>EPI</p></epigraph></poem></epigraph><p>text</p></section>"),
+        )
+    }
+
+    @Test fun `text in no paragraph is one, up to the next block`() {
+        assertEquals(
+            listOf("One: a b c | p | d | [pic] | e | verse | r | f", "Two: g | text Two"),
+            read(
+                "<section>${title("One")} a <emphasis>b</emphasis> c<p>p</p>d${image("pic")}e<poem><stanza><v>verse</v></stanza></poem>" +
+                    "<table><tr><td>r</td></tr>f</table></section>" + "<section>g</section>" + chapter("Two"),
+            ),
+        )
+        assertEquals(listOf("One: x | r | f | s"), read("<section>${title("One")}<p>x</p><table><tr><td>r</td>f<td>s</td></tr></table></section>"))
+        assertEquals(listOf("One: q | EPI | text One (2)"), read("<epigraph>q<p>EPI</p></epigraph>" + chapter("One")))
+    }
+
+    @Test fun `a paragraph in an author's line is read once, with what stands around it`() {
+        assertEquals(
+            listOf("One: EPI | AUTH | text (2)"),
+            read("<section>${title("One")}<epigraph><p>EPI</p><text-author><p>AUTH</p></text-author></epigraph><p>text</p></section>"),
+        )
+        assertEquals(
+            listOf("One: x | by | AUTH | esq"),
+            read("<section>${title("One")}<p>x</p><cite><text-author>by <p>AUTH</p> esq</text-author></cite></section>"),
+        )
+        assertEquals(listOf("One: a | b"), read("<section>${title("One")}<p>a<p>b</p></p></section>"))
+    }
+
+    @Test fun `loose text and dates count against the text budget`() {
+        for (text in listOf("a".repeat(50), "<poem><date>${"a".repeat(50)}</date></poem>")) {
+            assertThrows(BookTooLargeException::class.java) { document("<body><section>$text</section></body>", Fb2DocumentBuilder(maxBytes = 98)) }
+        }
     }
 }

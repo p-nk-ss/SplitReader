@@ -168,6 +168,6 @@ class EarlierLayoutTest {
     private fun squeezed(text: String) = text.filterNot { it.isWhitespace() }
 
     private companion object {
-        const val FIXTURES = 58
+        const val FIXTURES = 60
     }
 }

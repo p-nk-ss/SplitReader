@@ -16,8 +16,9 @@ import java.util.BitSet
  * A `<section>` is a chapter when it has a `<p>`, `<v>`, `<subtitle>` or inner title of its own, outside
  * its epigraph and annotation: that was the rule before anything else was read, and chapter numbers are
  * saved, so nothing else ever makes or unmakes one. What a section without such text holds (a part's
- * epigraph, a plate, a table) waits as a [Passage] and opens the next chapter that ends in the same
- * `<body>`, or closes that body's last one.
+ * epigraph, a plate, a table, a title alone) waits as a [Passage], as the epigraph and the pictures of
+ * a `<body>` do, and opens the next chapter that ends in the same body, or closes that body's last one.
+ * All of it stands where the book has it; only the epigraph a section or body begins with is told apart.
  *
  * [maxBytes] bounds the total TEXT this builder will ever accumulate — summed across every
  * paragraph, title and the annotation, for the whole book, not per element. It is counted in BYTES
@@ -61,18 +62,26 @@ class Fb2DocumentBuilder(
     private val waiting = mutableListOf<Passage>()
     /** How many chapters there were when the current `<body>` began. */
     private var chaptersBeforeBody = 0
+    /** The current `<body>` has a name: notes or comments, where a title alone is an empty footnote's number. */
+    private var isBodyNamed = false
+    /** What stands straight in the current `<body>`, since its last section. */
+    private var bodyPassage = Passage(owner = null)
 
     private val elementStack = ArrayDeque<String>()
     private val sectionStack = ArrayDeque<SectionFrame>()
     private var text = StringBuilder()
-    /** The [text] that became the last paragraph. */
+    /** The [text] that became the last paragraph: how much of it did, and where that went. */
     private var lastRead: StringBuilder? = null
+    private var lastReadLength = 0
+    private var lastReadInto: Texts? = null
+    /** Text that stands in no paragraph, straight in a section, an epigraph, a poem… */
+    private val loose = StringBuilder()
     /** The finished cells of the current table row, and the one being read. */
     private val cells = mutableListOf<String>()
     private var cell: StringBuilder? = null
 
-    private var preamble = Texts()
-    private var preambleFlushed = false
+    /** versionCode 32 read the epigraph of a body too, but only the first there was. */
+    private var bodyEpigraphRead = false
 
     private var coverBinaryId: String? = null
     private var coverPath: String? = null
@@ -95,9 +104,12 @@ class Fb2DocumentBuilder(
 
     private fun onStart(e: Fb2Event.Start) {
         val name = e.name
+        if (name !in INLINE) endLoose()
         // A <p>/<v> inside a <title> is transparent — its text feeds the title, so don't reset here.
-        if (name in TEXT_LEAVES && !elementStack.contains("title")) {
+        // So is a <date> inside any text.
+        if (name in TEXT_LEAVES && !elementStack.contains("title") && !(name == "date" && isInText())) {
             endRow() // paragraphs in a cell are read by themselves, after what stands before them
+            if (isInText()) unread().takeIf { it.isNotBlank() }?.let { addParagraph(it, isNew = true) }
             text = StringBuilder()
         }
         when (name) {
@@ -107,12 +119,11 @@ class Fb2DocumentBuilder(
                     // no-op
                 } else if (elementStack.contains("coverpage")) {
                     if (coverBinaryId == null) coverBinaryId = id
-                } else {
-                    top()?.let { frame ->
-                        takeIn(frame)
-                        frame.passage.addImage(id)
-                        referencedImageIds.add(id)
-                    }
+                } else if (elementStack.contains("body")) {
+                    val frame = top()
+                    if (frame != null) takeIn(frame)
+                    (frame?.passage ?: bodyPassage).addImage(id)
+                    referencedImageIds.add(id)
                 }
             }
             "binary" -> {
@@ -126,9 +137,12 @@ class Fb2DocumentBuilder(
                     null
                 }
             }
-            "body" -> chaptersBeforeBody = chapters.size
+            "body" -> {
+                chaptersBeforeBody = chapters.size
+                isBodyNamed = !e.label.isNullOrBlank()
+            }
             "section" -> if (elementStack.contains("body")) {
-                top()?.let(::handOver)
+                top()?.let(::handOver) ?: handOverBody()
                 sectionStack.addLast(SectionFrame(chapters.size, waiting.size))
             }
             "tr" -> endRow()
@@ -156,10 +170,13 @@ class Fb2DocumentBuilder(
         when {
             // The book's own annotation is its description; a section's is text of the section.
             sectionStack.isEmpty() && elementStack.contains("annotation") -> annotation.append(t).append(' ')
-            elementStack.any { it in TEXT_LEAVES } -> text.append(t)
-            else -> cell?.append(t)
+            isInText() -> text.append(t)
+            cell != null -> cell?.append(t)
+            elementStack.contains("body") -> loose.append(t)
         }
     }
+
+    private fun isInText() = elementStack.any { it in TEXT_LEAVES }
 
     /** Counts [chars] more characters of text; UTF-16 in memory. */
     private fun count(chars: Int) {
@@ -168,44 +185,67 @@ class Fb2DocumentBuilder(
     }
 
     private fun onEnd(name: String) {
+        if (name !in INLINE) endLoose()
         if (elementStack.lastOrNull() == name) elementStack.removeLast()
         when (name) {
             "book-title" -> title = flush()
             "first-name" -> firstName = flush()
             "last-name" -> lastName = flush()
-            "text-author" -> {
-                val v = flush()
-                when {
-                    v.isBlank() -> Unit
-                    // Routed like the epigraph's text, so a body-level epigraph keeps its author too.
-                    elementStack.contains("epigraph") -> addParagraph(v)
-                    // The line under a letter or a poem; a <p> in it has been read already.
-                    text !== lastRead -> addParagraph(v, isNew = true)
-                }
+            "text-author" -> if (elementStack.contains("epigraph")) {
+                // Routed like the epigraph's text, so a body-level epigraph keeps its author too.
+                endText()
+            } else {
+                // The line under a letter or a poem; a <p> in it has been read already.
+                unread().takeIf { it.isNotBlank() }?.let { addParagraph(it, isNew = true) }
             }
+            "date" -> if (!isInText()) unread().takeIf { it.isNotBlank() }?.let { addParagraph(it, isNew = true) }
             "title" -> {
                 val v = flush()
                 if (elementStack.lastOrNull() == "section") {
                     if (v.isNotBlank()) top()?.let { it.ownTitle = v }
-                } else if (v.isNotBlank() && top() != null) {
-                    addParagraph(v)   // poem/other title -> paragraph (don't lose it)
+                } else if (v.isNotBlank() && elementStack.lastOrNull() != "body") {
+                    addParagraph(v, isNew = top() == null)   // poem/other title -> paragraph (don't lose it)
                 }
             }
             "p", "v", "subtitle" -> {
                 // Inside a <title> these are transparent: their text already fed the title buffer.
-                if (!elementStack.contains("title")) {
-                    val v = flush()
-                    if (v.isNotBlank()) addParagraph(v)
-                    lastRead = text
-                }
+                if (!elementStack.contains("title")) endText()
             }
             "td", "th" -> endCell()
             "tr", "table" -> endRow()
             "binary" -> finishBinary()
             "section" -> endSection()
             // The next body (the notes) is another text: what is left does not open it.
-            "body" -> if (chapters.size > chaptersBeforeBody) closeLastChapter()
+            "body" -> {
+                handOverBody()
+                if (chapters.size > chaptersBeforeBody) closeLastChapter()
+            }
         }
+    }
+
+    /** A paragraph ends. One around another had its text read again by versionCode 32. */
+    private fun endText() {
+        val v = flush()
+        if (v.isBlank()) return
+        if (text === lastRead && text.length == lastReadLength) {
+            lastReadInto?.markTwice()
+            return
+        }
+        lastReadInto = addParagraph(v)
+        lastRead = text
+        lastReadLength = text.length
+    }
+
+    /** What the current text has that no paragraph has got. */
+    private fun unread(): String = (if (text === lastRead) text.substring(lastReadLength) else text.toString()).trim()
+
+    private fun endLoose() {
+        if (loose.isEmpty()) return
+        val v = loose.toString().trim()
+        loose.clear()
+        if (v.isEmpty()) return
+        endRow()
+        addParagraph(v, isNew = true)
     }
 
     private fun endCell() {
@@ -251,22 +291,31 @@ class Fb2DocumentBuilder(
     private fun flush(): String = text.toString().trim()
 
     /**
-     * Routes a paragraph to preamble / section epigraph / section body by current context. In a body
-     * it makes the section a chapter, unless versionCode 32 did not read it: a kind of text that
-     * [isNew], or anything in a section's annotation.
+     * Puts a paragraph into the epigraph or the text of the section, or of the `<body>` itself, and
+     * returns where. In a section's text it makes the section a chapter, unless versionCode 32 did not
+     * read it: a kind of text that [isNew], or anything in a section's annotation. The epigraph of a
+     * poem stays in the poem.
      */
-    private fun addParagraph(value: String, isNew: Boolean = false) {
+    private fun addParagraph(value: String, isNew: Boolean = false): Texts? {
         val frame = top()
+        if (frame == null && !elementStack.contains("body")) return null
         val inAnnotation = elementStack.contains("annotation")
-        val inEpigraph = !inAnnotation && elementStack.contains("epigraph")
-        if (frame == null) {
-            // Preamble epigraph: FB2 places <epigraph> only in <body>/<section>, so "no open section" => body-level.
-            if (inEpigraph) preamble.add(value, isNew)
-            return
+        val epigraphAt = if (inAnnotation) -1 else elementStack.indexOf("epigraph")
+        val wasQuote = epigraphAt >= 0
+        val isOpening = wasQuote && elementStack.getOrNull(epigraphAt - 1).let { it == "section" || it == "body" }
+        if (frame != null) {
+            if (!isNew && !inAnnotation && !wasQuote) becomeChapter(frame)
+            takeIn(frame)
         }
-        if (!isNew && !inAnnotation && !inEpigraph) becomeChapter(frame)
-        takeIn(frame)
-        (if (inEpigraph) frame.passage.epigraph else frame.passage.body).add(value, isNew || inAnnotation)
+        val isRead = !isNew && !inAnnotation && (frame != null || wasQuote)
+        return (frame?.passage ?: bodyPassage).add(value, isOpening, if (!isRead) Was.NEW else if (wasQuote) Was.QUOTE else Was.TEXT)
+    }
+
+    /** Before a section, or the end of the body: what stands straight in the body waits for the next chapter. */
+    private fun handOverBody() {
+        if (bodyPassage.isEmpty()) return
+        waiting.add(bodyPassage)
+        bodyPassage = Passage(owner = null)
     }
 
     /** Before a section inside [frame] begins: what a wrapper holds so far opens the first chapter in there. */
@@ -309,10 +358,10 @@ class Fb2DocumentBuilder(
         val frame = sectionStack.removeLastOrNull() ?: return
         if (!frame.isChapter) {
             if (!frame.passage.isEmpty()) waiting.add(frame.passage)
-            // With a chapter inside, the title is in that chapter's; with nothing at all inside, it goes.
+            // With a chapter inside, the title is in that chapter's.
             val title = frame.ownTitle
-            if (title != null && chapters.size == frame.chaptersBefore && waiting.size > frame.waitingBefore) {
-                waiting.add(frame.waitingBefore, Passage(owner = null).apply { body.add(title, isNew = true) })
+            if (title != null && chapters.size == frame.chaptersBefore && (waiting.size > frame.waitingBefore || !isBodyNamed)) {
+                waiting.add(frame.waitingBefore, Passage(owner = null, isTitle = true).apply { add(title, isOpening = false, Was.NEW) })
             }
             return
         }
@@ -320,25 +369,27 @@ class Fb2DocumentBuilder(
         val prefix = sectionStack.mapNotNull { it.ownTitle?.takeIf { t -> t != defaultTitle(it.chaptersBefore) } }
             .joinToString("") { "$it · " }
         chapters.add(ChapterParts(prefix + (frame.ownTitle ?: defaultTitle(frame.chaptersBefore)), takeWaiting(), frame.passage))
-        // The body-level (preamble) epigraph opens the first chapter.
-        if (!preambleFlushed && !preamble.isEmpty()) {
-            preambleFlushed = !preamble.isAllNew() // else a later body's is still the first that was read
-            chapters.last().preamble = preamble
-            preamble = Texts()
-        }
+        val epigraphs = chapters.last().opening.filter { it.isUnreadEpigraph() }
+        epigraphs.forEach { it.wasRead = true }
+        if (epigraphs.isNotEmpty()) bodyEpigraphRead = true
     }
 
+    /** The epigraph of a body, which versionCode 32 kept for the next chapter, whatever body that is in. */
+    private fun Passage.isUnreadEpigraph() = !bodyEpigraphRead && owner == null && hasOld()
+
     private fun closeLastChapter() {
-        chapters.last().closing += takeWaiting()
+        val left = takeWaiting()
+        chapters.last().closing += left.filterNot { it.isUnreadEpigraph() }
+        waiting += left.filter { it.isUnreadEpigraph() }
     }
 
     fun finish(): Fb2Document {
         val earlier = EarlierLayout(chapters.mapIndexed { index, parts -> parts.earlier(index) })
         if (chapters.isNotEmpty()) {
-            closeLastChapter()
-        } else if (waiting.isNotEmpty()) {
-            // A book of pictures and tables: one chapter, as of an EPUB of pictures.
-            chapters.add(ChapterParts(defaultTitle(0), takeWaiting(), Passage(owner = null)).also { it.preamble = preamble })
+            chapters.last().closing += takeWaiting()
+        } else if (waiting.any { it.images.isNotEmpty() || (it.owner != null && !it.isEmpty()) }) {
+            // A book of pictures and tables: one chapter, as of an EPUB of pictures. (Titles alone are no book.)
+            chapters.add(ChapterParts(defaultTitle(0), takeWaiting(), Passage(owner = null)))
         }
         val author = "$firstName $lastName".trim().ifBlank { "Unknown Author" }
         return Fb2Document(
@@ -357,45 +408,72 @@ class Fb2DocumentBuilder(
 
     private fun defaultTitle(index: Int) = "Chapter ${index + 1}"
 
-    /** Paragraphs in reading order, those that versionCode 32 did not read marked. */
+    /** What versionCode 32 took a paragraph for: it put a chapter's epigraphs, wherever they stood, before its text. */
+    private enum class Was { TEXT, QUOTE, NEW }
+
+    /** Paragraphs in reading order, with what each was. */
     private class Texts {
         private val texts = mutableListOf<String>()
-        private var new: BitSet? = null // most books have none
+        // By number; most books have only TEXT, once.
+        private var quotes: BitSet? = null
+        private var new: BitSet? = null
+        private var twice: BitSet? = null
 
         val all: List<String> get() = texts
         val size get() = texts.size
-        val oldCount get() = size - (new?.cardinality() ?: 0)
         fun isEmpty() = texts.isEmpty()
-        fun isAllNew() = oldCount == 0
-        fun isNew(i: Int) = new?.get(i) == true
+        fun hasOld() = size > (new?.cardinality() ?: 0)
+        fun was(i: Int) = if (new?.get(i) == true) Was.NEW else if (quotes?.get(i) == true) Was.QUOTE else Was.TEXT
+        fun wasTwice(i: Int) = twice?.get(i) == true
 
-        fun add(text: String, isNew: Boolean) {
-            if (isNew) (new ?: BitSet().also { new = it }).set(texts.size)
+        fun add(text: String, was: Was) {
+            when (was) {
+                Was.TEXT -> Unit
+                Was.QUOTE -> (quotes ?: BitSet().also { quotes = it }).set(size)
+                Was.NEW -> (new ?: BitSet().also { new = it }).set(size)
+            }
             texts.add(text)
         }
 
-        fun addAll(other: Texts, allNew: Boolean) = other.texts.forEachIndexed { i, text -> add(text, allNew || other.isNew(i)) }
+        /** The last one was read twice, one after the other. */
+        fun markTwice() = (twice ?: BitSet().also { twice = it }).set(texts.lastIndex)
+
+        fun addAll(other: Texts, allNew: Boolean) = other.texts.forEachIndexed { i, text ->
+            add(text, if (allNew) Was.NEW else other.was(i))
+            if (other.wasTwice(i)) markTwice()
+        }
     }
 
-    /** What stands straight in a section, or in a stretch of it: an epigraph, then text with pictures. */
-    private class Passage(val owner: SectionFrame?) {
+    /**
+     * What stands straight in a section or a `<body>` (no [owner]), or in a stretch of it: the epigraph
+     * it begins with, then text with pictures. Or a title that waits ([isTitle]).
+     */
+    private class Passage(val owner: SectionFrame?, val isTitle: Boolean = false) {
         val epigraph = Texts()
         val body = Texts()
-        /** Each before the paragraph of [body] it is numbered by. */
+        /** Each before the paragraph it is numbered by, those of the [epigraph] counted first. */
         val images = mutableListOf<Pair<Int, String>>()
+        /** Of a passage that opens a chapter: versionCode 32 had its epigraph there too. */
+        var wasRead = false
 
-        fun addImage(id: String) { images.add(body.size to id) }
+        fun addImage(id: String) { images.add(size to id) }
+
+        /** Returns the list the paragraph is in: an [isOpening] one that comes after other text stays there. */
+        fun add(text: String, isOpening: Boolean, was: Was): Texts =
+            (if (isOpening && body.isEmpty()) epigraph else body).also { it.add(text, was) }
 
         /** [other] follows: one of the same section keeps its epigraph, any other is all body, and all new here. */
         fun append(other: Passage) {
             val isOwn = other.owner === owner
-            (if (isOwn) epigraph else body).addAll(other.epigraph, allNew = !isOwn)
-            other.images.mapTo(images) { (anchor, id) -> (body.size + anchor) to id }
+            val before = size
+            other.images.mapTo(images) { (anchor, id) -> (before + anchor) to id }
+            (if (isOwn && body.isEmpty()) epigraph else body).addAll(other.epigraph, allNew = !isOwn)
             body.addAll(other.body, allNew = !isOwn)
         }
 
         val size get() = epigraph.size + body.size
         fun isEmpty() = size == 0 && images.isEmpty()
+        fun hasOld() = epigraph.hasOld() || body.hasOld()
     }
 
     /** An open `<section>`; [waitingBefore] of the passages waiting now, and [chaptersBefore], came before it. */
@@ -406,51 +484,62 @@ class Fb2DocumentBuilder(
     }
 
     /**
-     * A chapter: the book's epigraph (in the first one), what waited for it, its section, and what no
-     * later chapter took. A part that proves to be a chapter itself may still take back its share of
-     * the [opening], so the chapter is put together only at the end.
+     * A chapter: what waited for it, its section, and what no later chapter took. A part that proves to
+     * be a chapter itself may still take back its share of the [opening], so the chapter is put together
+     * only at the end.
      */
     private class ChapterParts(val title: String, var opening: List<Passage>, val section: Passage) {
-        var preamble = Texts()
         var closing: List<Passage> = emptyList()
 
         fun assembled(index: Int): Fb2ChapterData {
-            val paragraphs = preamble.all.toMutableList()
-            var epigraphCount = paragraphs.size // the epigraphs before the first other text
+            val paragraphs = mutableListOf<String>()
+            var epigraphCount = 0 // the epigraphs before the first other text
             val images = mutableListOf<Pair<Int, String>>()
             for (passage in opening + section + closing) {
                 if (epigraphCount == paragraphs.size) epigraphCount += passage.epigraph.size
-                paragraphs += passage.epigraph.all
                 passage.images.mapTo(images) { (anchor, id) -> (paragraphs.size + anchor) to id }
+                paragraphs += passage.epigraph.all
                 paragraphs += passage.body.all
             }
             return Fb2ChapterData(index, title, paragraphs, epigraphCount, images)
         }
 
-        /** The chapter had the same number; only what is new in it, and before its section, counts now. */
+        /**
+         * The chapter had the same number. It held the epigraph of the body, that of the section with
+         * those of its poems, and the section's text, in this order.
+         */
         fun earlier(index: Int): EarlierChapter {
-            val before = opening.sumOf { it.size }
-            val parts = listOf(preamble, section.epigraph, section.body)
-            val count = parts.sumOf { it.oldCount }
-            if (before == 0 && count == parts.sumOf { it.size }) return EarlierChapter(index, EarlierParagraphs(count))
-            val now = IntArray(count)
-            var old = 0
+            val bodyEpigraph = mutableListOf<Int>()
+            val epigraph = mutableListOf<Int>()
+            val text = mutableListOf<Int>()
             var at = 0
-            for (texts in parts) {
-                for (i in 0 until texts.size) {
-                    if (!texts.isNew(i)) now[old++] = at
-                    at++
+            for (passage in opening + section) {
+                for (texts in listOf(passage.epigraph, passage.body)) {
+                    for (i in 0 until texts.size) {
+                        val list = when {
+                            texts.was(i) == Was.NEW -> null
+                            passage.wasRead -> bodyEpigraph
+                            passage !== section -> null
+                            texts.was(i) == Was.QUOTE -> epigraph
+                            else -> text
+                        }
+                        list?.add(at)
+                        if (texts.wasTwice(i)) list?.add(at)
+                        at++
+                    }
                 }
-                if (texts === preamble) at += before
             }
-            return EarlierChapter(index, EarlierParagraphs.of(now))
+            val quotes = bodyEpigraph + epigraph
+            return EarlierChapter(index, EarlierParagraphs.of((quotes + text).toIntArray(), quotes.size, text.firstOrNull() ?: at))
         }
     }
 
     private companion object {
         val TEXT_LEAVES = setOf(
-            "p", "v", "subtitle", "title", "text-author", "book-title", "first-name", "last-name",
+            "p", "v", "subtitle", "title", "text-author", "date", "book-title", "first-name", "last-name",
         )
+        /** Markup inside a text; anything else ends a [loose] one. */
+        val INLINE = setOf("strong", "emphasis", "style", "a", "strikethrough", "sub", "sup", "code")
         val WHITESPACE = Regex("\\s")
         const val CELL_SEPARATOR = " — "
     }
