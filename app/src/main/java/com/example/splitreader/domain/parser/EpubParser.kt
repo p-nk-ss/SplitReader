@@ -145,6 +145,8 @@ class EpubParser @Inject constructor(
         // remembered here. The cover's file is copied: saveCover reads it after the chapters.
         val stagedPictures = HashMap<File, String?>()
         val markupFiles = HashMap<File, Boolean>()
+        val pictureNames = PictureNames()
+        val entryNames = imageMap.entries.associate { (name, file) -> file to name }
 
         spineDocs(opf, opfDir, entryMap.keys).forEach { spineDoc ->
             coroutineContext.ensureActive()
@@ -160,8 +162,10 @@ class EpubParser @Inject constructor(
                 }
                 if (!ref.inLegacyLayout && (key(ref).endsWith(".svg", true) || isMarkup)) return null
                 if (file in stagedPictures) return stagedPictures[file]
-                return ImageStore.stage(context, file, "${bookHash}_${key(ref).substringAfterLast('/')}", staged, move = file != coverSource)
-                    .also { stagedPictures[file] = it }
+                return ImageStore.stage(
+                    context, file, "${bookHash}_${key(ref).substringAfterLast('/')}", staged,
+                    move = file != coverSource, names = pictureNames, sourceName = entryNames.getValue(file),
+                ).also { stagedPictures[file] = it }
             }
 
             if (result.isImageOnly) {

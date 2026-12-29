@@ -82,6 +82,7 @@ class Fb2Parser internal constructor(
     ): Fb2Document {
         val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
             .newPullParser().apply { setInput(input, null) }
+        val pictureNames = PictureNames()
         val builder = Fb2DocumentBuilder(
             writeBinary = { id, bytes, isCover ->
                 if (bytes.isEmpty()) {
@@ -91,7 +92,7 @@ class Fb2Parser internal constructor(
                     // moved over the owned final file, nor fail the commit. A picture that cannot be
                     // written never breaks the parse.
                     val target = try {
-                        if (isCover) coverFile(filePath, context) else ImageStore.targetFile(context, bytes, "${bookHash}_$id")
+                        if (isCover) coverFile(filePath, context) else ImageStore.targetFile(context, bytes, "${bookHash}_$id", pictureNames, id)
                     } catch (e: Exception) {
                         staged.noteLost(e)
                         null

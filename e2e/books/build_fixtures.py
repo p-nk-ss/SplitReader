@@ -733,6 +733,48 @@ def build_spine_hrefs(out_dir: str) -> str:
     return name
 
 
+def build_same_name_pictures(out_dir: str) -> str:
+    """F-SAMENAME: two pictures whose saved file names would be the same, in three ways: one name in two
+    folders; names only of letters a file name cannot keep; names equal in their first 83 characters.
+    Red then blue each time, and the first red one again at the end."""
+    name = "same-name-pictures.epub"
+    long = "a-very-long-picture-name-" * 4
+    pairs = [
+        ("one/fig1.png", "two/fig1.png"),
+        ("\u0440\u0438\u0441.png", "\u0434\u043e\u043c.png"),
+        (f"{long}1.png", f"{long}2.png"),
+    ]
+    files: dict = {}
+    for n, (red, blue) in enumerate(pairs, 1):
+        files[red], files[blue] = PNG_1X1_RED, PNG_1X1_BLUE
+        extra = f'<div><img src="{red}" alt="a red one"/></div><p>Between them.</p><div><img src="{blue}" alt="a blue one"/></div>'
+        files[f"c{n}.xhtml"] = chapter_html(f"Pair {n}", [RIVER_PARAGRAPHS[n - 1]], extra_body=extra)
+    files["c4.xhtml"] = chapter_html("The First Again", [RIVER_PARAGRAPHS[0]],
+                                     extra_body='<div><img src="one/fig1.png" alt="a red one"/></div>')
+    ids = [f"c{n}" for n in range(1, 5)]
+    the_opf = opf("mirrolit-e2e-same-name", "Pictures of One Name", "Test Author", "en", ids, ids,
+                  description="Different pictures whose file names come out the same.")
+    write_zip(os.path.join(out_dir, name), epub_entries(the_opf, nav_xhtml([("c1", "Pair 1")]), files))
+    return name
+
+
+def build_same_name_fb2(out_dir: str) -> str:
+    """F-SAMENAME (FB2): two binaries whose ids come out as one file name."""
+    import base64
+    red, blue = (base64.b64encode(p).decode("ascii") for p in (PNG_1X1_RED, PNG_1X1_BLUE))
+    with open(os.path.join(out_dir, "same-name-pictures.fb2"), "w", encoding="utf-8") as f:
+        f.write(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">'
+            '<description><title-info><author><first-name>Test</first-name><last-name>Author</last-name></author>'
+            '<book-title>Binaries of One Name</book-title></title-info></description><body>'
+            f'<section><title><p>Red</p></title><p>{RIVER_PARAGRAPHS[0]}</p><image l:href="#рис.png"/></section>'
+            f'<section><title><p>Blue</p></title><p>{RIVER_PARAGRAPHS[1]}</p><image l:href="#дом.png"/></section></body>'
+            f'<binary id="рис.png" content-type="image/png">{red}</binary>'
+            f'<binary id="дом.png" content-type="image/png">{blue}</binary></FictionBook>\n')
+    return "same-name-pictures.fb2"
+
+
 def build_empty_first_chapter(out_dir: str) -> str:
     """F-EMPTY-CH1 / `empty-chapter.epub`: first chapter has zero paragraphs; chapter 2 has content."""
     files = {
@@ -1176,6 +1218,8 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_pictures_only(out_dir))
     built.append(build_plus_in_path(out_dir))
     built.append(build_spine_hrefs(out_dir))
+    built.append(build_same_name_pictures(out_dir))
+    built.append(build_same_name_fb2(out_dir))
     built.append(build_empty_first_chapter(out_dir))
     built.append(build_empty_book(out_dir))
     built.append(build_short_header(out_dir))

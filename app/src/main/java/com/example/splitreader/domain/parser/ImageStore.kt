@@ -2,7 +2,39 @@ package com.example.splitreader.domain.parser
 
 import android.content.Context
 import com.example.splitreader.domain.parser.util.StagedFiles
+import com.example.splitreader.domain.parser.util.stableId
 import java.io.File
+
+/**
+ * The picture file names given out in ONE parse. A name depends only on the book's bytes and the order
+ * its pictures are first met in, never on what is on disk: books are parsed again on every open, and an
+ * owned book's pictures are found by these names.
+ */
+class PictureNames {
+    /** File name -> the picture that has it: its full path in the archive, or its FB2 binary id. */
+    private val owners = HashMap<String, String>()
+
+    /**
+     * `<sanitized baseName>.<extension>`, as long as no other [source] of this parse has that name (two
+     * folders with a `fig1.png`, names in a script [baseName] cannot keep, names equal in the first 100
+     * characters). Then a short hash of [source] goes in, and only this later picture's name changes.
+     */
+    fun nameFor(baseName: String, extension: String, source: String): String {
+        val safe = baseName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(MAX_BASE).ifBlank { "img" }
+        var name = "$safe.$extension"
+        var attempt = 0
+        while (owners.getOrPut(name) { source } != source) {
+            val hash = stableId(if (attempt == 0) source else "$source#$attempt")
+            name = "${safe.take(MAX_BASE - 1 - hash.length)}_$hash.$extension"
+            attempt++
+        }
+        return name
+    }
+
+    private companion object {
+        const val MAX_BASE = 100
+    }
+}
 
 /**
  * Saves extracted inline-illustration bytes to `filesDir/images` so the reader can display them by
@@ -22,47 +54,37 @@ object ImageStore {
     }
 
     /**
-     * Writes [bytes] to `filesDir/images/<sanitized baseName>.<sniffed ext>` and returns the absolute
-     * path, or null if [bytes] is empty or anything throws. [baseName] is sanitized to a legal filename.
+     * The file for a picture held in memory, `filesDir/images/<name>` (see [PictureNames.nameFor]),
+     * without writing it; creates the directory. [source] identifies the picture within its book.
      */
-    fun save(context: Context, bytes: ByteArray, baseName: String): String? = try {
-        if (bytes.isEmpty()) {
-            null
-        } else {
-            val file = targetFile(context, bytes, baseName)
-            file.writeBytes(bytes)
-            file.absolutePath
-        }
-    } catch (_: Exception) {
-        null
-    }
+    fun targetFile(context: Context, bytes: ByteArray, baseName: String, names: PictureNames, source: String): File =
+        File(imagesDir(context), names.nameFor(baseName, sniffExtension(bytes), source))
 
-    /**
-     * The file [save] would write [bytes] to (`filesDir/images/<sanitized baseName>.<sniffed ext>`),
-     * without writing it; creates the directory. For callers that stage the bytes elsewhere first.
-     */
-    fun targetFile(context: Context, bytes: ByteArray, baseName: String): File {
-        val dir = File(context.filesDir, "images").apply { mkdirs() }
-        val safe = baseName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(100).ifBlank { "img" }
-        return File(dir, "$safe.${sniffExtension(bytes)}")
-    }
+    private fun imagesDir(context: Context) = File(context.filesDir, "images").apply { mkdirs() }
 
     /**
      * A picture already on disk (an EPUB entry streamed out of the zip), copied -- never loaded whole --
-     * into a temp file staged in [staged] for `filesDir/images/<sanitized baseName>.<sniffed ext>`.
+     * into a temp file staged in [staged] for `filesDir/images/<name>`. The name comes from [names], where
+     * [sourceName] -- the entry's full path -- tells this picture from others of its [baseName].
      * With [move] the caller gives [source] up: it is renamed into the temp where the file system
      * allows (no second copy of every picture on disk) and copied otherwise; [source] may be gone after.
      * Returns that final path (filled only when [staged] commits; when the copy fails but an earlier
      * parse's file is still there, that file stays the picture), or null if [source] is empty or there
      * is nothing to show; the owned file at the final path is never touched here.
      */
-    fun stage(context: Context, source: File, baseName: String, staged: StagedFiles, move: Boolean = false): String? = try {
+    fun stage(
+        context: Context,
+        source: File,
+        baseName: String,
+        staged: StagedFiles,
+        move: Boolean = false,
+        names: PictureNames = PictureNames(),
+        sourceName: String = source.path,
+    ): String? = try {
         if (source.length() == 0L) {
             null
         } else {
-            val dir = File(context.filesDir, "images").apply { mkdirs() }
-            val safe = baseName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(100).ifBlank { "img" }
-            val file = File(dir, "$safe.${sniffExtension(header(source))}")
+            val file = File(imagesDir(context), names.nameFor(baseName, sniffExtension(header(source)), sourceName))
             // A rename is free; it fails (false) across mounts -- cacheDir and filesDir need not share one.
             file.takeIf { f -> staged.stage(f) { temp -> if (!move || !source.renameTo(temp)) source.copyTo(temp) } }?.absolutePath
         }
