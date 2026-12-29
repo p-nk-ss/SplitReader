@@ -500,15 +500,16 @@ import Testing
 
     @Test("nested text leaves that each copy the whole buffer count against the budget (C4)")
     func nestedLeavesCountAgainstTheBudget() throws {
-        // Nested <p> around 100 chars: each </p> makes a 200-byte copy. 500 bytes hold the text
-        // (200 as read) and two copies (400); a third copy is over.
+        // Nested <p> around 100 chars, with a letter after each </p>: each of them makes a copy of
+        // the whole text (200 bytes and more). 500 bytes hold two copies; a third is over.
         func events(_ depth: Int) -> [Fb2Event] {
             [start("body"), start("section")] + Array(repeating: start("p"), count: depth) + [text(repeated("x", 100))] +
-                Array(repeating: end("p"), count: depth) + [end("section"), end("body")]
+                (0..<depth).flatMap { _ in [end("p"), text("x")] } + [end("section"), end("body")]
         }
         let two = builder(maxBytes: 500)
         for e in events(2) { try two.accept(e) }
-        #expect(try ch0(two.finish()).paragraphs.count == 2)
+        let read = try ch0(two.finish()).paragraphs.map(\.count)
+        #expect(read == [100, 101, 1])
         let three = builder(maxBytes: 500)
         #expect(throws: BookTooLargeException(message: "Book is too large to open safely.")) {
             for e in events(3) { try three.accept(e) }

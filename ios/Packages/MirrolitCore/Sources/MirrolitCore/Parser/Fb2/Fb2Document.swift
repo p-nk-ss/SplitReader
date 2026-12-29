@@ -16,8 +16,8 @@ struct Fb2Document: Sendable {
 struct Fb2ChapterData: Sendable {
     let index: Int
     let title: String
-    /// Epigraph paragraphs first, then body.
     let paragraphs: [String]
+    /// The epigraph paragraphs before the first other text.
     let epigraphCount: Int
     /// (final anchor into paragraphs, binary id) -- Kotlin's `List<Pair<Int, String>>`.
     let imageRefs: [Fb2ImageRef]
