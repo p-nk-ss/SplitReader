@@ -97,7 +97,8 @@ class Fb2Parser internal constructor(
                         staged.noteLost(e)
                         null
                     }
-                    target?.takeIf { t -> staged.stage(t) { it.writeBytes(bytes) } }?.absolutePath
+                    val isSame = { owned: File -> owned.length() == bytes.size.toLong() && owned.readBytes().contentEquals(bytes) }
+                    target?.takeIf { t -> staged.stage(t, isSame.takeUnless { isCover }) { it.writeBytes(bytes) } }?.absolutePath
                 }
             },
         )

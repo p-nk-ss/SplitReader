@@ -100,6 +100,19 @@ class StagedFilesTest {
     }
 
     @Test
+    fun `a failed move over another picture's file gives no path to show, over its own it does`() {
+        for ((owned, missing) in listOf("new" to 0, "old" to 1)) {
+            val target = File(tmp.root, "a.jpg").apply { delete(); writeText(owned) }
+            val staged = StagedFiles()
+            staged.stage(target, isSame = { it.readText() == "new" }) { it.writeText("new") }
+            tmp.root.setWritable(false) // no renames in this folder
+            val failed = try { staged.commit() } finally { tmp.root.setWritable(true) }
+            assertEquals(missing, failed.size)
+            assertEquals(owned, target.readText())
+        }
+    }
+
+    @Test
     fun `a failed move is reported as a lost picture`() {
         val staged = StagedFiles()
         staged.stage(blockedTarget("a.jpg")) { it.writeText("new") }

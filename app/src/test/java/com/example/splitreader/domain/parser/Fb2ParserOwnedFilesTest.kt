@@ -158,6 +158,7 @@ class Fb2ParserOwnedFilesTest {
     fun `a picture whose temp write fails keeps the owned file and the book still opens`() = runTest {
         val uri = bookFile(fb2("\n</FictionBook>\n"))
         ownBook(uri)
+        imageFile(uri).writeBytes("newimage".toByteArray()) // the picture itself: only that may stay
         // A directory squatting on the temp path makes the temp write throw (like a disk-full write).
         val tempName = "blocked.part-test"
         listOf(coverFile(uri), imageFile(uri)).forEach { File(File(it.parentFile, tempName), "keep").apply { parentFile!!.mkdirs(); writeText("x") } }
@@ -171,8 +172,8 @@ class Fb2ParserOwnedFilesTest {
         }
 
         assertEquals(1, book.chapters.size)
-        listOf(coverFile(uri), imageFile(uri)).forEach {
-            assertTrue("owned ${it.name} must still be a file with its original bytes", it.isFile && it.readBytes().contentEquals(oldBytes))
+        listOf(coverFile(uri) to oldBytes, imageFile(uri) to "newimage".toByteArray()).forEach { (it, bytes) ->
+            assertTrue("owned ${it.name} must still be a file with its original bytes", it.isFile && it.readBytes().contentEquals(bytes))
         }
         assertEquals("the owned cover is still the book's cover", coverFile(uri).absolutePath, book.coverPath)
         assertEquals("the owned picture is still in the book", listOf(imageFile(uri).absolutePath), book.chapters.flatMap { c -> c.images.map { it.path } })

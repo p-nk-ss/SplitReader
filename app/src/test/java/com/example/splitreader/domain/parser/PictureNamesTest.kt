@@ -129,6 +129,31 @@ class PictureNamesTest {
         assertEquals(2, files(uri).size)
     }
 
+    /**
+     * The file of a plain name may be another picture's: the last one of that name of an older version,
+     * or the only one while the chapter with the first was not found. When the new file cannot be
+     * written, a picture may keep only its own.
+     */
+    @Test
+    fun `a picture that cannot be written does not show another's file of that name`() = runTest {
+        val images = File(context.filesDir, "images").apply { mkdirs() }
+        for (uri in listOf(epub(listOf("b/p.png", "a/p.png")), fb2(listOf("a b", "a_b")))) {
+            val isEpub = uri.path!!.endsWith(".epub")
+            val plain = File(images, stableId(uri.toString()) + if (isEpub) "_p.png.png" else "_a_b.png")
+            // A directory in the temp's place: the write throws, as on a full disk.
+            File(images, "blocked.part-test/keep").apply { parentFile!!.mkdirs(); writeText("x") }
+            val blocked: (File) -> String = { "blocked.part-test" }
+            suspend fun shownWithNoSpace(): List<String?> =
+                (if (isEpub) EpubParser().apply { tempNameFor = blocked } else Fb2Parser(blocked)).parse(uri, context)
+                    .chapters.map { ch -> ch.images.singleOrNull()?.let { TestEpub.content(it.path) } }
+
+            plain.writeBytes(picture(if (isEpub) "a/p.png" else "a_b"))
+            assertEquals("the second picture's file", listOf(null, null), shownWithNoSpace())
+            plain.writeBytes(picture(if (isEpub) "b/p.png" else "a b"))
+            assertEquals("its own", listOf(if (isEpub) "b/p.png" else "a b", null), shownWithNoSpace())
+        }
+    }
+
     @Test
     fun `the cover is its own picture when another has its name`() = runTest {
         val book = parse(epub(listOf("a/p.png", "b/p.png"), cover = "b/p.png"))

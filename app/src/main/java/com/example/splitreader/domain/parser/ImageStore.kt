@@ -69,7 +69,7 @@ object ImageStore {
      * With [move] the caller gives [source] up: it is renamed into the temp where the file system
      * allows (no second copy of every picture on disk) and copied otherwise; [source] may be gone after.
      * Returns that final path (filled only when [staged] commits; when the copy fails but an earlier
-     * parse's file is still there, that file stays the picture), or null if [source] is empty or there
+     * parse's file of this same picture is still there, that file stays), or null if [source] is empty or there
      * is nothing to show; the owned file at the final path is never touched here.
      */
     fun stage(
@@ -86,7 +86,7 @@ object ImageStore {
         } else {
             val file = File(imagesDir(context), names.nameFor(baseName, sniffExtension(header(source)), sourceName))
             // A rename is free; it fails (false) across mounts -- cacheDir and filesDir need not share one.
-            file.takeIf { f -> staged.stage(f) { temp -> if (!move || !source.renameTo(temp)) source.copyTo(temp) } }?.absolutePath
+            file.takeIf { f -> staged.stage(f, isSame = { StagedFiles.sameContent(source, it) }) { temp -> if (!move || !source.renameTo(temp)) source.copyTo(temp) } }?.absolutePath
         }
     } catch (e: Exception) {
         staged.noteLost(e)
