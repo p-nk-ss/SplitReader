@@ -6,10 +6,9 @@ package com.example.splitreader.domain.parser.util
  * is 8 bytes and about 300 in memory, so a book of a few KB that unpacks to 60 MB of it took
  * gigabytes. [held] is the text in memory, in bytes; [limit] the budget.
  *
- * Every size here is an estimate made from the markup before anything is built from it. Two crafted
- * shapes cost more than it says: formatting tags left open, which jsoup opens again in every later
- * paragraph (up to 16 times the tag weight), and blockquotes nested in hundreds, whose paragraphs
- * HtmlChapterExtractor reads once per level.
+ * Every size here is an estimate made before the thing itself is built. One crafted shape costs more
+ * than it says: formatting tags left open, which jsoup opens again in every later paragraph (up to 16
+ * times the tag weight).
  */
 class MarkupBudget(private val limit: Long, private var held: Long) {
 
@@ -25,6 +24,16 @@ class MarkupBudget(private val limit: Long, private var held: Long) {
     fun keep(items: Int) {
         held += items * ITEM_WEIGHT
         require(0)
+    }
+
+    /**
+     * Called before the paragraphs of nested blockquotes are gathered: [items] paragraphs of [chars]
+     * characters in all that will be read a second time and more. Their text stays with the chapter
+     * (the paragraphs themselves are counted by [keep] then).
+     */
+    fun beforeRepeats(items: Long, chars: Long) {
+        held += chars * Char.SIZE_BYTES
+        require(items * ITEM_WEIGHT)
     }
 
     private fun require(more: Long) {

@@ -7,6 +7,7 @@ import com.example.splitreader.domain.model.Book
 import com.example.splitreader.domain.parser.TestEpub.doc
 import com.example.splitreader.domain.parser.TestEpub.html
 import com.example.splitreader.domain.parser.util.BookTooLargeException
+import com.example.splitreader.domain.parser.util.MarkupBudget
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -49,10 +50,10 @@ class ParserMarkupBudgetTest {
     }
 
     /** The file is far smaller than the 4 MB budget it is refused for. */
-    private fun assertRefused(uri: Uri, maxFileBytes: Int = 40 * 1024) {
+    private fun assertRefused(uri: Uri, maxFileBytes: Int = 40 * 1024, heap: Long = smallHeap) {
         val size = File(uri.path!!).length()
         assertTrue("the file is $size bytes: not a small one", size <= maxFileBytes)
-        val e = assertThrows(BookTooLargeException::class.java) { parse(uri, smallHeap) }
+        val e = assertThrows(BookTooLargeException::class.java) { parse(uri, heap) }
         assertEquals("Book is too large to open safely.", e.message)
     }
 
@@ -115,6 +116,57 @@ class ParserMarkupBudgetTest {
         val row = "<tr><td class=\"line\">" + "\u03bc\u03ae\u03bd\u03b9\u03bd ".repeat(4) + "</td><td><a id=\"l\"></a>5</td></tr>\n"
         val uri = epub(listOf("<h1>T</h1><table>" + row.repeat(73_000 / 8) + "</table>"))
         assertEquals(73_000 / 8, parse(uri, 128L * mb).chapters.single().paragraphs.size)
+    }
+
+    // ── Nested blockquotes: each level reads its paragraphs again ──
+
+    private fun quotes(levels: Int, inside: String) = "<h1>T</h1>" + "<blockquote>".repeat(levels) + inside + "</blockquote>".repeat(levels)
+
+    @Test
+    fun `blockquotes nested in hundreds are refused`() {
+        val heap = 256L * mb
+        val shape = "<h1>T</h1>" + "<blockquote>".repeat(1500) + "<p>a".repeat(1500) // 24 KB
+        assertRefused(epub(listOf(shape)), heap = heap)
+        assertRefused(mobi(shape, times = 1), heap = heap)
+        // By the extractor itself: not when the paragraphs are there to be counted.
+        assertThrows(BookTooLargeException::class.java) { HtmlChapterExtractor.parse(shape, MarkupBudget(heap / 4, held = 0)) }
+        // Few items but long texts: in paragraphs, straight in the quote, in paragraphs inside paragraphs.
+        val text = "word ".repeat(20_000)
+        assertRefused(epub(listOf(quotes(1500, "<p>$text</p>"))), heap = heap)
+        assertRefused(epub(listOf(quotes(1500, text))), heap = heap)
+        assertRefused(mobi(quotes(1500, "word ".repeat(8_000)), times = 1), maxFileBytes = 100 * 1024, heap = heap)
+        assertRefused(epub(listOf(quotes(1500, "<p>\u00AD\u200B </p>$text"))), heap = heap) // a paragraph read as blank
+        assertRefused(epub(listOf(quotes(1, "<p><object>".repeat(1500) + text))), heap = heap)
+    }
+
+    @Test
+    fun `what the quotes of a chapter repeat counts for the next one`() {
+        // 2 MB of repeated text a chapter, half the budget, in one paragraph a level.
+        assertRefused(epub(List(3) { quotes(101, "<p>" + "word ".repeat(2_000) + "</p>") }))
+    }
+
+    @Test
+    fun `quotes in quotes open, every level's paragraphs read as before`() {
+        val text = "word ".repeat(200).trim()
+        val book = parse(epub(listOf(quotes(4, "<p>$text</p>".repeat(1_000)) + "<p>End.</p>")), 256L * mb)
+        val chapter = book.chapters.single()
+        assertEquals(4_001, chapter.paragraphs.size)
+        assertEquals(4_000, chapter.epigraphCount)
+        assertEquals(text, chapter.paragraphs.first())
+    }
+
+    @Test
+    fun `a book all in one level of quotes costs no more than any other`() {
+        val paragraph = "<p>" + "word ".repeat(200) + "</p>"
+        val times = 2 * mb / paragraph.length // half the budget
+        assertEquals(times, parse(epub(listOf(quotes(1, paragraph.repeat(times)))), smallHeap).chapters.single().paragraphs.size)
+    }
+
+    @Test
+    fun `quotes before the heading or without one are not read by level and do not count`() {
+        val nested = "<blockquote>".repeat(1500) + "<p>a</p>".repeat(1500) + "</blockquote>".repeat(1500)
+        assertEquals(1, parse(epub(listOf("$nested<h1>T</h1><p>Text.</p>")), 256L * mb).chapters.single().paragraphs.size)
+        assertEquals(1500, parse(epub(listOf(nested)), 256L * mb).chapters.single().paragraphs.size)
     }
 
     // ── MOBI ──

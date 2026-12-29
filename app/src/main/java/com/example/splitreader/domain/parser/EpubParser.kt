@@ -176,7 +176,7 @@ class EpubParser @Inject constructor(
             coroutineContext.ensureActive()
             val html = entryMap.getValue(spineDoc.entry)
             budget.beforeTree(html)
-            val result = HtmlChapterExtractor.parse(html)
+            val result = HtmlChapterExtractor.parse(html, budget)
             budget.keep(result.itemCount)
             val contentDir = spineDoc.contentDir
             fun key(ref: HtmlChapterExtractor.ImageRef) = normalizePath(contentDir + decodeSrc(ref.src))

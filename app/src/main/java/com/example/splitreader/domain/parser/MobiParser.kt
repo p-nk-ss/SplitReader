@@ -154,7 +154,7 @@ class MobiParser @Inject constructor(
         val chapters = mutableListOf<Chapter>()
         for (fragment in fragments) {
             budget.beforeTree(fragment)
-            val result = HtmlChapterExtractor.parse(fragment)
+            val result = HtmlChapterExtractor.parse(fragment, budget)
             budget.keep(result.itemCount)
             if (result.isEmpty) continue
 

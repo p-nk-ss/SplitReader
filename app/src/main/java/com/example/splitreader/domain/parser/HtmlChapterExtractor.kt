@@ -1,5 +1,6 @@
 package com.example.splitreader.domain.parser
 
+import com.example.splitreader.domain.parser.util.MarkupBudget
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
@@ -54,13 +55,14 @@ object HtmlChapterExtractor {
         val isImageOnly: Boolean get() = isEmpty && imageRefs.isNotEmpty()
     }
 
-    /** Parses raw HTML bytes (with declared encoding fallback to UTF-8). */
-    fun parse(content: ByteArray): Result = parse(Jsoup.parse(content.inputStream(), "UTF-8", ""))
+    /** Parses raw HTML bytes (with declared encoding fallback to UTF-8). What it repeats counts against [budget]. */
+    fun parse(content: ByteArray, budget: MarkupBudget? = null): Result =
+        parse(Jsoup.parse(content.inputStream(), "UTF-8", ""), budget)
 
     /** Parses an HTML/XHTML fragment or document supplied as a string. */
-    fun parse(html: String): Result = parse(Jsoup.parse(html))
+    fun parse(html: String, budget: MarkupBudget? = null): Result = parse(Jsoup.parse(html), budget)
 
-    private fun parse(doc: org.jsoup.nodes.Document): Result {
+    private fun parse(doc: org.jsoup.nodes.Document, budget: MarkupBudget?): Result {
         // Project Gutenberg boilerplate/license is wrapped in stable containers; remove it so only
         // the actual book text remains (no-op for non-Gutenberg HTML — selectors won't match).
         doc.select(
@@ -69,6 +71,8 @@ object HtmlChapterExtractor {
         ).remove()
         val body = doc.body() ?: return Result(null, emptyList(), emptyList(), emptyList())
         val headingEl = body.selectFirst("h1, h2, h3")
+        // Before anything is gathered: only a file with a heading reads its quotes by level.
+        if (headingEl != null && budget != null) countRepeats(body, headingEl, budget)
         // Decided ONCE per document (not per row/cell — see findContentsTables): which tables are
         // tables of contents or plate lists, so none of their rows is text to read.
         val contentsTables = if (headingEl != null) findContentsTables(body) else emptySet()
@@ -282,6 +286,60 @@ object HtmlChapterExtractor {
     private fun blockquoteTexts(el: Element): List<String> =
         el.select("p").map { it.text().trim() }.filter { it.isNotBlank() }
             .ifEmpty { listOf(el.text().trim()).filter { it.isNotBlank() } }
+
+    /**
+     * Counts against [budget], in one walk over the tree, what [blockquoteTexts] will read more than
+     * once: it is called for every blockquote after the heading and reads all the paragraphs inside, so
+     * one at the n-th level is read n times (and a paragraph inside a paragraph with that one again).
+     * The first reading is not counted: it is no more than any paragraph's.
+     */
+    private fun countRepeats(body: Element, headingEl: Element, budget: MarkupBudget) {
+        /** An open blockquote or `<p>` in one: where its text starts, and the paragraphs with text before it. */
+        class Open(val el: Element, val charsBefore: Long, val inkBefore: Long, val paragraphsBefore: Long)
+        val open = ArrayDeque<Open>()
+        var quotes = 0
+        var paragraphs = 0
+        var afterHeading = false
+        var chars = 0L // read so far, blanks and all
+        var ink = 0L // neither blank nor one of the two characters text() leaves out
+        var withText = 0L // paragraphs closed so far that have text
+        var items = 0L
+        var repeated = 0L
+        org.jsoup.select.NodeTraversor.traverse(object : org.jsoup.select.NodeVisitor {
+            override fun head(node: org.jsoup.nodes.Node, depth: Int) {
+                when {
+                    node === headingEl -> afterHeading = true
+                    !afterHeading -> Unit
+                    node is org.jsoup.nodes.TextNode -> if (quotes > 0) {
+                        val text = node.wholeText
+                        chars += text.length
+                        ink += text.count { !it.isWhitespace() && it != '\u200B' && it != '\u00AD' }
+                    }
+                    node is Element && (node.tagName() == "blockquote" || (quotes > 0 && node.tagName() == "p")) -> {
+                        open.addLast(Open(node, chars, ink, withText))
+                        if (node.tagName() == "p") paragraphs++ else quotes++
+                    }
+                }
+            }
+
+            override fun tail(node: org.jsoup.nodes.Node, depth: Int) {
+                val top = open.lastOrNull()?.takeIf { it.el === node } ?: return
+                open.removeLast()
+                val isParagraph = top.el.tagName() == "p"
+                if (isParagraph) paragraphs-- else quotes--
+                if (ink == top.inkBefore) return
+                val times = when {
+                    isParagraph -> quotes - if (paragraphs == 0) 1 else 0
+                    withText > top.paragraphsBefore -> 0 // read through its paragraphs
+                    else -> if (quotes > 0) 1 else 0 // read whole, and maybe by the one around it
+                }
+                if (isParagraph) withText++
+                items += times
+                repeated += times * (chars - top.charsBefore)
+            }
+        }, body)
+        budget.beforeRepeats(items, repeated)
+    }
 
     /** Per element: the drop-cap letters to put in front of its text, and the drop-cap images dropped. */
     private class DropCaps(val prefix: Array<String?>, val skipImage: BooleanArray)
