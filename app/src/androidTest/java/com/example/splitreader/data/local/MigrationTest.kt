@@ -14,7 +14,7 @@ import org.junit.runner.RunWith
 
 /**
  * Reproduces the real upgrade path: a database created at the shipped v2 schema (translation_cache
- * + books, no synopsis) must migrate all the way to the current version (v6) WITHOUT losing data and WITH the v3 tables
+ * + books, no synopsis) must migrate all the way to the current version WITHOUT losing data and WITH the v3 tables
  * created. Before MIGRATION_2_3 exists, opening the Room DB throws (no 2->3 path) and this fails.
  */
 @RunWith(AndroidJUnit4::class)
@@ -61,7 +61,7 @@ class MigrationTest {
             raw.version = 2
         }
 
-        // 2. Open the real Room database on the same file -> runs 2->3->4->5.
+        // 2. Open the real Room database on the same file -> runs every migration.
         val db = Room.databaseBuilder(context, AppDatabase::class.java, testDbName)
             .addMigrations(*Migrations.ALL)
             .build()
@@ -86,6 +86,12 @@ class MigrationTest {
             sdb.query("SELECT removedAt FROM books WHERE uri = 'content://book/1'").use { c ->
                 assertTrue(c.moveToFirst())
                 assertTrue(c.isNull(0))
+            }
+
+            // layoutVersion (added in v7) is 0: whatever this book has is in the numbers of versionCode 32.
+            sdb.query("SELECT layoutVersion FROM books WHERE uri = 'content://book/1'").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(0, c.getInt(0))
             }
 
             // 4. New v3 tables exist and accept a row referencing the surviving book via its FK column.
@@ -173,6 +179,50 @@ class MigrationTest {
                     assertTrue(c.isNull(2))
                 }
                 v6.query("SELECT chapterIndex, paragraphIndex FROM bookmarks WHERE bookUri = 'content://book/2'").use { c ->
+                    assertTrue(c.moveToFirst())
+                    assertEquals(3, c.getInt(0))
+                    assertEquals(7, c.getInt(1))
+                }
+            }
+        } finally {
+            context.getDatabasePath(name).delete()
+        }
+    }
+
+    /**
+     * v6 -> v7 alone, from the committed v6 schema: books, their content keys, removal and bookmarks
+     * survive, and every row, a removed book's too, says "in the numbers of versionCode 32"
+     * (`layoutVersion` 0), so it is carried over at the book's next open. Room validates the migrated
+     * tables against the v7 schema.
+     */
+    @Test
+    fun v6Data_survives_migration_to_v7() {
+        val name = "migration-test-v6.db"
+        context.getDatabasePath(name).delete()
+        try {
+            helper.createDatabase(name, 6).use { v6 ->
+                v6.execSQL(
+                    "INSERT INTO books (uri, title, author, coverPath, lastOpenedAt, chapterCount, synopsis, removedAt, contentKey) " +
+                        "VALUES ('content://book/1', 'War and Peace', 'Tolstoy', '/covers/1.jpg', 111, 42, 'long', NULL, 'key1'), " +
+                        "('content://book/2', 'Anna Karenina', 'Tolstoy', NULL, 222, 8, NULL, 999, NULL)"
+                )
+                v6.execSQL(
+                    "INSERT INTO bookmarks (bookUri, chapterIndex, paragraphIndex, label, createdAt) " +
+                        "VALUES ('content://book/2', 3, 7, 'ch4', 333)"
+                )
+            }
+
+            helper.runMigrationsAndValidate(name, 7, true, Migrations.MIGRATION_6_7).use { v7 ->
+                v7.query("SELECT uri, removedAt, contentKey, layoutVersion FROM books ORDER BY uri").use { c ->
+                    assertTrue(c.moveToFirst())
+                    assertTrue(c.isNull(1))
+                    assertEquals("key1", c.getString(2))
+                    assertEquals(0, c.getInt(3))
+                    assertTrue(c.moveToNext())
+                    assertEquals(999L, c.getLong(1))
+                    assertEquals(0, c.getInt(3))
+                }
+                v7.query("SELECT chapterIndex, paragraphIndex FROM bookmarks WHERE bookUri = 'content://book/2'").use { c ->
                     assertTrue(c.moveToFirst())
                     assertEquals(3, c.getInt(0))
                     assertEquals(7, c.getInt(1))

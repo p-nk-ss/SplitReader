@@ -74,7 +74,7 @@ class Migration4To5Test {
             .build()
         try {
             val sdb = db.openHelper.writableDatabase // migrates, then validates against the entities
-            assertEquals(6, sdb.version) // through v5 to the current version
+            assertEquals(7, sdb.version) // through v5 to the current version
             sdb.query("SELECT title, coverPath, removedAt FROM books WHERE uri = 'content://book/1'").use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals("War and Peace", c.getString(0))

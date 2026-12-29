@@ -1,7 +1,9 @@
 package com.example.splitreader.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.example.splitreader.domain.model.BookLayout
 
 @Entity(tableName = "books")
 data class BookEntity(
@@ -23,4 +25,13 @@ data class BookEntity(
      * Null for a book not opened since v29 -- and for one whose file could not be read then.
      */
     val contentKey: String? = null,
+    /**
+     * In whose numbers this book's bookmarks, notes and saved words are ([BookLayout]). It belongs to
+     * them, not to the parse: it changes only with them, in the transaction that carries them over
+     * ([BookDao.carryMarksOver]), and every other write keeps it -- reset, they would be carried over
+     * twice. No default, so whoever makes a row has to say: a row for a book the library has never
+     * held has no marks yet and starts at [BookLayout.TODAY].
+     */
+    @ColumnInfo(defaultValue = "${BookLayout.V32}")
+    val layoutVersion: Int,
 )

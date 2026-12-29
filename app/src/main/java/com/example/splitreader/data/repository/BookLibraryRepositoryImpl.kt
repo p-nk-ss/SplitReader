@@ -5,6 +5,7 @@ import com.example.splitreader.data.local.BookEntity
 import com.example.splitreader.data.local.StoredBookRow
 import com.example.splitreader.data.repository.mapper.toDomain
 import com.example.splitreader.domain.model.Book
+import com.example.splitreader.domain.model.BookLayout
 import com.example.splitreader.domain.model.LibraryBook
 import com.example.splitreader.domain.model.StoredBook
 import com.example.splitreader.domain.repository.BookLibraryRepository
@@ -34,6 +35,9 @@ class BookLibraryRepositoryImpl @Inject constructor(
                 synopsis = book.synopsis,
                 // Saving is also how a removed book comes back: it is in the library again.
                 removedAt = null,
+                // Of a new row: it has no bookmarks yet, and the reader makes them in today's numbers.
+                // The DAO keeps a stored one, whose bookmarks may still be in the old numbers.
+                layoutVersion = BookLayout.TODAY,
             )
         )
     }

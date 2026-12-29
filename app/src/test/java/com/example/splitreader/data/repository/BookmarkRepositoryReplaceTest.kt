@@ -30,7 +30,7 @@ class BookmarkRepositoryReplaceTest {
             .build()
         repo = BookmarkRepositoryImpl(db.bookmarkDao())
         for (uri in listOf("/b/x", "/b/y")) {
-            db.bookDao().upsert(BookEntity(uri = uri, title = uri, author = "A", coverPath = null, lastOpenedAt = 0L, chapterCount = 2))
+            db.bookDao().upsert(BookEntity(uri = uri, title = uri, author = "A", coverPath = null, lastOpenedAt = 0L, chapterCount = 2, layoutVersion = 1))
         }
     }
 

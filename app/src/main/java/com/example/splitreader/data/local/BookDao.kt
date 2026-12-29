@@ -24,11 +24,12 @@ interface BookDao {
     // sessions (SET NULL) reference books.uri, and INSERT OR REPLACE deletes the row first, which
     // fires those actions and wipes or orphans the reader's data on every re-import.
     // Upserting a removed book (removedAt = null in the new row) is what brings it back.
+    // It writes every column, layoutVersion too: only saveKeepingCover knows what must be kept.
     @Upsert
     suspend fun upsert(book: BookEntity)
 
     /**
-     * Saves [book]; when it comes without a cover (a re-parse whose picture write failed) the cover
+     * Saves [book], keeping the stored content key and layout; when it comes without a cover (a re-parse whose picture write failed) the cover
      * stored for the book in the library is kept -- while its file is there: a path to a file that
      * is gone would be a card without its cover until a parse writes one again. The read and the write are ONE transaction: as two
      * statements, a removal landing between them (it deletes the cover file) was undone by the write,
@@ -39,9 +40,16 @@ interface BookDao {
         val cover = book.coverPath ?: coverPathOf(book.uri)?.takeIf { stored ->
             try { File(stored).isFile } catch (_: Exception) { false }
         }
-        // The content key is the Same book's, not the parse's: a save never forgets it.
-        val key = book.contentKey ?: anyRow(book.uri)?.contentKey
-        upsert(book.copy(coverPath = cover, contentKey = key))
+        // The content key is the Same book's and the layout is the bookmarks', not the parse's: a save
+        // never forgets the one and never touches the other, for a removed book that comes back too.
+        val stored = anyRow(book.uri)
+        upsert(
+            book.copy(
+                coverPath = cover,
+                contentKey = book.contentKey ?: stored?.contentKey,
+                layoutVersion = stored?.layoutVersion ?: book.layoutVersion,
+            )
+        )
     }
 
     // Not filtered: a touch changes nothing a library read can see on a removed row.
