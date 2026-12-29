@@ -473,6 +473,125 @@ class CarryPlacesOverTest {
         assertEquals(BookLayout.TODAY, layout())
     }
 
+    // ── The Same book, from another folder ───────────────────────────────────────────────────
+
+    private val otherBook = renumberedBook(otherUri)
+
+    /** One file under two uris; the library has it under [uri]. */
+    private suspend fun sameFile(removedAt: Long? = null) {
+        keys.keys[uri] = "key"
+        keys.keys[otherUri] = "key"
+        oldRow(removedAt = removedAt, contentKey = "key")
+        readInVersion32()
+    }
+
+    private suspend fun assertMovedAndCarriedOver() {
+        assertCarriedOver(otherUri)
+        assertNull("one row", layout(uri))
+        assertFalse(places.getReadingPosition(uri) != ReadingPosition.START || placeIsMarked(uri))
+    }
+
+    @Test
+    fun `the Same book added before its first open in this version is carried over under its new uri`() = runTest {
+        sameFile()
+        adding().add(otherBook)
+        assertEquals("moved as it was", BookLayout.V32, layout(otherUri))
+        assertFalse(placeIsMarked(otherUri))
+
+        repeat(2) {
+            open(otherBook)
+            assertMovedAndCarriedOver()
+            restart()
+        }
+    }
+
+    @Test
+    fun `the Same book added after its first open is not carried over again`() = runTest {
+        sameFile()
+        open()
+
+        adding().add(otherBook)
+        assertMovedAndCarriedOver()
+        open(otherBook)
+
+        assertMovedAndCarriedOver()
+    }
+
+    @Test
+    fun `the Same book moves with one store carried over and the other not`() = runTest {
+        sameFile()
+        open(library = NoMarks(IOException()))
+        adding().add(otherBook)
+        assertEquals(BookLayout.V32, layout(otherUri))
+        assertTrue(placeIsMarked(otherUri))
+        open(otherBook)
+        assertMovedAndCarriedOver()
+    }
+
+    @Test
+    fun `the Same book moves with the bookmarks carried over and the place not`() = runTest {
+        sameFile()
+        open(preferences = NoPlace(IOException()))
+        adding().add(otherBook)
+        assertEquals(BookLayout.TODAY, layout(otherUri))
+        assertFalse(placeIsMarked(otherUri))
+        open(otherBook)
+        assertMovedAndCarriedOver()
+    }
+
+    @Test
+    fun `a removed Same book from another folder is carried over once`() = runTest {
+        sameFile(removedAt = 5L)
+        adding().add(otherBook)
+
+        repeat(2) {
+            open(otherBook)
+            assertMovedAndCarriedOver()
+        }
+    }
+
+    /** What is left under a uri from an earlier book there goes, its mark too. */
+    @Test
+    fun `an old place that moves to a uri with a mark of its own is still an old one`() = runTest {
+        sameFile()
+        places.saveReadingPosition(otherUri, ReadingPosition(4, 1, 0))
+
+        adding().add(otherBook)
+        assertFalse(placeIsMarked(otherUri))
+        open(otherBook)
+
+        assertMovedAndCarriedOver()
+    }
+
+    @Test
+    fun `killed between copying the place and moving the book, both ways to go on carry over once`() = runTest {
+        sameFile()
+        places.copyBook(uri, otherUri)
+        restart()
+
+        open() // still under the old uri
+        assertCarriedOver()
+        adding().add(otherBook) // and then from the other folder after all
+        open(otherBook)
+
+        assertMovedAndCarriedOver()
+    }
+
+    @Test
+    fun `a book whose file has become another one stays where it was, and the file is a new book`() = runTest {
+        sameFile()
+        keys.keys[uri] = "another file"
+        adding().add(otherBook)
+        assertEquals(BookLayout.TODAY, layout(otherUri))
+        assertEquals(BookLayout.V32, layout())
+
+        open(otherBook)
+        assertEquals(emptyList<Any>(), bookmarks(otherUri))
+        assertEquals(ReadingPosition.START, places.getReadingPosition(otherUri))
+        open()
+        assertCarriedOver()
+    }
+
     // ── What others see meanwhile ────────────────────────────────────────────────────────────
 
     @Test

@@ -178,6 +178,19 @@ class ReadingProgressManagerReadingPositionTest {
     }
 
     @Test
+    fun `a place written says it is in today's numbers, and the mark goes where the place goes`() {
+        manager.saveReadingPosition("/b/x", ReadingPosition(3, 7, 42))
+        assertEquals(1, prefs.getInt("place_layout_/b/x", 0))
+
+        manager.copyBook("/b/x", "/b/y")
+        manager.forgetBook("/b/x")
+
+        assertEquals(1, prefs.getInt("place_layout_/b/y", 0))
+        assertFalse(prefs.contains("place_layout_/b/x"))
+        manager.carryPlaceOver("/b/y") { error("it is not an old place") }
+    }
+
+    @Test
     fun `copying a book clears what the new uri had that the old one did not`() {
         manager.markFinished("/b/y")
         manager.saveProgress("/b/x", 0.2f)
