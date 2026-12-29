@@ -55,6 +55,43 @@ class EpubParserPathsTest {
         assertEquals("RED", shown("a%2.png", "a%2.png"))
     }
 
+    // ── ...and only when that leads nowhere, the space some tools write a plus for ──
+
+    @Test
+    fun `a plus written for a space still shows the picture, in any case and by name alone`() = runTest {
+        assertEquals("RED", shown("a b.png", "a+b.png"))
+        assertEquals("RED", shown("A b.png", "a+B.png"))
+        assertEquals("RED", shown("img/a b.png", "a+b.png"))
+    }
+
+    @Test
+    fun `the plus goes before the space through every step of the lookup`() = runTest {
+        // Found as a plus only by its name in another folder; as a space, exactly where the src says.
+        val body = """<h1>One</h1><p>Text.</p><div><img src="a+b.png" alt="a picture"/></div>"""
+        val book = parse(TestEpub.write(
+            tmp.root,
+            listOf("OEBPS/c0.xhtml" to html(body).toByteArray(), "OEBPS/a b.png" to picture("SPACE"), "OEBPS/img/a+b.png" to picture("PLUS")),
+            manifest = doc("c0", "c0.xhtml"), spine = listOf("c0"),
+        ))
+        assertEquals("PLUS", TestEpub.content(book.chapters.single().images.single().path))
+    }
+
+    @Test
+    fun `a plus written for a space in the cover's href, the cover page not repeated`() = runTest {
+        val book = parse(TestEpub.write(
+            tmp.root,
+            listOf(
+                "OEBPS/cover.xhtml" to html("""<div><img src="a%20b.png" alt="Cover"/></div>""").toByteArray(),
+                "OEBPS/c0.xhtml" to html("<h1>One</h1><p>Text.</p>").toByteArray(), "OEBPS/a b.png" to picture("RED"),
+            ),
+            manifest = doc("cv", "cover.xhtml") + doc("c0", "c0.xhtml") +
+                """<item id="i" href="a+b.png" media-type="image/png" properties="cover-image"/>""",
+            spine = listOf("cv", "c0"),
+        ))
+        assertEquals("RED", TestEpub.content(book.coverPath!!))
+        assertEquals("the cover is not shown twice", 0, book.chapters.single().images.size)
+    }
+
     @Test
     fun `a plus in the cover's href is a plus`() = runTest {
         val book = parse(TestEpub.write(
@@ -106,6 +143,14 @@ class EpubParserPathsTest {
     @Test
     fun `a spine href with an encoded character and a plus`() = runTest {
         assertEquals(all, titles("OEBPS/a+b c.xhtml", "a+b%20c.xhtml"))
+    }
+
+    @Test
+    fun `a plus written for a space in a spine href`() = runTest {
+        assertEquals(all, titles("OEBPS/Text/ch 2.xhtml", "Text/ch+2.xhtml"))
+        assertEquals(all, titles("OEBPS/Text/Ch 2.xhtml", "text/ch+2.xhtml"))
+        val both = listOf("a b.xhtml" to "space", "A+b.xhtml" to "plus")
+        assertEquals("the plus first, in any case", listOf("plus"), read(both, listOf("a+b.xhtml#x")))
     }
 
     @Test

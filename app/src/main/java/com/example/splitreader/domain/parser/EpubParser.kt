@@ -194,9 +194,15 @@ class EpubParser @Inject constructor(
             }
 
             if (result.isImageOnly) {
-                // A page found only by the resolved href may spell the cover's path unlike the manifest does.
-                fun isCover(ref: HtmlChapterExtractor.ImageRef) = key(ref) == coverKey ||
-                    (!spineDoc.asWritten && coverSource != null && resolveImage(ref.src, contentDir, imageMap) == coverSource)
+                // The page may spell the cover's path unlike the manifest does: with a space for its plus,
+                // or, on a page found only by the resolved href, in any way that leads to the same file.
+                fun isCover(ref: HtmlChapterExtractor.ImageRef): Boolean {
+                    if (key(ref) == coverKey) return true
+                    if (coverSource == null) return false
+                    val spelledAlike = !spineDoc.asWritten ||
+                        pathsOf(contentDir, ref.src).last() == pathsOf(opfDir, opf.coverHref).last()
+                    return spelledAlike && resolveImage(ref.src, contentDir, imageMap) == coverSource
+                }
                 result.imageRefs.filterNot(::isCover).mapNotNullTo(pendingImages) { save(it) }
                 return@forEach
             }
@@ -297,7 +303,7 @@ class EpubParser @Inject constructor(
         return doc.allElements.filter { it.isNamed("EncryptedData") }
             .filter { it.child("EncryptionMethod")?.attr("Algorithm")?.trim() !in FONT_OBFUSCATION }
             .mapNotNull { it.child("CipherData")?.child("CipherReference")?.attr("URI") }
-            .flatMapTo(HashSet()) { listOf(it, normalizePath(decodeSrc(it))) }
+            .flatMapTo(HashSet()) { pathsOf("", it) + it }
     }
 
     /** One text file of the spine, to be read as a chapter or an image page. */
@@ -314,7 +320,7 @@ class EpubParser @Inject constructor(
      * The files of the spine in reading order, without the navigation document. An href is looked up
      * as it is written (under the package's folder, then from the archive's root) and only when that
      * finds nothing as a path: percent-decoded, without its fragment, `./` and `../` resolved -- by
-     * exact name, then in any case.
+     * exact name, then in any case (and once more with a space for each plus, see [pathsOf]).
      *
      * Chapter indices are saved, so a file found only the second way must not disturb a book that
      * reads whole: it is left out when the spine names it as written anywhere (it is read there),
@@ -322,9 +328,8 @@ class EpubParser @Inject constructor(
      */
     private fun spineDocs(opf: OpfData, opfDir: String, entries: Set<String>): List<SpineDoc> {
         fun asWritten(href: String): String? = "$opfDir$href".takeIf { it in entries } ?: href.takeIf { it in entries }
-        fun resolved(href: String): String? {
-            val key = normalizePath(opfDir + decodeSrc(href))
-            return key.takeIf { it in entries } ?: entries.firstOrNull { it.equals(key, ignoreCase = true) }
+        fun resolved(href: String): String? = pathsOf(opfDir, href).firstNotNullOfOrNull { key ->
+            key.takeIf { it in entries } ?: entries.firstOrNull { it.equals(key, ignoreCase = true) }
         }
         fun dirOf(path: String) = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
 
@@ -343,16 +348,25 @@ class EpubParser @Inject constructor(
 
     /**
      * Strips fragment/query and percent-decodes a path. URLDecoder is made for forms, where `+` is a
-     * space; in a path it is a plus, so it is escaped first. A malformed escape leaves the path as written.
+     * space; in a path it is a plus, so it is escaped first, unless [plusIsSpace]. A malformed escape
+     * leaves the path as written.
      */
-    private fun decodeSrc(src: String): String {
+    private fun decodeSrc(src: String, plusIsSpace: Boolean = false): String {
         val clean = src.substringBefore('#').substringBefore('?')
         return try {
-            java.net.URLDecoder.decode(clean.replace("+", "%2B"), "UTF-8")
+            java.net.URLDecoder.decode(if (plusIsSpace) clean else clean.replace("+", "%2B"), "UTF-8")
         } catch (_: Exception) {
             clean
         }
     }
+
+    /**
+     * The archive paths [href] may mean, in the order to try them: its plus signs as they are, then --
+     * for a book whose tool wrote a plus for a space -- as spaces. A lookup goes through all its steps
+     * with the first before it turns to the second.
+     */
+    private fun pathsOf(baseDir: String, href: String): List<String> =
+        listOf(false, true).map { normalizePath(baseDir + decodeSrc(href, plusIsSpace = it)) }.distinct()
 
     /** Resolves a relative path against [base], collapsing "./" and "../" segments. */
     private fun normalizePath(path: String): String {
@@ -372,12 +386,11 @@ class EpubParser @Inject constructor(
         src: String,
         contentDir: String,
         imageMap: Map<String, File>,
-    ): File? {
-        val key = normalizePath(contentDir + decodeSrc(src))
-        imageMap[key]?.let { return it }
-        imageMap.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.let { return it.value }
+    ): File? = pathsOf(contentDir, src).firstNotNullOfOrNull { key ->
         val basename = key.substringAfterLast('/')
-        return imageMap.entries.firstOrNull { it.key.endsWith("/$basename", ignoreCase = true) }?.value
+        imageMap[key]
+            ?: imageMap.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+            ?: imageMap.entries.firstOrNull { it.key.endsWith("/$basename", ignoreCase = true) }?.value
     }
 
     /** Stages a copy of the cover [source] for filesDir/covers/<stableId>.<ext>; returns that final path. */

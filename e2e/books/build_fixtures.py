@@ -680,6 +680,26 @@ def build_plus_in_path(out_dir: str) -> str:
     return name
 
 
+def build_plus_for_space(out_dir: str) -> str:
+    """F-PLUS-SPACE: a tool that wrote `+` for a space in a picture's src, the cover's and a spine href.
+    `one+two.png` exists both ways: the plus (red) is the one meant, not the space (blue)."""
+    name = "plus-for-space.epub"
+    files = {
+        "img/blue cover.png": PNG_1X1_BLUE,
+        "img/one two.png": PNG_1X1_BLUE,
+        "img/one+two.png": PNG_1X1_RED,
+        "img/red plate.png": PNG_1X1_RED,
+        "ch 1.xhtml": chapter_html("Chapter One", RIVER_PARAGRAPHS[:2], extra_body=(
+            '<div><img src="img/red+plate.png" alt="the red plate"/></div><p>Between them.</p>'
+            '<div><img src="img/one+two.png" alt="the red one"/></div>')),
+    }
+    the_opf = opf("mirrolit-e2e-plus-space", "A Plus for a Space", "Test Author", "en", ["c"], ["c"], extra_items=(
+        '<item id="cover-img" href="img/blue+cover.png" media-type="image/png" properties="cover-image"/>'
+    )).replace('href="c.xhtml"', 'href="ch+1.xhtml"')
+    write_zip(os.path.join(out_dir, name), epub_entries(the_opf, nav_xhtml([("ch+1", "Chapter One")]), files))
+    return name
+
+
 def build_spine_hrefs(out_dir: str) -> str:
     """F-HREFS: manifest hrefs that are not the archive's names letter for letter: percent-encoded,
     `../`, another case, a fragment. Six chapters: "As Written" and the five the hrefs lead to. The
@@ -1259,6 +1279,7 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_image_chapter(out_dir))
     built.append(build_pictures_only(out_dir))
     built.append(build_plus_in_path(out_dir))
+    built.append(build_plus_for_space(out_dir))
     built.append(build_spine_hrefs(out_dir))
     built.append(build_same_name_pictures(out_dir))
     built.append(build_same_name_fb2(out_dir))
