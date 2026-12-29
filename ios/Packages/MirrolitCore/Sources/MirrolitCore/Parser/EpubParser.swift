@@ -174,7 +174,7 @@ final class EpubParser: BookParser {
                     isMarkup = (try? ImageStore.header(file).first == UInt8(ascii: "<")) ?? false
                     markupFiles[file] = isMarkup
                 }
-                if !ref.inLegacyLayout && (key(ref).kotlinHasSuffixIgnoringCase(".svg") || isMarkup) { return nil }
+                if !ref.isAfterHeading && (key(ref).kotlinHasSuffixIgnoringCase(".svg") || isMarkup) { return nil }
                 if let known = stagedPictures[file] { return known }
                 let path = ImageStore.stage(
                     filesDir: env.filesDir, source: file,

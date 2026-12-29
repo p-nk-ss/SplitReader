@@ -91,22 +91,22 @@ extension HtmlChapterExtractor {
     /// `select` includes the element itself when it matches the selector, so
     /// `el.select(BLOCK_DESCENDANT_SELECTOR).size() == 1` means "only itself matched". Inline markup
     /// (`<i>`, `<b>`, `<span>`) inside doesn't disqualify it, hence `.text()`, not `.ownText()`. Also
-    /// never a div inside a `<p>`, `<li>`, `<blockquote>` or `<pre>` — each of those already reads its
-    /// own text as a whole (a nested div would otherwise double it).
+    /// never a div inside a `<p>`, `<li>` or `<pre>` — each of those already reads its own text as a whole
+    /// (a nested div would otherwise double it), as a `<blockquote>` without paragraphs does (`Quotes`).
     ///
-    /// Never a div holding an image, caption or not: reading a plate's caption as a paragraph would
-    /// turn a plates-only spine file into a new chapter and renumber every chapter after it.
+    /// Never a div holding an image: its caption is bare text (`BareText`), read only where there is a
+    /// chapter already — read as a paragraph like any, it would turn a plates-only spine file into a new
+    /// chapter and renumber every chapter after it.
     ///
-    /// (`el` is a div or section, so it matches `BLOCK_DESCENDANT_SELECTOR` itself and never
+    /// (`el` is a div, section or blockquote, so it matches `BLOCK_DESCENDANT_SELECTOR` itself and never
     /// `img, image`: both selects are "no such strict descendant", `Tree.hasDescendant`.)
     static func isLeafTextBlock(_ el: Element, _ tree: Tree) throws -> Bool {
         try tree.closest(el, .p) == nil &&
             tree.closest(el, .li) == nil &&
-            tree.closest(el, .blockquote) == nil &&
             tree.closest(el, .pre) == nil &&
             !tree.hasDescendant(el, .block) &&
             !tree.hasDescendant(el, .image) &&
-            !tree.text(el).kotlinTrim().kotlinIsBlank
+            !tree.textIsBlank(el)
     }
 
     static func looksLikeEpigraph(_ el: Element, _ tree: Tree) throws -> Bool {

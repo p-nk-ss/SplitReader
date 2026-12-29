@@ -86,7 +86,8 @@ extension HtmlChapterExtractor {
         return copies[0][0] as! Element
     }
 
-    private static let NESTED_LISTS: Set<String> = ["ul", "ol", "dl"]
+    /// `LIST_TAGS`.
+    static let NESTED_LISTS: Set<String> = ["ul", "ol", "dl"]
 
     /// A `<li>`/`<dd>`/`<dt>`'s own text, excluding any nested list — the nested list's own items are
     /// read separately (see `blockText`), never through their parent item too. Block children (a

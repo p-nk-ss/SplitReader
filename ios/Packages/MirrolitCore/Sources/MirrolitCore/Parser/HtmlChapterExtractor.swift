@@ -3,12 +3,15 @@ import SwiftSoup
 
 /// Shared HTML → chapter-content extraction used by every HTML-based format (EPUB, MOBI).
 ///
-/// Splits a single HTML document into a heading title plus three paragraph buckets:
-/// content that appears *before* the chapter heading (a headless lead-in chapter),
-/// epigraph/verse paragraphs, and the main body — applying the same heuristics across formats.
+/// Splits a single HTML document into a heading title plus three runs of paragraphs, each in document
+/// order: what stands *before* the chapter heading (a headless lead-in chapter), the epigraph (the
+/// quotes between the heading and the first other text) and the rest of the chapter — applying the
+/// same heuristics across formats.
 ///
 /// A port of `HtmlChapterExtractor.kt`, function by function in the Kotlin order, split over
-/// `HtmlChapterExtractor+Tables.swift`, `+Lists.swift` and `+Blocks.swift`. Jsoup calls go through
+/// `HtmlChapterExtractor+Quotes.swift`, `+Tables.swift`, `+Lists.swift` and `+Blocks.swift`. What Kotlin
+/// notes of versionCode 32's paragraph numbers (`earlier…`) is not here: iOS never had that version. Only
+/// the two questions it answers about the chapters are (`Flow.hasOld`, `Quotes.hasOld`). Jsoup calls go through
 /// SwiftSoup, or through `JsoupCompat` where SwiftSoup behaves differently (`text()`, `ownText()`,
 /// `classNames()`, `closest()`, `body()`, the `<image>` and `<pre>` tree rules). Every length is in
 /// UTF-16 units and every trim is Kotlin's (`KotlinText`). SwiftSoup's `Element` is not
@@ -28,18 +31,18 @@ enum HtmlChapterExtractor {
     static let HEADING_TAGS: Set<String> = ["h1", "h2", "h3", "h4", "h5", "h6"]
 
     /// An inline image reference. `src` is the raw HTML src/href; `anchorParagraph` indexes into the
-    /// FINAL chapter paragraph list (epigraph + main), before which the image renders.
+    /// chapter's paragraphs (epigraph + main), before which the image renders.
     struct ImageRef: Equatable, Sendable {
         var src: String
         var anchorParagraph: Int
-        /// Produced before 2026-10 too (an image after the heading). EpubParser keeps an SVG or
-        /// markup picture only when this is set; it is not carried into `ChapterImage`.
-        var inLegacyLayout: Bool
+        /// It stands after the file's chapter heading. (Not: before it, or in a file without one.)
+        /// EpubParser keeps an SVG or markup picture only when this is set.
+        var isAfterHeading: Bool
 
-        init(src: String, anchorParagraph: Int, inLegacyLayout: Bool = false) {
+        init(src: String, anchorParagraph: Int, isAfterHeading: Bool = false) {
             self.src = src
             self.anchorParagraph = anchorParagraph
-            self.inLegacyLayout = inLegacyLayout
+            self.isAfterHeading = isAfterHeading
         }
 
         /// Kotlin `copy(anchorParagraph = …)`.
@@ -53,6 +56,7 @@ enum HtmlChapterExtractor {
     struct Result: Equatable, Sendable {
         var headingTitle: String?
         var preHeadingParagraphs: [String]
+        /// The quotes and verse the chapter opens with; `mainParagraphs` follow, later quotes among them.
         var epigraphParagraphs: [String]
         var mainParagraphs: [String]
         var imageRefs: [ImageRef]
@@ -78,6 +82,9 @@ enum HtmlChapterExtractor {
                 mainParagraphs.isEmpty
         }
 
+        /// The paragraphs and image references held, for the memory budget (`MarkupBudget.keep`).
+        var itemCount: Int { preHeadingParagraphs.count + epigraphParagraphs.count + mainParagraphs.count + imageRefs.count }
+
         /// No heading and no text, only images: a plate, cover or title page.
         var isImageOnly: Bool { isEmpty && !imageRefs.isEmpty }
     }
@@ -87,18 +94,18 @@ enum HtmlChapterExtractor {
 
     /// Parses raw HTML bytes the way `Jsoup.parse(stream, "UTF-8", "")` does: a byte-order mark
     /// picks UTF-8, UTF-16 or UTF-32, otherwise UTF-8 — never a `<meta charset>` — with malformed
-    /// bytes replaced as the JDK's decoder does (`JsoupCompat.decode`).
-    static func parse(_ content: Data) throws -> Result {
+    /// bytes replaced as the JDK's decoder does (`JsoupCompat.decode`). What it repeats counts against `budget`.
+    static func parse(_ content: Data, budget: MarkupBudget? = nil) throws -> Result {
         let html = JsoupCompat.decode(content)
-        return try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length)
+        return try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length, budget)
     }
 
     /// Parses an HTML/XHTML fragment or document supplied as a string.
-    static func parse(_ html: String) throws -> Result {
-        try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length)
+    static func parse(_ html: String, budget: MarkupBudget? = nil) throws -> Result {
+        try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length, budget)
     }
 
-    private static func parse(parsed: (document: Document, namespaces: JsoupNamespaces), inputUnits: Int) throws -> Result {
+    private static func parse(parsed: (document: Document, namespaces: JsoupNamespaces), inputUnits: Int, _ budget: MarkupBudget?) throws -> Result {
         let doc = parsed.document
         // Project Gutenberg boilerplate/license is wrapped in stable containers; remove it so only
         // the actual book text remains (no-op for non-Gutenberg HTML — selectors won't match).
@@ -107,8 +114,10 @@ enum HtmlChapterExtractor {
                 "#pg-start-separator, #pg-end-separator"
         ).remove()
         guard let body = JsoupCompat.body(doc) else { return Result(headingTitle: nil, preHeadingParagraphs: [], epigraphParagraphs: [], mainParagraphs: []) }
-        let tree = Tree(doc, parsed.namespaces, inputUnits: inputUnits)
-        let headingEl = try body.select("h1, h2, h3").first()
+        let tree = try Tree(doc, parsed.namespaces, inputUnits: inputUnits)
+        let headingEl = JsoupCompat.firstDescendant(body) { ["h1", "h2", "h3"].contains($0.tagName()) }
+        // Before anything is gathered: only a file with a heading reads its quotes by level.
+        if let headingEl, let budget { try countRepeats(body, headingEl, budget) }
         // Decided ONCE per document (not per row/cell — see findContentsTables): which tables are
         // tables of contents or plate lists, so none of their rows is text to read.
         let contentsTables = headingEl != nil ? try findContentsTables(body, tree) : ElementSet()
@@ -145,12 +154,12 @@ enum HtmlChapterExtractor {
                 replaced = true
             }
         }
-        if replaced { tree.refreshBelow() }
+        if replaced { try tree.refreshBelow() }
 
         return if let headingEl {
-            try parseWithHeading(body, headingEl, contentsTables, tocLists, readRows, tree)
+            try parseWithHeading(body, headingEl, contentsTables, tocLists, readRows, tree, budget)
         } else {
-            try parseHeadingless(body, tocLists, tree)
+            try parseHeadingless(body, tocLists, tree, budget)
         }
     }
 
@@ -160,44 +169,90 @@ enum HtmlChapterExtractor {
      * chapter), or an untitled lead-in chapter before its heading must never change. v26 reads more
      * kinds of block (later headings, lists, pre, dd/dt, text divs), so each of those three decisions
      * is gated on "did v25 find text here", computed by v25's own rule (`legacyHeadingless`,
-     * `legacyWithHeading`) — never on the block type:
+     * `legacyLeadIn`, `legacyHasBody`) — never on the block type:
      *  - v25 found no text → v25's result stands (empty, or image-only with every image);
      *  - v25 found text but v26 finds none (a contents list of `<li><p><a>` that v26 skips) → v25's
      *    paragraphs stand;
      *  - otherwise v26's richer paragraphs (only paragraph indices inside the chapter shift).
      */
 
+    /// A block of the document that may hold a paragraph or a picture, or a bare text (`BareText`).
+    /// (Android marks a bare text with an element of its own, which stands in the list instead.)
+    struct Block {
+        /// Nil for a bare text.
+        let el: Element?
+        let bare: BareText.Bare?
+
+        var isImage: Bool { el.map(isImageTag) ?? false }
+    }
+
+    /// The elements named one of `tags` below `body` and the `bare` texts, each before the text node it
+    /// begins with, in document order.
+    private static func blocks(_ body: Element, _ tags: Set<String>, _ bare: [BareText.Bare]) -> [Block] {
+        let bareAt = Dictionary(uniqueKeysWithValues: bare.map { (ObjectIdentifier($0.start), $0) })
+        var blocks: [Block] = []
+        var stack: [Node] = body.getChildNodes().reversed()
+        while let node = stack.popLast() {
+            if let el = node as? Element {
+                if tags.contains(el.tagName()) { blocks.append(Block(el: el, bare: nil)) }
+                stack.append(contentsOf: el.getChildNodes().reversed())
+            } else if !bareAt.isEmpty, let text = bareAt[ObjectIdentifier(node)] {
+                blocks.append(Block(el: nil, bare: text))
+            }
+        }
+        return blocks
+    }
+
+    /// Candidates in document order: headings, <p>, <li>, <pre>, <dd>/<dt> and leaf div/section text
+    /// blocks (some Gutenberg editions set a chapter's text in divs, not <p> — the illustrated
+    /// "Alice", ebook 28885). A blockquote is read by the blocks in it too, or as a leaf itself.
+    private static let BLOCK_TAGS: Set<String> = [
+        "h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "pre", "dd", "dt", "div", "section", "blockquote", "img", "image",
+    ]
+
     /// A file without an h1–h3: one chapter of paragraphs, or nothing / an image page (see above).
-    private static func parseHeadingless(_ body: Element, _ tocLists: ElementSet, _ tree: Tree) throws -> Result {
+    private static func parseHeadingless(_ body: Element, _ tocLists: ElementSet, _ tree: Tree, _ budget: MarkupBudget?) throws -> Result {
         let legacy = try legacyHeadingless(body, tree)
         if legacy.mainParagraphs.isEmpty { return legacy }
+        let captions = try BareText.find(body, captionsOnly: true, tree, budget)
 
-        // Candidates in document order: headings, <p>, <li>, <pre>, <dd>/<dt> and leaf div/section text
-        // blocks (some Gutenberg editions set a chapter's text in divs, not <p> — the illustrated
-        // "Alice", ebook 28885).
-        let elements = try body.select("h1, h2, h3, h4, h5, h6, p, li, pre, dd, dt, div, section, img, image").array()
-        let noRows = ElementSet()
-        let texts: [String?] = try elements.map { el in
+        let blocks = blocks(body, BLOCK_TAGS, captions)
+        var texts = [String?](repeating: nil, count: blocks.count)
+        // versionCode 32 did not read a leaf blockquote, nor a leaf div in one, nor bare text.
+        var isNew = [Bool](repeating: false, count: blocks.count)
+        var readWhole = [Bool](repeating: false, count: tree.count)
+        var way = WayUp(tree)
+        for (i, block) in blocks.enumerated() {
             try Task.checkCancellation()
-            return isImageTag(el) ? nil : try blockText(el, tocLists, noRows, tree).map(tree.produceV26)
+            if let bare = block.bare {
+                if way.next(tree.place(of: bare.block) ?? -1, { readWhole[$0] }) >= 0 { continue }
+                texts[i] = try tree.produceV26(bare.text)
+                isNew[i] = true
+            } else if let el = block.el, !block.isImage {
+                texts[i] = try blockText(el, tocLists, ElementSet(), tree).map(tree.produceV26)
+                if texts[i] == nil { continue }
+                if let place = tree.place(of: el) { readWhole[place] = true }
+                let tag = el.tagName()
+                isNew[i] = tag == "blockquote" || ((tag == "div" || tag == "section") && tree.hasAncestor(el, .blockquote))
+            }
         }
-        let merge = try mergeDropCaps(elements, texts, tree) { _ in false }
+        let merge = try mergeDropCaps(blocks, zip(texts, isNew).map { $1 ? nil : $0 }, tree) { _ in false }
 
         var paras: [String] = []
         var refs: [ImageRef] = []
-        for (i, el) in elements.enumerated() {
+        var hasOld = false
+        for (i, block) in blocks.enumerated() {
             if merge.skipImage[i] {
                 continue
-            } else if isImageTag(el) {
+            } else if let el = block.el, block.isImage {
                 if let src = try imageSrc(el) { refs.append(ImageRef(src: src, anchorParagraph: paras.count)) }
             } else if let t = texts[i] {
+                if !isNew[i] { hasOld = true }
                 paras.append((merge.prefix[i] ?? "") + t)
             }
         }
-        if paras.isEmpty { return legacy }
-        let count = paras.count
-        return Result(headingTitle: nil, preHeadingParagraphs: [], epigraphParagraphs: [], mainParagraphs: paras,
-                      imageRefs: refs.map { $0.withAnchor(min($0.anchorParagraph, count)) })
+        if !hasOld { return legacy }
+        return Result(headingTitle: nil, preHeadingParagraphs: [], epigraphParagraphs: [], mainParagraphs: paras, imageRefs: refs)
     }
 
     /// v25's heading-less rule, verbatim: `<p>` text (else div/section/blockquote own text > 20 chars).
@@ -229,162 +284,190 @@ enum HtmlChapterExtractor {
         _ contentsTables: ElementSet,
         _ tocLists: ElementSet,
         _ readRows: Bool,
-        _ tree: Tree
+        _ tree: Tree,
+        _ budget: MarkupBudget?
     ) throws -> Result {
         let headingText = try tree.text(headingEl)
         let headingTitle: String? = headingText.kotlinIsBlank ? nil : headingText
-        let elements = try body.select(
-            "h1, h2, h3, h4, h5, h6, blockquote, p, li, pre, dd, dt, div, section, img, image" + (readRows ? ", tr" : "")
-        ).array()
-        let legacy = try legacyWithHeading(elements, headingTitle, contentsTables, tree)
-        let headingIdx = elements.firstIndex { $0 === headingEl } ?? -1
+        let bareTexts = try BareText.find(body, captionsOnly: false, tree, budget)
+        let blocks = blocks(body, readRows ? BLOCK_TAGS.union(["tr"]) : BLOCK_TAGS, bareTexts)
+        let headingIdx = blocks.firstIndex { $0.el === headingEl } ?? -1
         // The lead-in (before the heading) is read with the new block types only where v25 already
         // made it a chapter: Gutenberg's own "other editions of this ebook" notice is an h4 outside
         // the boilerplate containers right before the title heading (alice-illustrated, ebook
         // 28885) — reading it would add a chapter and renumber every chapter after it.
-        let leadInIsChapter = !legacy.preHeadingParagraphs.isEmpty
+        let legacyLeadIn = try legacyLeadIn(blocks[..<max(headingIdx, 0)], tree)
 
-        // What each element contributes, decided once (also used by the drop-cap lookahead, so a
+        // What each block contributes, decided once (also used by the drop-cap lookahead, so a
         // drop cap only ever merges into text that is actually read).
         var rowsRead = ElementSet()
-        var texts = [String?](repeating: nil, count: elements.count)
-        var quotes = [[String]?](repeating: nil, count: elements.count)
-        for (i, el) in elements.enumerated() {
+        let quotes = Quotes(headingIdx, headingEl, tree)
+        var texts = [String?](repeating: nil, count: blocks.count)
+        var isQuote = [Bool](repeating: false, count: blocks.count)
+        var inQuote = [Bool](repeating: false, count: blocks.count) // of these, those in a blockquote or one themselves
+        for (i, block) in blocks.enumerated() {
             try Task.checkCancellation()
-            let tag = el.tagName()
             let after = i > headingIdx
-            if i == headingIdx || isImageTag(el) {
+            if i == headingIdx || block.isImage || (!after && legacyLeadIn.isEmpty) { continue }
+            guard let el = block.el else {
+                guard let bare = block.bare else { continue }
+                if !quotes.isRead(with: bare.block, i) { texts[i] = try tree.produceV26(bare.text) }
+                inQuote[i] = tree.closest(bare.block, .blockquote) != nil
+                isQuote[i] = inQuote[i]
                 continue
-            } else if tag == "tr" {
-                // A table in a blockquote is read with the blockquote (as an epigraph), and one in a
-                // list item with that item — never twice. Rows come before their cells' blocks in
-                // document order, so rowsRead is complete for a cell's blocks by the time they come.
-                if after && !tree.hasAncestor(el, .blockquote) && !tree.hasAncestor(el, .items) {
-                    texts[i] = try rowText(el, contentsTables, tree).map(tree.produceV26)
-                    if texts[i] != nil { rowsRead.insert(ObjectIdentifier(el)) }
-                }
-            } else if tag == "blockquote" {
-                // Blockquotes are read as before v26 (as epigraph, after the heading only); anything
-                // inside one is read through it, or (before the heading) not at all.
-                if after { quotes[i] = try blockquoteTexts(el, .v26, tree) }
+            }
+            let tag = el.tagName()
+            // A table in a list item is read with that item — never twice. Rows come before their
+            // cells' blocks in document order, so rowsRead is complete for a cell's blocks by the
+            // time they come.
+            func row() throws -> String? {
+                if !after || tree.hasAncestor(el, .items) { return nil }
+                let text = try rowText(el, contentsTables, tree)
+                if text != nil { rowsRead.insert(ObjectIdentifier(el)) }
+                return text
+            }
+            let text: String?
+            if tag == "blockquote" {
+                text = try quotes.textOfQuote(el, i)
+                isQuote[i] = true
+                inQuote[i] = true
             } else if tree.hasAncestor(el, .blockquote) {
-                continue
-            } else if !after && !leadInIsChapter {
-                continue
+                // What is in a blockquote is read block by block, as outside one, unless the
+                // blockquote is read whole; an item inside it with its paragraphs, as any item is.
+                if try quotes.readWith(el, i) != nil {
+                    text = nil
+                } else if tag == "p" {
+                    text = try tree.textIsBlank(el) ? nil : tree.text(el).kotlinTrim()
+                } else {
+                    text = try tag == "tr" ? row() : blockText(el, tocLists, rowsRead, tree)
+                }
+                isQuote[i] = true
+                inQuote[i] = true
+            } else if tag == "tr" {
+                text = try row()
             } else {
-                texts[i] = try blockText(el, tocLists, rowsRead, tree).map(tree.produceV26)
+                text = try blockText(el, tocLists, rowsRead, tree)
+                // Only a <p> outside a blockquote is ever taken for a quote by its looks: verse set
+                // in divs (Gutenberg's div.poem > div.stanza, Dracula's "Denn die Todten reiten
+                // schnell") and every other block type is ordinary text of the chapter.
+                isQuote[i] = try text != nil && tag == "p" && looksLikeEpigraph(el, tree)
+            }
+            if let text {
+                texts[i] = try tree.produceV26(text)
+                quotes.noteRead(el, i)
             }
         }
-        let merge = try mergeDropCaps(elements, texts, tree) { j in
-            j == headingIdx || quotes[j] != nil || (texts[j] != nil && elements[j].tagName() == "tr")
+        // An initial passes over what is new to the next block, as before: bare text, and before the
+        // heading the quotes.
+        let initialsGoTo = blocks.indices.map { j in blocks[j].el == nil || (inQuote[j] && j < headingIdx) ? nil : texts[j] }
+        let merge = try mergeDropCaps(blocks, initialsGoTo, tree) { j in
+            let tag = blocks[j].el?.tagName()
+            return j == headingIdx || (tag == "blockquote" && j > headingIdx) || (tag == "tr" && texts[j] != nil)
         }
 
-        var preHeading: [String] = []
-        var epigraph: [String] = []
-        var main: [String] = []
-        // Anchors recorded in MAIN-relative space (count of main paragraphs so far); offset by
-        // epigraph.count below since the final list is epigraph + main. Images before the heading
-        // open the chapter (final anchor 0, ahead of any epigraph).
-        var imageRefs: [ImageRef] = []
-        var leadingImageRefs: [ImageRef] = []
-        for (i, el) in elements.enumerated() {
+        var leadIn: [String] = []
+        // The quotes and the bare text in it are new: whether there is a lead-in is asked of the others.
+        var leadInStands = false
+        var leadingImageRefs: [ImageRef] = [] // before the heading: they open the chapter
+        var chapter = Flow()
+        for (i, block) in blocks.enumerated() {
             let after = i > headingIdx
             if i == headingIdx || merge.skipImage[i] {
                 continue
-            } else if isImageTag(el) {
-                if let src = try imageSrc(el) {
-                    if after {
-                        imageRefs.append(ImageRef(src: src, anchorParagraph: main.count, inLegacyLayout: true))
-                    } else {
-                        leadingImageRefs.append(ImageRef(src: src, anchorParagraph: 0))
-                    }
-                }
-            } else if let quote = quotes[i] {
-                epigraph.append(contentsOf: quote)
+            } else if let el = block.el, block.isImage {
+                guard let src = try imageSrc(el) else { continue }
+                if after { chapter.image(src) } else { leadingImageRefs.append(ImageRef(src: src, anchorParagraph: 0)) }
             } else if let t = texts[i] {
                 let text = (merge.prefix[i] ?? "") + t
-                if !after {
-                    preHeading.append(text)
-                } else if try el.tagName() == "p" && looksLikeEpigraph(el, tree) {
-                    // Only a <p> is ever an epigraph, as before v26: verse set in divs (Gutenberg's
-                    // div.poem > div.stanza, Dracula's "Denn die Todten reiten schnell") and every
-                    // other new block type stays where it is in the chapter.
-                    epigraph.append(text)
+                if after {
+                    chapter.text(text, isQuote: isQuote[i])
                 } else {
-                    main.append(text)
+                    leadIn.append(text)
+                    if !inQuote[i] && block.el != nil { leadInStands = true }
                 }
             }
         }
 
-        let pre = preHeading.isEmpty != legacy.preHeadingParagraphs.isEmpty ? legacy.preHeadingParagraphs : preHeading
+        let pre = leadInStands ? leadIn : legacyLeadIn
         // A heading without text (an image in an <h1>) makes the chapter exist only through its
-        // paragraphs — so whether it has any is v25's call too.
-        let hasBody = !epigraph.isEmpty || !main.isEmpty
-        let legacyHasBody = !legacy.epigraphParagraphs.isEmpty || !legacy.mainParagraphs.isEmpty
-        if headingTitle == nil && hasBody != legacyHasBody {
-            var result = legacy
-            result.preHeadingParagraphs = pre
-            return result
+        // paragraphs — so whether it has any is v25's call too, and versionCode 32's.
+        if headingTitle == nil {
+            let hasOld = try blocks.indices.contains { $0 > headingIdx && texts[$0] != nil && blocks[$0].el != nil && !inQuote[$0] }
+                || quotes.hasOld(blocks)
+            if try !hasOld || !legacyHasBody(blocks[(headingIdx + 1)...], contentsTables, tree) {
+                chapter = try legacyFlow(blocks[(headingIdx + 1)...], contentsTables, tree)
+            }
         }
-
-        let epigraphCount = epigraph.count
-        let finalImageRefs = leadingImageRefs + imageRefs.map { $0.withAnchor(epigraphCount + $0.anchorParagraph) }
-        return Result(headingTitle: headingTitle, preHeadingParagraphs: pre, epigraphParagraphs: epigraph, mainParagraphs: main, imageRefs: finalImageRefs)
+        return Result(headingTitle: headingTitle, preHeadingParagraphs: pre, epigraphParagraphs: chapter.epigraph,
+                      mainParagraphs: chapter.main, imageRefs: leadingImageRefs + chapter.images)
     }
 
-    /// v25's rule for a file with a heading, verbatim, over the same element list (extra tags ignored).
-    private static func legacyWithHeading(_ elements: [Element], _ headingTitle: String?, _ contentsTables: ElementSet, _ tree: Tree) throws -> Result {
-        var preHeading: [String] = []
-        var epigraph: [String] = []
-        var main: [String] = []
-        var imageRefs: [ImageRef] = []
-        var leadingImageRefs: [ImageRef] = []
-        var foundHeading = false
-        for el in elements {
+    /// A chapter's paragraphs and pictures as they come in the document.
+    private struct Flow {
+        private var paragraphs: [String] = []
+        private var opening = 0
+        private(set) var images: [ImageRef] = []
+
+        mutating func text(_ text: String, isQuote: Bool) {
+            if isQuote && opening == paragraphs.count { opening += 1 }
+            paragraphs.append(text)
+        }
+
+        mutating func image(_ src: String) {
+            images.append(ImageRef(src: src, anchorParagraph: paragraphs.count, isAfterHeading: true))
+        }
+
+        /// The quotes before the first other text; a picture does not end them.
+        var epigraph: [String] { Array(paragraphs[..<opening]) }
+        var main: [String] { Array(paragraphs[opening...]) }
+    }
+
+    /// The chapter by v25's rule (`legacyHasBody`, which decides that there is one) in document order,
+    /// for a file where v26's blocks have no text: so there is no blockquote with text either.
+    private static func legacyFlow(_ blocks: ArraySlice<Block>, _ contentsTables: ElementSet, _ tree: Tree) throws -> Flow {
+        var chapter = Flow()
+        for block in blocks {
             try Task.checkCancellation()
-            let tag = el.tagName()
-            if tag == "h1" || tag == "h2" || tag == "h3" {
-                foundHeading = true
-            } else if tag == "tr" {
-                if foundHeading && tree.closest(el, .blockquote) == nil, let row = try rowText(el, contentsTables, tree) { main.append(try tree.produce(row, .v25)) }
-            } else if (tag == "img" || tag == "image") && foundHeading {
-                if let src = try imageSrc(el) { imageRefs.append(ImageRef(src: src, anchorParagraph: main.count, inLegacyLayout: true)) }
-            } else if tag == "img" || tag == "image" {
-                if let src = try imageSrc(el) { leadingImageRefs.append(ImageRef(src: src, anchorParagraph: 0)) }
-            } else if !foundHeading && tag == "p" && tree.closest(el, .blockquote) == nil {
-                let text = try tree.produce(tree.text(el).kotlinTrim(), .v25)
-                if !text.kotlinIsBlank { preHeading.append(text) }
-            } else if tag == "blockquote" && foundHeading {
-                epigraph.append(contentsOf: try blockquoteTexts(el, .v25, tree))
-            } else if tag == "p" && foundHeading && tree.closest(el, .blockquote) == nil {
-                let text = try tree.produce(tree.text(el).kotlinTrim(), .v25)
-                if !text.kotlinIsBlank {
-                    if try looksLikeEpigraph(el, tree) { epigraph.append(text) } else { main.append(text) }
-                }
+            guard let el = block.el else { continue }
+            if block.isImage {
+                if let src = try imageSrc(el) { chapter.image(src) }
+            } else if tree.hasAncestor(el, .blockquote) {
+                continue
+            } else if el.tagName() == "tr" {
+                if let row = try rowText(el, contentsTables, tree) { chapter.text(try tree.produceV25(row), isQuote: false) }
+            } else if try el.tagName() == "p" && !tree.textIsBlank(el) {
+                chapter.text(try tree.produceV25(tree.text(el).kotlinTrim()), isQuote: try looksLikeEpigraph(el, tree))
             }
         }
-        let epigraphCount = epigraph.count
-        let finalImageRefs = leadingImageRefs + imageRefs.map { $0.withAnchor(epigraphCount + $0.anchorParagraph) }
-        return Result(headingTitle: headingTitle, preHeadingParagraphs: preHeading, epigraphParagraphs: epigraph, mainParagraphs: main, imageRefs: finalImageRefs)
+        return chapter
     }
 
-    /// A blockquote's paragraphs (or its whole text when it has none), as read since before v26.
-    /// (`el.select("p")`: a blockquote is not a `p`, so its `p` descendants, in document order.)
-    /// Nested blockquotes re-read everything below them (quadratic, as on Android): each paragraph
-    /// is counted against the output budget (`rules`' list) and every walk against the work
-    /// budget as it is read, so the first budget reached stops them — the work budget where the
-    /// levels hold no text.
-    private static func blockquoteTexts(_ el: Element, _ rules: Tree.Rules, _ tree: Tree) throws -> [String] {
+    // v25's rule for a file with a heading (Kotlin's `legacyWithHeading`, verbatim there), by the two
+    // things asked of it: the lead-in, and whether there is any text after the heading. The quotes it
+    // read again at every level are not gathered for that.
+
+    /// The paragraphs v25 read before the heading.
+    private static func legacyLeadIn(_ blocks: ArraySlice<Block>, _ tree: Tree) throws -> [String] {
         var paragraphs: [String] = []
-        if tree.hasDescendant(el, .paragraph) {
-            for p in try tree.descendants(el, where: { $0.tagName() == "p" }) {
-                try Task.checkCancellation()
-                let text = try tree.produce(tree.text(p).kotlinTrim(), rules)
-                if !text.kotlinIsBlank { paragraphs.append(text) }
+        for block in blocks {
+            try Task.checkCancellation()
+            guard let el = block.el, el.tagName() == "p", !tree.hasAncestor(el, .blockquote), try !tree.textIsBlank(el) else { continue }
+            paragraphs.append(try tree.produceV25(tree.text(el).kotlinTrim()))
+        }
+        return paragraphs
+    }
+
+    /// Whether v25 read any text among `blocks`, those after the heading.
+    private static func legacyHasBody(_ blocks: ArraySlice<Block>, _ contentsTables: ElementSet, _ tree: Tree) throws -> Bool {
+        try blocks.contains { block in
+            guard let el = block.el else { return false }
+            switch el.tagName() {
+            case "blockquote": return try !tree.textIsBlank(el)
+            case "p": return try !tree.hasAncestor(el, .blockquote) && !tree.textIsBlank(el)
+            case "tr": return try !tree.hasAncestor(el, .blockquote) && rowText(el, contentsTables, tree) != nil
+            default: return false
             }
         }
-        if !paragraphs.isEmpty { return paragraphs }
-        return try [tree.produce(tree.text(el).kotlinTrim(), rules)].filter { !$0.kotlinIsBlank }
     }
 
     /// Per element: the drop-cap letters to put in front of its text, and the drop-cap images dropped.
@@ -403,25 +486,25 @@ enum HtmlChapterExtractor {
     /// list item, pre, blockquote) also stays a picture. Whether a space belongs between the alt and
     /// the block's text depends on the source (Chapter VIII's whole-word "A" is followed by spaces,
     /// which Element.text() normalizes away), hence `startsWithRawWhitespace`.
-    private static func mergeDropCaps(_ elements: [Element], _ texts: [String?], _ tree: Tree, _ boundary: (Int) -> Bool) throws -> DropCaps {
-        var prefix = [String?](repeating: nil, count: elements.count)
-        var skip = [Bool](repeating: false, count: elements.count)
+    private static func mergeDropCaps(_ blocks: [Block], _ texts: [String?], _ tree: Tree, _ boundary: (Int) -> Bool) throws -> DropCaps {
+        var prefix = [String?](repeating: nil, count: blocks.count)
+        var skip = [Bool](repeating: false, count: blocks.count)
         // stop[i]: the first j >= i where the search below stops (a boundary, or a block that is
-        // read), else elements.count. Computed once from the end, so a run of drop caps is not
+        // read), else blocks.count. Computed once from the end, so a run of drop caps is not
         // scanned again for each of them; the same j as scanning forward from i.
-        var stop = [Int](repeating: elements.count, count: elements.count + 1)
-        for j in stride(from: elements.count - 1, through: 0, by: -1) {
+        var stop = [Int](repeating: blocks.count, count: blocks.count + 1)
+        for j in stride(from: blocks.count - 1, through: 0, by: -1) {
             stop[j] = boundary(j) || texts[j] != nil ? j : stop[j + 1]
         }
-        for (i, el) in elements.enumerated() {
+        for (i, block) in blocks.enumerated() {
             try Task.checkCancellation()
-            if try !isImageTag(el) || !isStandaloneGlyphContainer(el, tree) || !looksLikeGlyph(el) { continue }
+            guard let el = block.el, block.isImage, try looksLikeGlyph(el), try isStandaloneGlyphContainer(el, tree) else { continue }
             if tree.hasAncestor(el, .readWhole) { continue }
             let j = stop[i + 1]
-            if j >= elements.count || boundary(j) { continue }
+            if j >= blocks.count || boundary(j) { continue }
             let nextText = texts[j]!.kotlinTrimStart()
             if nextText.isEmpty || !nextText.kotlinFirstCharIsLetter { continue }
-            let sep = startsWithRawWhitespace(elements[j]) ? " " : ""
+            let sep = blocks[j].el.map(startsWithRawWhitespace) == true ? " " : ""
             let letters = try tree.produce(try el.attr("alt").kotlinTrim() + sep, .v26)
             if prefix[j] == nil { prefix[j] = letters } else { prefix[j]!.append(letters) }
             skip[i] = true
@@ -442,7 +525,7 @@ enum HtmlChapterExtractor {
         case "li": try liText(el, tocLists, tree)
         case "dd", "dt": try itemOwnText(el, tree)
         case "pre": try preText(el, tree)
-        case "div", "section": try isLeafTextBlock(el, tree) ? tree.text(el).kotlinTrim() : nil
+        case "div", "section", "blockquote": try isLeafTextBlock(el, tree) ? tree.text(el).kotlinTrim() : nil
         default: try tree.text(el).kotlinTrim() // p, h1–h6
         }
         guard let text, !text.kotlinIsBlank else { return nil }
