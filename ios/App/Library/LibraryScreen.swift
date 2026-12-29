@@ -65,11 +65,6 @@ struct LibraryScreen: View {
                 }
             }
         }
-        .alert(viewModel.errorTitle, isPresented: errorShown) {
-            Button("OK") { viewModel.dismissError() }
-        } message: {
-            Text(viewModel.errorMessage ?? "")
-        }
         .sheet(item: $deleteSheet.pending) { pending in
             DeleteBookSheet(
                 pending: Binding(get: { deleteSheet.pending ?? pending }, set: { deleteSheet.update($0) }),
@@ -90,10 +85,6 @@ struct LibraryScreen: View {
         if summary.hasLoaded {
             LibrarySummaryRows(summary: summary.summary, palette: appearance.palette)
         }
-    }
-
-    private var errorShown: Binding<Bool> {
-        Binding(get: { viewModel.errorMessage != nil }, set: { if !$0 { viewModel.dismissError() } })
     }
 
     @ViewBuilder

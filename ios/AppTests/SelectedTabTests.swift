@@ -173,6 +173,32 @@ struct SelectedTabTests {
         #expect(!h.viewModel.showLimitReached, "told twice")
     }
 
+    @Test("an import or a delete that fails while another tab is selected asks for its alert only once the Library is selected again, once; a later failure asks again", arguments: [true, false])
+    func errorUnderAnotherTab(deleting: Bool) async throws {
+        let library = FakeBookLibraryRepository(failDelete: FakeFailure("The disk is busy."))
+        library.put(key(1))
+        let h = try LibraryHarness(library: library, parser: FakeBookParser(failure: FakeFailure("This book is broken.")))
+        defer { h.close() }
+        @MainActor func fail() async throws {
+            if deleting { await h.viewModel.deleteBook(key(1), alsoReadingData: false).value }
+            else { await h.viewModel.importBook(try h.incoming(), displayName: "import.epub").value }
+        }
+        h.tabs.select(.almanac)
+        try await fail()
+
+        #expect(!h.viewModel.showsError, "the alert is asked for over another tab")
+        h.tabs.select(.library)
+        #expect(h.viewModel.showsError, "the return does not tell of the failure")
+        #expect(h.viewModel.errorTitle == (deleting ? "Can't delete this book" : "Can't open this book"))
+        #expect(h.viewModel.errorMessage == (deleting ? "The disk is busy." : "This book is broken."))
+        h.viewModel.dismissError()
+        h.tabs.select(.almanac)
+        h.tabs.select(.library)
+        #expect(!h.viewModel.showsError, "told twice")
+        try await fail()
+        #expect(h.viewModel.showsError)
+    }
+
     @Test("under another tab, an import that was not to open its book, one a later import replaced and one that failed say nothing")
     func silentImports() async throws {
         let h = try LibraryHarness()

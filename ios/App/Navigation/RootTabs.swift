@@ -15,6 +15,7 @@ struct RootTabs: View {
     #endif
 
     var body: some View {
+        let (library, catalog) = (container.libraryViewModel, container.catalogViewModel)
         TabView(selection: Binding(
             get: { container.selectedTab.tab }, set: { container.selectedTab.select($0) })
         ) {
@@ -49,7 +50,14 @@ struct RootTabs: View {
             }
         }
         .overlay(alignment: .topLeading) { speechProbeView }
-        .libraryLimitAlert(isPresented: limitReached)
+        .libraryLimitAlert(isPresented: alert({ library.showLimitReached || catalog.showLimitReached }) {
+            if library.showLimitReached { library.showLimitReached = false } else { catalog.showLimitReached = false }
+        })
+        .alert(library.errorTitle, isPresented: alert({ library.showsError }) { library.dismissError() }) {
+            Button("OK") {}
+        } message: {
+            Text(library.errorMessage ?? "")
+        }
         .tint(Color(container.appearance.palette.accent))
         .preferredColorScheme(container.appearance.palette.isDark ? .dark : .light)
         .onOpenURL { url in
@@ -58,19 +66,15 @@ struct RootTabs: View {
         }
     }
 
-    /// "Library is full", for the selected tab's view model (each asks only while its tab is selected).
-    /// On the `TabView`, not in the tab's screen: the return to a tab asks in the very turn the tab is
-    /// selected, and an alert asked for by a screen that is not in the window yet is never presented
-    /// (seen hosted, in the full test run on both simulators).
-    private var limitReached: Binding<Bool> {
-        let (library, catalog) = (container.libraryViewModel, container.catalogViewModel)
-        return Binding(
-            get: { library.showLimitReached || catalog.showLimitReached },
-            set: { shown in
-                guard !shown else { return }
-                if library.showLimitReached { library.showLimitReached = false }
-                if catalog.showLimitReached { catalog.showLimitReached = false }
-            })
+    /// Whether an alert shows: `shown` says so (a view model, only while its tab is selected), and
+    /// `dismiss` runs when the reader closes it, never when it goes because the tab was left.
+    ///
+    /// The alerts are on the `TabView`, not in the tabs' screens: the return to a tab asks in the very
+    /// turn the tab is selected, and an alert asked for by a screen that is not in the window yet is
+    /// never presented (seen hosted, in the full test run on both simulators). One modifier per alert:
+    /// with one for both, whose binding stays true, the second waiting alert never shows.
+    private func alert(_ shown: @escaping () -> Bool, dismiss: @escaping () -> Void) -> Binding<Bool> {
+        Binding(get: shown, set: { if !$0, shown() { dismiss() } })
     }
 
     /// The app's notice (`AppContainer.notice`), over every tab's screen: inside the tab, so it stands

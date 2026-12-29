@@ -601,13 +601,29 @@ struct AppContainerTests {
     }
 
     /// The "Library is full" alert over `tree`'s tabs.
-    private static func limitAlert(_ tree: HostedTree) -> UIAlertController? {
+    private static func limitAlert(_ tree: HostedTree) -> UIAlertController? { alert("Library is full", tree) }
+
+    /// The alert titled `title` over `tree`'s tabs.
+    private static func alert(_ title: String, _ tree: HostedTree) -> UIAlertController? {
         var top = tree.window.rootViewController
         while let next = top?.presentedViewController {
-            if let alert = next as? UIAlertController, alert.title == "Library is full" { return alert }
+            if let alert = next as? UIAlertController, alert.title == title { return alert }
             top = next
         }
         return nil
+    }
+
+    /// What a tap on the one button of the alert titled `title` does: UIKit closes the alert, then runs
+    /// the button's action (SwiftUI's, which writes the binding). A hosted alert takes no
+    /// accessibility activation, so the action is read from the button.
+    private static func tapButton(of title: String, _ tree: HostedTree) async throws {
+        let alert = try #require(Self.alert(title, tree))
+        let button = try #require(alert.actions.first)
+        try #require(alert.actions.count == 1)
+        typealias Handler = @convention(block) (UIAlertAction) -> Void
+        let handler = try #require(button.value(forKey: "handler").map { unsafeBitCast($0 as AnyObject, to: Handler.self) })
+        await withCheckedContinuation { closed in alert.dismiss(animated: true) { closed.resume() } }
+        handler(button)
     }
 
     enum LimitedTab: CaseIterable { case catalog, library }
@@ -651,6 +667,80 @@ struct AppContainerTests {
 
                 await reachTheLimit()
                 #expect(await tree.pump(until: { Self.limitAlert(tree) != nil }, passes: 400), "at the limit again: no alert")
+            }
+        }
+    }
+
+    @Test("on screen: an import that fails just after the Library was left shows no alert over the other tab; the Library selected again shows it with its title and message, once; a later failure shows again", .timeLimit(.minutes(1)), arguments: [AppTab.settings, .words])
+    func hostedErrorUnderAnotherTab(_ other: AppTab) async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let library = container.libraryViewModel
+            @MainActor func fail() async {
+                await library.importBook(fixture("corrupt.epub"), displayName: "corrupt.epub").value
+            }
+            try await HostedTree.host(
+                UIHostingController(rootView: RootTabs(container: container)), size: ReaderListHarness.phone
+            ) { tree in
+                @MainActor func shown(_ tree: HostedTree) -> UIAlertController? { Self.alert("Can't open this book", tree) }
+                await tree.pump(passes: 60)
+                container.selectedTab.select(other)
+                await tree.pump(passes: 60)
+                await fail()
+                let message = try #require(library.errorMessage)
+                #expect(await !tree.pump(until: { shown(tree) != nil }, passes: 200), "the alert shows over another tab")
+
+                container.selectedTab.select(.library)
+                #expect(await tree.pump(until: { shown(tree) != nil }, passes: 400), "the return shows no alert")
+                #expect(shown(tree)?.message == message)
+                library.dismissError() // what the alert's button does
+                #expect(await tree.pump(until: { shown(tree) == nil }, passes: 400), "the alert stays")
+
+                container.selectedTab.select(other)
+                await tree.pump(passes: 60)
+                container.selectedTab.select(.library)
+                #expect(await !tree.pump(until: { shown(tree) != nil }, passes: 100), "the alert shows twice")
+
+                await fail()
+                #expect(await tree.pump(until: { shown(tree) != nil }, passes: 400), "a later failure shows no alert")
+            }
+        }
+    }
+
+    @Test("on screen: an import at the limit and a failed one under another tab: the return shows both alerts, one after the other, in the order they came", .timeLimit(.minutes(1)), arguments: [true, false])
+    func hostedBothAlertsWaiting(limitFirst: Bool) async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            for name in ["en-novel.epub", "short-novel.epub"] { _ = try await imported(name, container) }
+            let library = container.libraryViewModel
+            /// Asks for the imports together: a new one drops the error of one that ended before it.
+            @MainActor func importAll(_ names: String...) async {
+                for task in names.map({ library.importBook(fixture($0), displayName: $0, opensBook: false) }) { await task.value }
+            }
+            try await HostedTree.host(
+                UIHostingController(rootView: RootTabs(container: container)), size: ReaderListHarness.phone
+            ) { tree in
+                await tree.pump(passes: 60)
+                container.selectedTab.select(.settings)
+                await tree.pump(passes: 60)
+                // A full library refuses a broken file at the limit too, so it fails while a place is free.
+                if limitFirst {
+                    await importAll("tiny.epub", "cover-b.epub")
+                    await library.deleteBook(contentKey(try Data(contentsOf: fixture("tiny.epub"))), alsoReadingData: false).value
+                    await importAll("corrupt.epub")
+                } else {
+                    await importAll("corrupt.epub", "tiny.epub", "cover-b.epub")
+                }
+                try #require(library.errorMessage != nil, "precondition: an import failed")
+
+                container.selectedTab.select(.library)
+                let titles = ["Library is full", "Can't open this book"]
+                let (first, second) = limitFirst ? (titles[0], titles[1]) : (titles[1], titles[0])
+                #expect(await tree.pump(until: { Self.alert(first, tree) != nil }, passes: 400), "no first alert")
+                #expect(Self.alert(second, tree) == nil)
+                try await Self.tapButton(of: first, tree)
+                #expect(await tree.pump(until: { Self.alert(second, tree) != nil }, passes: 400), "the second alert was swallowed")
+                #expect(Self.alert(first, tree) == nil)
+                try await Self.tapButton(of: second, tree)
+                #expect(await tree.pump(until: { tree.window.rootViewController?.presentedViewController == nil }, passes: 400), "an alert stays")
             }
         }
     }

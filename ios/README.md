@@ -1073,8 +1073,9 @@ pops the screen. SwiftUI's own disappearances come some hundreds of milliseconds
 the simulator), when the book may already be open in the Library or deleted: they change nothing. A
 reader hides the tab bar, so in practice only "Open in" changes the tab under one.
 
-"Library is full" waits for its tab too: a limit reached under another tab (a catalog download, an
-import) shows nothing there, and the alert comes when the tab is selected again, once.
+The alerts wait for their tab too: "Library is full" (a catalog download, an import), "Can't open this
+book" and "Can't delete this book", asked for under another tab, show nothing there and come when the
+tab is selected again, once; two waiting come one after the other.
 
 ## Open in Mirrolit
 

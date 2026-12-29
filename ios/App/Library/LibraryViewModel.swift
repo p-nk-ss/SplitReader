@@ -16,20 +16,35 @@ final class LibraryViewModel {
     /// The first list has arrived: until then the screen is still loading (neither the empty state
     /// nor the grid), however long that takes.
     private(set) var hasLoaded = false
-    /// An error to show under `errorTitle`; `dismissError` clears it.
+    /// The last error, shown under `errorTitle` while `showsError`; `dismissError` clears it.
     private(set) var errorMessage: String?
     /// What failed: "Can't open this book" (an import, the file picker) or "Can't delete this book".
     private(set) var errorTitle = LibraryViewModel.openFailedTitle
-    /// The free tier is full: the "Library is full" alert, asked for only while the Library is the
-    /// selected tab. Asked for under another tab, SwiftUI presents nothing, then or on the return, and as
-    /// the value stays true no later limit does either. So a limit reached there waits for the return.
-    /// `RootTabs` shows the alert and resets it on dismiss.
+
+    /// The alerts the Library asks for (`RootTabs` shows them and dismisses them).
+    private enum Alert { case limit, error }
+    /// The alerts asked for and not dismissed yet, the oldest first.
+    private var waitingAlerts: [Alert] = []
+    /// The one alert to show now: the oldest, and only while the Library is the selected tab. An alert
+    /// asked for under another tab is drawn over that tab and lost, or not presented and stuck, so it
+    /// waits for the return; with two waiting, the second shows once the first is dismissed.
+    private var currentAlert: Alert? { tabs.isSelected(.library) ? waitingAlerts.first : nil }
+    /// The free tier is full: the "Library is full" alert shows. False dismisses it.
     var showLimitReached: Bool {
-        get { limitReached && tabs.isSelected(.library) }
-        set { limitReached = newValue }
+        get { currentAlert == .limit }
+        set { setAlert(.limit, newValue) }
     }
-    /// The limit was reached and the reader has not dismissed the alert yet.
-    private var limitReached = false
+    /// The alert with `errorTitle` and `errorMessage` shows.
+    var showsError: Bool { currentAlert == .error }
+
+    private func setAlert(_ alert: Alert, _ asked: Bool) {
+        if !asked {
+            waitingAlerts.removeAll { $0 == alert }
+        } else if !waitingAlerts.contains(alert) {
+            waitingAlerts.append(alert)
+        }
+    }
+
     /// The book the reader opens (navigation); the screen clears it on the way back, and leaving the
     /// tab clears it (`SelectedTab`).
     var openedBook: String?
@@ -169,7 +184,7 @@ final class LibraryViewModel {
         runningImports += 1
         importRequests += 1
         let request = importRequests
-        errorMessage = nil
+        dismissError()
         let previous = lastImport
         let task = Task {
             defer {
@@ -203,7 +218,7 @@ final class LibraryViewModel {
                     notice.showInLibrary(books.first { $0.uri == uri }?.title ?? displayName)
                 }
             case .limitReached:
-                limitReached = true
+                showLimitReached = true
             case .failed(let message):
                 showError(Self.openFailedTitle, message)
             }
@@ -275,12 +290,14 @@ final class LibraryViewModel {
     }
 
     func dismissError() {
+        setAlert(.error, false)
         errorMessage = nil
     }
 
     private func showError(_ title: String, _ message: String) {
         errorTitle = title
         errorMessage = message
+        setAlert(.error, true)
     }
 
     /// Records `error` as a non-fatal, unless it is a cancellation.
