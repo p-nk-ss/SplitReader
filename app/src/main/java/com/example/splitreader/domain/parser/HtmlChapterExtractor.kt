@@ -220,7 +220,7 @@ object HtmlChapterExtractor {
                     isQuote[i] = texts[i] != null && tag == "p" && looksLikeEpigraph(el)
                 }
             }
-            if (texts[i] != null) quotes.noteRead(el, i)
+            if (after && texts[i] != null) quotes.noteRead(el, i)
         }
         val merge = mergeDropCaps(elements, texts) { j ->
             j == headingIdx || elements[j].tagName().let { (it == "blockquote" && j > headingIdx) || (it == "tr" && texts[j] != null) }
@@ -297,7 +297,8 @@ object HtmlChapterExtractor {
      * The blockquotes after the heading, each text read once. A blockquote is read by its paragraphs,
      * those of the blockquotes inside it included, or whole when no paragraph in it has text; so a
      * blockquote without paragraphs inside one that has some is still read, in its own place. What
-     * stands in a block that is itself read (an item, a paragraph, a quote read whole) is read there.
+     * stands in a block of the chapter that is read with it (an item, a paragraph, a quote read whole)
+     * is read there.
      * Elements are asked about in document order: what is around one is decided before it.
      */
     private class Quotes {
@@ -342,7 +343,8 @@ object HtmlChapterExtractor {
 
         /** The element around [el] whose text [el]'s is part of, by its index. */
         private fun readWith(el: Element): Int? {
-            var inList = false // of an item further out, which leaves its lists to themselves (itemOwnText)
+            // An item leaves out the lists in it (itemOwnText): one around [el], or one that is in [el].
+            var inList = el.select("ul, ol, dl").any { it.text().isNotBlank() }
             var around = el.parent()
             while (around != null) {
                 val tag = around.tagName()

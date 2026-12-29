@@ -1028,4 +1028,22 @@ class HtmlChapterExtractorTest {
             assertEquals(quote, listOf("a.png" to 0), r.imageRefs.map { it.src to it.anchorParagraph })
         }
     }
+
+    @Test
+    fun `a quote with a list in an item is read by itself, the item leaves lists out`() {
+        assertEquals(
+            emptyList<String>() to listOf("a", "b c", "d"),
+            epigraphAndMain("<h2>T</h2><ul><li>a<blockquote><ul><li>b</li><li>c</li></ul></blockquote></li></ul><p>d</p>"),
+        )
+        assertEquals(
+            emptyList<String>() to listOf("a", "b c"),
+            epigraphAndMain("<h2>T</h2><dl><dt>a</dt><dd><blockquote><dl><dt>b</dt><dd>c</dd></dl></blockquote></dd></dl>"),
+        )
+    }
+
+    @Test
+    fun `a quote after the heading is not left to an item that began before it`() {
+        val r = HtmlChapterExtractor.parse("<body><p>lead-in</p><ul><li>a<h2>T</h2><blockquote>q</blockquote></li></ul><p>one</p></body>")
+        assertEquals(listOf("q") to listOf("one"), r.epigraphParagraphs to r.mainParagraphs)
+    }
 }
