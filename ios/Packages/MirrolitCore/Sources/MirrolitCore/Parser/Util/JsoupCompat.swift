@@ -563,6 +563,30 @@ enum JsoupCompat {
         return result
     }
 
+    /// `NodeTraversor.traverse`: `head` on the way down and `tail` on the way up of every node of `root`'s
+    /// subtree, itself too, in document order (an explicit stack, no recursion). The tree must stay as it is.
+    static func traverse(_ root: Node, head: (Node) throws -> Void, tail: (Node) throws -> Void) rethrows {
+        try filter(root, head: { try head($0); return true }, tail: tail)
+    }
+
+    /// `NodeTraversor.filter` with CONTINUE (`head` returns true) and SKIP_ENTIRELY (false: neither what
+    /// is in the node nor its tail).
+    static func filter(_ root: Node, head: (Node) throws -> Bool, tail: (Node) throws -> Void) rethrows {
+        guard try head(root) else { return }
+        var stack: [(node: Node, children: [Node], next: Int)] = [(root, root.getChildNodes(), 0)]
+        while let top = stack.last {
+            if top.next < top.children.count {
+                stack[stack.count - 1].next += 1
+                let child = top.children[top.next]
+                guard try head(child) else { continue }
+                if child is Element { stack.append((child, child.getChildNodes(), 0)) } else { try tail(child) }
+            } else {
+                stack.removeLast()
+                try tail(top.node)
+            }
+        }
+    }
+
     /// `Element.classNames()`: the class attribute, Java-trimmed, split on `\s+`, without blanks or
     /// duplicates.
     static func classNames(_ el: Element) -> [String] {
@@ -672,6 +696,8 @@ enum JsoupCompat {
         let tag: String
         let namespace: JsoupNamespace
         let isBlock: Bool
+        /// `Tag.formatAsBlock()`; true of a tag Jsoup does not know.
+        let formatAsBlock: Bool
         let preserveDistance: Int
 
         init(_ tag: String, namespace: JsoupNamespace, parentPreserveDistance: Int?) {
@@ -679,6 +705,7 @@ enum JsoupCompat {
             self.namespace = namespace
             let t = JsoupCompat.tag(tag, namespace)
             isBlock = t.isBlock
+            formatAsBlock = t.formatAsBlock
             preserveDistance = t.preserveWhitespace ? 0 : parentPreserveDistance.map { $0 == Int.max ? Int.max : $0 + 1 } ?? Int.max
         }
 
@@ -742,7 +769,7 @@ enum JsoupCompat {
     }
 
     /// `StringUtil.appendNormalisedWhitespace`.
-    private static func appendNormalisedWhitespace(_ accum: inout String.UnicodeScalarView, _ string: String, stripLeading: Bool) {
+    static func appendNormalisedWhitespace(_ accum: inout String.UnicodeScalarView, _ string: String, stripLeading: Bool) {
         var lastWasWhite = false
         var reachedNonWhite = false
         for c in string.unicodeScalars {
@@ -771,8 +798,11 @@ enum JsoupCompat {
         c.value == 0x200B || c.value == 0xAD
     }
 
+    /// Whether `text()` reads `c` as a space or leaves it out (where blanks are not preserved).
+    static func isLeftOutOfText(_ c: Unicode.Scalar) -> Bool { isActuallyWhitespace(c) || isInvisibleChar(c) }
+
     /// `TextNode.lastCharIsWhitespace`: the last character is a plain space.
-    private static func lastCharIsWhitespace(_ accum: String.UnicodeScalarView) -> Bool {
+    static func lastCharIsWhitespace(_ accum: String.UnicodeScalarView) -> Bool {
         accum.last == " "
     }
 
