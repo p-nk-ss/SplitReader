@@ -234,4 +234,18 @@ class Fb2ParserOwnedFilesTest {
         assertFalse("no picture from a failed first import", imageFile(uri).exists())
         assertEquals("no temp files left", emptyList<File>(), tempFilesOf(uri))
     }
+
+    @Test
+    fun `a book of pictures alone opens when one can be read, and not otherwise`() = runTest {
+        fun book(binary: String) = bookFile("<FictionBook><body><section><image l:href=\"#img1\"/></section></body>$binary</FictionBook>")
+        val chapter = Fb2Parser().parse(book("<binary id=\"img1\">$newImage</binary>"), context).chapters.single()
+        assertEquals("Chapter 1", chapter.title)
+        assertEquals(1, chapter.images.size)
+        try {
+            Fb2Parser().parse(book(""), context)
+            fail("nothing to show")
+        } catch (e: IllegalStateException) {
+            assertEquals("No chapters found in fb2 file", e.message)
+        }
+    }
 }

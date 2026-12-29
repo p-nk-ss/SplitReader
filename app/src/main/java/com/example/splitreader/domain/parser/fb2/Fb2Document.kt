@@ -14,7 +14,7 @@ data class Fb2Document(
 data class Fb2ChapterData(
     val index: Int,
     val title: String,
-    val paragraphs: List<String>,        // epigraph paragraphs first, then body
-    val epigraphCount: Int,
+    val paragraphs: List<String>,
+    val epigraphCount: Int,              // the epigraph paragraphs before the first other text
     val imageRefs: List<Pair<Int, String>>,  // (final anchor into paragraphs, binary id)
 )

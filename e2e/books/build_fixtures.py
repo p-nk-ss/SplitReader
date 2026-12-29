@@ -838,6 +838,58 @@ def build_quotes_epub(out_dir: str) -> str:
     return name
 
 
+def _write_fb2(path: str, title: str, bodies: str) -> None:
+    """An FB2 with two binaries, #red and #blue."""
+    import base64
+    red, blue = (base64.b64encode(p).decode("ascii") for p in (PNG_1X1_RED, PNG_1X1_BLUE))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">'
+            '<description><title-info><author><first-name>Test</first-name><last-name>Author</last-name></author>'
+            f'<book-title>{title}</book-title></title-info></description>{bodies}'
+            f'<binary id="red" content-type="image/png">{red}</binary>'
+            f'<binary id="blue" content-type="image/png">{blue}</binary></FictionBook>\n')
+
+
+def build_every_text_fb2(out_dir: str) -> str:
+    """F-FB2-TEXT: texts and pictures that stand where a chapter's paragraphs do not: a part's epigraph
+    and picture, plates and tables in sections of their own, author's lines, table rows, a section's
+    annotation. The chapters are "One", "Two", the part with an introduction of its own and what is
+    inside it, and the notes; none of the rest makes one."""
+    river = RIVER_PARAGRAPHS
+    t = "<title><p>{}</p></title>".format
+    red, blue = '<image l:href="#red"/>', '<image l:href="#blue"/>'
+    body = (
+        "<body><epigraph><p>The book's epigraph.</p><text-author>Its author</text-author></epigraph>"
+        f"<section>{t('Frontispiece')}{blue}</section>"
+        f"<section>{t('Part One')}<epigraph><p>The part's epigraph.</p></epigraph>{red}"
+        f"<section>{t('One')}<epigraph><p>The chapter's epigraph.</p></epigraph><annotation><p>What the chapter is about.</p></annotation>"
+        f"<p>{river[0]}</p><cite><p>All is well.</p><text-author>Your brother</text-author></cite>"
+        "<poem><stanza><v>The river does not wait,</v><v>nor does the spring.</v></stanza><text-author>A poet</text-author></poem>"
+        f"<p>{river[1]}</p></section>"
+        f"<section>{t('A Table')}<table><tr><th>Year</th><th>Level</th></tr><tr><td>1812</td><td>7</td></tr>"
+        f"<tr><td>1813</td><td> </td><td>low {red}</td></tr></table></section>"
+        f"<section>{t('Two')}<table><tr><td>Before</td><td><p>A paragraph in a cell.</p></td><td>after</td></tr></table><p>{river[2]}</p></section>"
+        "</section>"
+        f"<section>{t('Part Two')}<epigraph><p>It has a text of its own.</p></epigraph><p>An introduction.</p>"
+        f"<section>{t('Three')}<p>{river[0]}</p></section></section>"
+        f"<section>{t('Endpiece')}{blue}</section></body>"
+        f"<body name=\"notes\">{t('Notes')}<section id=\"n1\">{t('1')}<p>The first note.</p></section>"
+        f"<section id=\"n2\">{t('2')}<table><tr><td>A note</td><td>in a table</td></tr></table></section></body>"
+    )
+    _write_fb2(os.path.join(out_dir, "every-text.fb2"), "Every Text in Its Place", body)
+    return "every-text.fb2"
+
+
+def build_pictures_only_fb2(out_dir: str) -> str:
+    """F-PICS (FB2): sections of pictures alone: one chapter."""
+    _write_fb2(os.path.join(out_dir, "pictures-only.fb2"), "Two Plates",
+               '<body><section><title><p>The First</p></title><image l:href="#red"/></section>'
+               '<section><image l:href="#blue"/></section></body>')
+    return "pictures-only.fb2"
+
+
 def _encryption_xml(entries: list[tuple[str, str]]) -> bytes:
     """META-INF/encryption.xml listing (archive path, algorithm)."""
     data = "".join(
@@ -1364,6 +1416,8 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_short_header(out_dir))
     built.append(build_corrupt_epub(out_dir))
     built.append(build_full_features_fb2(out_dir))
+    built.append(build_every_text_fb2(out_dir))
+    built.append(build_pictures_only_fb2(out_dir))
     built.append(build_full_features_xml(out_dir))
     built.append(build_no_chapters_fb2(out_dir))
     built.append(build_russian_1251_fb2(out_dir))

@@ -51,8 +51,9 @@ class Fb2Parser internal constructor(
             ?: throw IllegalStateException("Cannot open file stream")
         try {
             val doc = inputStream.use { readDocument(it, context, filePath, bookHash, staged) }
-            if (doc.chapters.isEmpty()) throw IllegalStateException("No chapters found in fb2 file")
             val book = assembleBook(doc, filePath)
+            // The one chapter of a book of pictures has nothing to show when none could be read.
+            if (book.chapters.all { it.paragraphs.isEmpty() && it.images.isEmpty() }) throw IllegalStateException("No chapters found in fb2 file")
             val committed = staged.commit(book)
             staged.reportLost(crashReporter, "an FB2")
             return committed

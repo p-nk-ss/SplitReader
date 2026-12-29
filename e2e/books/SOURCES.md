@@ -65,6 +65,8 @@ point).
 | `corrupt.epub` | 68 | `7872b98743fa0c180b527523f73538a88121f2e30b122eb4f9f85e46d3b74ea8` | — | n/a (truncated/broken zip) | F-CORRUPT-EPUB (J-LIB-03) |
 | `full-features.fb2` | 9340 | `690ad5060f48c6e9313d42001e5a4d627270ede36d6bedff30ffbf42f9006ff3` | The Complete Letters | "The letter arrived on a grey morning, long after…" | F-FB2 (J-LIB-01/05, J-RDR-08) |
 | `full-features.xml` | 9340 | `690ad5060f48c6e9313d42001e5a4d627270ede36d6bedff30ffbf42f9006ff3` | The Complete Letters | "The letter arrived on a grey morning, long after…" | F-FB2-XML (J-LIB-18, PRS-015) |
+| `every-text.fb2` | 2745 | `d0a977830e2e29565652646e843e2be23c65a70b305b1d18513918353cd480f9` | Every Text in Its Place | "The book's epigraph."; a part's epigraph and picture, plates and tables in sections of their own, author's lines, a section's annotation | parser golden only |
+| `pictures-only.fb2` | 733 | `c6d4136caf99667878a45094604ee1941f41254c1453e66837471849c7ac426e` | Two Plates | (two pictures and one title, no text) | parser golden only |
 | `no-chapters.fb2` | 487 | `c61f3d52e7ffcfc0d3f789bdafab9fd72fa9e4db3752b8c8a89c58123892e688` | No Qualifying Chapters | (sections exist, none has a paragraph) | F-FB2-NOCH (J-LIB-03) |
 | `russian-1251.fb2` | 611 | `f4cc6881583da3f367a9b5a4accb85dc08d95245717e4d7e14418dfce0d5de4b` | Ветер над рекой | "В тот вечер над городом долго висел тёплый туман…" | F-FB2-1251 (J-LIB-05) |
 | `corrupt.fb2` | 120 | `281175d43e0e900b45073774e03b65af01cfceb27c16ae4205898a95e98905a5` | — | n/a (cut off mid-tag, no closing tags) | F-CORRUPT-FB2 (J-LIB-03) |
