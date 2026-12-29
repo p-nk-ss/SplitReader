@@ -113,6 +113,59 @@ struct BergamotModelStoreLeftoverTests {
         }
     }
 
+    /// The folder's own marker and stamp are readable; something inside it is not: a folder whose
+    /// entries can be listed but not looked at (0o400), and one that cannot even be listed (0).
+    @Test("a date that cannot be read keeps the folder", arguments: [0o400, 0])
+    func unreadableDate(_ permissions: Int) async throws {
+        try await withTempDir { root in
+            let s = Base.store(root, Base.fetcher())
+            let dir = try plant(root, "en-ru", unfinished, days: 30)
+            let inner = try plant(dir, "inner", ["file": "x"], days: 30)
+            try setAge(dir, days: 30)
+            try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: inner.path)
+            defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: inner.path) }
+            #expect(throws: (any Error).self) { try fm.attributesOfItem(atPath: inner.path + "/file") }
+            await s.removeLeftovers(now: now)
+            #expect(exists(dir.appendingPathComponent(Self.part)))
+            #expect(exists(dir.appendingPathComponent(BergamotModelStore.stamp)))
+        }
+    }
+
+    /// The stamp says whose files these are, so the 7-day rule applies: `ensure` would resume them.
+    @Test("another version's marker beside a current stamp is an unfinished download of this version",
+          arguments: [(6.0, false), (8.0, true)])
+    func otherMarkerCurrentStamp(days: Double, removed: Bool) async throws {
+        try await withTempDir { root in
+            let s = Base.store(root, Base.fetcher())
+            var files = unfinished
+            files[BergamotModelStore.marker] = "0"
+            let dir = try plant(root, "en-ru", files, days: days)
+            await s.removeLeftovers(now: now)
+            #expect(exists(dir.appendingPathComponent(Self.part)) == !removed)
+        }
+    }
+
+    @Test("a link inside a pair's folder goes with it; its target stays, and its dates do not count")
+    func linkInside() async throws {
+        try await withTempDir { tmp in
+            let root = tmp.appendingPathComponent("bergamot", isDirectory: true)
+            let s = Base.store(root, Base.fetcher())
+            let target = try plant(tmp, "elsewhere", ["fresh": "x"], days: 1)
+            let dir = try plant(root, "en-ru", unfinished, days: 30)
+            let link = dir.appendingPathComponent("link")
+            try fm.createSymbolicLink(at: link, withDestinationURL: target)
+            // The link's own date, not its target's.
+            let old = timeval(tv_sec: Int(now.timeIntervalSince1970 - 30 * Self.day), tv_usec: 0)
+            try #require(lutimes(link.path, [old, old]) == 0)
+            try setAge(dir, days: 30)
+
+            await s.removeLeftovers(now: now)
+
+            #expect(!exists(dir), "the target's change yesterday is not the folder's")
+            #expect(exists(target.appendingPathComponent("fresh")))
+        }
+    }
+
     @Test("a name the store did not make stays, and so does what a link points to")
     func foreignNames() async throws {
         try await withTempDir { tmp in

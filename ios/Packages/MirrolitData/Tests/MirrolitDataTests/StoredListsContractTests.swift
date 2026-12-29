@@ -364,6 +364,30 @@ struct SavedWordContractTests {
         }
     }
 
+    /// What the rule does with letters whose other case or spelling is not one letter for one: pinned as
+    /// it is (Foundation's folding, no locale), not chosen.
+    @Test("search with sharp s, the Turkish dotted I and the fi ligature", arguments: PortAdapter.allCases)
+    func searchSpecialLetters(_ adapter: PortAdapter) async throws {
+        try await withPorts(adapter, .alone) { (p: Ports) async throws in
+            for (i, text) in ["stra\u{DF}e", "strasse", "\u{130}zmir", "izmir", "\u{FB01}n", "fin"].enumerated() {
+                _ = try await p.words.insertIfAbsent(word(text, savedAt: Int64(10 - i)))
+            }
+            func found(_ query: String) async -> Set<String> { Set(await current(p.words.search(query)).map(\.word)) }
+            // Sharp s is "ss", whole: one "s" does not reach into it.
+            #expect(await found("STRASS") == ["stra\u{DF}e", "strasse"])
+            #expect(await found("stra\u{DF}") == ["stra\u{DF}e", "strasse"])
+            #expect(await found("stras") == ["strasse"])
+            // The dotted capital I is not the plain i's other case; as a query it finds both.
+            #expect(await found("i") == ["izmir"])
+            #expect(await found("I") == ["izmir"])
+            #expect(await found("\u{130}") == ["\u{130}zmir", "izmir"])
+            // The ligature is "fi", whole.
+            #expect(await found("FI") == ["\u{FB01}n", "fin"])
+            #expect(await found("\u{FB01}") == ["\u{FB01}n", "fin"])
+            #expect(await found("f") == ["fin"])
+        }
+    }
+
     @Test("updateNote changes the note; delete removes the row; a missing row is neither", arguments: PortAdapter.allCases)
     func noteAndDelete(_ adapter: PortAdapter) async throws {
         try await withPorts(adapter, .alone) { (p: Ports) async throws in

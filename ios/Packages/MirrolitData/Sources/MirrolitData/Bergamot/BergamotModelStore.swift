@@ -318,7 +318,9 @@ public final class BergamotModelStore: OfflineModelStore {
     /// download running or queued for the pair keeps its folder and is not waited for. Never touched:
     /// an installed pack, a folder whose marker, stamp or dates cannot be read (before the device's
     /// first unlock an installed pack looks so), a name the store does not give, a file, a link. A
-    /// removal that fails is left for the next start.
+    /// removal that fails is left for the next start. The age trusts the device's clock, and an
+    /// `ensure` arriving in the instant before the removal starts from 0; both can lose only an
+    /// unfinished download, never a pack.
     public func removeLeftovers(now: Date) async {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: rootDir.path)) ?? []
         for pair in names.sorted().compactMap(Self.pair(named:)) {
