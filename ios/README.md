@@ -18,7 +18,7 @@ ios/
 │   ├── Translation/         # TranslationComposition (Offline HQ for the app), background work for downloads
 │   └── Resources/OFL.txt    # the fonts' licence
 ├── AppTests/                # MirrolitTests: hosted unit tests of the view models and the reader list, fakes in Support/
-├── AppUITests/              # MirrolitUITests: the Library, Reader and Catalog smoke tests (9 tests)
+├── AppUITests/              # MirrolitUITests: 10 smoke tests, one journey per class and file; what they share in Support/
 ├── Packages/
 │   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/);
 │   │                        #   also MirrolitCoreTestSupport, the fakes of Core's ports every test target links
@@ -101,23 +101,24 @@ macOS (`#if canImport(BergamotKit)`).
 | BergamotKit tests | see `ios/tools/bergamot/README.md` |
 | App build | `xcodebuild -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build build` |
 | App unit tests (`MirrolitTests`, view models over fakes and the real container over temp folders) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme Mirrolit -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
-| Library smoke test (`MirrolitUITests`, about a minute; repeat with `name=iPad Pro 11-inch (M5)`) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
-| Reader smoke test (`ReaderSmokeUITests`, a few minutes; repeat with `name=iPad Pro 11-inch (M5)`; without `TEST_RUNNER_BERGAMOT_PACKS` its `testTranslation`, `testTranslators`, `testWordPopup`, `testSavedWords` and `testReadAloud` are skipped) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
-| Translation smoke test (`ReaderSmokeUITests.testTranslation`: the real en→de model from the local packs, no network; needs `fetch-pack.sh en de`; repeat on the iPad. It does not prove the cache after a restart: that is `OfflineHQEndToEndTests` above and the repository unit tests) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslation` |
-| Translators smoke test (`ReaderSmokeUITests.testTranslators`: every engine but Offline HQ canned by `-debugTranslators`, the real en→de pack for Offline HQ, no network, no Keychain; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testTranslators` |
-| Bookmarks smoke test (`ReaderSmokeUITests.testBookmarks`, a few minutes, no packs; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testBookmarks` |
-| Almanac smoke test (`ReaderSmokeUITests.testAlmanac`, about two minutes, no packs, `-debugSessionHeadStart 300`; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testAlmanac` |
-| Catalog smoke test (`CatalogSmokeUITests`, about two minutes, no network: `-debugCatalog` over the committed fixtures; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/CatalogSmokeUITests` |
-| Saved words smoke test (`ReaderSmokeUITests.testSavedWords`, about a minute; the real en→de pack, skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testSavedWords` |
-| Read-aloud smoke test (`ReaderSmokeUITests.testReadAloud`, about a minute and a half; the real en→de pack and `-debugSpeech`, silent; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests/testReadAloud` |
-| Every UI smoke test with translation (the whole UI target, 10 tests, the packs given; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
+| Library smoke test (`LibrarySmokeUITests`, about a minute; repeat with `name=iPad Pro 11-inch (M5)`) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/LibrarySmokeUITests` |
+| Reader smoke test (`ReaderSmokeUITests`, about four minutes, no packs; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReaderSmokeUITests` |
+| Translation smoke test (`TranslationSmokeUITests.testTranslation`, about four and a half minutes: the real en→de model from the local packs, no network; needs `fetch-pack.sh en de`; repeat on the iPad. It does not prove the cache after a restart: that is `OfflineHQEndToEndTests` above and the repository unit tests) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/TranslationSmokeUITests/testTranslation` |
+| Translators smoke test (`TranslatorsSmokeUITests.testTranslators`, about three minutes: every engine but Offline HQ canned by `-debugTranslators`, the real en→de pack for Offline HQ, no network, no Keychain; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/TranslatorsSmokeUITests/testTranslators` |
+| Word popup smoke test (`WordPopupSmokeUITests.testWordPopup`, about two and a half minutes; the real en→de pack, skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/WordPopupSmokeUITests/testWordPopup` |
+| Bookmarks smoke test (`BookmarksSmokeUITests.testBookmarks`, about three minutes, no packs; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/BookmarksSmokeUITests/testBookmarks` |
+| Almanac smoke test (`AlmanacSmokeUITests.testAlmanac`, under a minute, no packs, `-debugSessionHeadStart 300`; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/AlmanacSmokeUITests/testAlmanac` |
+| Catalog smoke test (`CatalogSmokeUITests`, about a minute, no network: `-debugCatalog` over the committed fixtures; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/CatalogSmokeUITests` |
+| Saved words smoke test (`SavedWordsSmokeUITests.testSavedWords`, under a minute; the real en→de pack, skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/SavedWordsSmokeUITests/testSavedWords` |
+| Read-aloud smoke test (`ReadAloudSmokeUITests.testReadAloud`, about a minute; the real en→de pack and `-debugSpeech`, silent; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReadAloudSmokeUITests/testReadAloud` |
+| Every UI smoke test with translation (the whole UI target, 10 tests, about 21 minutes on each device, the packs given: without them `testTranslation`, `testTranslators`, `testWordPopup`, `testSavedWords` and `testReadAloud` are skipped; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters, Display and Bookmarks sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
 `swift test` runs MirrolitData's tests on macOS without the Bergamot ones (BergamotKit has iOS
 slices only); the simulator run with `xcodebuild` includes them. Both need
 `ios/tools/bergamot/build.sh` to have run once. The `Mirrolit` scheme tests only `MirrolitTests`;
-the smoke test has its own scheme, `MirrolitUITests`. Simulators are named, never "generic": the
+the smoke tests have their own scheme, `MirrolitUITests`. Simulators are named, never "generic": the
 BergamotKit simulator slice is arm64 only, so an x86_64 build does not link. Any installed iOS 26.5 simulator works
 (`xcrun simctl list devices available`). Build output goes to `ios/build` (gitignored).
 
@@ -126,6 +127,13 @@ ZIPFoundation as dynamic frameworks in `Mirrolit.app/Frameworks`, because the ap
 both link products of the MirrolitCore package (`MirrolitCore`, and `MirrolitCoreTestSupport` for the
 tests); the test bundle links the app's one copy and holds none of its own. A Release build is
 unchanged: MirrolitCore is linked statically and the test-support library is not in the app.
+
+**The UI tests' files.** `AppUITests/<Journey>SmokeUITests.swift` holds one class with one test. What
+two or more journeys use is in `AppUITests/Support/`: `SmokeTestCase` (the launch, the packs, the
+Library's cards, fixtures, screenshots) and its subclass `ReaderSmokeTestCase` for the journeys that
+open the reader, with their helpers as extensions in a file each by what they drive. Neither base
+class has a test. A path in `-only-testing:` that names nothing runs no test and still succeeds:
+check the count.
 
 ### Fakes and contract tests
 
@@ -378,7 +386,7 @@ inside the list's 300 ms report delay. `ReaderSmokeUITests.withoutIdleWait` swap
 private `XCUIApplicationProcess` methods `waitForQuiescenceIncludingAnimationsIdle:` and
 `waitForQuiescenceIncludingAnimationsIdle:isPreEvent:` for no-ops around a few gestures (restored
 after them and at teardown). If an Xcode release renames them, nothing is swapped and the
-fling-stopping-tap step fails ("the tap landed while the list still moved"); find the new names in
+fling-stopping-tap step fails ("the list still moved just before the tap"); find the new names in
 the runner's `XCTest` framework and update the two selectors.
 
 ## Reading with translation
@@ -411,7 +419,7 @@ turn, and while a finger is on the list it waits until the finger lifts or the s
 reading position, progress and "finished" are never changed by translation. The design decision and
 what was measured: `Spikes/ReaderSpike/FINDINGS.md`, "Rest anchor — outcome".
 
-**Smoke test.** `ReaderSmokeUITests.testTranslation` (command above) opens `en-novel.epub` with the
+**Smoke test.** `TranslationSmokeUITests.testTranslation` (command above) opens `en-novel.epub` with the
 real en→de pack served from `ios/tools/bergamot/packs` (`-debugPacks`, `-debugTarget de`): the pill,
 the first translation, the paragraph on top unmoved at open, at rest and under slow drags while
 translations arrive (in the places the test reaches: a masthead or most of the top row on screen —
@@ -502,16 +510,16 @@ strip under the top bar says so, and the language picker's TO strip names the en
 out until known); the translator picker keeps the chosen one selected. Settings has the same picker (the translator row), the Offline HQ
 packs with Delete, and the translation cache's count with Clear.
 
-**Smoke test.** `ReaderSmokeUITests.testTranslators` (command above; on the iPhone and the iPad; skipped
+**Smoke test.** `TranslatorsSmokeUITests.testTranslators` (command above; on the iPhone and the iPad; skipped
 without `TEST_RUNNER_BERGAMOT_PACKS`) launches with `-debugTranslators`, so no engine reaches the
 network or Apple's framework and no key reaches the Keychain (debug launch arguments, below).
 Offline HQ is real, from the local pack, served with `-debugPackDelay 5` so its download lasts long
 enough to be seen. It checks: the picker from the top bar (both sections, System
-listed, Offline HQ selected, the bars kept); Quick Translate's canned text with the place unmoved;
+listed, Offline HQ selected); Quick Translate's canned text with the place unmoved;
 DeepL with the key `bad` (both sheets close, the key is never an element's value or label, the
-persistent failure; its pill shows the bars and the card, which are still there 5 s later), then Switch translator → the pencil → `good-key:fx` (DeepL's text, "KEY
+persistent failure; its pill shows the bars and the card), then Switch translator → the pencil → `good-key:fx` (DeepL's text, "KEY
 CONFIGURED", the usage line, no key text in the reopened picker); Clear (Offline HQ's own text again,
-no strip); System's needs-download card (still there with the bars 5 s later) and Download (System's text with no second tap); Settings
+no strip); System's needs-download card and Download (System's text with no second tap); Settings
 (the translator row, the en→de pack, the cache count, Clear → 0 after a tab switch, Delete the pack,
 "Preparing translation…" in the reader and the translation back, Settings still live); and a key
 saved in Settings gone after a relaunch that keeps the data (the keys are in memory only).
@@ -603,14 +611,13 @@ translation is hidden still selects a word and looks it up. The bubble's Retry a
 the reader's recovery are iOS's (the user's answers of 2026-12-19). In Chinese and Japanese a press
 selects one word (Android selects the whole run between spaces, punctuation included).
 
-**Smoke test.** `ReaderSmokeUITests.testWordPopup` (on the iPhone and the iPad; the real en→de pack,
+**Smoke test.** `WordPopupSmokeUITests.testWordPopup` (on the iPhone and the iPad; the real en→de pack,
 `-debugTranslators`; skipped without `TEST_RUNNER_BERGAMOT_PACKS`): a 0.8 s press opens the bubble
 ("WORD", a word of the paragraph, its translation, both handles, the place unchanged); a tap and a
 long press on the bubble keep it and the bars; Close; a quick drag scrolls and opens nothing; a tap
 on the list closes the bubble with the bars shown and hidden, and the next tap toggles them; a long
 press on the footer or the top bar over text opens nothing, a tap on the footer leaves the bars,
-and a drag that starts on the top bar does not scroll; the bars stay while the bubble is open and
-hide 3.5 s after it closed; the end handle dragged along the line ("SENTENCE", a longer text, a new
+and a drag that starts on the top bar does not scroll; the end handle dragged along the line ("SENTENCE", a longer text, a new
 translation, no scroll), then a tap and a still press on it (the selection and the bubble
 unchanged); Display and the translator picker close the bubble; Quick Translate's canned answer for
 a new press; "Word highlight on tap" in Display, on, absent from Settings, off (a press opens
@@ -664,9 +671,9 @@ plain `List` for it, drawn as the sheet was. VoiceOver keeps the × as "Remove";
 the Actions rotor shows is a device check). No labels, no
 bookmark list outside the reader (Android has none).
 
-**Smoke test.** `ReaderSmokeUITests.testBookmarks` (on the iPhone and the iPad, no packs):
+**Smoke test.** `BookmarksSmokeUITests.testBookmarks` (on the iPhone and the iPad, no packs):
 a book never read is not bookmarked and its sheet is empty; the toggle adds (0,0) and the row's
-caption and preview; the sheet open for 5 s and closed with the bars still shown; a second bookmark
+caption and preview; the sheet closed with the bars still shown; a second bookmark
 in chapter 3 listed below; a rotation with the sheet open keeps the rows and the toggle; a jump from
 chapter 2 to it (the paragraph on top, the button filled); a word bubble closed by opening the
 sheet, the × removing one bookmark; after a relaunch the button filled before the sheet opens and
@@ -739,7 +746,7 @@ neutrals, as the list.
 16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons, and since 2026-12-23 the label of every system prominent button — Library's "Open book" and "Continue reading", Catalog's "Retry"s — through `prominentButton(_:)`) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper; the system's white label read 2.6:1 on Night). The user's answers of 2026-12-19 and 2026-12-23.
 17. No stored-data stream ends by itself (Android's flow would stay ended after a failed read): the Words tab's observations, and since 2026-12-25 every one — the library list, the bookmarks, the reading sessions, every saved-word stream and the cache count — is observed again in `MirrolitData` after a failed read: 2 s, doubled after each restart that delivered nothing, at most 60 s, back to 2 s after any read that succeeds (also one whose list equals the last and is not delivered); one report per outage; a list equal to the last one is not delivered. A stream that has not answered yet is "still loading", never "empty". The user's answers of 2026-12-19 and 2026-12-25. Accepted with it (2026-12-25): the Library list, the bookmarks and Settings' cache count heal after a failed read (they went stale until a relaunch, the reader's return or the tab's next appearance); the Almanac and the Library summary show loading, not the empty card, when a read fails before the first list, restart after 2–60 s (was a constant 2 s) and report once per outage (was once every 2 s); Words keeps the same policy, now made in Data, and its observations still do not run while the tab is hidden; a database that never reads keeps the screens loading.
 
-**Smoke test.** `ReaderSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
+**Smoke test.** `SavedWordsSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
 pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`): the five tabs in order and the empty Words
 tab; Save in a word's bubble ("Saved to dictionary", the bubble stays), Save again ("Already in
 your dictionary"); the list ("1 saved word", "TODAY", the row's label and value, the EN pill); a
@@ -826,7 +833,7 @@ while a search runs, but never above an empty library (no line, ribbon or "+N MI
 library has no book; the reading history stays in the Almanac) — and "+N MIN TODAY" (`continue_minutes_today`) on the
 Continue card.
 
-**The smoke test** `ReaderSmokeUITests.testAlmanac` (no pack; on the iPhone and the iPad) launches
+**The smoke test** `AlmanacSmokeUITests.testAlmanac` (no pack; on the iPhone and the iPad) launches
 with `-debugSessionHeadStart 300`, so each session is 300 s plus the real time it lasted. It measures
 its own time E from the first open to the last leave and checks that k sessions show N minutes with
 5k ≤ N ≤ 5k + ⌊E / 60⌋ (a lost session falls below, a doubled one above while E < 300 s; it fails at
@@ -918,12 +925,13 @@ under `-debugSpeech` the probe `debug_speech` (label "Last speech", value the la
 10. "Read aloud" sits after Storage and before About (Android has no About: there it is before Premium).
 11. No pending utterance: the synthesizer takes a word at once (it is created on the first one).
 
-**Smoke test.** `ReaderSmokeUITests.testReadAloud` (on the iPhone and the iPad; the real en→de
+**Smoke test.** `ReadAloudSmokeUITests.testReadAloud` (on the iPhone and the iPad; the real en→de
 pack, skipped without `TEST_RUNNER_BERGAMOT_PACKS`; `-debugSpeech -debugSpeechNoVoice de`, so no
 sound and no German voice): Settings' headers Storage, Read aloud, About in that order, both values
-"×1.00", the rate slider moved to its end (on the iPad the rate comes from `-debugTtsRate 2.0` instead), Test voice saying "No German voice on this device — add one in Settings › Accessibility › Spoken Content" with
-nothing spoken; Listen on a pressed word speaking it in English at half the rate shown (the bubble
-stays); the speech stopped by leaving the reader, and again by Home after a second Listen; a saved
+"×1.00", the rate slider at ×1.50 or more after a drag to its end (XCUITest's drag can stop just short of it), Test voice saying "No German voice on this device — add one in Settings › Accessibility › Spoken Content" with
+nothing spoken; Listen on a pressed word speaking it in English, not at the default rate (the bubble stays; that it speaks at exactly
+the rate set in Settings is `AppContainerTests`' "the speech rate set in Settings is the rate the open
+reader's Listen speaks with"); the speech stopped by leaving the reader, and again by Home after a second Listen; a saved
 word's Pronounce speaking it in English.
 
 ## Translation core
@@ -1066,12 +1074,11 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 | `-debugFreshData` | Deletes `Application Support/Mirrolit`, `Caches/Mirrolit` and every `UserDefaults` suite the app opens (`DebugLaunch.erasedSuites`) before the library opens; erasing the `translator_keys_check` suite makes that launch remove the translator keys, as a fresh install's first launch does (from the Keychain; with `-debugTranslators`, from the in-memory store, the Keychain untouched): a run that depends on nothing left by an earlier one. A relaunch without it keeps the data. **It erases the app's whole library on whatever simulator (or device) the build runs on**; the smoke test passes it on every launch that starts a test. |
 | `-debugImport <path>[,<path>…]` | Imports those files at start through the Library's own import, in order, without opening any of them (the Library stays on screen). The simulator reads the host's paths, e.g. the fixtures in `e2e/books`. |
 | `-debugPacks <folder>` | Offline HQ downloads come from that host folder instead of the network (`DebugPackFetcher`): `<folder>/<src><tgt>/` with `model.bin`, `vocab.spm` (`vocab.trg.spm`) and `lex.s2t.bin` — the layout of `ios/tools/bergamot/packs` (`fetch-pack.sh en de`). A pair without a folder fails as a download without network does. The folder must be an absolute host path; a missing value, a relative path (the network is used then) or a folder that does not exist is logged at launch (subsystem `io.mirrolit.app`, category `debug`). |
-| `-debugPackDelay <seconds>` | With `-debugPacks`, the local fetcher waits that long before it serves a pack's model file (once per fetch of it), so a pack's download — "Preparing translation…" — lasts long enough to be seen; `testTranslators` passes 5. Absent, empty, not a number or negative: no delay (the other smoke tests pass none). |
+| `-debugPackDelay <seconds>` | With `-debugPacks`, the local fetcher waits that long before it serves a pack's model file (once per fetch of it), so a pack's download — "Preparing translation…" — lasts long enough to be seen; `testTranslators` passes 5, the launch of `testTranslation` that drags over awaited rows 12 (its other launches pass 0). Absent, empty, not a number, 0 or negative: no delay (the other smoke tests pass none). |
 | `-debugTarget <language code>` | Stores that target language at launch (`de`, `fr`, …); an unknown code is ignored. |
 | `-debugTranslators` | No translator reaches the network or Apple's Translation framework (`App/Debug/DebugTranslators.swift`). The online engines' transport is `DebugTranslationTransport`: it answers Quick Translate, Google Cloud, DeepL and Azure each in that service's own response format (so the engines' real parsing runs) with the translation `[<PROVIDER>] <original text>` (`[DEEPL] Hello.`), and answers 401 to the key `bad`; it logs nothing. System (Apple) is `DebugSystemBackend`: English, German and Russian; every pair of them is "supported, not installed" until `DebugSystemDownloads.install(source:target:)` marks both languages downloaded (where iOS's sheet would), then it translates as `[SYSTEM] <text>`; before that a translate throws "not downloaded"; any other pair is unsupported. The keys go through the app's one key store as in production, but its items are `DebugKeychainItems`, kept in the process's memory: nothing is written to the Keychain, and the keys are gone when the app ends. Without the flag the Keychain is the real one (`SecItemKeychain`). |
 | `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
 | `-debugSpeech` | Nothing is heard (`App/Debug/DebugSpeech.swift`): the app's real `SystemSpeechSynthesizer` (the trim, the voice choice, the rate mapping, the stops) runs over `DebugSpeechOutput`, which has a voice `debug.<code>` for every language and records each utterance without sound, and over an audio session that does nothing. A Debug-only 1 × 1 element `debug_speech` over the tabs (label "Last speech") reads the last utterance: `<voice>\|<rate>\|<pitch>\|<text>\|speaking`, or `…\|stopped` once it was cut (rate and pitch with two decimals; empty before the first). |
-| `-debugTtsRate <rate>` | Stores that speech rate at launch, clamped through `SpeechTuning` (0.5…2.0); not a finite number (also `nan`, `inf`): ignored. `testReadAloud` passes `2.0` on the iPad, whose synthesized slider drag stops short of the end; the iPhone drags the slider. |
 | `-debugSpeechNoVoice <code>[,<code>…]` | With `-debugSpeech`, those language codes have no voice (`testReadAloud` passes `de`: Test voice and a German word say "No German voice on this device — …"). |
 | `-debugSessionHeadStart <seconds>` | Every reading session starts that long before it really began (the readers' session clock reads early; the end's is the wall clock), so a session lasts that much more than the time really spent and the smoke test can count minutes without waiting. Absent, empty, not a number, not finite or negative: none. |
 

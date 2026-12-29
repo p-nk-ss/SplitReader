@@ -243,6 +243,43 @@ struct AppContainerTests {
         }
     }
 
+    #if DEBUG
+    /// The real synthesizer over the container's preferences and `-debugSpeech`'s silent output; the
+    /// packs come from a folder that does not exist (no network).
+    @Test("the speech rate set in Settings is the rate the open reader's Listen speaks with", .timeLimit(.minutes(1)))
+    func settingsRateReachesListen() async throws {
+        let output = DebugSpeechOutput(noVoice: [])
+        try await withContainer(
+            plant: { _ in () },
+            fetcher: DebugPackFetcher(folder: URL(fileURLWithPath: "/var/empty/mirrolit-test-no-packs", isDirectory: true)),
+            makeSpeech: {
+                SystemSpeechSynthesizer(preferences: $0, output: output, session: DebugSilentAudioSession())
+            }
+        ) { container, _ in
+            let key = contentKey(try Data(contentsOf: fixture("short-novel.epub")))
+            await container.libraryViewModel.importBook(fixture("short-novel.epub"), displayName: "short-novel.epub").value
+            let reader = container.makeReaderViewModel(uri: key)
+            defer { reader.close() }
+            await reader.load()
+            let translation = try #require(reader.translation)
+            translation.selectWord(chapter: 0, paragraph: 0, utf16Offset: 1)
+            let word = try #require(translation.selection?.word)
+
+            /// What Listen speaks now: `rate` is the system's scale, where 0.5 is ×1.00.
+            @MainActor func listen(speaksAt rate: Float, _ what: Comment) {
+                reader.listen()
+                #expect(output.last?.plan == UtterancePlan(
+                    text: word, voiceIdentifier: "debug.en", rate: rate, pitch: 1), what)
+            }
+            listen(speaksAt: 0.5, "nothing set: ×1.00")
+            for (set, spoken) in [(1.25, 0.625), (2, 1), (0.5, 0.25)] as [(Float, Float)] {
+                container.settingsViewModel.setTtsRate(set)
+                listen(speaksAt: spoken, "×\(set) set in Settings")
+            }
+        }
+    }
+    #endif
+
     @Test("a file opened from another app goes through the container to the library's view model")
     func incomingFilesHandOff() async throws {
         try await withContainer(plant: { paths in
@@ -403,13 +440,15 @@ struct AppContainerTests {
     }
 
     /// A container over a fresh temp folder (its Inbox is `Documents/Inbox` beside `files`); `plant` runs on its paths before the container is
-    /// built (the startup sweep runs at once).
+    /// built (the startup sweep runs at once). `makeSpeech`: a synthesizer over the container's
+    /// preferences, in place of `speech`.
     private func withContainer<P: Sendable>(
         plant: (AppPaths) throws -> P, now: @escaping @Sendable () -> Date = { Date() },
         suites: SuiteStores = SuiteStores(), translators: TranslatorBackends = AppContainerTests.fakeTranslators(),
-        catalogTransport: any CatalogTransport = FakeCatalogTransport(),
+        fetcher: (any PackFetcher)? = nil, catalogTransport: any CatalogTransport = FakeCatalogTransport(),
         background: any BackgroundWork = ApplicationBackgroundWork(),
-        speech: any SpeechSynthesizer = FakeSpeechSynthesizer(), sessionHeadStart: Duration = .zero,
+        speech: any SpeechSynthesizer = FakeSpeechSynthesizer(),
+        makeSpeech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil, sessionHeadStart: Duration = .zero,
         appActivity: (any AppActivity)? = nil,
         _ body: (AppContainer, P) async throws -> Void
     ) async throws {
@@ -424,8 +463,8 @@ struct AppContainerTests {
         let planted = try plant(paths)
         let container = try AppContainer(
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
-            stores: { suites.store($0) }, translators: translators, now: now, catalogTransport: catalogTransport,
-            background: background, speech: { _ in speech }, sessionHeadStart: sessionHeadStart,
+            stores: { suites.store($0) }, translators: translators, now: now, fetcher: fetcher,
+            catalogTransport: catalogTransport, background: background, speech: makeSpeech ?? { _ in speech }, sessionHeadStart: sessionHeadStart,
             appActivity: appActivity)
         try await body(container, planted)
     }
