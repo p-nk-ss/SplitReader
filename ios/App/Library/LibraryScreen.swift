@@ -70,7 +70,6 @@ struct LibraryScreen: View {
         } message: {
             Text(viewModel.errorMessage ?? "")
         }
-        .libraryLimitAlert(isPresented: $viewModel.showLimitReached)
         .sheet(item: $deleteSheet.pending) { pending in
             DeleteBookSheet(
                 pending: Binding(get: { deleteSheet.pending ?? pending }, set: { deleteSheet.update($0) }),

@@ -49,12 +49,28 @@ struct RootTabs: View {
             }
         }
         .overlay(alignment: .topLeading) { speechProbeView }
+        .libraryLimitAlert(isPresented: limitReached)
         .tint(Color(container.appearance.palette.accent))
         .preferredColorScheme(container.appearance.palette.isDark ? .dark : .light)
         .onOpenURL { url in
             container.selectedTab.select(.library)
             container.incomingFiles.handle(url)
         }
+    }
+
+    /// "Library is full", for the selected tab's view model (each asks only while its tab is selected).
+    /// On the `TabView`, not in the tab's screen: the return to a tab asks in the very turn the tab is
+    /// selected, and an alert asked for by a screen that is not in the window yet is never presented
+    /// (seen hosted, in the full test run on both simulators).
+    private var limitReached: Binding<Bool> {
+        let (library, catalog) = (container.libraryViewModel, container.catalogViewModel)
+        return Binding(
+            get: { library.showLimitReached || catalog.showLimitReached },
+            set: { shown in
+                guard !shown else { return }
+                if library.showLimitReached { library.showLimitReached = false }
+                if catalog.showLimitReached { catalog.showLimitReached = false }
+            })
     }
 
     /// The app's notice (`AppContainer.notice`), over every tab's screen: inside the tab, so it stands
