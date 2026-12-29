@@ -118,6 +118,21 @@ class ParserMarkupBudgetTest {
         assertEquals(73_000 / 8, parse(uri, 128L * mb).chapters.single().paragraphs.size)
     }
 
+    // ── The synopsis: escaped markup holds no `<` until it is decoded ──
+
+    @Test
+    fun `escaped markup in the description or the first paragraph is not all built into a tree`() {
+        // Its tree would be over the budget, so it is given up; the book opens all the same.
+        val escaped = "&lt;br&gt;".repeat(100_000)
+        val described = TestEpub.write(
+            tmp.root, listOf("OEBPS/c0.xhtml" to html("<h1>T</h1><p>${"Text. ".repeat(10)}</p>").toByteArray()),
+            manifest = doc("c0", "c0.xhtml"), spine = listOf("c0"), metadata = "<dc:description>${escaped}Late.</dc:description>",
+        )
+        assertEquals("Text. ".repeat(10).trim(), parse(described, smallHeap).synopsis)
+        assertEquals(null, parse(epub(listOf("<h1>T</h1><p>${escaped}Late.</p>")), smallHeap).synopsis)
+        assertEquals(null, parse(mobi("<p>${escaped}Late.", times = 1), smallHeap).synopsis)
+    }
+
     // ── Nested blockquotes: each level reads its paragraphs again ──
 
     private fun quotes(levels: Int, inside: String) = "<h1>T</h1>" + "<blockquote>".repeat(levels) + inside + "</blockquote>".repeat(levels)

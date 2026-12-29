@@ -136,7 +136,7 @@ class MobiParser @Inject constructor(
         val coverPath = extractCover(pdb, exth, firstImageIndex, uri.toString(), context, staged)
         afterPictures()
 
-        val synopsis = SynopsisExtractor.build(exth[103], chapters.flatMap { it.paragraphs })
+        val synopsis = SynopsisExtractor.build(exth[103], chapters.flatMap { it.paragraphs }, memoryBudget)
 
         Log.d("MOBI", "Parsed: title=$title, author=$author, chapters=${chapters.size}, comp=$compression")
         return Book(title, author, chapters, uri.toString(), coverPath, synopsis)

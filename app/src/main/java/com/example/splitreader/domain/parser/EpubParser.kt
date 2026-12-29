@@ -250,7 +250,7 @@ class EpubParser @Inject constructor(
         val coverPath = coverSource?.let { saveCover(context, it, uri.toString(), fullCoverPath.orEmpty(), staged) }
 
         afterPictures()
-        val synopsis = SynopsisExtractor.build(opf.description, chapters.flatMap { it.paragraphs })
+        val synopsis = SynopsisExtractor.build(opf.description, chapters.flatMap { it.paragraphs }, memoryBudget)
         return Book(opf.title, opf.author, chapters, uri.toString(), coverPath, synopsis)
     }
 
