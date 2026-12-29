@@ -118,12 +118,10 @@ class ReadingProgressManager @Inject constructor(
     override fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace) {
         if (prefs.getInt("place_layout_$bookUri", BookLayout.V32) >= BookLayout.TODAY) return
         val edit = prefs.edit().putInt("place_layout_$bookUri", BookLayout.TODAY)
-        if (prefs.contains("last_chapter_$bookUri")) {
-            val then = getReadingPosition(bookUri)
-            val now = convert(then)
-            if (now.position != then) edit.putPosition(bookUri, now.position)
-            if (now.position != then || prefs.contains("progress_$bookUri")) edit.putFloat("progress_$bookUri", now.progress)
-        }
+        val then = getReadingPosition(bookUri) // the start, where it stays, for a book that was never read
+        val now = convert(then)
+        if (now.position != then) edit.putPosition(bookUri, now.position)
+        if (now.position != then || prefs.contains("progress_$bookUri")) edit.putFloat("progress_$bookUri", now.progress)
         // Not written: this process goes on with the new place, which a later write may still save
         // together with its mark; after a restart without one the old place is there, unmarked.
         if (!edit.commit()) throw IOException("The place in a book could not be written")

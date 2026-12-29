@@ -48,6 +48,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.IOException
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * What a reader saved under versionCode 32 is carried over to today's paragraph numbers once: with
@@ -188,11 +189,22 @@ class CarryPlacesOverTest {
     @Test
     fun `two opens at once carry over once`() = runTest {
         oldRow(); readInVersion32()
-        val carry = CarryPlacesOverUseCase(places, library, crash, Dispatchers.IO)
+        val running = AtomicInteger()
+        val most = AtomicInteger()
+        val slow = object : BookLibraryRepository by library {
+            override suspend fun carryMarksOver(uri: String, convert: (Int, Int) -> CarriedMark) {
+                most.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+                kotlinx.coroutines.delay(20)
+                library.carryMarksOver(uri, convert)
+                running.decrementAndGet()
+            }
+        }
+        val carry = CarryPlacesOverUseCase(places, slow, crash, Dispatchers.IO)
 
         List(8) { async(Dispatchers.Default) { carry(book) } }.awaitAll()
 
         assertCarriedOver()
+        assertEquals("one after the other", 1, most.get())
     }
 
     @Test
@@ -291,16 +303,19 @@ class CarryPlacesOverTest {
 
     /** Preferences that cannot be written to disk: `commit()` says so and keeps them in memory only. */
     private class FullDisk(context: Context) : ContextWrapper(context) {
+        /** The keys of every commit. */
+        val commits = mutableListOf<Set<String>>()
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
             val real = super.getSharedPreferences(name, mode)
             return object : SharedPreferences by real {
                 override fun edit(): SharedPreferences.Editor {
                     val editor = real.edit()
                     // The editor's own methods return the real one: this must be asked for commit() itself.
+                    val keys = mutableSetOf<String>()
                     return object : SharedPreferences.Editor by editor {
-                        override fun putInt(key: String, value: Int) = apply { editor.putInt(key, value) }
-                        override fun putFloat(key: String, value: Float) = apply { editor.putFloat(key, value) }
-                        override fun commit(): Boolean { editor.commit(); return false }
+                        override fun putInt(key: String, value: Int) = apply { editor.putInt(key, value); keys += key }
+                        override fun putFloat(key: String, value: Float) = apply { editor.putFloat(key, value); keys += key }
+                        override fun commit(): Boolean { editor.commit(); commits += keys; return false }
                     }
                 }
             }
@@ -311,10 +326,16 @@ class CarryPlacesOverTest {
     fun `a place that did not reach the disk is reported, and holds while the app runs`() = runTest {
         oldRow(); readInVersion32()
 
-        assertTrue(open(preferences = ReadingProgressManager(FullDisk(context))))
+        val disk = FullDisk(context)
+        assertTrue(open(preferences = ReadingProgressManager(disk)))
 
         assertEquals(listOf("The place in a book was not carried over"), crash.recorded.map { it.second })
         assertCarriedOver()
+        assertEquals(
+            "the place and its mark are one write",
+            listOf(setOf("place_layout_", "last_chapter_", "last_paragraph_", "last_paragraph_offset_", "progress_").map { it + uri }.toSet()),
+            disk.commits,
+        )
     }
 
     // ── Bookmarks, notes and words among themselves ──────────────────────────────────────────
@@ -366,8 +387,7 @@ class CarryPlacesOverTest {
         open()
 
         assertEquals(listOf(Triple(1L, 2, 1)), bookmarks())
-        assertEquals(ReadingPosition.START, places.getReadingPosition(uri))
-        assertTrue(placeIsMarked())
+        assertEquals("only the mark", setOf("place_layout_$uri"), prefs.all.keys)
     }
 
     @Test
@@ -622,7 +642,13 @@ class CarryPlacesOverTest {
         }
         waitUntil { seen.isNotEmpty() }
 
-        open()
+        // Slow, so that a change of the books table before it would be seen with the old place.
+        open(preferences = object : ReadingPreferences by places {
+            override fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace) {
+                Thread.sleep(300)
+                places.carryPlaceOver(bookUri, convert)
+            }
+        })
         waitUntil { seen.size > 1 }
         watcher.cancel()
 

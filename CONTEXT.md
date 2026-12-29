@@ -14,6 +14,14 @@ _Avoid_: item, line, block
 Where the reader is in a book: a chapter, a paragraph within it, and a pixel offset into that paragraph. It names the first paragraph at least partly visible at the top of the screen; everything the app remembers about "where you are" (progress, bookmarks, the continue-reading excerpt) is a Reading position.
 _Avoid_: scroll position, item index, anchor, current paragraph (in the iOS list's code "anchoring" means putting the row on top back after rows change, not a Reading position)
 
+**Layout**:
+Which text of a book is which Paragraph: the numbering one version of the parsers gives it. Saved numbers mean something only together with the Layout they were saved in.
+_Avoid_: format, parser version, page layout
+
+**Carrying over**:
+Rewriting what the reader saved in a book (Reading position, Bookmarks, notes, saved words) from the Layout it was saved in to today's, so that it is on the same text. It happens once per book, when the book is first opened after the update.
+_Avoid_: migration (that is the database's), conversion, sync
+
 **Bookmark**:
 A Reading position the reader saved on purpose. It always opens at the start of its paragraph.
 _Avoid_: mark, saved position
