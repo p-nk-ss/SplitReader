@@ -10,6 +10,7 @@ ios/
 ├── project.yml              # XcodeGen spec; Mirrolit.xcodeproj is generated from it, never committed
 ├── Generated/               # Info.plist additions gen.sh writes from project.yml (gitignored)
 ├── App/                     # the Mirrolit app target (SwiftUI); App/Debug: Bergamot probe, debug launch arguments
+│   ├── Navigation/          # the tabs (RootTabs) and the owner of which one is selected (SelectedTab)
 │   ├── Reader/              # the reader screen, its view model and translation model, bars, footer, banners, sheets
 │   │   └── List/            # the row list (UIKit): controller, jump and hold, layout, cells, TextKit paragraphs
 │   ├── Theme/               # reader palettes, reading and chrome fonts, LiveAppearance
@@ -18,7 +19,7 @@ ios/
 │   ├── Translation/         # TranslationComposition (Offline HQ for the app), background work for downloads
 │   └── Resources/OFL.txt    # the fonts' licence
 ├── AppTests/                # MirrolitTests: hosted unit tests of the view models and the reader list, fakes in Support/
-├── AppUITests/              # MirrolitUITests: 10 smoke tests, one journey per class and file; what they share in Support/
+├── AppUITests/              # MirrolitUITests: 11 smoke tests, one journey per class and file; what they share in Support/
 ├── Packages/
 │   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/);
 │   │                        #   also MirrolitCoreTestSupport, the fakes of Core's ports every test target links
@@ -109,9 +110,10 @@ macOS (`#if canImport(BergamotKit)`).
 | Bookmarks smoke test (`BookmarksSmokeUITests.testBookmarks`, about three minutes, no packs; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/BookmarksSmokeUITests/testBookmarks` |
 | Almanac smoke test (`AlmanacSmokeUITests.testAlmanac`, under a minute, no packs, `-debugSessionHeadStart 300`; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/AlmanacSmokeUITests/testAlmanac` |
 | Catalog smoke test (`CatalogSmokeUITests`, about a minute, no network: `-debugCatalog` over the committed fixtures; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/CatalogSmokeUITests` |
+| Hidden download smoke test (`HiddenDownloadSmokeUITests.testDownloadEndsUnderAnotherTab`, under a minute, no packs, no network: `-debugCatalog` with a book that takes 8 s; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/HiddenDownloadSmokeUITests` |
 | Saved words smoke test (`SavedWordsSmokeUITests.testSavedWords`, under a minute; the real en→de pack, skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/SavedWordsSmokeUITests/testSavedWords` |
 | Read-aloud smoke test (`ReadAloudSmokeUITests.testReadAloud`, about a minute; the real en→de pack and `-debugSpeech`, silent; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReadAloudSmokeUITests/testReadAloud` |
-| Every UI smoke test with translation (the whole UI target, 10 tests, about 21 minutes on each device, the packs given: without them `testTranslation`, `testTranslators`, `testWordPopup`, `testSavedWords` and `testReadAloud` are skipped; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
+| Every UI smoke test with translation (the whole UI target, 11 tests, about 22 minutes on each device, the packs given: without them `testTranslation`, `testTranslators`, `testWordPopup`, `testSavedWords` and `testReadAloud` are skipped; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters, Display and Bookmarks sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
@@ -329,8 +331,9 @@ changed nothing). The shown book's `ReaderReady` calls `shown()` (`onAppear`), `
 "Stored-data streams") and `hidden()` (`onDisappear`: the list reports
 its place, the session ends, the translation closes and `onLeave` runs, again after every later
 save). SwiftUI gives no order between the two `onDisappear`s, nor a sign of a real leave: a tab
-switch under the reader (an "Open in" while a Catalog book is open) runs both too, and keeps the
-list. So a hidden reader keeps no engine, and a return is a `shown()` after `hidden()` or `close()`:
+switch under the reader runs both too, and keeps the list. (The app's own tab change closes the
+reader for good, `leave()`: see "A reader only in the selected tab"; the return below is what the
+module does when SwiftUI shows a screen again.) So a hidden reader keeps no engine, and a return is a `shown()` after `hidden()` or `close()`:
 the bars show with the full delay, a new session starts, and a closed translation is opened again.
 It is the same `ReaderTranslationModel` (one per view model, a `let`): `bookLoaded` on a closed model
 reopens it, with a fresh engine, use case, selection translator and call queue (the closed engine
@@ -1012,6 +1015,11 @@ source named) with Retry.
 **A catalog book becomes a library book** only through the Library's import
 (`ImportBookUseCase`), so the free tier's three-book limit applies as to any file.
 
+**A book that is ready while another tab shows is not opened**, neither then nor on the return: the app
+says `“<title>” is in your library` for 4 s (`AppContainer.notice`, drawn over whatever tab shows, no
+touches taken, announced to VoiceOver). The same for a Library import and for a download started again
+after a system cut. See "A reader only in the selected tab" below. `HiddenDownloadSmokeUITests` runs it.
+
 **A download the system cut starts again.** A "Read" download runs inside background work; when
 the system's background time runs out `BackgroundWork` itself throws `BackgroundWorkCutError` (only
 when the expiry fired, the caller did not cancel and the body ended with a `CancellationError`; a
@@ -1054,6 +1062,16 @@ opens without a download.
 manifest; the smoke test `CatalogSmokeUITests` runs the whole journey on it (popular list,
 search, Standard Ebooks, a download that opens the reader, offline, the fallback, the limit). The
 real servers are not reached by any test.
+
+## A reader only in the selected tab
+
+`SelectedTab` (`App/Navigation`, made by `AppContainer`) owns which tab is selected; `RootTabs` binds to
+it. The Catalog's and the Library's view models ask it before they open a book. Selecting another tab
+closes the left tab's reader inside that call: the list reports its place, the session ends, and from
+then on that reader stores nothing (`ReaderViewModel.leave`); then `openedBook` is cleared and SwiftUI
+pops the screen. SwiftUI's own disappearances come some hundreds of milliseconds later (measured in
+the simulator), when the book may already be open in the Library or deleted: they change nothing. In
+practice only "Open in" changes the tab under a reader, which hides the tab bar.
 
 ## Open in Mirrolit
 
