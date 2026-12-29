@@ -253,11 +253,14 @@ class EpubParser @Inject constructor(
         return OpfData(title, author, spineIds, manifestMap, coverHref, navItemIds, description)
     }
 
-    /** Strips fragment/query and URL-decodes an image src. */
+    /**
+     * Strips fragment/query and percent-decodes a path. URLDecoder is made for forms, where `+` is a
+     * space; in a path it is a plus, so it is escaped first. A malformed escape leaves the path as written.
+     */
     private fun decodeSrc(src: String): String {
         val clean = src.substringBefore('#').substringBefore('?')
         return try {
-            java.net.URLDecoder.decode(clean, "UTF-8")
+            java.net.URLDecoder.decode(clean.replace("+", "%2B"), "UTF-8")
         } catch (_: Exception) {
             clean
         }

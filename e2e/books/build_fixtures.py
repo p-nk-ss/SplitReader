@@ -661,6 +661,25 @@ def build_pictures_only(out_dir: str) -> str:
     return name
 
 
+def build_plus_in_path(out_dir: str) -> str:
+    """F-PLUS: a `+` in a picture's src and in the cover's href is a plus, not a form-encoded space."""
+    name = "plus-in-path.epub"
+    files = {
+        "img/blue+cover.png": PNG_1X1_BLUE,
+        "img/red+plate.png": PNG_1X1_RED,
+        "c1.xhtml": chapter_html("Chapter One", RIVER_PARAGRAPHS[:2],
+                                 extra_body='<div><img src="img/red+plate.png" alt="the red plate"/></div>'),
+    }
+    manifest_extra = (
+        '<item id="plate-img" href="img/red+plate.png" media-type="image/png"/>'
+        '<item id="cover-img" href="./img/blue+cover.png" media-type="image/png" properties="cover-image"/>'
+    )
+    the_opf = opf("mirrolit-e2e-plus", "A Plus in the Path", "Test Author", "en", ["c1"], ["c1"],
+                  description="Picture file names with a plus sign.", extra_items=manifest_extra)
+    write_zip(os.path.join(out_dir, name), epub_entries(the_opf, nav_xhtml([("c1", "Chapter One")]), files))
+    return name
+
+
 def build_empty_first_chapter(out_dir: str) -> str:
     """F-EMPTY-CH1 / `empty-chapter.epub`: first chapter has zero paragraphs; chapter 2 has content."""
     files = {
@@ -1102,6 +1121,7 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_vocabulary(out_dir))
     built.append(build_image_chapter(out_dir))
     built.append(build_pictures_only(out_dir))
+    built.append(build_plus_in_path(out_dir))
     built.append(build_empty_first_chapter(out_dir))
     built.append(build_empty_book(out_dir))
     built.append(build_short_header(out_dir))
