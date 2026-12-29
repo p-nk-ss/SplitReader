@@ -46,6 +46,12 @@ final class AppContainer {
     /// The app's activity from UIKit's notifications: one for the app's life; every reader, the
     /// Catalog, the Library summary, the Almanac and the speech stop hear it.
     let appActivity: any AppActivity
+    /// Which tab is selected: `RootTabs` binds to it, the Catalog and the Library ask it before they
+    /// open a book, and leaving a tab closes that tab's reader (`SelectedTab`).
+    let selectedTab = SelectedTab()
+    /// The app's own notice, drawn over whatever tab shows: a book that became ready while its tab
+    /// was not selected.
+    let notice = TransientNotice()
     /// The speech stop (`SpeechLifecycle`): heard for the container's life.
     private var speechStop: AppActivityObservation?
     private let catalog: any CatalogRepository
@@ -167,7 +173,7 @@ final class AppContainer {
     /// The Library screen's view model: one for the app's life.
     private(set) lazy var libraryViewModel = LibraryViewModel(
         library: library, preferences: preferences, importBook: importBook, deleteBook: deleteBook,
-        startupSweep: startupSweep, crashReporter: crashReporter)
+        startupSweep: startupSweep, crashReporter: crashReporter, tabs: selectedTab, notice: notice)
 
     /// The Settings screen's view model: one for the app's life (its streams are followed only
     /// while the screen shows).
@@ -179,7 +185,8 @@ final class AppContainer {
     /// Catalog first appears, not here. It hears the container's one `appActivity` (a cut download's
     /// return).
     private(set) lazy var catalogViewModel = CatalogViewModel(
-        catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep, appActivity: appActivity)
+        catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep, appActivity: appActivity,
+        tabs: selectedTab, notice: notice)
 
     /// The Words screen's view model: one for the app's life (its streams are followed only while
     /// the screen shows).
@@ -205,9 +212,10 @@ final class AppContainer {
     /// The reader's view model for the book `uri`: one per opened reader, with one notice that its
     /// Save and its Listen share (one notice under the top bar, a newer text replacing the older), and
     /// its session tracker over the container's sessions, hearing the container's one `appActivity`.
-    func makeReaderViewModel(uri: String) -> ReaderViewModel {
+    /// `tab`: the tab whose reader it is; leaving that tab closes it (`SelectedTab`).
+    func makeReaderViewModel(uri: String, in tab: AppTab) -> ReaderViewModel {
         let notice = TransientNotice()
-        return ReaderViewModel(
+        let reader = ReaderViewModel(
             uri: uri, files: files, parse: parse, preferences: preferences, appearance: appearance,
             pictureSizes: pictureSizes,
             makeTranslation: { [translation, preferences, appearance] uri, appActivity in
@@ -232,6 +240,8 @@ final class AppContainer {
                     crashReporter: crashReporter)
             },
             appActivity: appActivity)
+        selectedTab.readerOpened(reader, in: tab)
+        return reader
     }
 
     /// `duration` in whole milliseconds.

@@ -43,7 +43,8 @@ final class CatalogViewModel {
     private(set) var searchFailed = false
     /// The free tier is full: the "Library is full" alert. The screen resets it on dismiss.
     var showLimitReached = false
-    /// The library book the reader opens (navigation); the screen clears it on the way back.
+    /// The library book the reader opens (navigation); the screen clears it on the way back, and
+    /// leaving the tab clears it (`SelectedTab`).
     var openedBook: String?
 
     /// What the list on screen is: labelled by the query it was loaded for, not the field's text.
@@ -80,21 +81,29 @@ final class CatalogViewModel {
     @ObservationIgnored private let openBook: OpenCatalogBookUseCase
     @ObservationIgnored private let startupSweep: Task<Void, Never>
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private let tabs: SelectedTab
+    @ObservationIgnored private let notice: TransientNotice
 
     /// `startupSweep`: the app start's orphan sweep; every download waits for it. `appActivity`: the
-    /// container's one (heard until the view model is released). `sleep`: the debounce's wait.
+    /// container's one (heard until the view model is released). `tabs`: which tab is selected.
+    /// `notice`: the app's own, over every tab. `sleep`: the debounce's wait.
     init(
         catalog: any CatalogRepository,
         openBook: OpenCatalogBookUseCase,
         startupSweep: Task<Void, Never>,
         appActivity: any AppActivity,
+        tabs: SelectedTab,
+        notice: TransientNotice,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.catalog = catalog
         self.openBook = openBook
         self.startupSweep = startupSweep
         self.appActivity = appActivity
+        self.tabs = tabs
+        self.notice = notice
         self.sleep = sleep
+        tabs.onLeave(.catalog) { [weak self] in self?.openedBook = nil }
         activityObservation = appActivity.observe { [weak self] event in
             // Only a cut while in the background waits, so a return from inactive (no trip to the
             // background) finds nothing to start.
@@ -179,7 +188,9 @@ final class CatalogViewModel {
         }
     }
 
-    /// Fetches `book` into the library and opens it, after the app start's sweep. Returns nil, and
+    /// Fetches `book` into the library and opens it, after the app start's sweep; with another tab
+    /// selected when the book is ready the app's notice says it is in the library instead, and it does
+    /// not open on the return either. Returns nil, and
     /// does nothing, while another download runs. A tap drops a cut download still waiting for the
     /// app's return (the reader has chosen again) and starts `book`'s count afresh.
     @discardableResult
@@ -219,7 +230,12 @@ final class CatalogViewModel {
             downloadingKey = nil
             switch outcome {
             case .opened(let uri):
-                openedBook = uri
+                // Asked now, when the book is ready: the reader may have left the tab, or come back.
+                if tabs.isSelected(.catalog) {
+                    openedBook = uri
+                } else {
+                    notice.showInLibrary(book.title)
+                }
             case .limitReached:
                 showLimitReached = true
             case .failed(let message):

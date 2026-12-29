@@ -22,7 +22,8 @@ final class LibraryViewModel {
     private(set) var errorTitle = LibraryViewModel.openFailedTitle
     /// The free tier is full: the "Library is full" alert. The screen resets it on dismiss.
     var showLimitReached = false
-    /// The book the reader opens (navigation); the screen clears it on the way back.
+    /// The book the reader opens (navigation); the screen clears it on the way back, and leaving the
+    /// tab clears it (`SelectedTab`).
     var openedBook: String?
     var query = ""
     var shelf: ShelfFilter = .all
@@ -49,13 +50,16 @@ final class LibraryViewModel {
     @ObservationIgnored let startupSweep: Task<Void, Never>
     @ObservationIgnored private let crashReporter: any CrashReporter
     @ObservationIgnored private let libraryWait: Duration
+    @ObservationIgnored private let tabs: SelectedTab
+    @ObservationIgnored private let notice: TransientNotice
 
     static let openFailedTitle = "Can't open this book"
     static let deleteFailedTitle = "Can't delete this book"
 
     /// `startupSweep`: the app start's orphan sweep; every import waits for it. `crashReporter`
     /// gets the failures of a delete or a touch. `libraryWait`: how long an imported book may take
-    /// to show in the list before loading ends anyway.
+    /// to show in the list before loading ends anyway. `tabs`: which tab is selected. `notice`: the
+    /// app's own, over every tab.
     init(
         library: any BookLibraryRepository,
         preferences: any ReadingPreferences,
@@ -63,6 +67,8 @@ final class LibraryViewModel {
         deleteBook: DeleteBookUseCase,
         startupSweep: Task<Void, Never>,
         crashReporter: any CrashReporter,
+        tabs: SelectedTab,
+        notice: TransientNotice,
         libraryWait: Duration = .seconds(3)
     ) {
         self.library = library
@@ -72,6 +78,9 @@ final class LibraryViewModel {
         self.startupSweep = startupSweep
         self.crashReporter = crashReporter
         self.libraryWait = libraryWait
+        self.tabs = tabs
+        self.notice = notice
+        tabs.onLeave(.library) { [weak self] in self?.openedBook = nil }
         Task { [weak self, library] in
             for await list in library.getAllBooks() {
                 guard let self else { return }
@@ -143,7 +152,8 @@ final class LibraryViewModel {
 
     /// Imports a picked or "Open in" file, `displayName` being the name the reader sees, and opens
     /// it once it is in the list -- unless `opensBook` is off or a later import has been asked for
-    /// meanwhile (of queued imports only the last one opens). A security-scoped `url` (the file
+    /// meanwhile (of queued imports only the last one opens). With another tab selected by then it is
+    /// not opened, now or later: the app's notice says it is in the library. A security-scoped `url` (the file
     /// picker's) is accessed for the import only. The single entry for every import; the returned
     /// task ends with it.
     @discardableResult
@@ -177,7 +187,13 @@ final class LibraryViewModel {
                 // Loading ends only once the book is in the list: dropping it before showed
                 // "Your library is empty" while the book opened over it.
                 await awaitInLibrary(uri)
-                if opensBook, request == importRequests, !Task.isCancelled { openedBook = uri }
+                guard opensBook, request == importRequests, !Task.isCancelled else { return }
+                if tabs.isSelected(.library) {
+                    openedBook = uri
+                } else {
+                    // The list may still not show it (`libraryWait` ran out): then the file's name.
+                    notice.showInLibrary(books.first { $0.uri == uri }?.title ?? displayName)
+                }
             case .limitReached:
                 showLimitReached = true
             case .failed(let message):
@@ -212,17 +228,19 @@ final class LibraryViewModel {
         }
     }
 
-    /// Opens a library book: touched first (it moves to the top), then opened.
+    /// Opens a library book: touched first (it moves to the top), then opened, unless the Library was
+    /// left meanwhile (also when the reader is back by then: nothing opens late).
     @discardableResult
     func openBookFromLibrary(_ uri: String) -> Task<Void, Never> {
-        Task {
+        let visit = tabs.changes
+        return Task {
             do {
                 try await library.touchBook(uri)
             } catch {
                 // It only leaves the order as it was: the book still opens.
                 report(error, "Book touch failed")
             }
-            openedBook = uri
+            if tabs.changes == visit { openedBook = uri }
         }
     }
 

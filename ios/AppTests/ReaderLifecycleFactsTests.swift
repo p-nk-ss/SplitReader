@@ -8,14 +8,16 @@ import UIKit
 #if DEBUG
 /// Facts about how the open reader is left, pinned before its lifecycle moves into
 /// `ReaderViewModel` (Task 0 of the reader-module plan): the reader in a tab's navigation stack,
-/// the tab switched under it as `RootTabs.onOpenURL` does (`selection = .library`). F4 (another
+/// the tab switched under it with nothing else done. The app itself closes the reader for good when its
+/// tab is left (`SelectedTab`, since 2026-12-29), so its tab change is not this one: these are SwiftUI's
+/// facts and the module's answer to them. F4 (another
 /// item reuses the pushed `ReaderScreen`) is pinned by `ReaderScreenTests.uriChangeOpensOtherBook`.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ReaderLifecycleFactsTests {
     @Observable
     final class Tabs {
-        var selection = RootTabs.Destination.catalog
+        var selection = AppTab.catalog
         var opened: String?
         var left = 0
     }
@@ -29,10 +31,10 @@ struct ReaderLifecycleFactsTests {
 
         var body: some View {
             TabView(selection: $tabs.selection) {
-                Tab("Library", systemImage: "books.vertical", value: RootTabs.Destination.library) {
+                Tab("Library", systemImage: "books.vertical", value: AppTab.library) {
                     NavigationStack { Text("Library shelf") }
                 }
-                Tab("Catalog", systemImage: "building.columns", value: RootTabs.Destination.catalog) {
+                Tab("Catalog", systemImage: "building.columns", value: AppTab.catalog) {
                     NavigationStack {
                         Text("Catalog list").navigationDestination(item: $tabs.opened) { uri in
                             ReaderScreen(uri: uri, makeViewModel: make, appearance: live) { tabs.left += 1 }

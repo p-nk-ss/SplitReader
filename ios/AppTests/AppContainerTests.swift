@@ -93,7 +93,7 @@ struct AppContainerTests {
         try await withContainer(plant: { _ in () }) { container, _ in
             let key = contentKey(try Data(contentsOf: fixture("cover-b.epub")))
             await container.libraryViewModel.importBook(fixture("cover-b.epub"), displayName: "cover-b.epub").value
-            let viewModel = container.makeReaderViewModel(uri: key)
+            let viewModel = container.makeReaderViewModel(uri: key, in: .library)
             let bookmarks = try #require(viewModel.bookmarks)
             #expect(bookmarks.uri == key)
             let following = Task { await bookmarks.follow() }
@@ -111,7 +111,7 @@ struct AppContainerTests {
         try await withContainer(plant: { _ in () }) { container, _ in
             let key = contentKey(try Data(contentsOf: fixture("cover-b.epub")))
             await container.libraryViewModel.importBook(fixture("cover-b.epub"), displayName: "cover-b.epub").value
-            let viewModel = container.makeReaderViewModel(uri: key)
+            let viewModel = container.makeReaderViewModel(uri: key, in: .library)
             let saver = try #require(viewModel.wordSaver)
             #expect(saver.uri == key)
             let words = container.savedWordRepository.observeAll()
@@ -133,7 +133,7 @@ struct AppContainerTests {
     @Test("the reader's view model gets the book's session tracker")
     func readerSessions() async throws {
         try await withContainer(plant: { _ in () }) { container, _ in
-            let viewModel = container.makeReaderViewModel(uri: "book-a")
+            let viewModel = container.makeReaderViewModel(uri: "book-a", in: .library)
             let sessions = try #require(viewModel.sessions)
             #expect(sessions.uri == "book-a")
         }
@@ -143,8 +143,8 @@ struct AppContainerTests {
     func readerAppActivity() async throws {
         try await withContainer(plant: { _ in () }) { container, _ in
             #expect(container.appActivity is UIKitAppActivity)
-            let first = container.makeReaderViewModel(uri: "book-a")
-            let second = container.makeReaderViewModel(uri: "book-b")
+            let first = container.makeReaderViewModel(uri: "book-a", in: .library)
+            let second = container.makeReaderViewModel(uri: "book-b", in: .library)
             #expect(first.appActivity === container.appActivity)
             #expect(second.appActivity === container.appActivity)
         }
@@ -156,7 +156,7 @@ struct AppContainerTests {
         try await withContainer(
             plant: { _ in () }, background: RecordingBackgroundWork(log: log), sessionHeadStart: .seconds(300)
         ) { container, _ in
-            let sessions = try #require(container.makeReaderViewModel(uri: "book-a").sessions)
+            let sessions = try #require(container.makeReaderViewModel(uri: "book-a", in: .library).sessions)
             sessions.bookShown(
                 Book(title: "T", author: "A", chapters: [Chapter(index: 0, title: "C", paragraphs: ["p"])], filePath: "book-a"),
                 appActive: true, position: { .START }, language: { "en" })
@@ -176,8 +176,8 @@ struct AppContainerTests {
         let speech = FakeSpeechSynthesizer()
         try await withContainer(plant: { _ in () }, speech: speech) { container, _ in
             #expect(container.speechSynthesizer === speech)
-            let first = container.makeReaderViewModel(uri: "book-a")
-            let second = container.makeReaderViewModel(uri: "book-b")
+            let first = container.makeReaderViewModel(uri: "book-a", in: .library)
+            let second = container.makeReaderViewModel(uri: "book-b", in: .library)
             let firstSpeech = try #require(first.speech)
             let secondSpeech = try #require(second.speech)
             #expect(firstSpeech.notice === first.wordSaver?.notice)
@@ -258,7 +258,7 @@ struct AppContainerTests {
         ) { container, _ in
             let key = contentKey(try Data(contentsOf: fixture("short-novel.epub")))
             await container.libraryViewModel.importBook(fixture("short-novel.epub"), displayName: "short-novel.epub").value
-            let reader = container.makeReaderViewModel(uri: key)
+            let reader = container.makeReaderViewModel(uri: key, in: .library)
             defer { reader.close() }
             await reader.load()
             let translation = try #require(reader.translation)
@@ -435,6 +435,165 @@ struct AppContainerTests {
                 control.sendActions(for: .touchUpInside)  // a tap on the tab (its accessibility activation is refused)
                 await transport.requests.wait(1)
                 #expect(transport.requested == [GutenbergFeed.searchURL("")])
+            }
+        }
+    }
+
+    // MARK: - A reader only in the selected tab
+
+    /// The reader of `key` in `tab`, loaded and shown, with a list that has gone where it was sent. As
+    /// `RootTabs` makes it.
+    private func reader(_ container: AppContainer, _ key: String, in tab: AppTab) async -> (ReaderViewModel, FakeReaderList) {
+        let viewModel = container.makeReaderViewModel(uri: key, in: tab)
+        await viewModel.load()
+        viewModel.shown()
+        let list = FakeReaderList(for: viewModel)
+        if let jump = viewModel.pendingJump {
+            list.place = jump.position
+            viewModel.consumePendingJump()
+        }
+        return (viewModel, list)
+    }
+
+    private func imported(_ name: String, _ container: AppContainer) async throws -> String {
+        let key = contentKey(try Data(contentsOf: fixture(name)))
+        await container.libraryViewModel.importBook(fixture(name), displayName: name, opensBook: false).value
+        try #require(container.libraryViewModel.books.contains { $0.uri == key })
+        return key
+    }
+
+    private static let placeA = ReadingPosition(chapter: 1, paragraph: 1, offset: 0)
+    private static let placeB = ReadingPosition(chapter: 2, paragraph: 2, offset: 0)
+
+    @Test("the Catalog's reader left by a tab change: its place, not yet reported, is stored and its destination cleared within the change; the Library opens the book there, and nothing the old reader still says overwrites what is read on; each reader's session is stored once", .timeLimit(.minutes(1)))
+    func leavingTheCatalogsReaderKeepsThePlace() async throws {
+        try await withContainer(plant: { _ in () }, sessionHeadStart: .seconds(300)) { container, _ in
+            let key = try await imported("en-novel.epub", container)
+            container.selectedTab.select(.catalog)
+            container.catalogViewModel.openedBook = key
+            let (old, oldList) = await reader(container, key, in: .catalog)
+            oldList.place = Self.placeA // scrolled there a moment ago: the list has not reported it
+
+            container.selectedTab.select(.library)
+            #expect(container.preferences.getReadingPosition(key) == Self.placeA, "the place is not stored when the tab has changed")
+            #expect(container.catalogViewModel.openedBook == nil, "the reader stays pushed in the Catalog")
+
+            let (new, newList) = await reader(container, key, in: .library)
+            #expect(newList.place == Self.placeA, "the Library opens the book where the Catalog's reader was left")
+            newList.place = Self.placeB
+            newList.flushPosition()
+            // What SwiftUI and the old list still deliver, some hundreds of milliseconds later.
+            oldList.place = ReadingPosition(chapter: 0, paragraph: 3, offset: 0)
+            old.hidden()
+            old.close()
+            oldList.flushPosition()
+            #expect(container.preferences.getReadingPosition(key) == Self.placeB, "the old reader overwrote a newer place")
+            old.shown()
+            old.hidden()
+
+            new.hidden()
+            new.close()
+            #expect(container.preferences.getReadingPosition(key) == Self.placeB)
+            let stream = container.readingSessionRepository.observeSessions(since: 0)
+            var stored: [ReadingSession] = []
+            for await list in stream where list.count >= 2 { stored = list; break }
+            #expect(stored.count == 2, "one session per reader: \(stored)")
+            #expect(stored.allSatisfy { (300..<400).contains($0.durationSeconds) && $0.bookUri == key }, "\(stored)")
+        }
+    }
+
+    @Test("a book deleted with its reading data right after its Catalog reader was left stays forgotten: imported again it is new", .timeLimit(.minutes(1)))
+    func deletedRightAfterTheSwitch() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let key = try await imported("en-novel.epub", container)
+            container.selectedTab.select(.catalog)
+            let (old, oldList) = await reader(container, key, in: .catalog)
+            oldList.place = Self.placeB
+
+            container.selectedTab.select(.library)
+            await container.libraryViewModel.deleteBook(key, alsoReadingData: true).value
+            oldList.place = Self.placeA
+            old.bookEndChanged(true)
+            old.hidden()
+            old.close()
+            oldList.flushPosition()
+
+            #expect(try await imported("en-novel.epub", container) == key)
+            #expect(container.preferences.getReadingPosition(key) == .START, "a deleted book came back read")
+            #expect(container.preferences.getProgress(key) == nil)
+            #expect(container.preferences.getExcerpt(key) == nil)
+            #expect(!container.preferences.isFinished(key))
+        }
+    }
+
+    @Test("a reader made for a tab that has been left meanwhile loads and shows nothing", .timeLimit(.minutes(1)))
+    func readerMadeAfterTheTabWasLeft() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let key = try await imported("en-novel.epub", container)
+            let (late, _) = await reader(container, key, in: .catalog)
+
+            #expect(late.sessions?.startedAt == nil, "a session runs in a tab that is not selected")
+            guard case .loading = late.state else {
+                Issue.record("a book was loaded in a tab that is not selected: \(late.state)")
+                return
+            }
+        }
+    }
+
+    private static func list(in controller: UIViewController) -> ReaderListController? {
+        if let list = controller as? ReaderListController { return list }
+        for child in controller.children { if let list = list(in: child) { return list } }
+        return nil
+    }
+
+    @Test("on screen: the tab changed under the Catalog's reader stores the place the list has not reported, takes the reader away for good and leaves the tab bar", .timeLimit(.minutes(1)))
+    func hostedTabChangeUnderTheReader() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let key = try await imported("en-novel.epub", container)
+            let host = UIHostingController(rootView: RootTabs(container: container))
+            try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
+                container.selectedTab.select(.catalog)
+                container.catalogViewModel.openedBook = key
+                try #require(await tree.pump(until: { Self.list(in: host)?.viewIfLoaded?.window != nil }))
+                await tree.pump(passes: 100) // the first layout and the start's own report
+                weak var list = Self.list(in: host)
+                let view = try #require(list?.collectionView)
+                view.contentOffset.y = 900
+                list?.scrollViewDidScroll(view)
+                try #require(container.preferences.getReadingPosition(key) == .START, "precondition: not reported yet")
+
+                container.selectedTab.select(.library)
+                let stored = container.preferences.getReadingPosition(key)
+                #expect(stored != .START, "the place on top is not stored when the tab has changed")
+                #expect(await tree.pump(until: { list?.viewIfLoaded?.window == nil }), "the reader stays on screen")
+                let bar = try #require(ReaderLifecycleFactsTests.tabBar(host))
+                #expect(await tree.pump(until: { !bar.isTabBarHidden }, passes: 400), "the tab bar stays hidden")
+                #expect(container.preferences.getReadingPosition(key) == stored)
+
+                container.selectedTab.select(.catalog)
+                let back = await tree.settle { els in els.contains { $0.label == "FREE PUBLIC-DOMAIN BOOKS" } }
+                #expect(back, "the Catalog shows its list")
+                #expect(Self.list(in: host) == nil, "a reader is back in the Catalog")
+                #expect(!bar.isTabBarHidden)
+            }
+        }
+    }
+
+    @Test("the app's notice is drawn over every tab", .timeLimit(.minutes(1)), arguments: AppTab.allCases)
+    func noticeOverEveryTab(_ tab: AppTab) async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            try await HostedTree.host(
+                UIHostingController(rootView: RootTabs(container: container)), size: ReaderListHarness.phone
+            ) { tree in
+                container.selectedTab.select(tab)
+                container.notice.show("“T” is in your library", for: .seconds(60))
+                let shown = await tree.settle { els in els.contains { $0.identifier == "transient_notice" } }
+                #expect(shown, "\(tree.labels())")
+                let element = try #require(tree.element("transient_notice"))
+                #expect(element.label == "“T” is in your library")
+                let bar = try #require(ReaderLifecycleFactsTests.tabBar(tree.window.rootViewController!)?.tabBar)
+                let frame = element.node.accessibilityFrame
+                #expect(!frame.intersects(bar.convert(bar.bounds, to: nil)), "the notice covers the tab bar: \(frame)")
             }
         }
     }

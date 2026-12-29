@@ -34,8 +34,6 @@ struct WordsViewModelTests {
     /// `seeded` newest first.
     private static let newestFirst = [haus, rufen, run]
 
-    @MainActor final class Announced { var texts: [String] = [] }
-
     private struct Harness {
         let viewModel: WordsViewModel
         let repository: FakeSavedWordRepository

@@ -30,8 +30,6 @@ struct ReaderWordSaverTests {
         return (saver, clock, announced)
     }
 
-    @MainActor final class Announced { var texts: [String] = [] }
-
     @Test("each result's notice is Android's text verbatim")
     func textsVerbatim() {
         #expect(ReaderWordSaver.text(.saved) == "Saved to dictionary")

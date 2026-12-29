@@ -2,7 +2,9 @@ import SwiftUI
 
 /// The app's tabs: Library, Catalog, Almanac, Words, Settings (Android's order; five at most: a sixth
 /// puts "More" on the iPhone).
-/// A book file opened from another app ("Open in Mirrolit") switches to the Library and is imported there. The whole app
+/// Which one is selected belongs to `AppContainer.selectedTab` (`SelectedTab`: leaving a tab closes its
+/// reader). A book file opened from another app ("Open in Mirrolit") switches to the Library and is
+/// imported there. The whole app
 /// takes the reading palette's light or dark scheme and its accent as tint (Android repaints every
 /// screen in the palette; iOS keeps the system's own controls), never the system's dark mode.
 struct RootTabs: View {
@@ -12,49 +14,56 @@ struct RootTabs: View {
     var speechProbe: DebugSpeechOutput?
     #endif
 
-    enum Destination: Hashable {
-        case library
-        case catalog
-        case almanac
-        case words
-        case settings
-    }
-
-    @State private var selection = Destination.library
-
     var body: some View {
-        TabView(selection: $selection) {
-            Tab("Library", systemImage: "books.vertical", value: Destination.library) {
+        TabView(selection: Binding(
+            get: { container.selectedTab.tab }, set: { container.selectedTab.select($0) })
+        ) {
+            Tab("Library", systemImage: "books.vertical", value: AppTab.library) {
                 LibraryScreen(
                     viewModel: container.libraryViewModel, summary: container.librarySummary,
                     appearance: container.appearance,
-                    makeReader: { container.makeReaderViewModel(uri: $0) })
+                    makeReader: { container.makeReaderViewModel(uri: $0, in: .library) })
+                .overlay(alignment: .bottom) { notice }
             }
-            Tab("Catalog", systemImage: "building.columns", value: Destination.catalog) {
+            Tab("Catalog", systemImage: "building.columns", value: AppTab.catalog) {
                 CatalogScreen(
                     viewModel: container.catalogViewModel, covers: container.catalogCovers,
                     appearance: container.appearance,
-                    makeReader: { container.makeReaderViewModel(uri: $0) },
+                    makeReader: { container.makeReaderViewModel(uri: $0, in: .catalog) },
                     onReaderClosed: { container.libraryViewModel.refreshReadingData() })
+                .overlay(alignment: .bottom) { notice }
             }
-            Tab("Almanac", systemImage: "chart.bar", value: Destination.almanac) {
+            Tab("Almanac", systemImage: "chart.bar", value: AppTab.almanac) {
                 AlmanacScreen(viewModel: container.almanacViewModel, appearance: container.appearance)
+                    .overlay(alignment: .bottom) { notice }
             }
-            Tab("Words", systemImage: "character.book.closed", value: Destination.words) {
+            Tab("Words", systemImage: "character.book.closed", value: AppTab.words) {
                 WordsScreen(viewModel: container.wordsViewModel, appearance: container.appearance)
+                    .overlay(alignment: .bottom) { notice }
             }
-            Tab("Settings", systemImage: "gearshape", value: Destination.settings) {
+            Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
                 SettingsScreen(
                     entitlement: container.entitlement, appearance: container.appearance,
                     viewModel: container.settingsViewModel)
+                .overlay(alignment: .bottom) { notice }
             }
         }
         .overlay(alignment: .topLeading) { speechProbeView }
         .tint(Color(container.appearance.palette.accent))
         .preferredColorScheme(container.appearance.palette.isDark ? .dark : .light)
         .onOpenURL { url in
-            selection = .library
+            container.selectedTab.select(.library)
             container.incomingFiles.handle(url)
+        }
+    }
+
+    /// The app's notice (`AppContainer.notice`), over every tab's screen: inside the tab, so it stands
+    /// clear of the tab bar on both devices. It takes no touches.
+    @ViewBuilder
+    private var notice: some View {
+        if let text = container.notice.text {
+            TransientNoticeView(text: text, palette: container.appearance.palette)
+                .padding(.bottom, 16)
         }
     }
 

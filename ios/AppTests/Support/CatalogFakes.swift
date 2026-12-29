@@ -279,6 +279,12 @@ final class CatalogHarness {
     let sleeper: FakeSleeper
     /// The app's activity the view model hears (active at start).
     let appActivity = FakeAppActivity()
+    /// Which tab is selected: the Catalog, unless the test selects another.
+    let tabs = SelectedTab()
+    /// The app's notice, on a clock that stands still, and what it said to VoiceOver.
+    let notice: TransientNotice
+    let noticeClock = TestClock()
+    let announced = Announced()
     /// The use case the view model calls (over `wrap(catalog)`).
     let openBook: OpenCatalogBookUseCase
     let viewModel: CatalogViewModel
@@ -311,8 +317,11 @@ final class CatalogHarness {
             library: library, files: files, crashReporter: crashReporter)
         self.openBook = openBook
         let sleeper = sleeper
+        tabs.select(.catalog)
+        notice = TransientNotice(clock: noticeClock, announce: { [announced] in announced.texts.append($0) })
         viewModel = CatalogViewModel(
             catalog: seen, openBook: openBook, startupSweep: startupSweep, appActivity: appActivity,
+            tabs: tabs, notice: notice,
             sleep: { try await sleeper.sleep($0) })
     }
 
