@@ -1,0 +1,45 @@
+{
+  "file": "quotes-in-place.mobi",
+  "fails": false,
+  "title": "Quotes in Place",
+  "author": "Unknown",
+  "synopsis": "The mill stood at the bend of the river.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Chapter 1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "A line before the first heading."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "One",
+      "epigraphCount": 5,
+      "paragraphs": [
+        "An opening quote.",
+        "Dear sister,",
+        "so they say,",
+        "all is well.",
+        "so they say,",
+        "The mill stood at the bend of the river.",
+        "She read it twice."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Two",
+      "epigraphCount": 1,
+      "paragraphs": [
+        "A line to end with.",
+        "The river did not wait."
+      ],
+      "images": []
+    }
+  ]
+}

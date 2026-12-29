@@ -34,6 +34,8 @@ point).
 | `plus-in-path.epub` | 2074 | `036ed635496abe60c2c10227634e830bf480be2b5998695cfc20e505b698f9fd` | A Plus in the Path | "The old mill still stood…"; the plate `red+plate.png` and the cover `blue+cover.png` must both show | parser golden only |
 | `plus-for-space.epub` | 2432 | `cbfe03cdd9957e909d73b291ee953a8094b54880cef105893227bca6688d128d` | A Plus for a Space | "The old mill still stood…"; plus signs written for the spaces of a chapter's, a picture's and the cover's file name | parser golden only |
 | `spine-hrefs.epub` | 3924 | `f12ab6207c3942f2b72525d758ad1126faff56880dbf840c387dfb64ca8de95b` | Roundabout Ways | "As Written: The old mill still stood…"; six chapters, five of them behind an encoded, `../`, other-case or fragment href | parser golden only |
+| `found-lead-ins.epub` | 2210 | `e334d49b1051103c408b7cac9f1279f1d21f9301d7e75d5284435afe8693ff50` | Before the Headings | "Before 1."; text before each heading, two of the four files behind an encoded href | parser golden only |
+| `found-pictures.epub` | 1577 | `86a0662021145bd685f2a7586fec108d6b8dfe6e23a9c03792970ab89eac55c0` | One Plate | (one picture, no text), behind an encoded href | parser golden only |
 | `same-name-pictures.epub` | 4203 | `e3792aa53af4ebbbaa17649eaaa5baac7924dcac4691ff256fa938d4f51c612a` | Pictures of One Name | "The old mill still stood…"; a red then a blue picture in each of three chapters, their file names colliding three ways | parser golden only |
 | `same-name-pictures.fb2` | 1135 | `703f783d05cd69999d1b7ec9d974c23298da2884e26d8e5d62535755cffa739d` | Binaries of One Name | "The old mill still stood…"; binaries `рис.png` (red) and `дом.png` (blue) | parser golden only |
 | `protected.epub` | 2495 | `3d899733e1f581eede595758b6c62a05e02e64f89100b87faf6d047c58aa980d` | — | n/a (both chapters noise and listed in `META-INF/encryption.xml`; refused) | parser golden only |
@@ -67,6 +69,7 @@ point).
 | `full-features.xml` | 9340 | `690ad5060f48c6e9313d42001e5a4d627270ede36d6bedff30ffbf42f9006ff3` | The Complete Letters | "The letter arrived on a grey morning, long after…" | F-FB2-XML (J-LIB-18, PRS-015) |
 | `every-text.fb2` | 2745 | `d0a977830e2e29565652646e843e2be23c65a70b305b1d18513918353cd480f9` | Every Text in Its Place | "The book's epigraph."; a part's epigraph and picture, plates and tables in sections of their own, author's lines, a section's annotation | parser golden only |
 | `pictures-only.fb2` | 733 | `c6d4136caf99667878a45094604ee1941f41254c1453e66837471849c7ac426e` | Two Plates | (two pictures and one title, no text) | parser golden only |
+| `table-epigraph.fb2` | 1068 | `886a756404309bdaf941e5136a5d2555ede31b96abd1be866b1251b6e3be31d7` | An Epigraph in a Table | "Then — now"; the notes have an epigraph too | parser golden only |
 | `no-chapters.fb2` | 487 | `c61f3d52e7ffcfc0d3f789bdafab9fd72fa9e4db3752b8c8a89c58123892e688` | No Qualifying Chapters | (sections exist, none has a paragraph) | F-FB2-NOCH (J-LIB-03) |
 | `russian-1251.fb2` | 611 | `f4cc6881583da3f367a9b5a4accb85dc08d95245717e4d7e14418dfce0d5de4b` | Ветер над рекой | "В тот вечер над городом долго висел тёплый туман…" | F-FB2-1251 (J-LIB-05) |
 | `corrupt.fb2` | 120 | `281175d43e0e900b45073774e03b65af01cfceb27c16ae4205898a95e98905a5` | — | n/a (cut off mid-tag, no closing tags) | F-CORRUPT-FB2 (J-LIB-03) |

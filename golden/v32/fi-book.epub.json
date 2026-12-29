@@ -1,0 +1,43 @@
+{
+  "file": "fi-book.epub",
+  "fails": false,
+  "title": "Syksyn ilta Helsingissä",
+  "author": "Testikirjailija",
+  "synopsis": "A short fi novel, written for the Mirrolit E2E suite.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Ensimmäinen luku",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Syksyinen sumu lepäsi pitkään kaupungin yllä, ja rantakadun lyhdyt loistivat himmeästi kuin ohuen kankaan läpi.",
+        "Liisa käveli hitaasti rantaa pitkin ja ajatteli kirjettä, jonka hän oli aamulla saanut vanhalta ystävältään kaukaisesta kylästä.",
+        "Kirjeessä ystävä kertoi, että koulun vieressä oleva vanha puutarha oli kukkinut uudelleen, vaikka kaikki luulivat puiden kuolleen."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Toinen luku",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Hän hymyili muistaessaan, kuinka he lapsina keräsivät siellä omenoita ja piiloutuivat sateelta ison päärynäpuun alle.",
+        "Kotona häntä odotti kuuma minttutee, ja ikkunalla nukkui punainen kissa käpertyneenä lämpimäksi kerälle.",
+        "Ilta oli hiljainen, ja kaukaa kuului vain satama-alueen hiljainen kolkutus sekä tuulen humina puiden latvoissa."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Kolmas luku",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Seuraavana aamuna Liisa päätti vastata kirjeeseen pitkästi ja kertoa kaikesta, mitä kaupungissa oli tapahtunut.",
+        "Hän kirjoitti pöydän ääressä auringon noustessa, ja kynän rapina oli ainoa äänimerkki hiljaisessa huoneessa."
+      ],
+      "images": []
+    }
+  ]
+}

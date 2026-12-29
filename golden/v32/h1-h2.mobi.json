@@ -1,0 +1,41 @@
+{
+  "file": "h1-h2.mobi",
+  "fails": false,
+  "title": "H1 H2 Test",
+  "author": "Unknown",
+  "synopsis": "The first section of book 1 starts here, with a nested h2 heading that should not create an extra chapter of its own.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Book 1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Section 1.1",
+        "The first section of book 1 starts here, with a nested h2 heading that should not create an extra chapter of its own."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Book 2",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Section 2.1",
+        "The first section of book 2 starts here, with a nested h2 heading that should not create an extra chapter of its own."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Book 3",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Section 3.1",
+        "The first section of book 3 starts here, with a nested h2 heading that should not create an extra chapter of its own."
+      ],
+      "images": []
+    }
+  ]
+}

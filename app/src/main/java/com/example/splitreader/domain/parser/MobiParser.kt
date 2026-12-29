@@ -6,6 +6,8 @@ import android.util.Log
 import com.example.splitreader.domain.CrashReporter
 import com.example.splitreader.domain.model.Book
 import com.example.splitreader.domain.model.Chapter
+import com.example.splitreader.domain.model.EarlierChapter
+import com.example.splitreader.domain.model.EarlierLayout
 import com.example.splitreader.domain.parser.util.MarkupBudget
 import com.example.splitreader.domain.parser.util.effectiveMaxDecompressed
 import com.example.splitreader.domain.parser.util.StagedFiles
@@ -130,7 +132,8 @@ class MobiParser @Inject constructor(
         val author = exth[100] ?: "Unknown"
 
         // ── Chapters: split on MOBI page breaks, then reuse the shared HTML extractor ──
-        val chapters = buildChapters(html, MarkupBudget(memoryBudget, held = textBytes.size.toLong()))
+        val earlier = mutableListOf<EarlierChapter>()
+        val chapters = buildChapters(html, MarkupBudget(memoryBudget, held = textBytes.size.toLong()), earlier)
         if (chapters.isEmpty()) throw IllegalStateException("No readable text found in MOBI file")
 
         val coverPath = extractCover(pdb, exth, firstImageIndex, uri.toString(), context, staged)
@@ -139,7 +142,7 @@ class MobiParser @Inject constructor(
         val synopsis = SynopsisExtractor.build(exth[103], chapters.flatMap { it.paragraphs }, memoryBudget)
 
         Log.d("MOBI", "Parsed: title=$title, author=$author, chapters=${chapters.size}, comp=$compression")
-        return Book(title, author, chapters, uri.toString(), coverPath, synopsis)
+        return Book(title, author, chapters, uri.toString(), coverPath, synopsis, EarlierLayout(earlier))
     }
 
     // ── Chapter building ─────────────────────────────────────────────────────
@@ -147,7 +150,7 @@ class MobiParser @Inject constructor(
     // Inline illustrations are intentionally not supported for classic MOBI: the decompressed
     // PalmDOC text stream has no surviving <img> anchors (image records are addressed by index via
     // EXTH), so there is nothing to anchor into the chapter flow. Only the cover is extracted.
-    private fun buildChapters(html: String, budget: MarkupBudget): List<Chapter> {
+    private fun buildChapters(html: String, budget: MarkupBudget, earlier: MutableList<EarlierChapter>): List<Chapter> {
         budget.beforeSplit(html)
         val fragments = MobiChapterSplitter.split(html)
 
@@ -159,6 +162,7 @@ class MobiParser @Inject constructor(
             if (result.isEmpty) continue
 
             if (result.preHeadingParagraphs.isNotEmpty()) {
+                earlier.add(EarlierChapter(chapters.size, result.preHeadingParagraphs.size))
                 chapters.add(Chapter(
                     index = chapters.size,
                     title = "Chapter ${chapters.size + 1}",
@@ -167,6 +171,7 @@ class MobiParser @Inject constructor(
             }
             val allParagraphs = result.epigraphParagraphs + result.mainParagraphs
             if (result.headingTitle != null || allParagraphs.isNotEmpty()) {
+                earlier.add(EarlierChapter(chapters.size, result.moves?.count ?: allParagraphs.size, result.moves))
                 chapters.add(Chapter(
                     index = chapters.size,
                     title = result.headingTitle ?: "Chapter ${chapters.size + 1}",

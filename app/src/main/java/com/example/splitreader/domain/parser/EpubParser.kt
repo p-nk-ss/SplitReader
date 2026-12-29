@@ -6,6 +6,8 @@ import com.example.splitreader.domain.CrashReporter
 import com.example.splitreader.domain.model.Book
 import com.example.splitreader.domain.model.Chapter
 import com.example.splitreader.domain.model.ChapterImage
+import com.example.splitreader.domain.model.EarlierChapter
+import com.example.splitreader.domain.model.EarlierLayout
 import com.example.splitreader.domain.parser.util.MAX_DECOMPRESSED
 import com.example.splitreader.domain.parser.util.MarkupBudget
 import com.example.splitreader.domain.parser.util.StagedFiles
@@ -153,6 +155,9 @@ class EpubParser @Inject constructor(
 
         val bookHash = stableId(uri.toString())
         val chapters = mutableListOf<Chapter>()
+        // The chapters of versionCode 32: those of the files it found, by their names as written.
+        val earlier = mutableListOf<EarlierChapter>()
+        var hadPictures = false
         // Images from image-only files (plates, cover/title pages). They never become chapters:
         // that would renumber the chapters of every book with an image cover page, and saved
         // positions, bookmarks and excerpts address chapters by index. They open the next chapter.
@@ -205,12 +210,15 @@ class EpubParser @Inject constructor(
                         pathsOf(contentDir, ref.src).last() == pathsOf(opfDir, opf.coverHref).last()
                     return spelledAlike && resolveImage(ref.src, contentDir, imageMap) == coverSource
                 }
-                result.imageRefs.filterNot(::isCover).mapNotNullTo(pendingImages) { save(it) }
+                val pictures = result.imageRefs.filterNot(::isCover).mapNotNull { save(it) }
+                pendingImages += pictures
+                if (spineDoc.asWritten && pictures.isNotEmpty()) hadPictures = true
                 return@forEach
             }
 
             // Content before the chapter heading -> standalone chapter, named by its number
             if (result.preHeadingParagraphs.isNotEmpty()) {
+                if (spineDoc.asWritten) earlier.add(EarlierChapter(chapters.size, result.preHeadingParagraphs.size))
                 chapters.add(Chapter(
                     index = chapters.size,
                     title = "Chapter ${chapters.size + 1}",
@@ -219,9 +227,10 @@ class EpubParser @Inject constructor(
                 ))
             }
 
-            // Main chapter: epigraph paragraphs first, then body paragraphs
+            // Main chapter: the epigraph it opens with, then the rest
             val allParagraphs = result.epigraphParagraphs + result.mainParagraphs
             if (result.headingTitle != null || allParagraphs.isNotEmpty()) {
+                if (spineDoc.asWritten) earlier.add(EarlierChapter(chapters.size, result.moves?.count ?: allParagraphs.size, result.moves))
                 val images = result.imageRefs.mapNotNull { ref ->
                     save(ref)?.let { ChapterImage(ref.anchorParagraph, it, ref.inLegacyLayout) }
                 }
@@ -247,11 +256,14 @@ class EpubParser @Inject constructor(
             }
         }
 
+        // Without any text it had one chapter, of the pictures.
+        if (earlier.isEmpty() && hadPictures) earlier.add(EarlierChapter(chapterNow = 0, paragraphCount = 0))
+
         val coverPath = coverSource?.let { saveCover(context, it, uri.toString(), fullCoverPath.orEmpty(), staged) }
 
         afterPictures()
         val synopsis = SynopsisExtractor.build(opf.description, chapters.flatMap { it.paragraphs }, memoryBudget)
-        return Book(opf.title, opf.author, chapters, uri.toString(), coverPath, synopsis)
+        return Book(opf.title, opf.author, chapters, uri.toString(), coverPath, synopsis, EarlierLayout(earlier))
     }
 
     private fun parseContainerXml(content: ByteArray): String {

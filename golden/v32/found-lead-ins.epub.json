@@ -1,0 +1,47 @@
+{
+  "file": "found-lead-ins.epub",
+  "fails": false,
+  "title": "Before the Headings",
+  "author": "Test Author",
+  "synopsis": null,
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Chapter 1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Before 2."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Heading 2",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "After 2."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Chapter 3",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Before 4."
+      ],
+      "images": []
+    },
+    {
+      "index": 3,
+      "title": "Heading 4",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "After 4."
+      ],
+      "images": []
+    }
+  ]
+}

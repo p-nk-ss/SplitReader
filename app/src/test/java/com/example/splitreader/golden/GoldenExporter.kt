@@ -36,13 +36,17 @@ object GoldenExporter {
      * Any exception the parse raises becomes `fails = true` (the use case maps it to an error result);
      * `OutOfMemoryError` and cancellation are not exceptions it catches, so they propagate.
      */
-    suspend fun export(file: File, workDir: File): GoldenBook {
+    suspend fun export(file: File, workDir: File): GoldenBook =
+        parse(file, workDir)?.let { golden(file.name, it) } ?: GoldenBook(file = file.name, fails = true)
+
+    /** The book itself, or null when the parse raises an exception. */
+    suspend fun parse(file: File, workDir: File): Book? {
         val context = WorkDirContext(ApplicationProvider.getApplicationContext(), workDir)
         val crashReporter = FakeCrashReporter()
         val parsers: Set<BookParser> = setOf(EpubParser(crashReporter), Fb2Parser(crashReporter), MobiParser(crashReporter))
         return when (val result = ParseBookUseCase(parsers, context, crashReporter)(Uri.fromFile(file)).last()) {
-            is ParseResult.Success -> golden(file.name, result.book)
-            is ParseResult.Error -> GoldenBook(file = file.name, fails = true)
+            is ParseResult.Success -> result.book
+            is ParseResult.Error -> null
             else -> error("parse of ${file.name} ended in $result")
         }
     }

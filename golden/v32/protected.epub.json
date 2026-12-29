@@ -1,0 +1,10 @@
+{
+  "file": "protected.epub",
+  "fails": false,
+  "title": "A Protected Book",
+  "author": "Test Author",
+  "synopsis": null,
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": []
+}

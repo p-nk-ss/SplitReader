@@ -91,12 +91,13 @@ android {
             // — ~135 MB of bitmap. The default test heap cannot fit that.
             all { it.maxHeapSize = "2g" }
             // Parser golden (ParserGoldenTest, golden/README.md): -Pgolden=write regenerates golden/*.json;
-            // -PgoldenExtraDir=<dir> -PgoldenExtraOut=<dir> exports every book of a folder outside the repo.
+            // -PgoldenExtraDir=<dir> -PgoldenExtraOut=<dir> exports every book of a folder outside the repo;
+            // -PgoldenExtraDir=<dir> -PgoldenExtraV32=<dir> checks its saved places against a v32 export (EarlierLayoutTest).
             all { test ->
                 // The goldens and fixtures are read from disk, not the classpath: declare them so an
                 // edited golden or fixture re-runs the test instead of leaving it UP-TO-DATE.
                 test.inputs.files(
-                    rootProject.fileTree("golden") { include("*.json") },
+                    rootProject.fileTree("golden") { include("*.json", "v32/*.json") },
                     rootProject.fileTree("e2e/books") { include("*.epub", "*.fb2", "*.mobi", "*.azw3") },
                 )
                     .withPathSensitivity(PathSensitivity.RELATIVE)
@@ -105,6 +106,7 @@ android {
                     "golden" to "golden.mode",
                     "goldenExtraDir" to "golden.extraDir",
                     "goldenExtraOut" to "golden.extraOut",
+                    "goldenExtraV32" to "golden.extraV32",
                 ).forEach { (gradleProperty, systemProperty) ->
                     project.findProperty(gradleProperty)?.let { test.systemProperty(systemProperty, it.toString()) }
                 }

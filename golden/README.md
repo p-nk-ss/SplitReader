@@ -19,6 +19,13 @@ a fixture without a golden, a golden without a fixture, or fewer than 43 books c
 
     swift test --package-path ios/Packages/MirrolitCore --filter ParserGoldenTests
 
+`v32/` is the same export made by the parser of versionCode 32, the last one that put every quote of a
+chapter at its top. It never changes and is never regenerated. `EarlierLayoutTest` holds against it the
+map from the places saved with that version to today's (`Book.earlier`); a fixture newer than that
+parser needs no file there. For a folder of books with such an export of their own:
+
+    ./gradlew :app:testDebugUnitTest --tests '*EarlierLayoutTest.corpus*' -PgoldenExtraDir=<books> -PgoldenExtraV32=<export>
+
 Corpus check: export any folder of books (e.g. `e2e/books/fetched`) outside the repo; `golden/` need not
 be current. Give both paths absolute (Gradle resolves a relative one against `app/`):
 

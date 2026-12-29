@@ -753,6 +753,31 @@ def build_spine_hrefs(out_dir: str) -> str:
     return name
 
 
+def build_found_lead_ins(out_dir: str) -> str:
+    """F-HREFS: text before the heading, a chapter of its own, in files that the href names as written
+    (2nd, 4th) and in files found only by its decoded form (1st, 3rd)."""
+    def body(n: int) -> str:
+        return chapter_html(None, [f"Before {n}."], extra_body=f"<h1>Heading {n}</h1><p>After {n}.</p>")
+
+    names = ["Part 1.xhtml", "part2.xhtml", "Part 3.xhtml", "part4.xhtml"]
+    files = {name: body(n) for n, name in enumerate(names, 1)}
+    ids = [f"c{n}" for n in range(1, 5)]
+    the_opf = opf("mirrolit-e2e-found-lead-ins", "Before the Headings", "Test Author", "en", ids, ids)
+    for n, name in enumerate(names, 1):
+        the_opf = the_opf.replace(f'href="c{n}.xhtml"', f'href="{name.replace(" ", "%20")}"')
+    write_zip(os.path.join(out_dir, "found-lead-ins.epub"), epub_entries(the_opf, nav_xhtml([("part2", "Two")]), files))
+    return "found-lead-ins.epub"
+
+
+def build_found_pictures(out_dir: str) -> str:
+    """F-HREFS: a book of one page with a picture, found only by the decoded href."""
+    files = {"Plate 1.xhtml": chapter_html(None, [], extra_body='<div><img src="red.png" alt="a red one"/></div>'), "red.png": PNG_1X1_RED}
+    the_opf = opf("mirrolit-e2e-found-pictures", "One Plate", "Test Author", "en", ["c1"], ["c1"])
+    the_opf = the_opf.replace('href="c1.xhtml"', 'href="Plate%201.xhtml"')
+    write_zip(os.path.join(out_dir, "found-pictures.epub"), epub_entries(the_opf, nav_xhtml([("c1", "Plate")]), files))
+    return "found-pictures.epub"
+
+
 def build_same_name_pictures(out_dir: str) -> str:
     """F-SAMENAME: two pictures whose saved file names would be the same, in three ways: one name in two
     folders; names only of letters a file name cannot keep; names equal in their first 83 characters.
@@ -888,6 +913,16 @@ def build_pictures_only_fb2(out_dir: str) -> str:
                '<body><section><title><p>The First</p></title><image l:href="#red"/></section>'
                '<section><image l:href="#blue"/></section></body>')
     return "pictures-only.fb2"
+
+
+def build_table_epigraph_fb2(out_dir: str) -> str:
+    """F-FB2-TEXT: the book's epigraph is a table, the notes have one in words; a
+    section inside the first chapter has nothing but an epigraph; author's lines."""
+    _write_fb2(os.path.join(out_dir, "table-epigraph.fb2"), "An Epigraph in a Table",
+               "<body><epigraph><table><tr><td>Then</td><td>now</td></tr></table></epigraph>"
+               "<section><title><p>One</p></title><p>A letter.</p><cite><text-author>Its writer</text-author></cite><section><epigraph><p>Over nothing.</p></epigraph></section><p>A postscript.</p></section></body>"
+               '<body name="notes"><epigraph><p>Before the notes.</p></epigraph><section><title><p>1</p></title><p>A note.</p><cite><text-author>Its reader</text-author></cite></section></body>')
+    return "table-epigraph.fb2"
 
 
 def _encryption_xml(entries: list[tuple[str, str]]) -> bytes:
@@ -1405,6 +1440,8 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_plus_in_path(out_dir))
     built.append(build_plus_for_space(out_dir))
     built.append(build_spine_hrefs(out_dir))
+    built.append(build_found_lead_ins(out_dir))
+    built.append(build_found_pictures(out_dir))
     built.append(build_same_name_pictures(out_dir))
     built.append(build_same_name_fb2(out_dir))
     built.append(build_quotes_epub(out_dir))
@@ -1418,6 +1455,7 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_full_features_fb2(out_dir))
     built.append(build_every_text_fb2(out_dir))
     built.append(build_pictures_only_fb2(out_dir))
+    built.append(build_table_epigraph_fb2(out_dir))
     built.append(build_full_features_xml(out_dir))
     built.append(build_no_chapters_fb2(out_dir))
     built.append(build_russian_1251_fb2(out_dir))

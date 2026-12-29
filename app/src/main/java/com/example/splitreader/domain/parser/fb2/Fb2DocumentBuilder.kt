@@ -1,8 +1,12 @@
 package com.example.splitreader.domain.parser.fb2
 
+import com.example.splitreader.domain.model.EarlierChapter
+import com.example.splitreader.domain.model.EarlierLayout
+import com.example.splitreader.domain.model.ParagraphMoves
 import com.example.splitreader.domain.parser.util.BookTooLargeException
 import com.example.splitreader.domain.parser.util.effectiveMaxBinaryBytes
 import com.example.splitreader.domain.parser.util.effectiveMaxDecompressed
+import java.util.BitSet
 
 /**
  * Pure FB2 event -> [Fb2Document] builder. Replaces Fb2Parser's ~20 boolean flags with an element-name
@@ -67,7 +71,7 @@ class Fb2DocumentBuilder(
     private val cells = mutableListOf<String>()
     private var cell: StringBuilder? = null
 
-    private val preambleParagraphs = mutableListOf<String>()
+    private var preamble = Texts()
     private var preambleFlushed = false
 
     private var coverBinaryId: String? = null
@@ -176,7 +180,7 @@ class Fb2DocumentBuilder(
                     // Routed like the epigraph's text, so a body-level epigraph keeps its author too.
                     elementStack.contains("epigraph") -> addParagraph(v)
                     // The line under a letter or a poem; a <p> in it has been read already.
-                    text !== lastRead -> addParagraph(v, makesChapter = false)
+                    text !== lastRead -> addParagraph(v, isNew = true)
                 }
             }
             "title" -> {
@@ -216,7 +220,7 @@ class Fb2DocumentBuilder(
         if (inCell) cell = StringBuilder()
         if (cells.isEmpty()) return
         count((cells.size - 1) * CELL_SEPARATOR.length)
-        addParagraph(cells.joinToString(CELL_SEPARATOR), makesChapter = false)
+        addParagraph(cells.joinToString(CELL_SEPARATOR), isNew = true)
         cells.clear()
     }
 
@@ -248,21 +252,21 @@ class Fb2DocumentBuilder(
 
     /**
      * Routes a paragraph to preamble / section epigraph / section body by current context. In a body
-     * it makes the section a chapter, unless it is of a kind that never did ([makesChapter] false, or
-     * anything in a section's annotation).
+     * it makes the section a chapter, unless versionCode 32 did not read it: a kind of text that
+     * [isNew], or anything in a section's annotation.
      */
-    private fun addParagraph(value: String, makesChapter: Boolean = true) {
+    private fun addParagraph(value: String, isNew: Boolean = false) {
         val frame = top()
         val inAnnotation = elementStack.contains("annotation")
         val inEpigraph = !inAnnotation && elementStack.contains("epigraph")
         if (frame == null) {
             // Preamble epigraph: FB2 places <epigraph> only in <body>/<section>, so "no open section" => body-level.
-            if (inEpigraph) preambleParagraphs.add(value)
+            if (inEpigraph) preamble.add(value, isNew)
             return
         }
-        if (makesChapter && !inAnnotation && !inEpigraph) becomeChapter(frame)
+        if (!isNew && !inAnnotation && !inEpigraph) becomeChapter(frame)
         takeIn(frame)
-        (if (inEpigraph) frame.passage.epigraph else frame.passage.body).add(value)
+        (if (inEpigraph) frame.passage.epigraph else frame.passage.body).add(value, isNew || inAnnotation)
     }
 
     /** Before a section inside [frame] begins: what a wrapper holds so far opens the first chapter in there. */
@@ -308,7 +312,7 @@ class Fb2DocumentBuilder(
             // With a chapter inside, the title is in that chapter's; with nothing at all inside, it goes.
             val title = frame.ownTitle
             if (title != null && chapters.size == frame.chaptersBefore && waiting.size > frame.waitingBefore) {
-                waiting.add(frame.waitingBefore, Passage(owner = null).apply { body.add(title) })
+                waiting.add(frame.waitingBefore, Passage(owner = null).apply { body.add(title, isNew = true) })
             }
             return
         }
@@ -317,10 +321,10 @@ class Fb2DocumentBuilder(
             .joinToString("") { "$it · " }
         chapters.add(ChapterParts(prefix + (frame.ownTitle ?: defaultTitle(frame.chaptersBefore)), takeWaiting(), frame.passage))
         // The body-level (preamble) epigraph opens the first chapter.
-        if (!preambleFlushed && preambleParagraphs.isNotEmpty()) {
-            preambleFlushed = true
-            chapters.last().preamble = preambleParagraphs.toList()
-            preambleParagraphs.clear()
+        if (!preambleFlushed && !preamble.isEmpty()) {
+            preambleFlushed = !preamble.isAllNew() // else a later body's is still the first that was read
+            chapters.last().preamble = preamble
+            preamble = Texts()
         }
     }
 
@@ -329,11 +333,12 @@ class Fb2DocumentBuilder(
     }
 
     fun finish(): Fb2Document {
+        val earlier = EarlierLayout(chapters.mapIndexed { index, parts -> parts.earlier(index) })
         if (chapters.isNotEmpty()) {
             closeLastChapter()
         } else if (waiting.isNotEmpty()) {
             // A book of pictures and tables: one chapter, as of an EPUB of pictures.
-            chapters.add(ChapterParts(defaultTitle(0), takeWaiting(), Passage(owner = null)).apply { preamble = preambleParagraphs.toList() })
+            chapters.add(ChapterParts(defaultTitle(0), takeWaiting(), Passage(owner = null)).also { it.preamble = preamble })
         }
         val author = "$firstName $lastName".trim().ifBlank { "Unknown Author" }
         return Fb2Document(
@@ -344,6 +349,7 @@ class Fb2DocumentBuilder(
             coverBinaryId = coverBinaryId,
             coverPath = coverPath,
             binaries = savedBinaries.toMap(),
+            earlier = earlier,
         )
     }
 
@@ -351,23 +357,45 @@ class Fb2DocumentBuilder(
 
     private fun defaultTitle(index: Int) = "Chapter ${index + 1}"
 
+    /** Paragraphs in reading order, those that versionCode 32 did not read marked. */
+    private class Texts {
+        private val texts = mutableListOf<String>()
+        private var new: BitSet? = null // most books have none
+
+        val all: List<String> get() = texts
+        val size get() = texts.size
+        val oldCount get() = size - (new?.cardinality() ?: 0)
+        fun isEmpty() = texts.isEmpty()
+        fun isAllNew() = oldCount == 0
+        fun isNew(i: Int) = new?.get(i) == true
+
+        fun add(text: String, isNew: Boolean) {
+            if (isNew) (new ?: BitSet().also { new = it }).set(texts.size)
+            texts.add(text)
+        }
+
+        fun addAll(other: Texts, allNew: Boolean) = other.texts.forEachIndexed { i, text -> add(text, allNew || other.isNew(i)) }
+    }
+
     /** What stands straight in a section, or in a stretch of it: an epigraph, then text with pictures. */
     private class Passage(val owner: SectionFrame?) {
-        val epigraph = mutableListOf<String>()
-        val body = mutableListOf<String>()
+        val epigraph = Texts()
+        val body = Texts()
         /** Each before the paragraph of [body] it is numbered by. */
         val images = mutableListOf<Pair<Int, String>>()
 
         fun addImage(id: String) { images.add(body.size to id) }
 
-        /** [other] follows: one of the same section keeps its epigraph, any other is all body. */
+        /** [other] follows: one of the same section keeps its epigraph, any other is all body, and all new here. */
         fun append(other: Passage) {
-            (if (other.owner === owner) epigraph else body).addAll(other.epigraph)
+            val isOwn = other.owner === owner
+            (if (isOwn) epigraph else body).addAll(other.epigraph, allNew = !isOwn)
             other.images.mapTo(images) { (anchor, id) -> (body.size + anchor) to id }
-            body.addAll(other.body)
+            body.addAll(other.body, allNew = !isOwn)
         }
 
-        fun isEmpty() = epigraph.isEmpty() && body.isEmpty() && images.isEmpty()
+        val size get() = epigraph.size + body.size
+        fun isEmpty() = size == 0 && images.isEmpty()
     }
 
     /** An open `<section>`; [waitingBefore] of the passages waiting now, and [chaptersBefore], came before it. */
@@ -383,20 +411,40 @@ class Fb2DocumentBuilder(
      * the [opening], so the chapter is put together only at the end.
      */
     private class ChapterParts(val title: String, var opening: List<Passage>, val section: Passage) {
-        var preamble: List<String> = emptyList()
+        var preamble = Texts()
         var closing: List<Passage> = emptyList()
 
         fun assembled(index: Int): Fb2ChapterData {
-            val paragraphs = preamble.toMutableList()
+            val paragraphs = preamble.all.toMutableList()
             var epigraphCount = paragraphs.size // the epigraphs before the first other text
             val images = mutableListOf<Pair<Int, String>>()
             for (passage in opening + section + closing) {
                 if (epigraphCount == paragraphs.size) epigraphCount += passage.epigraph.size
-                paragraphs += passage.epigraph
+                paragraphs += passage.epigraph.all
                 passage.images.mapTo(images) { (anchor, id) -> (paragraphs.size + anchor) to id }
-                paragraphs += passage.body
+                paragraphs += passage.body.all
             }
             return Fb2ChapterData(index, title, paragraphs, epigraphCount, images)
+        }
+
+        /** The chapter had the same number; only what is new in it, and before its section, counts now. */
+        fun earlier(index: Int): EarlierChapter {
+            val before = opening.sumOf { it.size }
+            val parts = listOf(preamble, section.epigraph, section.body)
+            val count = parts.sumOf { it.oldCount }
+            if (before == 0 && count == parts.sumOf { it.size }) return EarlierChapter(index, count)
+            val now = IntArray(count)
+            var old = 0
+            var at = 0
+            for (texts in parts) {
+                for (i in 0 until texts.size) {
+                    if (!texts.isNew(i)) now[old++] = at
+                    at++
+                }
+                if (texts === preamble) at += before
+            }
+            val moved = now.indices.any { now[it] != it } // not when all that is new follows
+            return EarlierChapter(index, count, if (moved) ParagraphMoves(now) else null)
         }
     }
 

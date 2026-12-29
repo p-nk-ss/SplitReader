@@ -150,6 +150,7 @@ class Fb2Parser internal constructor(
             filePath = filePath,
             coverPath = coverPath,
             synopsis = synopsis,
+            earlier = doc.earlier,
         )
     }
 

@@ -1,5 +1,6 @@
 package com.example.splitreader.domain.parser
 
+import com.example.splitreader.domain.model.ParagraphMoves
 import com.example.splitreader.domain.parser.util.MarkupBudget
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -42,6 +43,8 @@ object HtmlChapterExtractor {
         val epigraphParagraphs: List<String>,
         val mainParagraphs: List<String>,
         val imageRefs: List<ImageRef> = emptyList(),
+        /** Where the paragraphs of versionCode 32 (all quotes first, then the rest) are in epigraph + main; null: where they were. */
+        val moves: ParagraphMoves? = null,
     ) {
         val isEmpty: Boolean
             get() = headingTitle == null &&
@@ -217,7 +220,7 @@ object HtmlChapterExtractor {
                     isQuote[i] = texts[i] != null && tag == "p" && looksLikeEpigraph(el)
                 }
             }
-            if (texts[i] != null) quotes.noteRead(el)
+            if (texts[i] != null) quotes.noteRead(el, i)
         }
         val merge = mergeDropCaps(elements, texts) { j ->
             j == headingIdx || elements[j].tagName().let { (it == "blockquote" && j > headingIdx) || (it == "tr" && texts[j] != null) }
@@ -226,6 +229,7 @@ object HtmlChapterExtractor {
         val preHeading = mutableListOf<String>()
         val leadingImageRefs = mutableListOf<ImageRef>() // before the heading: they open the chapter
         val chapter = Flow()
+        val places = IntArray(elements.size) // in the chapter, of the texts after the heading
         for ((i, el) in elements.withIndex()) {
             val after = i > headingIdx
             when {
@@ -233,7 +237,7 @@ object HtmlChapterExtractor {
                 isImageTag(el) -> imageSrc(el)?.let { if (after) chapter.image(it) else leadingImageRefs.add(ImageRef(it, 0)) }
                 else -> texts[i]?.let { t ->
                     val text = (merge.prefix[i] ?: "") + t
-                    if (after) chapter.text(text, isQuote[i]) else preHeading.add(text)
+                    if (after) places[i] = chapter.text(text, isQuote[i]) else preHeading.add(text)
                 }
             }
         }
@@ -242,23 +246,27 @@ object HtmlChapterExtractor {
         // A heading without text (an image in an <h1>) makes the chapter exist only through its
         // paragraphs — so whether it has any is v25's call too.
         val legacyHasBody = legacy.epigraphParagraphs.isNotEmpty() || legacy.mainParagraphs.isNotEmpty()
-        val content = if (headingTitle == null && chapter.isEmpty() == legacyHasBody) {
-            legacyFlow(elements, headingIdx, contentsTables)
-        } else {
-            chapter
+        if (headingTitle == null && chapter.isEmpty() == legacyHasBody) {
+            val old = legacyFlow(elements, headingIdx, contentsTables)
+            return Result(null, pre, old.epigraph(), old.main(), leadingImageRefs + old.images, old.moves())
         }
-        return Result(headingTitle, pre, content.epigraph(), content.main(), leadingImageRefs + content.images)
+        val oldQuotes = if (quotes.isEmpty()) null else quotes.asReadBefore(elements, headingIdx, isQuote, texts).map { places[it] }
+        return Result(headingTitle, pre, chapter.epigraph(), chapter.main(), leadingImageRefs + chapter.images, chapter.moves(oldQuotes))
     }
 
     /** A chapter's paragraphs and pictures as they come in the document. */
     private class Flow {
         private val paragraphs = mutableListOf<String>()
+        private val quotes = java.util.BitSet()
         private var opening = 0
         val images = mutableListOf<ImageRef>()
 
-        fun text(text: String, isQuote: Boolean) {
+        /** Returns the paragraph's number. */
+        fun text(text: String, isQuote: Boolean): Int {
             if (isQuote && opening == paragraphs.size) opening++
+            if (isQuote) quotes.set(paragraphs.size)
             paragraphs.add(text)
+            return paragraphs.lastIndex
         }
 
         fun image(src: String) {
@@ -270,6 +278,19 @@ object HtmlChapterExtractor {
         /** The quotes before the first other text; a picture does not end them. */
         fun epigraph(): List<String> = paragraphs.take(opening)
         fun main(): List<String> = paragraphs.drop(opening)
+
+        /**
+         * versionCode 32 put every quote of the chapter first and the rest after them. [oldQuotes]: the
+         * numbers now of the quotes it read, in its order, where that is not simply each of them once.
+         */
+        fun moves(oldQuotes: List<Int>? = null): ParagraphMoves? {
+            if (oldQuotes == null && quotes.cardinality() == opening) return null
+            val old = oldQuotes ?: quotes.stream().toArray().asList()
+            val rest = paragraphs.indices.filterNot(quotes::get)
+            val now = (old + rest).toIntArray()
+            if (now.size == paragraphs.size && now.withIndex().all { (i, place) -> i == place }) return null
+            return ParagraphMoves(now, quotes = old.size, opening = opening)
+        }
     }
 
     /**
@@ -281,40 +302,61 @@ object HtmlChapterExtractor {
      */
     private class Quotes {
         private val quotes = identitySet()
-        private val read = identitySet()
+        private val read = java.util.IdentityHashMap<Element, Int>()
 
-        /** [el] is read as a paragraph with all the text in it, nested lists apart for an item. */
-        fun noteRead(el: Element) { read.add(el) }
+        fun isEmpty() = quotes.isEmpty()
+
+        /** [el], the [index]-th element, is read as a paragraph with all the text in it, nested lists apart for an item. */
+        fun noteRead(el: Element, index: Int) { read[el] = index }
 
         fun textOfQuote(quote: Element): String? {
             quotes.add(quote)
             if (quote.select("p").any { it.text().isNotBlank() }) return null
-            return quote.text().trim().takeIf { it.isNotBlank() && !isReadWithin(quote) }
+            return quote.text().trim().takeIf { it.isNotBlank() && readWith(quote) == null }
         }
 
         /** Null too for a paragraph whose blockquotes all begin before the heading. */
         fun textOfParagraph(p: Element): String? {
             if (generateSequence(p.parent()) { it.parent() }.none { it in quotes }) return null
-            return p.text().trim().takeIf { it.isNotBlank() && !isReadWithin(p) }
+            return p.text().trim().takeIf { it.isNotBlank() && readWith(p) == null }
         }
 
-        private fun isReadWithin(el: Element): Boolean {
+        /**
+         * The quotes of the chapter as versionCode 32 read them, each as the element it is read with now:
+         * the paragraphs of every blockquote, so those of one in another once more for each around them.
+         */
+        fun asReadBefore(elements: List<Element>, headingIdx: Int, isQuote: BooleanArray, texts: Array<String?>): List<Int> {
+            val old = mutableListOf<Int>()
+            fun add(el: Element) { (read[el] ?: readWith(el))?.let(old::add) }
+            for (i in headingIdx + 1 until elements.size) {
+                val el = elements[i]
+                if (el in quotes) {
+                    val paragraphs = el.select("p").filter { it in read || it.text().isNotBlank() }
+                    if (paragraphs.isNotEmpty()) paragraphs.forEach(::add) else if (el.text().isNotBlank()) add(el)
+                } else if (isQuote[i] && texts[i] != null && !hasAncestor(el, BLOCKQUOTE)) {
+                    old.add(i)
+                }
+            }
+            return old
+        }
+
+        /** The element around [el] whose text [el]'s is part of, by its index. */
+        private fun readWith(el: Element): Int? {
             var inList = false // of an item further out, which leaves its lists to themselves (itemOwnText)
             var around = el.parent()
             while (around != null) {
                 val tag = around.tagName()
-                if (around in read) {
-                    when (tag) {
-                        in ITEM_TAGS -> if (!inList) return true
-                        // A row leaves out a number in its last cell (rowText).
-                        "tr" -> if (!el.text().trim().all { it.isDigit() }) return true
-                        else -> return true
-                    }
+                val index = read[around]
+                val leavesOut = when (tag) {
+                    in ITEM_TAGS -> inList
+                    "tr" -> index != null && el.text().trim().all { it.isDigit() } // a number in its last cell (rowText)
+                    else -> false
                 }
+                if (index != null && !leavesOut) return index
                 if (tag in LIST_TAGS) inList = true
                 around = around.parent()
             }
-            return false
+            return null
         }
     }
 

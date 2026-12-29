@@ -1,0 +1,83 @@
+{
+  "file": "found-lead-ins.epub",
+  "fails": false,
+  "title": "Before the Headings",
+  "author": "Test Author",
+  "synopsis": null,
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Chapter 1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Before 1."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Heading 1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "After 1."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Chapter 3",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Before 2."
+      ],
+      "images": []
+    },
+    {
+      "index": 3,
+      "title": "Heading 2",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "After 2."
+      ],
+      "images": []
+    },
+    {
+      "index": 4,
+      "title": "Chapter 5",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Before 3."
+      ],
+      "images": []
+    },
+    {
+      "index": 5,
+      "title": "Heading 3",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "After 3."
+      ],
+      "images": []
+    },
+    {
+      "index": 6,
+      "title": "Chapter 7",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Before 4."
+      ],
+      "images": []
+    },
+    {
+      "index": 7,
+      "title": "Heading 4",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "After 4."
+      ],
+      "images": []
+    }
+  ]
+}
