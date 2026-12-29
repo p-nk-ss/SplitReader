@@ -77,9 +77,9 @@ object ImageStore {
         source: File,
         baseName: String,
         staged: StagedFiles,
+        names: PictureNames,
+        sourceName: String,
         move: Boolean = false,
-        names: PictureNames = PictureNames(),
-        sourceName: String = source.path,
     ): String? = try {
         if (source.length() == 0L) {
             null

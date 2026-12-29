@@ -204,7 +204,7 @@ class EpubParserImagesTest {
         val source = File(tmp.root, "e0").apply { writeBytes(png) }
         val staged = com.example.splitreader.domain.parser.util.StagedFiles()
 
-        val path = ImageStore.stage(context, source, "moved_${System.nanoTime()}", staged, move = true)
+        val path = ImageStore.stage(context, source, "moved_${System.nanoTime()}", staged, PictureNames(), "e0", move = true)
 
         assertEquals("the scratch file was moved, not copied", false, source.exists())
         staged.commit()
@@ -216,7 +216,7 @@ class EpubParserImagesTest {
         val source = File(tmp.root, "e1").apply { writeBytes(png) }
         val staged = com.example.splitreader.domain.parser.util.StagedFiles()
 
-        val path = ImageStore.stage(context, source, "copied_${System.nanoTime()}", staged)
+        val path = ImageStore.stage(context, source, "copied_${System.nanoTime()}", staged, PictureNames(), "e1")
 
         assertEquals(true, source.exists())
         staged.commit()
