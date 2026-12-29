@@ -494,11 +494,32 @@ struct AppContainerTests {
             new.hidden()
             new.close()
             #expect(container.preferences.getReadingPosition(key) == Self.placeB)
-            let stream = container.readingSessionRepository.observeSessions(since: 0)
+            // Every session either reader has ended is written when these return, so one read sees them all.
+            old.sessions?.appTerminating()
+            new.sessions?.appTerminating()
             var stored: [ReadingSession] = []
-            for await list in stream where list.count >= 2 { stored = list; break }
+            for await list in container.readingSessionRepository.observeSessions(since: 0) { stored = list; break }
             #expect(stored.count == 2, "one session per reader: \(stored)")
             #expect(stored.allSatisfy { (300..<400).contains($0.durationSeconds) && $0.bookUri == key }, "\(stored)")
+        }
+    }
+
+    @Test("a reader replaced in its tab by another book's, its screen's going not delivered yet, is not cut off by the new one and leaves with the tab like it", .timeLimit(.minutes(1)))
+    func replacedReaderLeavesWithTheTab() async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            let first = try await imported("en-novel.epub", container)
+            let second = try await imported("short-novel.epub", container)
+            let (replaced, replacedList) = await reader(container, first, in: .library)
+            replacedList.place = Self.placeA
+            let (current, list) = await reader(container, second, in: .library)
+            list.place = ReadingPosition(chapter: 0, paragraph: 2, offset: 0)
+            #expect(replaced.sessions?.startedAt != nil, "the new reader cut the replaced one off")
+
+            container.selectedTab.select(.settings)
+            #expect(container.preferences.getReadingPosition(first) == Self.placeA, "the replaced reader did not leave")
+            #expect(replaced.sessions?.startedAt == nil, "the replaced reader's session runs on")
+            #expect(container.preferences.getReadingPosition(second) == list.place)
+            #expect(current.sessions?.startedAt == nil)
         }
     }
 
@@ -575,6 +596,61 @@ struct AppContainerTests {
                 #expect(back, "the Catalog shows its list")
                 #expect(Self.list(in: host) == nil, "a reader is back in the Catalog")
                 #expect(!bar.isTabBarHidden)
+            }
+        }
+    }
+
+    /// The "Library is full" alert over `tree`'s tabs.
+    private static func limitAlert(_ tree: HostedTree) -> UIAlertController? {
+        var top = tree.window.rootViewController
+        while let next = top?.presentedViewController {
+            if let alert = next as? UIAlertController, alert.title == "Library is full" { return alert }
+            top = next
+        }
+        return nil
+    }
+
+    enum LimitedTab: CaseIterable { case catalog, library }
+
+    @Test("on screen: the limit reached under another tab shows no alert there; the tab selected again shows it, once; Read (an import) at the limit shows it again", .timeLimit(.minutes(1)), arguments: LimitedTab.allCases)
+    func hostedLimitUnderAnotherTab(_ limited: LimitedTab) async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            for name in ["en-novel.epub", "short-novel.epub", "tiny.epub"] { _ = try await imported(name, container) }
+            let tab: AppTab = limited == .catalog ? .catalog : .library
+            @MainActor func reachTheLimit() async {
+                switch limited {
+                case .catalog: await container.catalogViewModel.downloadAndOpen(catalogBook())?.value
+                case .library:
+                    await container.libraryViewModel.importBook(fixture("cover-b.epub"), displayName: "cover-b.epub").value
+                }
+            }
+            // What the alert's button writes.
+            @MainActor func gotIt() {
+                if limited == .catalog { container.catalogViewModel.showLimitReached = false }
+                else { container.libraryViewModel.showLimitReached = false }
+            }
+            try await HostedTree.host(
+                UIHostingController(rootView: RootTabs(container: container)), size: ReaderListHarness.phone
+            ) { tree in
+                container.selectedTab.select(tab)
+                await tree.pump(passes: 60)
+                container.selectedTab.select(.settings)
+                await tree.pump(passes: 60)
+                await reachTheLimit()
+                #expect(await !tree.pump(until: { Self.limitAlert(tree) != nil }, passes: 100), "the alert shows over another tab")
+
+                container.selectedTab.select(tab)
+                #expect(await tree.pump(until: { Self.limitAlert(tree) != nil }, passes: 400), "the return shows no alert")
+                gotIt()
+                #expect(await tree.pump(until: { Self.limitAlert(tree) == nil }, passes: 400), "the alert stays")
+
+                container.selectedTab.select(.settings)
+                await tree.pump(passes: 60)
+                container.selectedTab.select(tab)
+                #expect(await !tree.pump(until: { Self.limitAlert(tree) != nil }, passes: 100), "the alert shows twice")
+
+                await reachTheLimit()
+                #expect(await tree.pump(until: { Self.limitAlert(tree) != nil }, passes: 400), "at the limit again: no alert")
             }
         }
     }

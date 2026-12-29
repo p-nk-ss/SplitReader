@@ -15,7 +15,7 @@ enum AppTab: Hashable, CaseIterable {
 ///
 /// - The Catalog's and the Library's view models ask `isSelected` before they open a book.
 /// - `select` closes what the left tab shows before the new tab is selected, all in the caller's turn:
-///   first its reader leaves (`ReaderViewModel.leave`: the place stored, the session ended, nothing
+///   first its readers leave (`ReaderViewModel.leave`: the place stored, the session ended, nothing
 ///   written afterwards), then the tab's `onLeave` actions run (the view model clears `openedBook`, so
 ///   SwiftUI pops the reader). So the next statement may already read or delete that book's data:
 ///   SwiftUI delivers the reader's disappearances only some hundreds of milliseconds later (measured on
@@ -26,8 +26,9 @@ final class SelectedTab {
     private(set) var tab = AppTab.library
     /// How many times the selection has changed: the same number means the tab was not left meanwhile.
     @ObservationIgnored private(set) var changes = 0
-    /// The reader last opened in each tab.
-    @ObservationIgnored private var readers: [AppTab: WeakReader] = [:]
+    /// The readers opened in each tab that still live. More than one: `ReaderScreen` was given another
+    /// book, or a reader closed with Back has not gone yet. Each may still have a place to store.
+    @ObservationIgnored private var readers: [AppTab: [WeakReader]] = [:]
     @ObservationIgnored private var leaveActions: [AppTab: [@MainActor () -> Void]] = [:]
 
     private struct WeakReader {
@@ -38,7 +39,7 @@ final class SelectedTab {
     func select(_ new: AppTab) {
         guard new != tab else { return }
         changes += 1
-        readers.removeValue(forKey: tab)?.reader?.leave()
+        readers.removeValue(forKey: tab)?.forEach { $0.reader?.leave() }
         leaveActions[tab]?.forEach { $0() }
         tab = new
     }
@@ -58,6 +59,6 @@ final class SelectedTab {
             reader.leave()
             return
         }
-        readers[tab] = WeakReader(reader: reader)
+        readers[tab] = readers[tab, default: []].filter { $0.reader != nil } + [WeakReader(reader: reader)]
     }
 }

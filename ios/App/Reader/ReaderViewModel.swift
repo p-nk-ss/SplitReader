@@ -167,6 +167,10 @@ final class ReaderViewModel {
     /// The reader's tab was left (`leave`): it loads, shows and stores nothing any more.
     @ObservationIgnored private var isGone = false
 
+    /// Closed (`close`) and not shown since: the speech was stopped then, and the app's one synthesizer
+    /// may speak for another reader by now.
+    @ObservationIgnored private var isClosed = false
+
     /// Called when the screen leaves (`hidden`) and after every save that arrives afterwards (the
     /// list's last report may come after the screen has gone): the Library re-reads its cards.
     @ObservationIgnored var onLeft: (() -> Void)?
@@ -251,6 +255,7 @@ final class ReaderViewModel {
         bars.start()
         guard case .ready(let content) = state else { return }
         isShown = true
+        isClosed = false
         if away {
             // A return (a tab switch under the reader): as at a first show.
             away = false
@@ -323,20 +328,23 @@ final class ReaderViewModel {
     func close() {
         guard !isGone else { return }
         away = true
+        isClosed = true
         closeTranslation()
         speech?.stop()
     }
 
     /// The reader's tab was left (`SelectedTab`), and the reader leaves with it for good: when this
     /// returns the list has reported its place, the session has ended and `onLeft` has run (the shown
-    /// book's, as `hidden`), the translation is closed, the speech stopped and the sheet over the reader
-    /// closed. From then on nothing here writes the book's data or runs: SwiftUI's disappearances and
-    /// the list's last reports arrive some hundreds of milliseconds later, when the same book may
-    /// already be read on in another reader, or deleted. Legal in any state; a second call does nothing.
+    /// book's, as `hidden`), the translation is closed, the speech stopped (unless `close` had stopped it
+    /// already) and the sheet over the reader closed. From then on nothing here writes the book's data or
+    /// runs: SwiftUI's disappearances and the list's last reports arrive some hundreds of milliseconds
+    /// later, when the same book may already be read on in another reader, or deleted. Legal in any
+    /// state; a second call does nothing.
     func leave() {
         guard !isGone else { return }
         if isShown { hidden() }
-        close()
+        // Closed already: only the translation, which a load that ended since may have opened.
+        if isClosed { closeTranslation() } else { close() }
         sheet = nil
         isGone = true
     }

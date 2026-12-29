@@ -969,6 +969,35 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
+    @Test("leave() of a reader already closed (Back, the model still alive) leaves the app's one speech alone: another reader's Listen may run; shown again and left, it stops its own")
+    func leaveAfterClose() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let synthesizer = FakeSpeechSynthesizer()
+            @MainActor func shownReader() async throws -> ReaderViewModel {
+                let viewModel = try await Self.reader(
+                    rig, files: files, book: plainBook(), clock: ManualClock(), speech: synthesizer)
+                viewModel.shown()
+                return viewModel
+            }
+            let closed = try await shownReader()
+            closed.hidden()
+            closed.close()
+            try #require(synthesizer.calls == [.stop])
+            closed.leave()
+            #expect(synthesizer.calls == [.stop], "a closed reader's leave stopped the speech")
+            #expect(closed.translation?.isClosed == true)
+
+            let returned = try await shownReader()
+            returned.hidden()
+            returned.close()
+            returned.shown()
+            returned.leave()
+            #expect(synthesizer.calls == [.stop, .stop, .stop], "a reader shown again keeps speaking after it left")
+        }
+    }
+
     @Test("leave() closes the sheet over the reader", arguments: ReaderSheet.allCases)
     func leaveClosesTheSheet(_ sheet: ReaderSheet) async throws {
         let files = try ReaderTestFiles()
