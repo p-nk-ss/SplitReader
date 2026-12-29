@@ -509,11 +509,57 @@ class HtmlChapterExtractorTest {
     }
 
     @Test
+    fun `a comment and any blank between two breaks leave them a pair`() {
+        for (between in listOf(" ", "<!-- c -->", "&nbsp;", "\n<!-- c --> &nbsp;<!-- d -->\u3000")) {
+            assertEquals(between, listOf("a", "b"), texts("<h1>T</h1>a<br/>$between<br/>b"))
+            assertEquals("in a figure without a heading: $between", listOf("p", "a", "b"), texts("<p>p</p><figure><img src='a'/><span>a<br/>$between<br/>b</span></figure>"))
+        }
+        assertEquals("a text between them", listOf("a - b"), texts("<h1>T</h1>a<br/>-<br/>b"))
+    }
+
+    @Test
+    fun `a long bare text is a paragraph per line, a short one stays whole`() {
+        // 142 lines of six letters, a space after each, and the last.
+        fun lines(n: Int, last: String) = List(n) { "line %d".format(it % 10) } + last
+        val verse = lines(142, "abcdef")
+        assertEquals(1000, verse.joinToString(" ").length)
+        assertEquals("1000 long", listOf(verse.joinToString(" ")), texts("<h1>T</h1>" + verse.joinToString("<br/>")))
+        val prose = lines(142, "abcdefg")
+        assertEquals("1001 long", prose, texts("<h1>T</h1>" + prose.joinToString("<br/>")))
+        assertEquals("between two breaks in a row", listOf(verse.joinToString(" "), "a b") + prose, texts("<h1>T</h1>" + verse.joinToString("<br/>") + "<br/><br/>a<br/>b<br/><br/>" + prose.joinToString("<br/>")))
+        assertEquals("all in one element", prose, texts("<h1>T</h1><font>" + prose.joinToString("<br/>") + "</font>"))
+        val long = "word ".repeat(200) + "end"
+        assertEquals("a break inside markup cuts nothing but the line", listOf("$long one", "two three", "* * *", "4"), texts("<h1>T</h1>$long <i>one<br/>two</i> three<br/>* * *<br/> &nbsp;<b>4</b>"))
+        assertEquals("a number of a page is no line", listOf(long, "a b"), texts("<h1>T</h1>$long<br/><span class='pagenum'>7<br/>8</span><br/>a <span class='pagenum'>9<br/></span>b"))
+        assertEquals("text read whole is not bare", listOf("$long a b", "$long c", "$long d"), texts("<h1>T</h1><div>$long a<br/>b</div><p>$long<br/>c</p><blockquote>$long<br/>d</blockquote>").sorted())
+        assertEquals("a caption without a heading", listOf("p", long, "a"), texts("<p>p</p><figure>$long<br/>a</figure>"))
+    }
+
+    @Test
+    fun `pictures between the lines of a long bare text stay there`() {
+        val long = "word ".repeat(200) + "end"
+        val r = HtmlChapterExtractor.parse("<body><h1>T</h1><font><img src='a'/>$long<br/><img src='b'/>x<br/>y<img src='c'/></font></body>")
+        assertEquals(listOf(long, "x", "y"), r.mainParagraphs)
+        assertEquals(listOf("a" to 0, "b" to 1, "c" to 3), r.imageRefs.map { it.src to it.anchorParagraph })
+    }
+
+    @Test
+    fun `twenty thousand lines are read in a moment`() {
+        val lines = List(20_000) { "line number $it" }
+        val started = System.nanoTime()
+        assertEquals(lines, texts("<h1>T</h1>" + lines.joinToString("<br/>")))
+        assertTrue("it took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 20_000_000_000)
+    }
+
+    @Test
     fun `what is read already is not read again as bare text`() {
         val div = "<div>line<br/><br/>line <aside>aside</aside><hr/>end</div>"
         assertEquals(listOf("line line aside end"), texts("<h1>T</h1>$div"))
         assertEquals("a quote without a paragraph is one", listOf("a b"), texts("<h1>T</h1><blockquote>a<br/><br/>b</blockquote>"))
         assertEquals("to the letter", listOf("a b c d e"), texts("<h1>T</h1><blockquote><pre>a</pre>b<br/>c<hr/>d<h4></h4><b>e</b></blockquote>"))
+        for ((after, now) in listOf("<st1:place>London</st1:place> is far" to "HeadLondon is far", "<b>London</b> is far" to "Head London is far", "<!-- c -->London" to "HeadLondon")) {
+            assertEquals("the spaces of version 32", listOf(now), texts("<h1>T</h1><blockquote><h4>Head</h4>$after</blockquote>"))
+        }
         assertEquals(listOf("item text"), texts("<h1>T</h1><ul> <li>item <div>text<hr/></div></li></ul>"))
         assertEquals("cells stay as they were", listOf("p", "b"), texts("<h1>T</h1><p>p</p><table><caption>c</caption><tr><td>a<div>b</div></td></tr></table>"))
         assertEquals("a file without a heading", listOf("p", "x y"), texts("<p>p</p><div>x<br/><br/><figcaption>y</figcaption></div>"))
@@ -537,6 +583,8 @@ class HtmlChapterExtractorTest {
         val r = HtmlChapterExtractor.parse("""<body><h1>T</h1><div><img src="a"/> <span>caption</span><br/><img src="b"/></div><figure>c<img src="c"/></figure></body>""")
         assertEquals(listOf("caption", "c"), r.mainParagraphs)
         assertEquals(listOf("a" to 0, "b" to 1, "c" to 2), r.imageRefs.map { it.src to it.anchorParagraph })
+        val drawing = "<svg><text>drawn</text></svg>"
+        assertEquals("words in a drawing", listOf("one two"), texts("<h1>T</h1>${drawing}one${drawing}two$drawing<hr/>$drawing"))
     }
 
     @Test

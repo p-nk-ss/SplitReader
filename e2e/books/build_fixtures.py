@@ -885,7 +885,8 @@ def build_blocks_in_quotes(out_dir: str) -> str:
 
 def build_bare_text(out_dir: str) -> str:
     """F-BARE: text in no paragraph: prose split by <br>, text beside a <p>, captions, bare text in a quote;
-    beside it what stays out: page numbers, links; and a file without a heading, where only captions are read."""
+    beside it what stays out: page numbers, links; a file without a heading, where only captions are read; a long
+    text with a <br> after each paragraph beside a short verse; an unknown tag after a heading in a quote."""
     river = RIVER_PARAGRAPHS
     fig = '<figure><img src="red.png" alt=""/><figcaption>{}</figcaption></figure>'.format
     bodies = [
@@ -896,8 +897,13 @@ def build_bare_text(out_dir: str) -> str:
         f"<h1>A Letter</h1><p>{river[0]}</p><blockquote>Dear sister,<p>all is well.</p><br/>Yours, <i>Ann</i></blockquote><p>{river[2]}</p>",
         f"<b>On every page</b><p>{river[1]}</p>{fig('A caption without a heading.')}",
         fig("A plate alone makes no chapter."),
+        f"<h1>A Break after Each Paragraph</h1>{'<br/>'.join(river * 2)} <i>And one<br/>more.</i><br/>* * *<br/><!-- a pair --> &#160;<br/>"
+        "A short verse<br/>stays whole.",
+        '<h1>An Unknown Tag</h1><blockquote><h4>From </h4><st1:place xmlns:st1="urn:schemas-microsoft-com:office:smarttags">London</st1:place>, with love.</blockquote>'
+        '<blockquote><h4>From</h4><st1:place xmlns:st1="urn:schemas-microsoft-com:office:smarttags">Paris</st1:place>, with love.</blockquote>',
+        f'<p>{river[2]}</p><figure><img src="red.png" alt=""/><span>A caption<br/>&#160;<br/>in two parts.</span></figure>',
     ]
-    ids = [f"c{n}" for n in range(1, 7)]
+    ids = [f"c{n}" for n in range(1, 10)]
     files: dict = {f"c{n}.xhtml": chapter_html(None, [], extra_body=b) for n, b in enumerate(bodies, 1)}
     files["red.png"] = PNG_1X1_RED
     the_opf = opf("mirrolit-e2e-bare-text", "Text in No Paragraph", "Test Author", "en", ids, ids)

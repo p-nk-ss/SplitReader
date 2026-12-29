@@ -137,7 +137,7 @@ object HtmlChapterExtractor {
         for ((i, el) in elements.withIndex()) {
             texts[i] = when {
                 isImageTag(el) || (el.tagName() == BareText.TAG && el !in captions) -> null
-                el in captions -> if (el.parents().any { it in readWhole }) null else BareText.textOf(captions.getValue(el))
+                el in captions -> if (el.parents().any { it in readWhole }) null else captions.getValue(el)
                 else -> blockText(el, tocLists, noRows)?.also { readWhole.add(el) }
             }
         }
@@ -219,7 +219,7 @@ object HtmlChapterExtractor {
             when {
                 i == headingIdx || isImageTag(el) || (!after && !leadInIsChapter) || (tag == BareText.TAG && el !in bare) -> Unit
                 el in bare -> {
-                    texts[i] = if (quotes.readWith(el, i) == null) BareText.textOf(bare.getValue(el)) else null
+                    texts[i] = if (quotes.readWith(el, i) == null) bare.getValue(el) else null
                     inQuote[i] = hasAncestor(el, BLOCKQUOTE)
                     isQuote[i] = inQuote[i]
                 }
