@@ -4,40 +4,54 @@ package com.example.splitreader.domain.parser.util
  * Keeps a book's markup inside the memory budget its text already counts against
  * ([effectiveMaxDecompressed]). The size of the text does not bound what is built from it: `<p>a</p>`
  * is 8 bytes and about 300 in memory, so a book of a few KB that unpacks to 60 MB of it took
- * gigabytes. [held] is the text in memory, in bytes; [limit] the budget.
+ * gigabytes. [held] is the text in memory, in bytes, and stays within [limit], a quarter of the heap.
+ * With what is there only for a while -- a document's tree -- it may reach twice that, half the heap:
+ * the densest markup measured (`a<p>` over and over) runs out of memory at 0.55 of it.
  *
  * Every size here is an estimate made before the thing itself is built. One crafted shape costs more
  * than it says: formatting tags left open, which jsoup opens again in every later paragraph (up to 16
  * times the tag weight).
  */
 class MarkupBudget(private val limit: Long, private var held: Long) {
+    /** The weight of the last document's tree. */
+    private var tree = 0L
 
     /** Called before the tree of [document] is built. The tree is gone before the next one: it is not added up. */
-    fun beforeTree(document: ByteArray) = require(markupWeight(document.size) { document[it].toInt() })
+    fun beforeTree(document: ByteArray) = beforeTree(markupWeight(document.size) { document[it].toInt() })
 
-    fun beforeTree(document: String) = require(markupWeight(document.length) { document[it].code })
+    fun beforeTree(document: String) = beforeTree(markupWeight(document.length) { document[it].code })
+
+    private fun beforeTree(weight: Long) {
+        tree = weight
+        require(passing = weight)
+    }
 
     /** Called before [text] is cut into chapters: each piece starts at a tag. */
-    fun beforeSplit(text: String) = require(text.count { it == '<' } * ITEM_WEIGHT)
+    fun beforeSplit(text: String) = require(passing = text.count { it == '<' } * ITEM_WEIGHT)
 
     /** [items] paragraphs and pictures that stay in memory until the book is complete. */
     fun keep(items: Int) {
         held += items * ITEM_WEIGHT
-        require(0)
+        require()
     }
 
     /**
      * Called before the paragraphs of nested blockquotes are gathered: [items] paragraphs of [chars]
      * characters in all that will be read a second time and more. Their text stays with the chapter
-     * (the paragraphs themselves are counted by [keep] then).
+     * (the paragraphs themselves are counted by [keep] then). They are gathered twice, by v25's rule
+     * and by today's, both while the tree is there.
      */
     fun beforeRepeats(items: Long, chars: Long) {
-        held += chars * Char.SIZE_BYTES
-        require(items * ITEM_WEIGHT)
+        val text = chars * Char.SIZE_BYTES
+        val paragraphs = items * ITEM_WEIGHT
+        held += text
+        require(staying = paragraphs, passing = tree + text + paragraphs)
     }
 
-    private fun require(more: Long) {
-        if (held + more > limit) throw BookTooLargeException("Book is too large to open safely.")
+    /** [staying] is about to be held as well; [passing] is there for a while beside all that. */
+    private fun require(staying: Long = 0, passing: Long = 0) {
+        val text = held + staying
+        if (text > limit || text + passing > 2 * limit) throw BookTooLargeException("Book is too large to open safely.")
     }
 
     companion object {

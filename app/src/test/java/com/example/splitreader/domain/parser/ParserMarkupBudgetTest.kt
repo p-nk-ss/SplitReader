@@ -49,7 +49,7 @@ class ParserMarkupBudgetTest {
         }
     }
 
-    /** The file is far smaller than the 4 MB budget it is refused for. */
+    /** The file is far smaller than what it is refused for: 4 MB of text, 8 MB with a tree. */
     private fun assertRefused(uri: Uri, maxFileBytes: Int = 40 * 1024, heap: Long = smallHeap) {
         val size = File(uri.path!!).length()
         assertTrue("the file is $size bytes: not a small one", size <= maxFileBytes)
@@ -112,10 +112,10 @@ class ParserMarkupBudgetTest {
 
     /** The Greek Iliad (Gutenberg 36248), the corpus book with the most markup: one file of 1.8 MB, 72,939 `<`. */
     @Test
-    fun `a book marked up like the largest real one opens with a 128 MB heap`() {
+    fun `a book marked up like the largest real one opens wherever its text does`() {
         val row = "<tr><td class=\"line\">" + "\u03bc\u03ae\u03bd\u03b9\u03bd ".repeat(4) + "</td><td><a id=\"l\"></a>5</td></tr>\n"
         val uri = epub(listOf("<h1>T</h1><table>" + row.repeat(73_000 / 8) + "</table>"))
-        assertEquals(73_000 / 8, parse(uri, 128L * mb).chapters.single().paragraphs.size)
+        for (heap in listOf(64L, 96L, 128L, 256L)) assertEquals(73_000 / 8, parse(uri, heap * mb).chapters.single().paragraphs.size)
     }
 
     // ── The synopsis: escaped markup holds no `<` until it is decoded ──
@@ -219,13 +219,13 @@ class ParserMarkupBudgetTest {
 
     @Test
     fun `a mobi whose pieces fit is refused for the tree of one`() {
-        assertRefused(mobi("<p>x" + "a<br>".repeat(400), times = 100)) // 40,000 tags: 2.6 MB as pieces, 6.4 MB as a tree
+        assertRefused(mobi("<p>x" + "a<br>".repeat(400), times = 150)) // 60,000 tags: 3.7 MB as pieces, 9.2 MB as a tree
     }
 
     @Test
     fun `what a mobi's chapters leave behind counts for the next one`() {
-        // 60,000 tags in three chapters: 3.7 MB as pieces, each tree 3.1 MB, each chapter's paragraphs 1.2 MB.
-        assertRefused(mobi("<p>a".repeat(20_000) + "<mbp:pagebreak>", times = 3), maxFileBytes = 100 * 1024)
+        // 80,000 tags in four chapters: 4.9 MB as pieces, each tree 3.1 MB, each chapter's paragraphs 1.2 MB.
+        assertRefused(mobi("<p>a".repeat(20_000) + "<mbp:pagebreak>", times = 4), maxFileBytes = 100 * 1024)
     }
 
     @Test
