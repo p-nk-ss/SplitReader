@@ -33,7 +33,7 @@ internal object TestEpub {
         ZipOutputStream(f.outputStream()).use { z ->
             fun put(name: String, bytes: ByteArray) { z.putNextEntry(ZipEntry(name)); z.write(bytes); z.closeEntry() }
             put("mimetype", "application/epub+zip".toByteArray())
-            put("META-INF/container.xml", """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="$opfPath" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
+            if (entries.none { it.first == "META-INF/container.xml" }) put("META-INF/container.xml", """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="$opfPath" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
             put(opfPath, """<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">x</dc:identifier><dc:title>T</dc:title><dc:language>en</dc:language>$metadata</metadata><manifest>$manifest</manifest><spine>${spine.joinToString("") { """<itemref idref="$it"/>""" }}</spine></package>""".toByteArray())
             entries.forEach { (name, bytes) -> put(name, bytes) }
         }

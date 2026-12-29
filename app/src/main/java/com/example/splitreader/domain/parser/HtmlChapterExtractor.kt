@@ -46,6 +46,10 @@ object HtmlChapterExtractor {
                 epigraphParagraphs.isEmpty() &&
                 mainParagraphs.isEmpty()
 
+        /** The paragraphs and image references held, for the memory budget (MarkupBudget.keep). */
+        val itemCount: Int
+            get() = preHeadingParagraphs.size + epigraphParagraphs.size + mainParagraphs.size + imageRefs.size
+
         /** No heading and no text, only images: a plate, cover or title page. */
         val isImageOnly: Boolean get() = isEmpty && imageRefs.isNotEmpty()
     }

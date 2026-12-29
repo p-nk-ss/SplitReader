@@ -6,6 +6,7 @@ import android.util.Log
 import com.example.splitreader.domain.CrashReporter
 import com.example.splitreader.domain.model.Book
 import com.example.splitreader.domain.model.Chapter
+import com.example.splitreader.domain.parser.util.MarkupBudget
 import com.example.splitreader.domain.parser.util.effectiveMaxDecompressed
 import com.example.splitreader.domain.parser.util.StagedFiles
 import com.example.splitreader.domain.parser.util.readAllBounded
@@ -36,6 +37,9 @@ class MobiParser @Inject constructor(
 
     override val supportedExtensions = listOf("mobi", "prc", "azw")
     override val priority = 10
+
+    /** The process heap limit the memory budget is derived from; a seam so tests can simulate a small heap. */
+    internal var heapLimit: () -> Long = { Runtime.getRuntime().maxMemory() }
 
     /** Test seam: name of the temp file the cover is staged in next to its final [File]. */
     internal var tempNameFor: (target: File) -> String = StagedFiles.DEFAULT_TEMP_NAME
@@ -71,7 +75,8 @@ class MobiParser @Inject constructor(
     }
 
     private suspend fun parse(uri: Uri, context: Context, staged: StagedFiles): Book {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { readAllBounded(it, effectiveMaxDecompressed()) }
+        val memoryBudget = effectiveMaxDecompressed(heapLimit())
+        val bytes = context.contentResolver.openInputStream(uri)?.use { readAllBounded(it, memoryBudget) }
             ?: throw IllegalStateException("Cannot open file")
 
         val pdb = MobiFile(bytes)
@@ -114,7 +119,7 @@ class MobiParser @Inject constructor(
             lastRecord = lastTextRecord,
             compression = compression,
             extraDataFlags = extraDataFlags,
-            maxBytes = effectiveMaxDecompressed(),
+            maxBytes = memoryBudget,
             beforeRecord = { job.ensureActive() },
         )
         val html = String(textBytes, charset)
@@ -125,7 +130,7 @@ class MobiParser @Inject constructor(
         val author = exth[100] ?: "Unknown"
 
         // ── Chapters: split on MOBI page breaks, then reuse the shared HTML extractor ──
-        val chapters = buildChapters(html)
+        val chapters = buildChapters(html, MarkupBudget(memoryBudget, held = textBytes.size.toLong()))
         if (chapters.isEmpty()) throw IllegalStateException("No readable text found in MOBI file")
 
         val coverPath = extractCover(pdb, exth, firstImageIndex, uri.toString(), context, staged)
@@ -142,12 +147,15 @@ class MobiParser @Inject constructor(
     // Inline illustrations are intentionally not supported for classic MOBI: the decompressed
     // PalmDOC text stream has no surviving <img> anchors (image records are addressed by index via
     // EXTH), so there is nothing to anchor into the chapter flow. Only the cover is extracted.
-    private fun buildChapters(html: String): List<Chapter> {
+    private fun buildChapters(html: String, budget: MarkupBudget): List<Chapter> {
+        budget.beforeSplit(html)
         val fragments = MobiChapterSplitter.split(html)
 
         val chapters = mutableListOf<Chapter>()
         for (fragment in fragments) {
+            budget.beforeTree(fragment)
             val result = HtmlChapterExtractor.parse(fragment)
+            budget.keep(result.itemCount)
             if (result.isEmpty) continue
 
             if (result.preHeadingParagraphs.isNotEmpty()) {

@@ -7,6 +7,7 @@ import com.example.splitreader.domain.model.Book
 import com.example.splitreader.domain.model.Chapter
 import com.example.splitreader.domain.model.ChapterImage
 import com.example.splitreader.domain.parser.util.MAX_DECOMPRESSED
+import com.example.splitreader.domain.parser.util.MarkupBudget
 import com.example.splitreader.domain.parser.util.StagedFiles
 import com.example.splitreader.domain.parser.util.effectiveMaxDecompressed
 import com.example.splitreader.domain.parser.util.readZipEntries
@@ -105,10 +106,11 @@ class EpubParser @Inject constructor(
         // The zip is read whole before any chapter is looked at -- hundreds of MB for a big book --
         // so cancellation (the reader was closed, the book deleted) is checked as it streams.
         val caller = coroutineContext
+        val memoryBudget = effectiveMaxDecompressed(heapLimit())
         val contents = context.contentResolver.openInputStream(uri)?.use { input ->
             readZipEntries(
                 input,
-                memoryBudget = effectiveMaxDecompressed(heapLimit()),
+                memoryBudget = memoryBudget,
                 totalBudget = MAX_DECOMPRESSED,
                 spillDir = spillDir,
                 spill = { ext(it) in imageExtensions },
@@ -117,15 +119,19 @@ class EpubParser @Inject constructor(
         } ?: throw IllegalStateException("Cannot open file")
         val entryMap: Map<String, ByteArray> = contents.inMemory
         val imageMap: Map<String, File> = contents.onDisk
+        // Asked before every tree that is built, of a chapter or of the book's own XML files.
+        val budget = MarkupBudget(memoryBudget, held = entryMap.values.sumOf { it.size.toLong() })
 
         val containerXml = entryMap["META-INF/container.xml"]
             ?: entryMap.entries.firstOrNull { it.key.equals("META-INF/container.xml", ignoreCase = true) }?.value
             ?: throw IllegalStateException("Invalid EPUB: missing META-INF/container.xml")
+        budget.beforeTree(containerXml)
         val rootfilePath = parseContainerXml(containerXml)
 
         val opfContent = entryMap[rootfilePath]
             ?: entryMap.entries.firstOrNull { it.key.equals(rootfilePath, ignoreCase = true) }?.value
             ?: throw IllegalStateException("Invalid EPUB: missing $rootfilePath")
+        budget.beforeTree(opfContent)
         val opf = parseOpf(opfContent)
 
         val opfDir = rootfilePath.substringBeforeLast('/', "").let {
@@ -136,6 +142,7 @@ class EpubParser @Inject constructor(
         val encryptionXml = entryMap[ENCRYPTION_XML]
             ?: entryMap.entries.firstOrNull { it.key.equals(ENCRYPTION_XML, ignoreCase = true) }?.value
         if (encryptionXml != null) {
+            budget.beforeTree(encryptionXml)
             val encrypted = encryptedFiles(encryptionXml)
             if (spineDocs.any { it.entry in encrypted }) {
                 throw IllegalStateException("This EPUB is DRM-protected and can't be opened.")
@@ -165,7 +172,10 @@ class EpubParser @Inject constructor(
 
         spineDocs.forEach { spineDoc ->
             coroutineContext.ensureActive()
-            val result = HtmlChapterExtractor.parse(entryMap.getValue(spineDoc.entry))
+            val html = entryMap.getValue(spineDoc.entry)
+            budget.beforeTree(html)
+            val result = HtmlChapterExtractor.parse(html)
+            budget.keep(result.itemCount)
             val contentDir = spineDoc.contentDir
             fun key(ref: HtmlChapterExtractor.ImageRef) = normalizePath(contentDir + decodeSrc(ref.src))
             fun save(ref: HtmlChapterExtractor.ImageRef): String? {
