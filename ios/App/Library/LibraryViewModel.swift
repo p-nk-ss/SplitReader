@@ -23,7 +23,10 @@ final class LibraryViewModel {
 
     /// The alerts the Library asks for (`RootTabs` shows them and dismisses them).
     private enum Alert { case limit, error }
-    /// The alerts asked for and not dismissed yet, the oldest first.
+    /// The alerts asked for and not dismissed yet, the oldest first. Only the reader takes one away that
+    /// is on screen (its button runs once the alert has closed): SwiftUI never presents an alert that
+    /// replaces another in one update, and its flag stays true. So an import does not clear the last
+    /// error: "Open in" may come while it is up, and the import's own alert, or one waiting, would be lost.
     private var waitingAlerts: [Alert] = []
     /// The one alert to show now: the oldest, and only while the Library is the selected tab. An alert
     /// asked for under another tab is drawn over that tab and lost, or not presented and stuck, so it
@@ -36,6 +39,13 @@ final class LibraryViewModel {
     }
     /// The alert with `errorTitle` and `errorMessage` shows.
     var showsError: Bool { currentAlert == .error }
+
+    /// "Library is full" is on screen for the Catalog and the Library is about to be selected ("Open
+    /// in"): it stays up as the Library's, before any alert waiting here.
+    func takeOverLimitAlert() {
+        waitingAlerts.removeAll { $0 == .limit }
+        waitingAlerts.insert(.limit, at: 0)
+    }
 
     private func setAlert(_ alert: Alert, _ asked: Bool) {
         if !asked {
@@ -184,7 +194,6 @@ final class LibraryViewModel {
         runningImports += 1
         importRequests += 1
         let request = importRequests
-        dismissError()
         let previous = lastImport
         let task = Task {
             defer {

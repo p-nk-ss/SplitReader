@@ -637,7 +637,8 @@ struct AppContainerTests {
 
     /// What a tap on the one button of the alert titled `title` does: UIKit closes the alert, then runs
     /// the button's action (SwiftUI's, which writes the binding). A hosted alert takes no
-    /// accessibility activation, so the action is read from the button.
+    /// accessibility activation, so the action is read from the button, under a private UIKit key: a
+    /// failure in here after an OS update means this helper, not the app.
     private static func tapButton(of title: String, _ tree: HostedTree) async throws {
         let alert = try #require(Self.alert(title, tree))
         let button = try #require(alert.actions.first)
@@ -763,6 +764,71 @@ struct AppContainerTests {
                 #expect(Self.alert(first, tree) == nil)
                 try await Self.tapButton(of: second, tree)
                 #expect(await tree.pump(until: { tree.window.rootViewController?.presentedViewController == nil }, passes: 400), "an alert stays")
+            }
+        }
+    }
+
+    /// "Open in" while an alert is up: the alert stays until the reader closes it, then the next comes.
+    /// An alert replaced by another in one update is not presented and stays asked for.
+    @Test("on screen: \"Open in\" while the Library's error alert is up: the error stays, its button brings \"Library is full\" (waiting already, or the new file's), and a later limit shows too", .timeLimit(.minutes(1)), arguments: [true, false])
+    func hostedOpenInOverTheErrorAlert(limitWaits: Bool) async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            for name in ["en-novel.epub", "short-novel.epub"] + (limitWaits ? [] : ["tiny.epub"]) { _ = try await imported(name, container) }
+            let library = container.libraryViewModel
+            try await HostedTree.host(
+                UIHostingController(rootView: RootTabs(container: container)), size: ReaderListHarness.phone
+            ) { tree in
+                await tree.pump(passes: 60)
+                if limitWaits {
+                    let imports = ["corrupt.epub", "tiny.epub", "cover-b.epub"].map {
+                        library.importBook(fixture($0), displayName: $0, opensBook: false)
+                    }
+                    for task in imports { await task.value }
+                } else {
+                    library.pickerFailed(FakeFailure("The file is not available."))
+                }
+                try #require(await tree.pump(until: { Self.alert("Can't open this book", tree) != nil }, passes: 400))
+                await tree.pump(passes: 100) // the alert has come up
+
+                await container.openIn(fixture(limitWaits ? "en-novel.epub" : "cover-b.epub")).value
+                await tree.pump(passes: 100)
+                try await Self.tapButton(of: "Can't open this book", tree)
+                #expect(await tree.pump(until: { Self.limitAlert(tree) != nil }, passes: 400), "the next alert was swallowed")
+                try await Self.tapButton(of: "Library is full", tree)
+                await library.importBook(fixture("cover-b.epub"), displayName: "cover-b.epub").value
+                #expect(await tree.pump(until: { Self.limitAlert(tree) != nil }, passes: 400), "a later limit shows no alert")
+            }
+        }
+    }
+
+    @Test("on screen: \"Open in\" of a broken file while the Catalog's \"Library is full\" is up: the alert stays, its button brings the error in the Library, and a later one shows too; the Catalog does not tell the limit again", .timeLimit(.minutes(1)), arguments: [true, false])
+    func hostedOpenInOverTheCatalogsAlert(errorWaits: Bool) async throws {
+        try await withContainer(plant: { _ in () }) { container, _ in
+            for name in ["en-novel.epub", "short-novel.epub", "tiny.epub"] { _ = try await imported(name, container) }
+            let library = container.libraryViewModel
+            try await HostedTree.host(
+                UIHostingController(rootView: RootTabs(container: container)), size: ReaderListHarness.phone
+            ) { tree in
+                container.selectedTab.select(.catalog)
+                await tree.pump(passes: 60)
+                await container.catalogViewModel.downloadAndOpen(catalogBook())?.value
+                try #require(await tree.pump(until: { Self.limitAlert(tree) != nil }, passes: 400))
+                await tree.pump(passes: 100)
+                // A place is free again, so the broken file is read.
+                await library.deleteBook(contentKey(try Data(contentsOf: fixture("tiny.epub"))), alsoReadingData: false).value
+                if errorWaits { library.pickerFailed(FakeFailure("The file is not available.")) }
+
+                await container.openIn(fixture(errorWaits ? "en-novel.epub" : "corrupt.epub")).value
+                await tree.pump(passes: 100)
+                try await Self.tapButton(of: "Library is full", tree)
+                #expect(await tree.pump(until: { Self.alert("Can't open this book", tree) != nil }, passes: 400), "the error shows no alert")
+                try await Self.tapButton(of: "Can't open this book", tree)
+                await library.importBook(fixture("corrupt.epub"), displayName: "corrupt.epub").value
+                #expect(await tree.pump(until: { Self.alert("Can't open this book", tree) != nil }, passes: 400), "a later error shows no alert")
+                try await Self.tapButton(of: "Can't open this book", tree)
+
+                container.selectedTab.select(.catalog)
+                #expect(await !tree.pump(until: { Self.limitAlert(tree) != nil }, passes: 100), "the limit is told twice")
             }
         }
     }

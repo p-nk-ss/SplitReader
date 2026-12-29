@@ -257,4 +257,17 @@ final class AppContainer {
 
     /// "Open in Mirrolit": imports through the Library's view model, then removes the Inbox copy.
     private(set) lazy var incomingFiles = IncomingFiles(library: libraryViewModel, inbox: inbox)
+
+    /// "Open in Mirrolit" (`onOpenURL`): switches to the Library and imports `url` there. The only change
+    /// of tab that can come while an alert is up; the Catalog's "Library is full" then stays up as the
+    /// Library's (`LibraryViewModel.waitingAlerts` says why).
+    @discardableResult
+    func openIn(_ url: URL) -> Task<Void, Never> {
+        if catalogViewModel.showLimitReached {
+            catalogViewModel.showLimitReached = false
+            libraryViewModel.takeOverLimitAlert()
+        }
+        selectedTab.select(.library)
+        return incomingFiles.handle(url)
+    }
 }

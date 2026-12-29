@@ -60,10 +60,7 @@ struct RootTabs: View {
         }
         .tint(Color(container.appearance.palette.accent))
         .preferredColorScheme(container.appearance.palette.isDark ? .dark : .light)
-        .onOpenURL { url in
-            container.selectedTab.select(.library)
-            container.incomingFiles.handle(url)
-        }
+        .onOpenURL { container.openIn($0) }
     }
 
     /// Whether an alert shows: `shown` says so (a view model, only while its tab is selected), and

@@ -1085,7 +1085,9 @@ reader hides the tab bar, so in practice only "Open in" changes the tab under on
 
 The alerts wait for their tab too: "Library is full" (a catalog download, an import), "Can't open this
 book" and "Can't delete this book", asked for under another tab, show nothing there and come when the
-tab is selected again, once; two waiting come one after the other.
+tab is selected again, once; two waiting come one after the other. "Open in" never takes away an alert
+that is up (SwiftUI does not present an alert that replaces another): it stays until the reader closes it,
+the Catalog's "Library is full" as the Library's, and the next one follows.
 
 ## Open in Mirrolit
 
