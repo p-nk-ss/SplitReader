@@ -92,6 +92,43 @@ class EpubParserPathsTest {
         assertEquals("the cover is not shown twice", 0, book.chapters.single().images.size)
     }
 
+    /** A book of these pages, whose cover, [cover] in the manifest, is stored as "a+b.png"; page n's file is "p n.xhtml" for [found]. */
+    private suspend fun coverBook(vararg pages: String, cover: String = "a+b.png", found: Boolean = false, stored: Boolean = true): Book = parse(TestEpub.write(
+        tmp.root,
+        pages.mapIndexed { n, body -> (if (found) "OEBPS/p $n.xhtml" else "OEBPS/p$n.xhtml") to html(body).toByteArray() } +
+            ("OEBPS/c.png" to picture("BLUE")) + (if (stored) listOf("OEBPS/a+b.png" to picture("RED")) else emptyList()),
+        manifest = pages.indices.joinToString("") { doc("p$it", if (found) "p%20$it.xhtml" else "p$it.xhtml") } +
+            """<item id="i" href="$cover" media-type="image/png" properties="cover-image"/>""",
+        spine = pages.indices.map { "p$it" },
+    ))
+
+    private fun pictures(book: Book) = book.chapters.map { c -> c.images.map { TestEpub.content(it.path) } }
+
+    @Test
+    fun `a book of nothing but its cover, spelled otherwise, keeps the chapter it had`() = runTest {
+        val page = """<div><img src="a%2Bb.png" alt=""/></div>"""
+        val only = coverBook(page)
+        assertEquals(listOf(listOf("RED")), pictures(only))
+        assertEquals(1, only.earlier.chapterCount)
+        // It is the cover all the same: beside anything else it is not repeated.
+        val more = coverBook(page, """<div><img src="c.png" alt=""/></div>""")
+        assertEquals(listOf(listOf("BLUE")), pictures(more))
+        assertEquals(1, more.earlier.chapterCount)
+        assertEquals(listOf(emptyList<String>()), pictures(coverBook(page, "<h1>One</h1><p>Text.</p>")))
+    }
+
+    @Test
+    fun `a book of nothing but its cover, spelled alike or not there, had no chapter`() = runTest {
+        for (book in listOf(
+            coverBook("""<div><img src="a+b.png" alt=""/></div>"""),
+            coverBook("""<div><img src="a%2Bb.png" alt=""/></div>""", found = true),
+            coverBook("""<div><img src="a%2Bb.png" alt=""/></div>""", stored = false),
+        )) {
+            assertEquals(emptyList<List<String>>(), pictures(book))
+            assertEquals(0, book.earlier.chapterCount)
+        }
+    }
+
     @Test
     fun `a plus in the cover's href is a plus`() = runTest {
         val book = parse(TestEpub.write(

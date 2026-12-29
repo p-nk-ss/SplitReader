@@ -159,6 +159,9 @@ class EpubParser @Inject constructor(
         // The chapters of versionCode 32: those of the files it found, by their names as written.
         val earlier = mutableListOf<EarlierChapter>()
         var hadPictures = false
+        val coverKeyThen = opf.coverHref?.let { pathsOf(opfDir, it).last() }
+        // The covers it took for pictures: they are the book when there is nothing else in it.
+        val shownCovers = mutableListOf<() -> String?>()
         // Images from image-only files (plates, cover/title pages). They never become chapters:
         // that would renumber the chapters of every book with an image cover page, and saved
         // positions, bookmarks and excerpts address chapters by index. They open the next chapter.
@@ -186,7 +189,8 @@ class EpubParser @Inject constructor(
             budget.keep(result.itemCount)
             val contentDir = spineDoc.contentDir
             fun key(ref: HtmlChapterExtractor.ImageRef) = normalizePath(contentDir + decodeSrc(ref.src))
-            fun save(ref: HtmlChapterExtractor.ImageRef): String? {
+            /** The picture's file, if the reader shows it. */
+            fun shown(ref: HtmlChapterExtractor.ImageRef): File? {
                 val file = resolveImage(ref.src, contentDir, imageMap) ?: return null
                 // The reader can't draw SVG; a newly collected one (title pages) would be an empty
                 // slot. Images the old parser produced stay as they were (legacy layout).
@@ -194,6 +198,10 @@ class EpubParser @Inject constructor(
                     try { ImageStore.header(file).firstOrNull() == '<'.code.toByte() } catch (_: java.io.IOException) { false }
                 }
                 if (!ref.inLegacyLayout && (key(ref).endsWith(".svg", true) || isMarkup)) return null
+                return file
+            }
+            fun save(ref: HtmlChapterExtractor.ImageRef): String? {
+                val file = shown(ref) ?: return null
                 if (file in stagedPictures) return stagedPictures[file]
                 return ImageStore.stage(
                     context, file, "${bookHash}_${key(ref).substringAfterLast('/')}", staged,
@@ -211,9 +219,14 @@ class EpubParser @Inject constructor(
                         pathsOf(contentDir, ref.src).last() == pathsOf(opfDir, opf.coverHref).last()
                     return spelledAlike && resolveImage(ref.src, contentDir, imageMap) == coverSource
                 }
-                val pictures = result.imageRefs.filterNot(::isCover).mapNotNull { save(it) }
-                pendingImages += pictures
-                if (spineDoc.asWritten && pictures.isNotEmpty()) hadPictures = true
+                val (covers, pictures) = result.imageRefs.partition(::isCover)
+                pictures.mapNotNullTo(pendingImages) { save(it) }
+                // versionCode 32 knew the cover only by the very path, a plus read as a space in both.
+                val hadPicture = { ref: HtmlChapterExtractor.ImageRef ->
+                    spineDoc.asWritten && pathsOf(contentDir, ref.src).last() != coverKeyThen && shown(ref) != null
+                }
+                if (result.imageRefs.any(hadPicture)) hadPictures = true
+                covers.filter(hadPicture).mapTo(shownCovers) { { save(it) } }
                 return@forEach
             }
 
@@ -246,6 +259,7 @@ class EpubParser @Inject constructor(
         }
         // Image-only files after the last text: they close the book. A book of only images (a
         // picture book) gets one chapter, "Chapter 1" — it had none before, so nothing is renumbered.
+        if (chapters.isEmpty() && pendingImages.isEmpty()) shownCovers.mapNotNullTo(pendingImages) { it() }
         if (pendingImages.isNotEmpty()) {
             if (chapters.isNotEmpty()) {
                 val last = chapters.last()
