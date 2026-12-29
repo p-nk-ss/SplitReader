@@ -4,6 +4,9 @@ import com.example.splitreader.domain.model.EarlierParagraphs
 import com.example.splitreader.domain.parser.util.MarkupBudget
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.jsoup.select.NodeFilter
+import org.jsoup.select.NodeTraversor
+import org.jsoup.select.NodeVisitor
 
 /**
  * Shared HTML → chapter-content extraction used by every HTML-based format (EPUB, MOBI).
@@ -95,10 +98,10 @@ object HtmlChapterExtractor {
         // illustration: keep its letter in the text instead of a full-width image after it. Applies
         // everywhere (heading or heading-less file) since it only ever touches text already inside a
         // <p> with other content — it never turns an empty <p> into text.
-        for (glyph in body.select("p img")) {
+        for (glyph in imagesInParagraphs(body)) {
+            if (!looksLikeGlyph(glyph)) continue
             val p = glyph.closest("p") ?: continue
-            if (p.text().isBlank()) continue
-            if (looksLikeGlyph(glyph)) glyph.replaceWith(org.jsoup.nodes.TextNode(glyph.attr("alt").trim()))
+            if (p.text().isNotBlank()) glyph.replaceWith(org.jsoup.nodes.TextNode(glyph.attr("alt").trim()))
         }
 
         return if (headingEl == null) {
@@ -137,7 +140,7 @@ object HtmlChapterExtractor {
         for ((i, el) in elements.withIndex()) {
             texts[i] = when {
                 isImageTag(el) || (el.tagName() == BareText.TAG && el !in captions) -> null
-                el in captions -> if (el.parents().any { it in readWhole }) null else captions.getValue(el)
+                el in captions -> captions.getValue(el).let { if (isAround(it.block) { block -> block in readWhole }) null else it.text }
                 else -> blockText(el, tocLists, noRows)?.also { readWhole.add(el) }
             }
         }
@@ -219,8 +222,9 @@ object HtmlChapterExtractor {
             when {
                 i == headingIdx || isImageTag(el) || (!after && !leadInIsChapter) || (tag == BareText.TAG && el !in bare) -> Unit
                 el in bare -> {
-                    texts[i] = if (quotes.readWith(el, i) == null) bare.getValue(el) else null
-                    inQuote[i] = hasAncestor(el, BLOCKQUOTE)
+                    val text = bare.getValue(el)
+                    texts[i] = if (quotes.readWith(el, i, holdsList = false, parent = text.block) == null) text.text else null
+                    inQuote[i] = isAround(text.block) { it.tagName() == "blockquote" }
                     isQuote[i] = inQuote[i]
                 }
                 tag == "blockquote" -> {
@@ -287,7 +291,7 @@ object HtmlChapterExtractor {
         // A heading without text (an image in an <h1>) makes the chapter exist only through its
         // paragraphs — so whether it has any is v25's call too.
         val legacyHasBody = legacy.epigraphParagraphs.isNotEmpty() || legacy.mainParagraphs.isNotEmpty()
-        val earlier = chapter.earlier(if (inQuote.any { it }) quotes.asReadBefore(elements, isQuote, texts, merge.prefix).at(places) else null)
+        val earlier = chapter.earlier(if (inQuote.any { it }) quotes.asReadBefore(elements, isQuote, inQuote, texts, merge.prefix).at(places) else null)
         if (headingTitle == null && (earlier.count == 0 || !legacyHasBody)) {
             val old = legacyFlow(elements, headingIdx, contentsTables)
             return Result(null, pre, old.epigraph(), old.main(), leadingImageRefs + old.images, earlierPre, old.earlier())
@@ -366,7 +370,13 @@ object HtmlChapterExtractor {
          * The quotes of the chapter as versionCode 32 read them, each as the element it is read with now:
          * the paragraphs of every blockquote, so those of one in another once more for each around them.
          */
-        fun asReadBefore(elements: List<Element>, isQuote: BooleanArray, texts: Array<String?>, initials: Array<String?>): OldQuotes {
+        fun asReadBefore(
+            elements: List<Element>,
+            isQuote: BooleanArray,
+            inQuote: BooleanArray,
+            texts: Array<String?>,
+            initials: Array<String?>,
+        ): OldQuotes {
             val old = mutableListOf<Int>()
             val parts = java.util.BitSet()
             fun add(el: Element) {
@@ -379,7 +389,7 @@ object HtmlChapterExtractor {
                 if (el in quotes) {
                     val paragraphs = el.select("p").filter { it in read || it.text().isNotBlank() }
                     if (paragraphs.isNotEmpty()) paragraphs.forEach(::add) else if (el.text().isNotBlank()) add(el)
-                } else if (isQuote[i] && texts[i] != null && !hasAncestor(el, BLOCKQUOTE)) {
+                } else if (isQuote[i] && texts[i] != null && !inQuote[i]) {
                     old.add(i)
                 }
             }
@@ -387,10 +397,10 @@ object HtmlChapterExtractor {
         }
 
         /** The element around [el], the [elIndex]-th, whose text [el]'s is part of, by its index; on the same side of the heading. */
-        fun readWith(el: Element, elIndex: Int, holdsList: Boolean = holdsList(el)): Int? {
+        fun readWith(el: Element, elIndex: Int, holdsList: Boolean = holdsList(el), parent: Element? = el.parent()): Int? {
             // An item leaves out the lists in it (itemOwnText): one around [el], or one that is in [el].
             var inList = holdsList
-            var around = el.parent()
+            var around = parent
             while (around != null) {
                 val tag = around.tagName()
                 val index = read[around]?.takeIf { it > headingIdx || elIndex < headingIdx }
@@ -540,10 +550,11 @@ object HtmlChapterExtractor {
     private fun mergeDropCaps(elements: List<Element>, texts: Array<String?>, boundary: (Int) -> Boolean): DropCaps {
         val prefix = arrayOfNulls<String>(elements.size)
         val skip = BooleanArray(elements.size)
+        var j = 0 // never back: up to it nothing is read
         for ((i, el) in elements.withIndex()) {
-            if (!isImageTag(el) || !isStandaloneGlyphContainer(el) || !looksLikeGlyph(el)) continue
+            if (!isImageTag(el) || !looksLikeGlyph(el) || !isStandaloneGlyphContainer(el)) continue
             if (hasAncestor(el, READ_WHOLE_TAGS)) continue
-            var j = i + 1
+            j = maxOf(j, i + 1)
             while (j < elements.size && !boundary(j) && texts[j] == null) j++
             if (j >= elements.size || boundary(j)) continue
             val nextText = texts[j]!!.trimStart()
@@ -576,16 +587,20 @@ object HtmlChapterExtractor {
         return text?.takeIf { it.isNotBlank() }
     }
 
+    private val PARAGRAPH = setOf("p")
     private val PRE = setOf("pre")
     private val BLOCKQUOTE = setOf("blockquote")
     private val ITEM_TAGS = setOf("li", "dd", "dt")
     private val LIST_TAGS = setOf("ul", "ol", "dl")
     private val READ_WHOLE_TAGS = setOf("li", "dd", "dt", "pre", "blockquote")
 
-    private fun hasAncestor(el: Element, tags: Set<String>): Boolean {
-        var p = el.parent()
+    private fun hasAncestor(el: Element, tags: Set<String>): Boolean = isAround(el.parent()) { it.tagName() in tags }
+
+    /** Whether [innermost] or an element around it is one [wanted]. */
+    private inline fun isAround(innermost: Element?, wanted: (Element) -> Boolean): Boolean {
+        var p = innermost
         while (p != null) {
-            if (p.tagName() in tags) return true
+            if (wanted(p)) return true
             p = p.parent()
         }
         return false
@@ -815,6 +830,23 @@ object HtmlChapterExtractor {
         return firstTextNode(el)?.wholeText?.firstOrNull()?.isWhitespace() ?: false
     }
 
+    /** The `<img>` in a `<p>`; asking each for the elements around it would take as long as they are deep. */
+    private fun imagesInParagraphs(body: Element): List<Element> {
+        val images = mutableListOf<Element>()
+        var paragraphs = 0
+        NodeTraversor.traverse(object : NodeVisitor {
+            override fun head(node: org.jsoup.nodes.Node, depth: Int) {
+                if (node !is Element) return
+                if (node.tagName() == "p") paragraphs++ else if (node.tagName() == "img" && paragraphs > 0) images += node
+            }
+
+            override fun tail(node: org.jsoup.nodes.Node, depth: Int) {
+                if (node is Element && node.tagName() == "p") paragraphs--
+            }
+        }, body)
+        return images
+    }
+
     /** A small image that is a letter, not an illustration: a Gutenberg drop cap ("C"), identified by
      * a short alt text or a drop-cap-ish class. Shared by the in-<p> glyph rule and
      * [isStandaloneGlyphContainer] (a drop cap in its own container). */
@@ -831,23 +863,23 @@ object HtmlChapterExtractor {
      * exactly this: the drop cap is the div's only child, with no sibling text.
      */
     private fun isStandaloneGlyphContainer(img: Element): Boolean {
-        if (img.closest("p") != null) return false
         val container = img.parent() ?: return false
-        return container.children().size == 1 && container.text().trim().isBlank()
+        return container.childrenSize() == 1 && container.text().isBlank() && !hasAncestor(img, PARAGRAPH)
     }
 
     /** Block-level tags that disqualify a div/section from being read as one stand-alone paragraph —
      * its text is read through that descendant instead (see [isLeafTextBlock]), never twice. */
-    private const val BLOCK_DESCENDANT_SELECTOR =
-        "p, div, section, table, blockquote, ul, ol, h1, h2, h3, h4, h5, h6, figure, li, pre, dl, dd, dt"
+    private val BLOCK_DESCENDANTS_AND_IMAGES = setOf(
+        "p", "div", "section", "table", "blockquote", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "figure", "li", "pre", "dl", "dd", "dt",
+        "img", "image",
+    )
+    private val READ_AS_ONE = setOf("p", "li", "pre")
 
     /**
      * A div/section that is itself one paragraph of real prose: some Gutenberg editions set a
      * chapter's text ("CHAPTER I", a subtitle, the body) in divs rather than `<p>` — in a heading-less
      * file (Gutenberg's illustrated "Alice", ebook 28885) and, just the same, in a file that DOES have
      * a heading (Alice's own chapters 12–13: div.unindent after a drop cap, div.poem). Leaf only:
-     * Jsoup's `Element.select` includes the element itself when it matches the selector (as elsewhere
-     * in this file), so `el.select(BLOCK_DESCENDANT_SELECTOR).size == 1` means "only itself matched" —
      * no nested p/div/section/table/blockquote/ul/ol/heading/figure/li/pre/dl, so a wrapper div around
      * one of these is skipped in favour of reading through that descendant. Inline markup (`<i>`,
      * `<b>`, `<span>`) inside doesn't disqualify it, hence `.text()`, not `.ownText()`. Also never a
@@ -859,12 +891,21 @@ object HtmlChapterExtractor {
      * chapter and renumber every chapter after it.
      */
     private fun isLeafTextBlock(el: Element): Boolean =
-        el.closest("p") == null &&
-            el.closest("li") == null &&
-            el.closest("pre") == null &&
-            el.select(BLOCK_DESCENDANT_SELECTOR).size == 1 &&
-            el.select("img, image").isEmpty() &&
-            el.text().trim().isNotBlank()
+        !holdsAny(el, BLOCK_DESCENDANTS_AND_IMAGES) && !hasAncestor(el, READ_AS_ONE) && el.text().isNotBlank()
+
+    /** Whether an element in [el] is one of [tags]; read no further than to the first. */
+    private fun holdsAny(el: Element, tags: Set<String>): Boolean {
+        var found = false
+        NodeTraversor.filter(object : NodeFilter {
+            override fun head(node: org.jsoup.nodes.Node, depth: Int): NodeFilter.FilterResult {
+                found = node !== el && node is Element && node.tagName() in tags
+                return if (found) NodeFilter.FilterResult.STOP else NodeFilter.FilterResult.CONTINUE
+            }
+
+            override fun tail(node: org.jsoup.nodes.Node, depth: Int) = NodeFilter.FilterResult.CONTINUE
+        }, el)
+        return found
+    }
 
     private fun looksLikeEpigraph(el: Element): Boolean {
         fun Element.hasEpigraphClass() =

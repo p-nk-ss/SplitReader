@@ -543,12 +543,54 @@ class HtmlChapterExtractorTest {
         assertEquals(listOf("a" to 0, "b" to 1, "c" to 3), r.imageRefs.map { it.src to it.anchorParagraph })
     }
 
-    @Test
-    fun `twenty thousand lines are read in a moment`() {
-        val lines = List(20_000) { "line number $it" }
+    /** Read in time that grows with the size of the document, however deep it is: what grew faster took minutes or worse. */
+    private fun assertReadInAMoment(expected: List<String>, html: String) {
         val started = System.nanoTime()
-        assertEquals(lines, texts("<h1>T</h1>" + lines.joinToString("<br/>")))
-        assertTrue("it took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 20_000_000_000)
+        val read = texts(html)
+        val ms = (System.nanoTime() - started) / 1_000_000
+        println("bare text of ${html.length} characters, ${html.take(30)}...: $ms ms")
+        assertEquals(expected.size, read.size)
+        assertEquals(expected, read)
+        assertTrue("it took $ms ms", ms < 2_000)
+    }
+
+    private val manyLines = List(20_000) { "line number $it" }
+
+    @Test(timeout = 30_000)
+    fun `twenty thousand lines are read in a moment`() =
+        assertReadInAMoment(manyLines, "<h1>T</h1>" + manyLines.joinToString("<br/>"))
+
+    @Test(timeout = 30_000)
+    fun `lines that each open a tag nobody closes are read in a moment`() {
+        val lines = manyLines.take(4_000)
+        assertReadInAMoment(lines, "<h1>T</h1>" + lines.joinToString("") { "<font>$it<br>" })
+    }
+
+    @Test(timeout = 30_000)
+    fun `lines that each open an unknown tag are read in a moment`() =
+        assertReadInAMoment(manyLines, "<h1>T</h1>" + manyLines.joinToString("") { "<o:p>$it<br>" })
+
+    @Test(timeout = 30_000)
+    fun `lines in a deep nest are read in a moment`() =
+        assertReadInAMoment(manyLines, "<h1>T</h1>" + "<b>".repeat(500) + manyLines.joinToString("<br>"))
+
+    @Test(timeout = 30_000)
+    fun `pairs of breaks and pictures in a deep nest are read in a moment`() {
+        assertReadInAMoment(manyLines, "<h1>T</h1>" + manyLines.joinToString("") { "<o:p>$it<br><br>" })
+        assertReadInAMoment(manyLines, "<h1>T</h1>" + manyLines.joinToString("") { "<o:p><img src='a'>$it<br><img src='b'>" })
+        val figure = "<p>p</p><figure>" + manyLines.joinToString("") { "<o:p>$it<br>" } + "</figure>"
+        assertReadInAMoment(listOf("p") + manyLines, figure)
+    }
+
+    @Test
+    fun `the spaces of a line are those of its text in the document`() {
+        val long = "word ".repeat(200) + "end"
+        fun line(html: String) = texts("<h1>T</h1>$long<br/>$html").drop(1)
+        assertEquals("unknown tags", listOf("ab cd", "e"), line("a<o:p>b</o:p> <o:p>c</o:p>d<br/><o:p>e</o:p>"))
+        assertEquals("what is a block to jsoup only", listOf("a b c", "a bc d"), line("a<video>b</video>c<br/>a<video><i>b</i></video><o:p>c</o:p> d"))
+        assertEquals("a page mark after one", listOf("a b c"), line("a<video>b</video><i class='pagenum'>9</i>c"))
+        assertEquals("a text that keeps its blanks", listOf("a  b c"), line("<textarea>a  b</textarea>  c"))
+        assertEquals("blanks", listOf("a b c", "d"), line(" a\n\t b&nbsp;&nbsp;c&#173;&#8203; <br/>&nbsp;d&nbsp;"))
     }
 
     @Test

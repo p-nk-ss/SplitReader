@@ -1,6 +1,8 @@
 package com.example.splitreader.domain.parser
 
 import com.example.splitreader.domain.parser.util.MarkupBudget
+import org.jsoup.internal.StringUtil
+import org.jsoup.nodes.CDataNode
 import org.jsoup.nodes.Comment
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -42,13 +44,16 @@ internal object BareText {
     private val CAPTIONED = setOf("figure", "figcaption")
     private val PICTURES = setOf("img", "image", "svg")
 
+    /** A paragraph of bare text; [block] is the block it stands in, however deep in inline markup. */
+    class Bare(val text: String, val block: Element)
+
     /**
      * Marks the bare text in [body] and returns it by its marks, without the page numbers in it. With
      * [captionsOnly] just what is in a figure or beside a picture in a container without blocks: in a file
      * without a heading other bare text is what tools put on every page.
      */
-    fun mark(body: Element, captionsOnly: Boolean, budget: MarkupBudget?): Map<Element, String> {
-        val texts = java.util.IdentityHashMap<Element, String>()
+    fun mark(body: Element, captionsOnly: Boolean, budget: MarkupBudget?): Map<Element, Bare> {
+        val texts = java.util.IdentityHashMap<Element, Bare>()
         val open = ArrayDeque<Open>()
         NodeTraversor.traverse(object : NodeVisitor {
             override fun head(node: Node, depth: Int) {
@@ -77,6 +82,7 @@ internal object BareText {
 
     /** An element that has begun. */
     private class Open(val el: Element, around: Open?) {
+        val block: Element = if (around == null || el.tagName() in BLOCKS) el else around.block
         val isClosed: Boolean = around?.isClosed == true || el.tagName() in CLOSED || isPageMark(el)
         val isLink: Boolean = around?.isLink == true || isLink(el)
         val inFigure: Boolean = around?.inFigure == true || el.tagName() in CAPTIONED
@@ -88,7 +94,7 @@ internal object BareText {
         var splitInline: MutableSet<Element>? = null
     }
 
-    private fun markRuns(container: Open, texts: MutableMap<Element, String>, budget: MarkupBudget?) {
+    private fun markRuns(container: Open, texts: MutableMap<Element, Bare>, budget: MarkupBudget?) {
         val marks = java.util.IdentityHashMap<Node, Element>()
         val run = ArrayList<Node>()
         fun end() {
@@ -96,7 +102,7 @@ internal object BareText {
             for (piece in if (isRead) paragraphsOf(run) else emptyList()) {
                 budget?.beforeBareText(texts.size + 1)
                 val mark = Element(TAG)
-                texts[mark] = piece.text
+                texts[mark] = Bare(piece.text, container.block)
                 marks[piece.start] = mark
             }
             run.clear()
@@ -128,52 +134,68 @@ internal object BareText {
 
     /** What is in [run] but for page numbers: one text, or one for each line of it. */
     private fun piecesOf(run: List<Node>, atBreaks: Boolean): List<Piece> {
-        val pieces = ArrayList<Piece>()
-        // The elements begun, each with its copy in the text being read.
-        val open = ArrayList<Element>()
-        var copy = Element(TAG)
-        var into = copy
-        var start: TextNode? = null
-        fun end() {
-            start?.let { pieces += Piece(it, copy.text().trim()) }
-            start = null
-            copy = Element(TAG)
-            into = copy
-            for (el in open) into = el.shallowClone().also(into::appendChild)
-        }
-        val reader = object : NodeFilter {
-            override fun head(node: Node, depth: Int): NodeFilter.FilterResult {
-                when {
-                    node !is Element -> {
-                        if (start == null && node is TextNode && !isBlank(node)) start = node
-                        into.appendChild(node.clone())
-                    }
-                    isPageMark(node) -> return NodeFilter.FilterResult.SKIP_ENTIRELY
-                    node.tagName() in PICTURES -> {
-                        // Only its place: words in a drawing are part of the drawing.
-                        into.appendChild(node.shallowClone())
-                        return NodeFilter.FilterResult.SKIP_ENTIRELY
-                    }
-                    atBreaks && node.tagName() == "br" -> end()
-                    else -> {
-                        open += node
-                        into = node.shallowClone().also(into::appendChild)
-                    }
-                }
-                return NodeFilter.FilterResult.CONTINUE
-            }
-
-            override fun tail(node: Node, depth: Int): NodeFilter.FilterResult {
-                if (open.lastOrNull() === node) {
-                    open.removeAt(open.lastIndex)
-                    into = into.parent()!!
-                }
-                return NodeFilter.FilterResult.CONTINUE
-            }
-        }
+        val reader = PieceReader(atBreaks)
         for (node in run) NodeTraversor.filter(reader, node)
-        end()
-        return pieces
+        reader.end()
+        return reader.pieces
+    }
+
+    /**
+     * Reads texts with the spaces [Element.text] gives them, in one pass. A text of its own for each line
+     * would need a copy of all the elements around it, and a page may leave every tag open, so that these
+     * are as many as the lines.
+     */
+    private class PieceReader(private val atBreaks: Boolean) : NodeFilter {
+        val pieces = ArrayList<Piece>()
+        private val text = StringBuilder()
+        private var start: TextNode? = null
+        /** What has just ended is a block to jsoup: a text or an inline element right after it needs a space. */
+        private var isAfterBlock = false
+
+        fun end() {
+            // As text() trims, then the no-break spaces.
+            start?.let { pieces += Piece(it, text.trim { c -> c <= ' ' }.trim().toString()) }
+            start = null
+            text.setLength(0)
+            isAfterBlock = false
+        }
+
+        override fun head(node: Node, depth: Int): NodeFilter.FilterResult {
+            if (node is Element && isPageMark(node)) return NodeFilter.FilterResult.SKIP_ENTIRELY
+            if (atBreaks && node is Element && node.tagName() == "br") {
+                end()
+                return NodeFilter.FilterResult.SKIP_ENTIRELY
+            }
+            if (isAfterBlock && (node is TextNode || (node is Element && !node.tag().formatAsBlock()))) space()
+            isAfterBlock = false
+            if (node is TextNode) {
+                if (start == null && !isBlank(node)) start = node
+                if (node is CDataNode || keepsBlanks(node)) text.append(node.wholeText)
+                else StringUtil.appendNormalisedWhitespace(text, node.wholeText, text.endsWith(' '))
+            } else if (node is Element) {
+                if (text.isNotEmpty() && (node.isBlock || node.tagName() == "br")) space()
+                if (node.tagName() in PICTURES) {
+                    // Only its place: words in a drawing are part of the drawing.
+                    isAfterBlock = node.isBlock
+                    return NodeFilter.FilterResult.SKIP_ENTIRELY
+                }
+            }
+            return NodeFilter.FilterResult.CONTINUE
+        }
+
+        override fun tail(node: Node, depth: Int): NodeFilter.FilterResult {
+            // After a text or a comment nothing has ended; after the last child of an element that element has.
+            isAfterBlock = node is Element && node.isBlock
+            return NodeFilter.FilterResult.CONTINUE
+        }
+
+        private fun space() {
+            if (!text.endsWith(' ')) text.append(' ')
+        }
+
+        /** Element.preserveWhitespace: a `<textarea>` or the like, no more than six elements up. */
+        private fun keepsBlanks(node: TextNode) =
+            generateSequence(node.parent() as? Element) { it.parent() }.take(6).any { it.tag().preserveWhitespace() }
     }
 
     private fun identitySet(): MutableSet<Element> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
