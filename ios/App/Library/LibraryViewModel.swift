@@ -20,8 +20,16 @@ final class LibraryViewModel {
     private(set) var errorMessage: String?
     /// What failed: "Can't open this book" (an import, the file picker) or "Can't delete this book".
     private(set) var errorTitle = LibraryViewModel.openFailedTitle
-    /// The free tier is full: the "Library is full" alert. The screen resets it on dismiss.
-    var showLimitReached = false
+    /// The free tier is full: the "Library is full" alert, asked for only while the Library is the
+    /// selected tab. Asked for under another tab, SwiftUI presents nothing, then or on the return, and as
+    /// the value stays true no later limit does either. So a limit reached there waits for the return.
+    /// The screen resets it on dismiss.
+    var showLimitReached: Bool {
+        get { limitReached && tabs.isSelected(.library) }
+        set { limitReached = newValue }
+    }
+    /// The limit was reached and the reader has not dismissed the alert yet.
+    private var limitReached = false
     /// The book the reader opens (navigation); the screen clears it on the way back, and leaving the
     /// tab clears it (`SelectedTab`).
     var openedBook: String?
@@ -195,7 +203,7 @@ final class LibraryViewModel {
                     notice.showInLibrary(books.first { $0.uri == uri }?.title ?? displayName)
                 }
             case .limitReached:
-                showLimitReached = true
+                limitReached = true
             case .failed(let message):
                 showError(Self.openFailedTitle, message)
             }

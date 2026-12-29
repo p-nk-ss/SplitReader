@@ -41,8 +41,16 @@ final class CatalogViewModel {
     private(set) var listQuery = ""
     /// `errorMessage` is a failed search (the banner offers Retry), not a failed download.
     private(set) var searchFailed = false
-    /// The free tier is full: the "Library is full" alert. The screen resets it on dismiss.
-    var showLimitReached = false
+    /// The free tier is full: the "Library is full" alert, asked for only while the Catalog is the
+    /// selected tab. Asked for under another tab, SwiftUI presents nothing, then or on the return, and as
+    /// the value stays true no later limit does either. So a limit reached there waits for the return.
+    /// The screen resets it on dismiss.
+    var showLimitReached: Bool {
+        get { limitReached && tabs.isSelected(.catalog) }
+        set { limitReached = newValue }
+    }
+    /// The limit was reached and the reader has not dismissed the alert yet.
+    private var limitReached = false
     /// The library book the reader opens (navigation); the screen clears it on the way back, and
     /// leaving the tab clears it (`SelectedTab`).
     var openedBook: String?
@@ -237,7 +245,7 @@ final class CatalogViewModel {
                     notice.showInLibrary(book.title)
                 }
             case .limitReached:
-                showLimitReached = true
+                limitReached = true
             case .failed(let message):
                 errorMessage = message
                 searchFailed = false

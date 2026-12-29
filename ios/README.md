@@ -1070,8 +1070,11 @@ it. The Catalog's and the Library's view models ask it before they open a book. 
 closes the left tab's reader inside that call: the list reports its place, the session ends, and from
 then on that reader stores nothing (`ReaderViewModel.leave`); then `openedBook` is cleared and SwiftUI
 pops the screen. SwiftUI's own disappearances come some hundreds of milliseconds later (measured in
-the simulator), when the book may already be open in the Library or deleted: they change nothing. In
-practice only "Open in" changes the tab under a reader, which hides the tab bar.
+the simulator), when the book may already be open in the Library or deleted: they change nothing. A
+reader hides the tab bar, so in practice only "Open in" changes the tab under one.
+
+"Library is full" waits for its tab too: a limit reached under another tab (a catalog download, an
+import) shows nothing there, and the alert comes when the tab is selected again, once.
 
 ## Open in Mirrolit
 

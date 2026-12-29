@@ -83,6 +83,36 @@ struct SelectedTabTests {
         #expect(h.announced.texts.isEmpty)
     }
 
+    @Test("a download that ends at the limit while another tab is selected asks for the alert only once the Catalog is selected again; dismissed there it is gone, and Read asks again while the library is full and opens the book when it is not")
+    func limitUnderAnotherTab() async throws {
+        let h = try CatalogHarness()
+        defer { h.close() }
+        try await h.fill(to: 2)
+        let book = catalogBook()
+        let (download, gate) = try await reading(h, book)
+        h.library.put("last") // another import took the last free place meanwhile
+        h.tabs.select(.settings)
+        gate.open()
+        await download.value
+
+        #expect(!h.viewModel.showLimitReached, "the alert is asked for over another tab")
+        #expect(h.announced.texts.isEmpty)
+        h.tabs.select(.catalog)
+        #expect(h.viewModel.showLimitReached, "the return does not tell that the library is full")
+        h.viewModel.showLimitReached = false
+        h.tabs.select(.words)
+        h.tabs.select(.catalog)
+        #expect(!h.viewModel.showLimitReached, "told twice")
+
+        await h.viewModel.downloadAndOpen(book)?.value
+        #expect(h.viewModel.showLimitReached)
+        h.viewModel.showLimitReached = false
+        _ = try await h.library.deleteBook("last")
+        await h.viewModel.downloadAndOpen(book)?.value
+        #expect(!h.viewModel.showLimitReached)
+        #expect(h.viewModel.openedBook == h.uri(of: book))
+    }
+
     @Test("leaving the Catalog closes its reader's destination; its own tab selected again does not")
     func leavingTheCatalog() throws {
         let h = try CatalogHarness()
@@ -123,6 +153,24 @@ struct SelectedTabTests {
         #expect(h.viewModel.openedBook == h.viewModel.books.first?.uri)
         #expect(h.viewModel.openedBook != nil)
         #expect(h.announced.texts.isEmpty)
+    }
+
+    @Test("an import that ends at the limit while another tab is selected asks for the alert only once the Library is selected again, once")
+    func importLimitUnderAnotherTab() async throws {
+        let library = FakeBookLibraryRepository()
+        for i in 1...3 { library.put(key(i)) }
+        let h = try LibraryHarness(library: library)
+        defer { h.close() }
+        h.tabs.select(.almanac)
+        await h.viewModel.importBook(try h.incoming(), displayName: "import.epub").value
+
+        #expect(!h.viewModel.showLimitReached, "the alert is asked for over another tab")
+        h.tabs.select(.library)
+        #expect(h.viewModel.showLimitReached, "the return does not tell that the library is full")
+        h.viewModel.showLimitReached = false
+        h.tabs.select(.almanac)
+        h.tabs.select(.library)
+        #expect(!h.viewModel.showLimitReached, "told twice")
     }
 
     @Test("under another tab, an import that was not to open its book, one a later import replaced and one that failed say nothing")
