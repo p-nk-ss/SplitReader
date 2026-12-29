@@ -129,7 +129,7 @@ effect of the change is not separable from noise. Peak **75–76 MB**. Launch �
   spike's rule 3 ("system scrolls do not end it") is reversed.
 - **Tested:** unit tests at six measured visibilities of the top row (a 1 pt sliver to most of it,
   growing and shrinking, at rest and during a hold) on iPhone 17 and iPad Pro 11-inch (M5); the UI
-  test `ReaderSmokeUITests.testTranslation` with the real en→de model: the paragraph on top keeps its
+  test `TranslationSmokeUITests.testTranslation` with the real en→de model: the paragraph on top keeps its
   top (±1 pt) while its translation arrives at open and while the screen fills at rest, and slow drags
   over rows whose translations are still arriving move the paragraph on top exactly with the finger
   (±10 pt of a yardstick drag). In the places the UI test reaches (a masthead or most of the top row

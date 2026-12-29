@@ -59,7 +59,7 @@ struct RootTabs: View {
     }
 
     /// Debug, only with `-debugSpeech`: a 1 × 1 element whose value is the last utterance (as the
-    /// reader's `reader_position` probe), for `ReaderSmokeUITests.testReadAloud`.
+    /// reader's `reader_position` probe), for `ReadAloudSmokeUITests.testReadAloud`.
     @ViewBuilder
     private var speechProbeView: some View {
         #if DEBUG
