@@ -470,11 +470,9 @@ class HtmlChapterExtractorTest {
     }
 
     @Test
-    fun `a div holding only an image, plus a caption, is never read as a paragraph`() {
-        // isLeafTextBlock must exclude any div with an image descendant, caption or not — otherwise
-        // a plates-only spine file (EpubParserImagesTest's figright/figleft divs: image + a <span
-        // class="caption">) would gain a "paragraph" it never had and become a new chapter, which
-        // would renumber every chapter after it.
+    fun `a caption beside a picture is text of a chapter, but makes none`() {
+        val plate = HtmlChapterExtractor.parse("""<body><div class="figright"><img src="a.png"/><span class="caption">Caption text here</span></div></body>""")
+        assertTrue("a page of plates stays one: a chapter more would renumber the rest", plate.isImageOnly)
         val html = """
             <body><p>Real paragraph one, long enough to be unambiguous prose.</p>
             <div class="figright"><img src="a.png"/><span class="caption">Caption text here</span></div>
@@ -485,10 +483,120 @@ class HtmlChapterExtractorTest {
         val r = HtmlChapterExtractor.parse(html)
 
         assertEquals(
-            listOf("Real paragraph one, long enough to be unambiguous prose.", "Real paragraph two, also long enough to be unambiguous prose."),
+            listOf("Real paragraph one, long enough to be unambiguous prose.", "Caption text here", "Real paragraph two, also long enough to be unambiguous prose."),
             r.mainParagraphs,
         )
         assertEquals(listOf(1), r.imageRefs.map { it.anchorParagraph })
+        assertEquals(listOf(0, 2), (0 until r.earlier.count).map { r.earlier.moves!!.paragraphNow(it) })
+    }
+
+    private fun texts(html: String) = HtmlChapterExtractor.parse("<body>$html</body>").let { it.epigraphParagraphs + it.mainParagraphs }
+
+    @Test
+    fun `bare text is a paragraph up to the next block or two breaks`() {
+        assertEquals(
+            listOf("one two three", "four", "five", "p", "six", "seven"),
+            texts("<h1>T</h1>one <i>two</i><br/>three<br/> <br/>four<hr/>five<p>p</p>six<div><p> </p>seven</div>"),
+        )
+        assertEquals("two breaks inside markup", listOf("a", "b", "c"), texts("<h1>T</h1><font>a<br/><br/>b</font><br/><br/>c"))
+        assertEquals("a block inside markup", listOf("a", "p", "b"), texts("<h1>T</h1><span>a<p>p</p>b</span>"))
+        val whole = HtmlChapterExtractor.parse("<body><h1>T</h1>nothing but<br/>bare text</body>")
+        assertEquals(listOf("nothing but bare text"), whole.mainParagraphs)
+        assertEquals("it had none", 0, whole.earlier.count)
+        for (tag in listOf("section", "article", "aside", "main", "header", "footer", "center", "address", "figure", "figcaption")) {
+            assertEquals(tag, listOf("p", "bare", "q"), texts("<h1>T</h1><p>p</p><$tag>bare<p>q</p></$tag>"))
+        }
+    }
+
+    @Test
+    fun `what is read already is not read again as bare text`() {
+        val div = "<div>line<br/><br/>line <aside>aside</aside><hr/>end</div>"
+        assertEquals(listOf("line line aside end"), texts("<h1>T</h1>$div"))
+        assertEquals("a quote without a paragraph is one", listOf("a b"), texts("<h1>T</h1><blockquote>a<br/><br/>b</blockquote>"))
+        assertEquals("to the letter", listOf("a b c d e"), texts("<h1>T</h1><blockquote><pre>a</pre>b<br/>c<hr/>d<h4></h4><b>e</b></blockquote>"))
+        assertEquals(listOf("item text"), texts("<h1>T</h1><ul> <li>item <div>text<hr/></div></li></ul>"))
+        assertEquals("cells stay as they were", listOf("p", "b"), texts("<h1>T</h1><p>p</p><table><caption>c</caption><tr><td>a<div>b</div></td></tr></table>"))
+        assertEquals("a file without a heading", listOf("p", "x y"), texts("<p>p</p><div>x<br/><br/><figcaption>y</figcaption></div>"))
+    }
+
+    @Test
+    fun `numbers, links and page marks are not bare text`() {
+        assertEquals(
+            listOf("p"),
+            texts("""<h1>T</h1><div>12<p>p</p>* * *</div><a href="#a">Back</a> | <i><a href="#b">Next</a></i><hr/><nav>Contents</nav><a href="#c"><hr/>c</a>"""),
+        )
+        assertEquals("a link in a text is text", listOf("See chapter one."), texts("""<h1>T</h1>See <a href="#1">chapter one</a>."""))
+        assertEquals("an anchor is no link", listOf("one"), texts("""<h1>T</h1><a id="x">one</a><hr/>"""))
+        for (mark in listOf("epub:type='pagebreak'", "role='doc-pagebreak'", "class='x pagenum'", "class='PageNo'", "class='page-number'")) {
+            assertEquals(mark, listOf("one two"), texts("<h1>T</h1><span $mark>Page 1</span><hr/>one <span $mark>Page 2</span>two<hr/><div $mark>Page 3<hr/>x<img src='a'/></div>"))
+        }
+    }
+
+    @Test
+    fun `pictures at either end of a bare text stay there`() {
+        val r = HtmlChapterExtractor.parse("""<body><h1>T</h1><div><img src="a"/> <span>caption</span><br/><img src="b"/></div><figure>c<img src="c"/></figure></body>""")
+        assertEquals(listOf("caption", "c"), r.mainParagraphs)
+        assertEquals(listOf("a" to 0, "b" to 1, "c" to 2), r.imageRefs.map { it.src to it.anchorParagraph })
+    }
+
+    @Test
+    fun `a file without a heading gets its captions, not its other bare text`() {
+        assertEquals(
+            listOf("p", "cap", "fig", "beside", "q"),
+            texts("""<b>On every page</b><p>p</p><div><img src="a"/>cap</div><figure><img src="b"/><figcaption>fig</figcaption></figure><blockquote><img src="c"/>beside</blockquote><div>bare<p>q</p></div><img src="d"/>"""),
+        )
+        assertEquals("beside a picture and a block", listOf("q"), texts("""<div><img src="a"/>bare<p>q</p></div>"""))
+        assertEquals("bare text alone made no chapter", emptyList<String>(), texts("bare text of a page<br/><br/>without a block"))
+    }
+
+    @Test
+    fun `bare text in a quote stands where the quote has it, and moves nothing`() {
+        val r = HtmlChapterExtractor.parse("<body><h1>T</h1><blockquote>a<p>b</p>c</blockquote>d<blockquote><p>e</p></blockquote><p>f</p></body>")
+        assertEquals(listOf("a", "b", "c"), r.epigraphParagraphs)
+        assertEquals(listOf("d", "e", "f"), r.mainParagraphs)
+        val moves = r.earlier.moves!!
+        assertEquals(listOf(1, 4, 5), (0 until r.earlier.count).map(moves::paragraphNow))
+        assertEquals("only new text is before it", listOf(false, false, false), (0..2).map(moves::isMovedQuote))
+    }
+
+    @Test
+    fun `a quote now read with what is around it is part of a bigger paragraph`() {
+        fun parts(html: String) = HtmlChapterExtractor.parse("<body><h1>T</h1>$html</body>").earlier
+            .let { e -> (0 until e.count).map { e.moves?.isPartOfBigger(it) == true } }
+        assertEquals("the quote, then the item", listOf(true, false), parts("<ul><li>item<blockquote>q</blockquote></li></ul>"))
+        assertEquals("nothing else in it", listOf(false, false), parts("<ul><li><blockquote><p>q</p></blockquote></li></ul>"))
+        assertEquals("an initial", listOf(true, false), parts("""<div><img src="a" alt="A"/></div><ul><li><blockquote>q</blockquote></li></ul>"""))
+        assertEquals("in an item that is new itself", listOf(true, false), parts("<blockquote><ul><li>item<p>q</p></li></ul><p>r</p></blockquote>"))
+        assertEquals("both read in their places", listOf(false, false, false), parts("<blockquote><p>q</p><blockquote><p>r</p></blockquote></blockquote>").take(3))
+    }
+
+    @Test
+    fun `bare text before the heading is read where there was a lead-in, and moves it`() {
+        val r = HtmlChapterExtractor.parse("<body>bare<p>lead-in</p><h1>T</h1><p>p</p></body>")
+        assertEquals(listOf("bare", "lead-in"), r.preHeadingParagraphs)
+        assertEquals(listOf(1), (0 until r.earlierLeadIn.count).map(r.earlierLeadIn.moves!!::paragraphNow))
+        val none = HtmlChapterExtractor.parse("<body>bare<h1>T</h1><p>p</p></body>")
+        assertEquals(emptyList<String>(), none.preHeadingParagraphs)
+    }
+
+    @Test
+    fun `the tag of the mark in a book is no text`() {
+        assertEquals(listOf("a b"), texts("<h1>T</h1><p>a <keygen/>b</p>"))
+        assertEquals(listOf("p"), texts("<p>p</p><keygen/><div><img src='a'/></div>"))
+    }
+
+    @Test
+    fun `an initial passes over bare text to the paragraph it was read with`() {
+        assertEquals(listOf("by the author", "ALICE was"), texts("""<h1>T</h1><div><img src="a" alt="A"/></div>by the author<p>LICE was</p>"""))
+    }
+
+    @Test
+    fun `bare text counts against the memory of the tree`() {
+        val html = "<body><h1>T</h1>" + "a<hr>".repeat(1000) + "</body>"
+        val weight = com.example.splitreader.domain.parser.util.MarkupBudget.markupWeight(html.length) { html[it].code }
+        fun parse(limit: Long) = HtmlChapterExtractor.parse(html, com.example.splitreader.domain.parser.util.MarkupBudget(limit, held = 0).also { it.beforeTree(html) })
+        assertEquals(1000, parse(weight).mainParagraphs.size)
+        org.junit.Assert.assertThrows(com.example.splitreader.domain.parser.util.BookTooLargeException::class.java) { parse(weight / 2 + 1000) }
     }
 
     @Test
@@ -1079,7 +1187,7 @@ class HtmlChapterExtractorTest {
         val led = HtmlChapterExtractor.parse("<body><blockquote>whole</blockquote><p>lead-in</p>$quote</body>")
         assertEquals(listOf("whole", "lead-in", "before"), led.preHeadingParagraphs)
         val bare = HtmlChapterExtractor.parse("<body><p>lead-in</p><blockquote>a<h2>T</h2>b</blockquote><p>one</p></body>")
-        assertEquals("the heading is not text of the lead-in", listOf("lead-in"), bare.preHeadingParagraphs)
+        assertEquals("the heading is not text of the lead-in", listOf("lead-in", "a"), bare.preHeadingParagraphs)
         val item = HtmlChapterExtractor.parse(
             "<body><p>lead-in</p><ol><li>item<blockquote>quote<ul><li>in it</li></ul></blockquote></li></ol><h2>T</h2><p>one</p></body>",
         )

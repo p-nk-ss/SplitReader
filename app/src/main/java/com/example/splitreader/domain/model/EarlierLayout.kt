@@ -1,5 +1,7 @@
 package com.example.splitreader.domain.model
 
+import java.util.BitSet
+
 /**
  * Where the paragraphs of a book stood when the parser of versionCode 32 read it. Places, bookmarks,
  * notes and saved words of that time are numbered that way; this leads from their numbers to today's.
@@ -18,6 +20,8 @@ class EarlierLayout(internal val chapters: List<EarlierChapter>) {
         val paragraph: Int,
         /** It stood among the quotes at the chapter's top and now stands where the book has it, further on. */
         val isMovedQuote: Boolean,
+        /** It is now part of a bigger paragraph (a quote read with the list item it is in): an offset into it says nothing. */
+        val isPartOfBigger: Boolean = false,
     )
 
     /** How many chapters the book had. */
@@ -34,7 +38,7 @@ class EarlierLayout(internal val chapters: List<EarlierChapter>) {
         val old = chapters.getOrNull(chapter) ?: return null
         if (paragraph !in 0 until maxOf(old.paragraphs.count, 1)) return null
         val moves = old.paragraphs.moves ?: return Place(old.chapterNow, paragraph, isMovedQuote = false)
-        return Place(old.chapterNow, moves.paragraphNow(paragraph), moves.isMovedQuote(paragraph))
+        return Place(old.chapterNow, moves.paragraphNow(paragraph), moves.isMovedQuote(paragraph), moves.isPartOfBigger(paragraph))
     }
 
     override fun equals(other: Any?): Boolean = other is EarlierLayout
@@ -54,18 +58,27 @@ class EarlierChapter(val chapterNow: Int, val paragraphs: EarlierParagraphs)
 /** How many paragraphs a chapter had and, unless each has kept its number, their numbers now. */
 class EarlierParagraphs(val count: Int, val moves: ParagraphMoves? = null) {
     companion object {
-        /** [now], [quotes] and [opening] as in [ParagraphMoves], which is kept only when it says anything. */
-        fun of(now: IntArray, quotes: Int = 0, opening: Int = 0) =
-            EarlierParagraphs(now.size, if (now.indices.all { now[it] == it }) null else ParagraphMoves(now, quotes, opening))
+        /** All but the last as in [ParagraphMoves], which is kept only when it says anything. */
+        fun of(now: IntArray, quotes: Int = 0, opening: Int = 0, parts: BitSet? = null): EarlierParagraphs {
+            val anyParts = parts?.takeUnless { it.isEmpty }
+            val isAsItWas = anyParts == null && now.indices.all { now[it] == it }
+            return EarlierParagraphs(now.size, if (isAsItWas) null else ParagraphMoves(now, quotes, opening, anyParts))
+        }
     }
 }
 
 /**
  * The old paragraphs of one chapter, by number: [now] holds their numbers now. The first [quotes] of them
  * were quotes, put before the rest wherever they stood; today those from [opening] on, the number of the
- * chapter's own first paragraph, are not.
+ * chapter's own first paragraph, are not. [parts]: those that are part of a bigger paragraph now.
  */
-class ParagraphMoves(private val now: IntArray, private val quotes: Int = 0, private val opening: Int = 0) {
+class ParagraphMoves(
+    private val now: IntArray,
+    private val quotes: Int = 0,
+    private val opening: Int = 0,
+    private val parts: BitSet? = null,
+) {
     fun paragraphNow(paragraph: Int): Int = now[paragraph]
     fun isMovedQuote(paragraph: Int): Boolean = paragraph < quotes && now[paragraph] >= opening
+    fun isPartOfBigger(paragraph: Int): Boolean = parts?.get(paragraph) == true
 }

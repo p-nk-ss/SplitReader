@@ -56,8 +56,12 @@ class EarlierLayoutTest {
         assertEquals(Place(0, 3, false), quotes.placeOf(0, 7)) // the chapter's first own paragraph
         assertEquals(Place(1, 1, false), quotes.placeOf(1, 1)) // a quote in a quote
         assertEquals(Place(1, 1, false), quotes.placeOf(1, 3)) // its second copy
-        assertEquals(Place(3, 1, true), quotes.placeOf(3, 0)) // read with the list item it is in
+        assertEquals(Place(3, 1, true, isPartOfBigger = true), quotes.placeOf(3, 0)) // read with the list item it is in
         assertEquals(13, quotes.paragraphCount(1))
+
+        val cover = book("cover-spelled-otherwise.epub") // all the book has, and it was its chapter
+        assertEquals(1, cover.chapters.single().images.size)
+        assertEquals(1, cover.earlier.chapterCount)
 
         val files = book("spine-hrefs.epub").earlier // four files that were not found stand between
         assertEquals(2, files.chapterCount)
@@ -145,6 +149,7 @@ class EarlierLayoutTest {
                 // A quote may now be read with the block it is part of. (If it is also there by itself, something
                 // must lead to it: see below.)
                 val within = p < chapter.epigraphCount && found != null && squeezed(text) in squeezed(found)
+                if (places[p]?.isPartOfBigger != (found != text)) add("[$c, $p] part of a bigger one: ${places[p]?.isPartOfBigger}")
                 if (found != text && !within) add("[$c, $p] '${text.take(40)}' leads to [$to, ${numbers[p]}] '${found?.take(40)}'")
                 // It stood before the chapter's own text and does not now. (New texts before it do not move it.)
                 val moved = p < chapter.epigraphCount && texts.size > chapter.epigraphCount && numbers[p] >= numbers[chapter.epigraphCount]
@@ -159,7 +164,7 @@ class EarlierLayoutTest {
                 if (today.paragraphs[p] in texts) add("[$c] '${today.paragraphs[p].take(40)}' was there, but nothing leads to [$to, $p]")
             }
             // The ordinary chapter costs nothing.
-            if (numbers == texts.indices.toList() && places.none { it?.isMovedQuote == true } && layout.chapters[c].paragraphs.moves != null) {
+            if (numbers == texts.indices.toList() && places.none { it?.isMovedQuote == true || it?.isPartOfBigger == true } && layout.chapters[c].paragraphs.moves != null) {
                 add("[$c] keeps numbers that are what they were")
             }
         }
@@ -168,6 +173,6 @@ class EarlierLayoutTest {
     private fun squeezed(text: String) = text.filterNot { it.isWhitespace() }
 
     private companion object {
-        const val FIXTURES = 60
+        const val FIXTURES = 62
     }
 }

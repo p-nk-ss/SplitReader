@@ -102,9 +102,9 @@ object HtmlChapterExtractor {
         }
 
         return if (headingEl == null) {
-            parseHeadingless(body, tocLists)
+            parseHeadingless(body, tocLists, budget)
         } else {
-            parseWithHeading(body, headingEl, contentsTables, tocLists, readRows)
+            parseWithHeading(body, headingEl, contentsTables, tocLists, readRows, budget)
         }
     }
 
@@ -122,20 +122,29 @@ object HtmlChapterExtractor {
      */
 
     /** A file without an h1–h3: one chapter of paragraphs, or nothing / an image page (see above). */
-    private fun parseHeadingless(body: Element, tocLists: Set<Element>): Result {
+    private fun parseHeadingless(body: Element, tocLists: Set<Element>, budget: MarkupBudget?): Result {
         val legacy = legacyHeadingless(body)
         if (legacy.mainParagraphs.isEmpty()) return legacy
+        val captions = BareText.mark(body, captionsOnly = true, budget)
 
         // Candidates in document order: headings, <p>, <li>, <pre>, <dd>/<dt> and leaf div/section text
         // blocks (some Gutenberg editions set a chapter's text in divs, not <p> — the illustrated
         // "Alice", ebook 28885). A blockquote is read by the blocks in it too, or as a leaf itself.
-        val elements = body.select("h1, h2, h3, h4, h5, h6, p, li, pre, dd, dt, div, section, blockquote, img, image")
+        val elements = body.select("h1, h2, h3, h4, h5, h6, p, li, pre, dd, dt, div, section, blockquote, img, image, ${BareText.TAG}")
         val noRows: Set<Element> = emptySet()
-        val texts = Array(elements.size) { i -> elements[i].takeUnless(::isImageTag)?.let { blockText(it, tocLists, noRows) } }
-        // versionCode 32 did not read a leaf blockquote, nor a leaf div in one.
+        val texts = arrayOfNulls<String>(elements.size)
+        val readWhole = identitySet()
+        for ((i, el) in elements.withIndex()) {
+            texts[i] = when {
+                isImageTag(el) || (el.tagName() == BareText.TAG && el !in captions) -> null
+                el in captions -> if (el.parents().any { it in readWhole }) null else BareText.textOf(captions.getValue(el))
+                else -> blockText(el, tocLists, noRows)?.also { readWhole.add(el) }
+            }
+        }
+        // versionCode 32 did not read a leaf blockquote, nor a leaf div in one, nor bare text.
         val isNew = BooleanArray(elements.size) { i ->
             val el = elements[i]
-            texts[i] != null && (el.tagName() == "blockquote" || ((el.tagName() == "div" || el.tagName() == "section") && hasAncestor(el, BLOCKQUOTE)))
+            texts[i] != null && (el in captions || el.tagName() == "blockquote" || ((el.tagName() == "div" || el.tagName() == "section") && hasAncestor(el, BLOCKQUOTE)))
         }
         val merge = mergeDropCaps(elements, Array(elements.size) { i -> texts[i].takeUnless { isNew[i] } }) { false }
 
@@ -182,10 +191,12 @@ object HtmlChapterExtractor {
         contentsTables: Set<Element>,
         tocLists: Set<Element>,
         readRows: Boolean,
+        budget: MarkupBudget?,
     ): Result {
         val headingTitle = headingEl.text().takeIf { it.isNotBlank() }
+        val bare = BareText.mark(body, captionsOnly = false, budget)
         val elements = body.select(
-            "h1, h2, h3, h4, h5, h6, blockquote, p, li, pre, dd, dt, div, section, img, image" + if (readRows) ", tr" else "",
+            "h1, h2, h3, h4, h5, h6, blockquote, p, li, pre, dd, dt, div, section, img, image, ${BareText.TAG}" + if (readRows) ", tr" else "",
         )
         val legacy = legacyWithHeading(elements, headingTitle, contentsTables)
         val headingIdx = elements.indexOfFirst { it === headingEl }
@@ -206,7 +217,12 @@ object HtmlChapterExtractor {
             val tag = el.tagName()
             val after = i > headingIdx
             when {
-                i == headingIdx || isImageTag(el) || (!after && !leadInIsChapter) -> Unit
+                i == headingIdx || isImageTag(el) || (!after && !leadInIsChapter) || (tag == BareText.TAG && el !in bare) -> Unit
+                el in bare -> {
+                    texts[i] = if (quotes.readWith(el, i) == null) BareText.textOf(bare.getValue(el)) else null
+                    inQuote[i] = hasAncestor(el, BLOCKQUOTE)
+                    isQuote[i] = inQuote[i]
+                }
                 tag == "blockquote" -> {
                     texts[i] = quotes.textOfQuote(el, i)
                     isQuote[i] = true
@@ -238,10 +254,11 @@ object HtmlChapterExtractor {
                     isQuote[i] = texts[i] != null && tag == "p" && looksLikeEpigraph(el)
                 }
             }
-            if (texts[i] != null) quotes.noteRead(el, i)
+            if (texts[i] != null && el !in bare) quotes.noteRead(el, i)
         }
-        // An initial before the heading passes over the quotes there to the next block, as before.
-        val initialsGoTo = Array(elements.size) { j -> texts[j].takeUnless { inQuote[j] && j < headingIdx } }
+        // An initial passes over what is new to the next block, as before: bare text, and before the
+        // heading the quotes.
+        val initialsGoTo = Array(elements.size) { j -> texts[j].takeUnless { elements[j] in bare || (inQuote[j] && j < headingIdx) } }
         val merge = mergeDropCaps(elements, initialsGoTo) { j ->
             j == headingIdx || elements[j].tagName().let { (it == "blockquote" && j > headingIdx) || (it == "tr" && texts[j] != null) }
         }
@@ -257,20 +274,20 @@ object HtmlChapterExtractor {
                 isImageTag(el) -> imageSrc(el)?.let { if (after) chapter.image(it) else leadingImageRefs.add(ImageRef(it, 0)) }
                 else -> texts[i]?.let { t ->
                     val text = (merge.prefix[i] ?: "") + t
-                    if (after) places[i] = chapter.text(text, isQuote[i]) else leadIn.text(text, inQuote[i])
+                    if (after) places[i] = chapter.text(text, isQuote[i], el in bare) else leadIn.text(text, inQuote[i], el in bare)
                 }
             }
         }
 
         // The quotes in either are new: whether the blocks have text is asked of the others.
-        val earlierLeadIn = leadIn.earlier(emptyList())
+        val earlierLeadIn = leadIn.earlier(OldQuotes())
         val leadInStands = earlierLeadIn.count > 0
         val pre = if (leadInStands) leadIn.all() else legacy.preHeadingParagraphs
         val earlierPre = if (leadInStands) earlierLeadIn else EarlierParagraphs(pre.size)
         // A heading without text (an image in an <h1>) makes the chapter exist only through its
         // paragraphs — so whether it has any is v25's call too.
         val legacyHasBody = legacy.epigraphParagraphs.isNotEmpty() || legacy.mainParagraphs.isNotEmpty()
-        val earlier = chapter.earlier(if (inQuote.any { it }) quotes.asReadBefore(elements, isQuote, texts).map { places[it] } else null)
+        val earlier = chapter.earlier(if (inQuote.any { it }) quotes.asReadBefore(elements, isQuote, texts, merge.prefix).at(places) else null)
         if (headingTitle == null && (earlier.count == 0 || !legacyHasBody)) {
             val old = legacyFlow(elements, headingIdx, contentsTables)
             return Result(null, pre, old.epigraph(), old.main(), leadingImageRefs + old.images, earlierPre, old.earlier())
@@ -282,12 +299,14 @@ object HtmlChapterExtractor {
     private class Flow {
         private val paragraphs = mutableListOf<String>()
         private val quotes = java.util.BitSet()
+        private val bare = java.util.BitSet()
         private var opening = 0
         val images = mutableListOf<ImageRef>()
 
         /** Returns the paragraph's number. */
-        fun text(text: String, isQuote: Boolean): Int {
+        fun text(text: String, isQuote: Boolean, isBare: Boolean = false): Int {
             if (isQuote && opening == paragraphs.size) opening++
+            if (isBare) bare.set(paragraphs.size)
             if (isQuote) quotes.set(paragraphs.size)
             paragraphs.add(text)
             return paragraphs.lastIndex
@@ -303,15 +322,20 @@ object HtmlChapterExtractor {
         fun all(): List<String> = paragraphs
 
         /**
-         * versionCode 32 put every quote of the chapter first and the rest after them. [oldQuotes]: the
-         * numbers now of the quotes it read, in its order, where that is not simply each of them once.
+         * versionCode 32 put every quote of the chapter first and the rest after them, without the bare
+         * text. [oldQuotes]: the quotes it read, in its order, where that is not simply each of them once.
          */
-        fun earlier(oldQuotes: List<Int>? = null): EarlierParagraphs {
-            if (oldQuotes == null && quotes.cardinality() == opening) return EarlierParagraphs(paragraphs.size)
-            val old = oldQuotes ?: quotes.stream().toArray().asList()
-            val rest = paragraphs.indices.filterNot(quotes::get)
-            return EarlierParagraphs.of((old + rest).toIntArray(), quotes = old.size, opening = opening)
+        fun earlier(oldQuotes: OldQuotes? = null): EarlierParagraphs {
+            if (oldQuotes == null && bare.isEmpty && quotes.cardinality() == opening) return EarlierParagraphs(paragraphs.size)
+            val old = oldQuotes?.numbers ?: quotes.stream().toArray().asList()
+            val rest = paragraphs.indices.filterNot { quotes.get(it) || bare.get(it) }
+            return EarlierParagraphs.of((old + rest).toIntArray(), old.size, rest.firstOrNull() ?: paragraphs.size, oldQuotes?.parts)
         }
+    }
+
+    /** The quotes versionCode 32 read, in its order: where each is now, and which are [parts] of a bigger text there. */
+    private class OldQuotes(val numbers: List<Int> = emptyList(), val parts: java.util.BitSet? = null) {
+        fun at(places: IntArray) = OldQuotes(numbers.map { places[it] }, parts)
     }
 
     /**
@@ -342,9 +366,14 @@ object HtmlChapterExtractor {
          * The quotes of the chapter as versionCode 32 read them, each as the element it is read with now:
          * the paragraphs of every blockquote, so those of one in another once more for each around them.
          */
-        fun asReadBefore(elements: List<Element>, isQuote: BooleanArray, texts: Array<String?>): List<Int> {
+        fun asReadBefore(elements: List<Element>, isQuote: BooleanArray, texts: Array<String?>, initials: Array<String?>): OldQuotes {
             val old = mutableListOf<Int>()
-            fun add(el: Element) { (read[el] ?: readWith(el, elements.size))?.let(old::add) }
+            val parts = java.util.BitSet()
+            fun add(el: Element) {
+                val index = read[el] ?: readWith(el, elements.size) ?: return
+                if (index != read[el] && (initials[index] != null || texts[index]!!.length > el.text().trim().length)) parts.set(old.size)
+                old.add(index)
+            }
             for (i in headingIdx + 1 until elements.size) {
                 val el = elements[i]
                 if (el in quotes) {
@@ -354,7 +383,7 @@ object HtmlChapterExtractor {
                     old.add(i)
                 }
             }
-            return old
+            return OldQuotes(old, parts)
         }
 
         /** The element around [el], the [elIndex]-th, whose text [el]'s is part of, by its index; on the same side of the heading. */
@@ -825,9 +854,8 @@ object HtmlChapterExtractor {
      * div inside a `<p>`, `<li>` or `<pre>` — each of those already reads its own text as a whole (a
      * nested div would otherwise double it), as a `<blockquote>` without paragraphs does ([Quotes]).
      *
-     * Never a div holding an image, caption or not: `EpubParserImagesTest`'s `<div
-     * class="figright"><img/><span class="caption">…</span></div>` must stay exactly as ignored as
-     * before — reading its caption as a paragraph would turn a plates-only spine file into a new
+     * Never a div holding an image: its caption is bare text ([BareText]), read only where there is a
+     * chapter already — read as a paragraph like any, it would turn a plates-only spine file into a new
      * chapter and renumber every chapter after it.
      */
     private fun isLeafTextBlock(el: Element): Boolean =

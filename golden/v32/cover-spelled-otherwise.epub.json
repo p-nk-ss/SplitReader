@@ -1,0 +1,23 @@
+{
+  "file": "cover-spelled-otherwise.epub",
+  "fails": false,
+  "title": "Nothing but a Cover",
+  "author": "Test Author",
+  "synopsis": null,
+  "hasCover": true,
+  "coverSha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d",
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Chapter 1",
+      "epigraphCount": 0,
+      "paragraphs": [],
+      "images": [
+        {
+          "anchorParagraph": 0,
+          "sha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d"
+        }
+      ]
+    }
+  ]
+}

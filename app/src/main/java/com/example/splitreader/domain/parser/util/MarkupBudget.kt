@@ -48,6 +48,9 @@ class MarkupBudget(private val limit: Long, private var held: Long) {
         require(staying = paragraphs, passing = tree + text + paragraphs)
     }
 
+    /** Called before the [runs]-th element for bare text joins the last document's tree. */
+    fun beforeBareText(runs: Int) = require(passing = tree + runs * TAG_WEIGHT)
+
     /** [staying] is about to be held as well; [passing] is there for a while beside all that. */
     private fun require(staying: Long = 0, passing: Long = 0) {
         val text = held + staying

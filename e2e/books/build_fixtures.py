@@ -883,6 +883,37 @@ def build_blocks_in_quotes(out_dir: str) -> str:
     return "blocks-in-quotes.epub"
 
 
+def build_bare_text(out_dir: str) -> str:
+    """F-BARE: text in no paragraph: prose split by <br>, text beside a <p>, captions, bare text in a quote;
+    beside it what stays out: page numbers, links; and a file without a heading, where only captions are read."""
+    river = RIVER_PARAGRAPHS
+    fig = '<figure><img src="red.png" alt=""/><figcaption>{}</figcaption></figure>'.format
+    bodies = [
+        f"<h1>Split by Breaks</h1>{river[0]}<br/><br/>A line,<br/>and its second line.<br/><br/><i>{river[1]}</i>",
+        f'<h1>Beside Paragraphs</h1><div>Before it.<p>{river[2]}</p>After it, <a href="#x">a link</a> in it.</div><span class="pagenum">Page 7</span>'
+        f'<p>{river[0]}</p>8<hr/><a href="c1.xhtml">Back</a> | <a href="c3.xhtml">Next</a><ul><li>An item.</li></ul><aside>An aside.</aside>',
+        f'<h1>Pictures</h1><p>{river[0]}</p><div><img src="red.png" alt=""/><span>A caption beside it.</span></div>{fig("A caption of a figure.")}<p>{river[1]}</p>',
+        f"<h1>A Letter</h1><p>{river[0]}</p><blockquote>Dear sister,<p>all is well.</p><br/>Yours, <i>Ann</i></blockquote><p>{river[2]}</p>",
+        f"<b>On every page</b><p>{river[1]}</p>{fig('A caption without a heading.')}",
+        fig("A plate alone makes no chapter."),
+    ]
+    ids = [f"c{n}" for n in range(1, 7)]
+    files: dict = {f"c{n}.xhtml": chapter_html(None, [], extra_body=b) for n, b in enumerate(bodies, 1)}
+    files["red.png"] = PNG_1X1_RED
+    the_opf = opf("mirrolit-e2e-bare-text", "Text in No Paragraph", "Test Author", "en", ids, ids)
+    write_zip(os.path.join(out_dir, "bare-text.epub"), epub_entries(the_opf, nav_xhtml([("c1", "One")]), files))
+    return "bare-text.epub"
+
+
+def build_cover_spelled_otherwise(out_dir: str) -> str:
+    """F-COVER-ONLY: all the book has is its cover, on a page that writes the plus in its name as %2B."""
+    files = {"c1.xhtml": chapter_html(None, [], extra_body='<div><img src="blue%2Bcover.png" alt=""/></div>'), "blue+cover.png": PNG_1X1_BLUE}
+    the_opf = opf("mirrolit-e2e-cover-only", "Nothing but a Cover", "Test Author", "en", ["c1"], ["c1"], cover_id="cover-img",
+                  extra_items='<item id="cover-img" href="blue+cover.png" media-type="image/png" properties="cover-image"/>')
+    write_zip(os.path.join(out_dir, "cover-spelled-otherwise.epub"), epub_entries(the_opf, nav_xhtml([("c1", "One")]), files))
+    return "cover-spelled-otherwise.epub"
+
+
 def _write_fb2(path: str, title: str, bodies: str) -> None:
     """An FB2 with two binaries, #red and #blue."""
     import base64
@@ -1486,6 +1517,8 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_same_name_fb2(out_dir))
     built.append(build_quotes_epub(out_dir))
     built.append(build_blocks_in_quotes(out_dir))
+    built.append(build_bare_text(out_dir))
+    built.append(build_cover_spelled_otherwise(out_dir))
     built.append(build_protected_epub(out_dir))
     built.append(build_leftover_encryption(out_dir))
     built.append(build_obfuscated_fonts(out_dir))
