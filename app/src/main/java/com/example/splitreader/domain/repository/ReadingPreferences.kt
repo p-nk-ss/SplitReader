@@ -41,8 +41,9 @@ interface ReadingPreferences {
      * Rewrites the place of [bookUri], if it is still in the numbers of versionCode 32, as [convert]
      * says, with its progress and the mark that it is in today's -- all in one write that is on disk
      * when this returns, so a process death leaves the old place unmarked or the new one marked. Does
-     * nothing when the mark is there; a book without a place only gets the mark. Excerpt and finished
-     * stay. Synchronous disk write: call off the main thread.
+     * nothing when the mark is there; a book without a place only gets the mark, and [convert] is not
+     * asked. Excerpt and finished stay. A place saved meanwhile is not lost: it is written after.
+     * Synchronous disk write: call off the main thread.
      * @throws java.io.IOException when it could not be written; it is tried again after a restart.
      */
     fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace)

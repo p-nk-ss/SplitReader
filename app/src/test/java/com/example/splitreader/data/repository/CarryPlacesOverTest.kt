@@ -18,9 +18,11 @@ import com.example.splitreader.domain.model.CarriedMark
 import com.example.splitreader.domain.model.CarriedPlace
 import com.example.splitreader.domain.model.EarlierLayout
 import com.example.splitreader.domain.model.ReadingPosition
+import com.example.splitreader.domain.model.carriedMark
 import com.example.splitreader.domain.repository.BookLibraryRepository
 import com.example.splitreader.domain.repository.ReadingPreferences
 import com.example.splitreader.domain.usecase.AddBookToLibraryUseCase
+import com.example.splitreader.domain.usecase.CarriedOver
 import com.example.splitreader.domain.usecase.CarryPlacesOverUseCase
 import com.example.splitreader.domain.usecase.DeleteBookUseCase
 import com.example.splitreader.domain.usecase.SameBook
@@ -28,6 +30,7 @@ import com.example.splitreader.fakes.FakeBookContentKeys
 import com.example.splitreader.fakes.FakeBookFiles
 import com.example.splitreader.fakes.FakeCrashReporter
 import com.example.splitreader.fakes.FakeEntitlementRepository
+import com.example.splitreader.fakes.lostIn
 import com.example.splitreader.fakes.renumberedBook
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -104,7 +107,7 @@ class CarryPlacesOverTest {
         book: Book = this.book,
         preferences: ReadingPreferences = places,
         library: BookLibraryRepository = this.library,
-    ): Boolean = CarryPlacesOverUseCase(preferences, library, crash, Dispatchers.Unconfined)(book)
+    ): CarriedOver = CarryPlacesOverUseCase(preferences, library, crash, Dispatchers.Unconfined)(book)
 
     private fun adding() = AddBookToLibraryUseCase(
         library, FakeEntitlementRepository(), SameBook(library, keys, places, FakeBookFiles(), Dispatchers.Unconfined),
@@ -172,7 +175,7 @@ class CarryPlacesOverTest {
         oldRow("/b/other"); oldBookmarks(1 to 1, uri = "/b/other")
 
         repeat(2) {
-            assertTrue(open())
+            assertTrue(open().marks)
             assertCarriedOver()
             assertEquals(listOf("2,3"), rows("SELECT chapterIndex, paragraphIndex FROM saved_words"))
             assertEquals(listOf("1,2,0-1"), rows("SELECT chapterIndex, paragraphIndex, body FROM notes"))
@@ -227,10 +230,6 @@ class CarryPlacesOverTest {
         override suspend fun carryMarksOver(uri: String, convert: (Int, Int) -> CarriedMark) = throw failure
     }
 
-    private inner class NoPlace(private val failure: Throwable) : ReadingPreferences by places {
-        override fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace) = throw failure
-    }
-
     @Test
     fun `killed after the place and before the bookmarks, the next open does the bookmarks alone`() = runTest {
         oldRow(); readInVersion32()
@@ -246,7 +245,7 @@ class CarryPlacesOverTest {
     @Test
     fun `killed after the bookmarks and before the place, the next open does the place alone`() = runTest {
         oldRow(); readInVersion32()
-        open(preferences = NoPlace(IOException()))
+        library.carryMarksOver(uri, book::carriedMark)
         restart()
         assertFalse(placeIsMarked())
         assertEquals(bookmarksNow, bookmarks())
@@ -260,12 +259,12 @@ class CarryPlacesOverTest {
     fun `when the bookmarks fail the place is carried over, and they are at the next open`() = runTest {
         oldRow(); readInVersion32()
 
-        assertFalse(open(library = NoMarks(IOException("disk full"))))
+        assertFalse(open(library = NoMarks(IOException("disk full"))).marks)
         assertEquals(placeNow, places.getReadingPosition(uri))
         assertEquals(listOf("The bookmarks of a book were not carried over"), crash.recorded.map { it.second })
 
         restart()
-        assertTrue(open())
+        assertTrue(open().marks)
         assertCarriedOver()
     }
 
@@ -273,13 +272,62 @@ class CarryPlacesOverTest {
     fun `when the place fails the bookmarks are carried over, and it is at the next open`() = runTest {
         oldRow(); readInVersion32()
 
-        assertTrue(open(preferences = NoPlace(IOException("disk full"))))
+        assertEquals(CarriedOver(place = true, marks = true), open(preferences = ReadingProgressManager(FullDisk(context))))
         assertEquals(listOf("The place in a book was not carried over"), crash.recorded.map { it.second })
-        assertEquals("unmarked, as it was", ReadingPosition(1, 3, 40), places.getReadingPosition(uri))
+        assertCarriedOver() // the place in memory only
 
+        prefs.edit().clear().commit()
+        oldPlace(1, 3, 40) // what the disk still has
+        restart()
+        assertEquals(CarriedOver(place = true, marks = true), open())
+        assertCarriedOver()
+        assertEquals("the place is not carried over twice", CarriedOver(place = false, marks = true), open())
+    }
+
+    // ── A book whose old paragraphs cannot be found ──────────────────────────────────────────
+
+    /** Trying again would find no more, and the reader would save the old number as one of today's. */
+    @Test
+    fun `a place whose paragraph cannot be found goes to its chapter's start, for good`() = runTest {
+        oldRow(); readInVersion32()
+        val disk = FullDisk(context) // only to see the commits
+
+        assertTrue(open(book.lostIn(1), preferences = ReadingProgressManager(disk)).place)
+
+        assertEquals("one write", 1, disk.commits.size)
+        assertTrue(disk.commits.single().containsAll(listOf("place_layout_$uri", "last_paragraph_$uri", "progress_$uri")))
         restart()
         open()
-        assertCarriedOver()
+        assertEquals(ReadingPosition(1, 0, 0), places.getReadingPosition(uri))
+        assertEquals(1f / 11, places.getProgress(uri)!!, 0.0001f)
+    }
+
+    @Test
+    fun `a chapter that is not there any more is the last one when its place cannot be found`() = runTest {
+        oldPlace(3, 1, 40)
+
+        open(book.copy(chapters = book.chapters.take(2)).lostIn(3))
+
+        assertEquals(ReadingPosition(1, 0, 0), places.getReadingPosition(uri))
+        assertEquals(listOf("The paragraph of a saved place was not found"), crash.recorded.map { it.second })
+    }
+
+    @Test
+    fun `marks whose paragraph cannot be found keep their numbers and the rest is carried over`() = runTest {
+        oldRow()
+        oldBookmarks(1 to 1, 1 to 5, 0 to 0, 1 to 2) // today's chapter 1 has three paragraphs
+        note(1, 5); note(0, 0); word(1, 5); word(0, 0)
+
+        assertEquals(CarriedOver(place = false, marks = true), open(book.lostIn(1)))
+
+        assertEquals(
+            "(1, 5) at the nearest there is, and none taken for another",
+            listOf(Triple(1L, 1, 1), Triple(2L, 1, 2), Triple(3L, 1, 1), Triple(4L, 1, 2)), bookmarks(),
+        )
+        assertEquals(listOf("1,1,0-0", "1,2,1-5"), rows("SELECT chapterIndex, paragraphIndex, body FROM notes ORDER BY 1, 2"))
+        assertEquals(listOf("1,2", "1,1"), rows("SELECT chapterIndex, paragraphIndex FROM saved_words ORDER BY id"))
+        assertEquals(BookLayout.TODAY, layout())
+        assertEquals("one report for the book", listOf("The paragraph of a bookmark, note or word was not found"), crash.recorded.map { it.second })
     }
 
     @Test
@@ -289,13 +337,13 @@ class CarryPlacesOverTest {
             "CREATE TRIGGER fail BEFORE UPDATE ON saved_words BEGIN SELECT RAISE(ABORT, 'disk full'); END"
         )
 
-        assertFalse(open())
+        assertFalse(open().marks)
         assertEquals(listOf(Triple(1L, 1, 1), Triple(2L, 1, 4)), bookmarks())
         assertEquals(listOf("0,0"), rows("SELECT chapterIndex, paragraphIndex FROM notes"))
         assertEquals(BookLayout.V32, layout())
 
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail")
-        assertTrue(open())
+        assertTrue(open().marks)
         assertCarriedOver()
         assertEquals(listOf("1,1"), rows("SELECT chapterIndex, paragraphIndex FROM notes"))
         assertEquals(listOf("2,3"), rows("SELECT chapterIndex, paragraphIndex FROM saved_words"))
@@ -327,7 +375,7 @@ class CarryPlacesOverTest {
         oldRow(); readInVersion32()
 
         val disk = FullDisk(context)
-        assertTrue(open(preferences = ReadingProgressManager(disk)))
+        assertTrue(open(preferences = ReadingProgressManager(disk)).marks)
 
         assertEquals(listOf("The place in a book was not carried over"), crash.recorded.map { it.second })
         assertCarriedOver()
@@ -362,6 +410,16 @@ class CarryPlacesOverTest {
     }
 
     @Test
+    fun `a guess does not take the place of a bookmark that belongs there`() = runTest {
+        oldRow()
+        oldBookmarks(3 to 99, 3 to 1, 3 to 1) // the last two are one paragraph, the first only near it
+
+        open()
+
+        assertEquals(listOf(Triple(1L, 4, 1), Triple(2L, 4, 1)), bookmarks())
+    }
+
+    @Test
     fun `notes that take each other's places all arrive, and of two that meet the later stays`() = runTest {
         oldRow()
         for (p in 0..3) note(1, p)
@@ -393,7 +451,7 @@ class CarryPlacesOverTest {
     @Test
     fun `a place without a row is carried over, and the book added later has nothing to carry`() = runTest {
         oldPlace(1, 3, 40)
-        assertTrue(open())
+        assertTrue(open().marks)
         assertEquals(placeNow, places.getReadingPosition(uri))
 
         adding().add(book)
@@ -551,7 +609,7 @@ class CarryPlacesOverTest {
     @Test
     fun `the Same book moves with the bookmarks carried over and the place not`() = runTest {
         sameFile()
-        open(preferences = NoPlace(IOException()))
+        library.carryMarksOver(uri, book::carriedMark)
         adding().add(otherBook)
         assertEquals(BookLayout.TODAY, layout(otherUri))
         assertFalse(placeIsMarked(otherUri))

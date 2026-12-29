@@ -34,16 +34,16 @@ internal class FakeReadingPreferences(
 
     /** In whose numbers each place is; a test that seeds [positions] alone seeds one of versionCode 32. */
     val layouts = mutableMapOf<String, Int>()
-    /** Thrown by [carryPlaceOver] before it changes anything. */
+    /** Thrown by [carryPlaceOver] once it has converted: a commit() that fails keeps the new place in memory. */
     var failCarry: Throwable? = null
     override fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace) {
-        failCarry?.let { throw it }
         if ((layouts[bookUri] ?: BookLayout.V32) >= BookLayout.TODAY) return
         positions[bookUri]?.let(convert)?.let {
             positions[bookUri] = it.position
             progress[bookUri] = it.progress
         }
         layouts[bookUri] = BookLayout.TODAY
+        failCarry?.let { throw it }
     }
     override fun getReadingPosition(bookUri: String) = positions[bookUri] ?: ReadingPosition.START
     override fun saveExcerpt(bookUri: String, text: String) {

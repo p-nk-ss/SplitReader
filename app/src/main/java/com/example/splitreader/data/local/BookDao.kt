@@ -172,10 +172,10 @@ interface BookDao {
         val taken = HashSet<Pair<Int, Int>>()
         for (bookmark in bookmarksOldestFirst(uri)) {
             val now = convert(bookmark.chapterIndex, bookmark.paragraphIndex)
-            val isFree = taken.add(now.chapter to now.paragraph)
             when {
-                // Only paragraphs that have become one take a bookmark away, never a guess.
-                !isFree && !now.isNearest -> deleteBookmark(bookmark.id)
+                // Only paragraphs that have become one take a bookmark away; a guess neither goes nor
+                // makes another go.
+                !now.isNearest && !taken.add(now.chapter to now.paragraph) -> deleteBookmark(bookmark.id)
                 now.chapter != bookmark.chapterIndex || now.paragraph != bookmark.paragraphIndex ->
                     setBookmarkPlace(bookmark.id, now.chapter, now.paragraph)
             }

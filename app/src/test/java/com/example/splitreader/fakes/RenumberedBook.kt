@@ -5,6 +5,7 @@ import com.example.splitreader.domain.model.Chapter
 import com.example.splitreader.domain.model.EarlierChapter
 import com.example.splitreader.domain.model.EarlierLayout
 import com.example.splitreader.domain.model.EarlierParagraphs
+import com.example.splitreader.domain.model.ParagraphMoves
 import java.util.BitSet
 
 /**
@@ -30,6 +31,13 @@ internal fun renumberedBook(uri: String = "/b/renumbered") = Book(
             EarlierChapter(4, EarlierParagraphs(2)),
         )
     ),
+)
+
+/** The book, but asking where a paragraph of its old chapter [chapter] is now fails: a fault in the parser. */
+internal fun Book.lostIn(chapter: Int) = copy(
+    earlier = EarlierLayout(earlier.chapters.mapIndexed { i, old ->
+        if (i == chapter) EarlierChapter(old.chapterNow, EarlierParagraphs(old.paragraphs.count, ParagraphMoves(intArrayOf()))) else old
+    })
 )
 
 internal fun Book.textAt(chapter: Int, paragraph: Int): String? = chapters.getOrNull(chapter)?.paragraphs?.getOrNull(paragraph)

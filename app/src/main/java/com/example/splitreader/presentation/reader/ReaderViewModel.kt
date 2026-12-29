@@ -259,7 +259,8 @@ class ReaderViewModel @Inject constructor(
 
     private suspend fun handleBookLoaded(book: Book) {
         // Before anything saved in this book is read: it may still be in the numbers of versionCode 32.
-        marksAreCarriedOver = carryPlacesOver(book)
+        val carriedOver = carryPlacesOver(book)
+        marksAreCarriedOver = carriedOver.marks
         val saved = progressManager.getReadingPosition(book.filePath).coercedTo(book)
         // Detected even when the reader chose a language, so the picker can show what was detected.
         val detection = detectBookLanguage(book)
@@ -277,7 +278,13 @@ class ReaderViewModel @Inject constructor(
                 sourceDetection = detection,
                 chosenSource = chosen,
                 targetLanguage = targetLang,
-                pendingJump = saved.takeUnless { p -> book.isAtStart(p) }?.let(::ReaderJump),
+                pendingJump = when {
+                    !book.isAtStart(saved) -> ReaderJump(saved)
+                    // The list may come back from saved state on the item the old place was at, and
+                    // would save it as today's.
+                    carriedOver.place -> ReaderJump(ReadingPosition.START, atChapterStart = true)
+                    else -> null
+                },
             )
         }
         // Seed the restored paragraph so it translates first, before the screen's first visible-range report.
@@ -303,7 +310,7 @@ class ReaderViewModel @Inject constructor(
      */
     private fun writeMark(book: Book, write: suspend () -> Unit) {
         viewModelScope.launch {
-            if (!marksAreCarriedOver) marksAreCarriedOver = carryPlacesOver(book)
+            if (!marksAreCarriedOver) marksAreCarriedOver = carryPlacesOver(book).marks
             if (marksAreCarriedOver) write()
         }
     }

@@ -2,6 +2,7 @@ package com.example.splitreader.presentation.reader
 
 import android.app.Application
 import com.example.splitreader.domain.model.Book
+import com.example.splitreader.domain.model.BookLayout
 import com.example.splitreader.domain.model.Chapter
 import com.example.splitreader.domain.model.EarlierChapter
 import com.example.splitreader.domain.model.EarlierLayout
@@ -15,6 +16,7 @@ import com.example.splitreader.fakes.FakeBookLibraryRepository
 import com.example.splitreader.fakes.FakeReadingPreferences
 import com.example.splitreader.fakes.FakeTranslationRepository
 import com.example.splitreader.fakes.FakeTranslatorSettings
+import com.example.splitreader.fakes.lostIn
 import java.io.IOException
 import java.util.Collections
 import kotlinx.coroutines.CompletableDeferred
@@ -170,7 +172,7 @@ class ReaderViewModelTest {
     @Test
     fun `an empty first chapter does not mark the book started`() = runTest(main.dispatcher) {
         val h = harness(book(0, 3))
-        h.prefs.positions[h.uri.toString()] = ReadingPosition(1, 0, 0)
+        h.prefs.saveReadingPosition(h.uri.toString(), ReadingPosition(1, 0, 0))
         val loaded = open(h)
         assertNull("pendingJump after load", loaded.pendingJump)
 
@@ -216,11 +218,66 @@ class ReaderViewModelTest {
         assertEquals(ReadingPosition(1, 2, 37), open(again).position)
     }
 
+    /**
+     * The paragraph of the place cannot be found (a fault in the parser). Opened at the old number, the
+     * reader would save that number as one of today's with the first scroll.
+     */
     @Test
-    fun `a place that could not be carried over is reported and the book opens`() = runTest(main.dispatcher) {
+    fun `a place whose paragraph is not found opens at its chapter's start and stays carried over`() = runTest(main.dispatcher) {
+        val h = harness(quoteMoved().lostIn(1))
+        val uri = h.uri.toString()
+        h.prefs.positions[uri] = ReadingPosition(1, 3, 37)
+        h.prefs.progress[uri] = 0.875f
+
+        val loaded = open(h)
+
+        assertEquals(ReadingPosition(1, 0, 0), loaded.position)
+        assertEquals(ReaderJump(ReadingPosition(1, 0, 0)), loaded.pendingJump)
+        assertEquals(ReadingPosition(1, 0, 0), h.prefs.positions[uri])
+        assertEquals(0.5f, h.prefs.progress.getValue(uri), 0.0001f)
+        assertEquals("marked", BookLayout.TODAY, h.prefs.layouts[uri])
+        assertEquals(listOf("The paragraph of a saved place was not found"), h.crash.recorded.map { it.second })
+
+        h.vm.onReadingPositionChanged(loaded.position.copy(offset = 12)) // the first scroll
+        assertEquals(ReadingPosition(1, 0, 12), h.prefs.positions[uri])
+        val again = ReaderViewModelHarness(quoteMoved(), prefs = h.prefs, ioDispatcher = main.dispatcher)
+        assertEquals("not moved again", ReadingPosition(1, 0, 12), open(again).position)
+    }
+
+    /**
+     * A reader screen that Android restores after the update brings its list back at the item of the old
+     * place. Without a jump it would stay there and save that as today's place.
+     */
+    @Test
+    fun `a place carried over to the book's start is jumped to, once`() = runTest(main.dispatcher) {
+        val quoteFirst = book(4, 4).copy(
+            earlier = EarlierLayout(
+                listOf(
+                    EarlierChapter(0, EarlierParagraphs.of(intArrayOf(3, 0, 1, 2), quotes = 1, opening = 0)),
+                    EarlierChapter(1, EarlierParagraphs(4)),
+                )
+            )
+        )
+        val h = harness(quoteFirst)
+        h.prefs.positions[h.uri.toString()] = ReadingPosition(0, 0, 37) // in the quote
+
+        val loaded = open(h)
+
+        assertEquals(ReadingPosition.START, loaded.position)
+        assertEquals(ReaderJump(ReadingPosition.START, atChapterStart = true), loaded.pendingJump)
+
+        val again = ReaderViewModelHarness(quoteFirst, prefs = h.prefs, ioDispatcher = main.dispatcher)
+        assertNull("in today's numbers already", open(again).pendingJump)
+        assertNull("never read", open(harness(quoteFirst)).pendingJump)
+    }
+
+    @Test
+    fun `a place that did not reach the disk is reported and the book opens at it`() = runTest(main.dispatcher) {
         val prefs = FakeReadingPreferences().apply { failCarry = IOException("boom") }
-        val h = harness(book(3), prefs = prefs)
-        open(h)
+        val h = harness(quoteMoved(), prefs = prefs)
+        prefs.positions[h.uri.toString()] = ReadingPosition(1, 3, 37)
+
+        assertEquals("today's number, not the old one", ReadingPosition(1, 2, 37), open(h).position)
 
         assertEquals(listOf("The place in a book was not carried over"), h.crash.recorded.map { it.second })
         assertEquals("the bookmarks do not wait for the place", listOf(h.uri.toString()), h.library.carried)

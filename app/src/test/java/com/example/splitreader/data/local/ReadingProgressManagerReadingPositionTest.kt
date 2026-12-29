@@ -3,6 +3,7 @@ package com.example.splitreader.data.local
 import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.splitreader.domain.model.CarriedPlace
 import com.example.splitreader.domain.model.ReadingPosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.concurrent.thread
 
 /**
  * Real SharedPreferences under Robolectric: the plausible defects are key names (a position written
@@ -147,6 +149,20 @@ class ReadingProgressManagerReadingPositionTest {
         assertEquals(1, prefs.getInt("place_layout_/b/y", 0))
         assertFalse(prefs.contains("place_layout_/b/x"))
         manager.carryPlaceOver("/b/y") { error("it is not an old place") }
+    }
+
+    @Test
+    fun `a place saved while the old one is being carried over is the one that stays`() {
+        prefs.edit().putInt("last_chapter_/b/x", 1).commit()
+        var saving: Thread? = null
+
+        manager.carryPlaceOver("/b/x") {
+            saving = thread { manager.saveReadingPosition("/b/x", ReadingPosition(3, 7, 42)) }.apply { join(300) }
+            CarriedPlace(ReadingPosition(2, 0, 0), 0.5f)
+        }
+        saving!!.join()
+
+        assertEquals(ReadingPosition(3, 7, 42), manager.getReadingPosition("/b/x"))
     }
 
     @Test

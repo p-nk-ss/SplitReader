@@ -20,7 +20,10 @@ data class CarriedPlace(val position: ReadingPosition, val progress: Float)
 data class CarriedMark(
     val chapter: Int,
     val paragraph: Int,
-    /** The old book had no such paragraph (its file has changed since): this is the nearest it had. */
+    /**
+     * A guess: the old book had no such paragraph (its file has changed since) and this is the nearest
+     * it had, or where the paragraph went could not be worked out ([sameNumber]).
+     */
     val isNearest: Boolean = false,
 )
 
@@ -58,6 +61,21 @@ fun Book.carriedMark(chapter: Int, paragraph: Int): CarriedMark {
     val old = earlier.nearest(chapter, paragraph) ?: return CarriedMark(chapter, paragraph, isNearest = true)
     val place = earlier.placeOf(old.first, old.second) ?: return CarriedMark(chapter, paragraph, isNearest = true)
     return CarriedMark(place.chapter, place.paragraph, isNearest = old != chapter to paragraph)
+}
+
+/**
+ * Where a reader who was at [then] goes on when [carriedPlace] fails: at the start of the chapter with
+ * that number. Never at the paragraph with the old number, which may be any other.
+ */
+fun Book.chapterStart(then: ReadingPosition): CarriedPlace {
+    val start = ReadingPosition(then.chapter, 0, 0).coercedTo(this)
+    return CarriedPlace(start, progressAt(start))
+}
+
+/** Where a mark stays when [carriedMark] fails: at its old number, or the nearest there is today. */
+fun Book.sameNumber(chapter: Int, paragraph: Int): CarriedMark {
+    val same = ReadingPosition(chapter, paragraph, 0).coercedTo(this)
+    return CarriedMark(same.chapter, same.paragraph, isNearest = true)
 }
 
 /** The (chapter, paragraph) the old book had that is nearest to this one; null when it had no chapters. */

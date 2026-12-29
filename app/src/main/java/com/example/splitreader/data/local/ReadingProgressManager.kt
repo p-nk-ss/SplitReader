@@ -94,7 +94,10 @@ class ReadingProgressManager @Inject constructor(
         _appearance.value = next
     }
 
-    override fun saveReadingPosition(bookUri: String, position: ReadingPosition) {
+    /** Held while a place is written: one saved while [carryPlaceOver] converts the old one must not be lost to it. */
+    private val placeLock = Any()
+
+    override fun saveReadingPosition(bookUri: String, position: ReadingPosition) = synchronized(placeLock) {
         prefs.edit().putPosition(bookUri, position).apply()
     }
 
@@ -115,13 +118,15 @@ class ReadingProgressManager @Inject constructor(
             .putInt("last_paragraph_$bookUri", p.paragraph)
             .putInt("last_paragraph_offset_$bookUri", p.offset)
 
-    override fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace) {
+    override fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace): Unit = synchronized(placeLock) {
         if (prefs.getInt("place_layout_$bookUri", BookLayout.V32) >= BookLayout.TODAY) return
         val edit = prefs.edit().putInt("place_layout_$bookUri", BookLayout.TODAY)
-        val then = getReadingPosition(bookUri) // the start, where it stays, for a book that was never read
-        val now = convert(then)
-        if (now.position != then) edit.putPosition(bookUri, now.position)
-        if (now.position != then || prefs.contains("progress_$bookUri")) edit.putFloat("progress_$bookUri", now.progress)
+        if (prefs.contains("last_chapter_$bookUri")) {
+            val then = getReadingPosition(bookUri)
+            val now = convert(then)
+            if (now.position != then) edit.putPosition(bookUri, now.position)
+            if (now.position != then || prefs.contains("progress_$bookUri")) edit.putFloat("progress_$bookUri", now.progress)
+        }
         // Not written: this process goes on with the new place, which a later write may still save
         // together with its mark; after a restart without one the old place is there, unmarked.
         if (!edit.commit()) throw IOException("The place in a book could not be written")
