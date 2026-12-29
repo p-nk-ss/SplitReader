@@ -39,15 +39,15 @@ extension ReaderSmokeTestCase {
         for _ in 0..<14 where !visible() { form.swipeDown(velocity: .slow) }
     }
 
-    /// Whether the transient notice reads `text` within 3 s (it shows for 2 s).
+    /// Whether the transient notice reads `text` within `timeout` (it shows for 2 s, or 4 s).
     /// Read from one snapshot: the notice can go between an `exists` and a `label` query.
-    func noticeReads(_ app: XCUIApplication, _ text: String) -> Bool {
+    func noticeReads(_ app: XCUIApplication, _ text: String, within timeout: TimeInterval = 3) -> Bool {
         var shown = "-"
-        let read = waitUntil(timeout: 3, every: 0.1) {
+        let read = waitUntil(timeout: timeout, every: 0.1) {
             shown = self.snapshotElements(app) { $0 == "transient_notice" }["transient_notice"]?.label ?? "-"
             return shown == text
         }
-        if !read { print("UITests.savedWords: the notice read \"\(shown)\", not \"\(text)\"") }
+        if !read { print("UITests.notice: read \"\(shown)\", not \"\(text)\"") }
         return read
     }
 }
