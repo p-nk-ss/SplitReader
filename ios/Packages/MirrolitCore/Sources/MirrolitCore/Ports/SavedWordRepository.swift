@@ -9,7 +9,8 @@ public protocol SavedWordRepository: Sendable {
     /// pause; it ends only when the iteration stops.
     func observeAll() -> AsyncStream<[SavedWord]>
     func observeByLang(_ code: String) -> AsyncStream<[SavedWord]>
-    /// Prefix match on word or translation; `query` is used as given (the caller trims).
+    /// Prefix match on word or translation (`SavedWordSearch`): case ignored in every script, every
+    /// character plain; `query` is used as given (the caller trims), an empty one matches every word.
     func search(_ query: String) -> AsyncStream<[SavedWord]>
     /// Inserts `word` (its id ignored) unless a row with the same `word` and `sourceLang` exists —
     /// the check and the insert are one statement. True when a row was written. Throws when

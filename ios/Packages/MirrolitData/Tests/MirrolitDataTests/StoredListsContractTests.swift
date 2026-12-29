@@ -298,26 +298,93 @@ struct SavedWordContractTests {
         }
     }
 
-    @Test("search is a literal prefix of the word or the translation, ASCII letters case-folded only, % and _ plain", arguments: PortAdapter.allCases)
+    @Test("search is a literal prefix of the word or the translation, case ignored in every script, % and _ plain", arguments: PortAdapter.allCases)
     func search(_ adapter: PortAdapter) async throws {
         try await withPorts(adapter, .alone) { (p: Ports) async throws in
-            for (i, text) in ["Hello", "help", "\u{C9}lan", "50%off", "a_b", "axb", "back\\slash"].enumerated() {
+            for (i, text) in ["Hello", "help", "\u{C9}lan", "50%off", "a_b", "axb", "back\\slash", "\u{FC}bung", "Привіт"].enumerated() {
                 _ = try await p.words.insertIfAbsent(word(text, savedAt: Int64(10 - i)))
             }
             _ = try await p.words.insertIfAbsent(word("zz", translation: "Haus", savedAt: 1))
+            _ = try await p.words.insertIfAbsent(word("yy", translation: "Ёлка", savedAt: 0))
 
             func found(_ query: String) async -> Set<String> { Set(await current(p.words.search(query)).map(\.word)) }
-            #expect(await found("he") == ["Hello", "help"], "ASCII case folded")
+            #expect(await found("he") == ["Hello", "help"], "case ignored")
             #expect(await found("HEL") == ["Hello", "help"])
             #expect(await found("ello").isEmpty, "a prefix, not a substring")
-            #expect(await found("\u{E9}").isEmpty, "non-ASCII letters are not folded")
+            #expect(await found("\u{E9}") == ["\u{C9}lan"], "case ignored outside ASCII too")
             #expect(await found("\u{C9}") == ["\u{C9}lan"])
-            #expect(await found("a_") == ["a_b"], "_ is a plain character")
+            #expect(await found("\u{DC}bung") == ["\u{FC}bung"])
+            #expect(await found("привіт") == ["Привіт"])
+            #expect(await found("ПРИ") == ["Привіт"])
+            #expect(await found("ривіт").isEmpty, "a prefix, not a substring, in every script")
+            #expect(await found("ёл") == ["yy"], "the translation's case is ignored too")
+            #expect(await found("E").isEmpty, "accents still count")
+            #expect(await found("ubung").isEmpty, "accents still count")
+            #expect(await found("e\u{301}l") == ["\u{C9}lan"], "an accent matches in either Unicode form")
+            #expect(await found("A_") == ["a_b"], "_ is a plain character")
             #expect(await found("%").isEmpty, "% is a plain character")
             #expect(await found("50%") == ["50%off"])
             #expect(await found("back\\") == ["back\\slash"], "\\ is a plain character")
             #expect(await found("hau") == ["zz"], "the translation matches too")
-            #expect(await found("") .count == 8, "an empty query matches every word")
+            #expect(await found("") .count == 11, "an empty query matches every word")
+        }
+    }
+
+    /// Written by scalars, as they are typed one by one: a letter and the sign it carries are two.
+    @Test("search finds a word by its first letters as typed, before the signs they carry", arguments: PortAdapter.allCases)
+    func searchBaseLetters(_ adapter: PortAdapter) async throws {
+        let ka = "\u{915}", kitab = "\u{915}\u{93F}\u{924}\u{93E}\u{92C}"  // Hindi "kitab": ka + the sign i ...
+        let kaf = "\u{643}", vowelled = "\u{643}\u{650}\u{62A}\u{627}\u{628}"  // Arabic "kitab": kaf + kasra ...
+        let decomposed = "\u{E9}t\u{E9}".decomposedStringWithCanonicalMapping  // "été", e + acute
+        let words = [kitab, vowelled, decomposed, "\u{E9}cole", "Hello", "50%off", "a_b", "back\\slash", "Привіт"]
+        try await withPorts(adapter, .alone) { (p: Ports) async throws in
+            for (i, text) in words.enumerated() {
+                _ = try await p.words.insertIfAbsent(word(text, savedAt: Int64(20 - i)))
+            }
+            _ = try await p.words.insertIfAbsent(word("book", translation: kitab, savedAt: 1))
+
+            func found(_ query: String) async -> Set<String> { Set(await current(p.words.search(query)).map(\.word)) }
+            #expect(await found(ka) == [kitab, "book"])
+            #expect(await found(kaf) == [vowelled])
+            #expect(await found("\u{92C}").isEmpty, "a prefix, not a substring")
+            #expect(await found(kaf + "\u{62A}").isEmpty, "the sign between two letters counts")
+            #expect(await found("E") == [decomposed], "a decomposed accent is a sign too; a composed one is not")
+            #expect(await found("\u{C9}") == [decomposed, "\u{E9}cole"], "either form finds both")
+            // What `LIKE` found: every word by every run of scalars it starts with, ASCII case ignored.
+            for text in words {
+                for count in 1...text.unicodeScalars.count {
+                    let start = String(String.UnicodeScalarView(text.unicodeScalars.prefix(count)))
+                    #expect(await found(start).contains(text), "\(start) of \(text)")
+                    let raised = String(String.UnicodeScalarView(start.unicodeScalars.map {
+                        ("a"..."z").contains($0) ? Unicode.Scalar($0.value - 32)! : $0
+                    }))
+                    #expect(await found(raised).contains(text), "\(raised) of \(text)")
+                }
+            }
+        }
+    }
+
+    /// What the rule does with letters whose other case or spelling is not one letter for one: pinned as
+    /// it is (Foundation's folding, no locale), not chosen.
+    @Test("search with sharp s, the Turkish dotted I and the fi ligature", arguments: PortAdapter.allCases)
+    func searchSpecialLetters(_ adapter: PortAdapter) async throws {
+        try await withPorts(adapter, .alone) { (p: Ports) async throws in
+            for (i, text) in ["stra\u{DF}e", "strasse", "\u{130}zmir", "izmir", "\u{FB01}n", "fin"].enumerated() {
+                _ = try await p.words.insertIfAbsent(word(text, savedAt: Int64(10 - i)))
+            }
+            func found(_ query: String) async -> Set<String> { Set(await current(p.words.search(query)).map(\.word)) }
+            // Sharp s is "ss", whole: one "s" does not reach into it.
+            #expect(await found("STRASS") == ["stra\u{DF}e", "strasse"])
+            #expect(await found("stra\u{DF}") == ["stra\u{DF}e", "strasse"])
+            #expect(await found("stras") == ["strasse"])
+            // The dotted capital I is not the plain i's other case; as a query it finds both.
+            #expect(await found("i") == ["izmir"])
+            #expect(await found("I") == ["izmir"])
+            #expect(await found("\u{130}") == ["\u{130}zmir", "izmir"])
+            // The ligature is "fi", whole.
+            #expect(await found("FI") == ["\u{FB01}n", "fin"])
+            #expect(await found("\u{FB01}") == ["\u{FB01}n", "fin"])
+            #expect(await found("f") == ["fin"])
         }
     }
 

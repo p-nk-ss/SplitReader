@@ -16,13 +16,47 @@ final class LibraryViewModel {
     /// The first list has arrived: until then the screen is still loading (neither the empty state
     /// nor the grid), however long that takes.
     private(set) var hasLoaded = false
-    /// An error to show under `errorTitle`; `dismissError` clears it.
+    /// The last error, shown under `errorTitle` while `showsError`; `dismissError` clears it.
     private(set) var errorMessage: String?
     /// What failed: "Can't open this book" (an import, the file picker) or "Can't delete this book".
     private(set) var errorTitle = LibraryViewModel.openFailedTitle
-    /// The free tier is full: the "Library is full" alert. The screen resets it on dismiss.
-    var showLimitReached = false
-    /// The book the reader opens (navigation); the screen clears it on the way back.
+
+    /// The alerts the Library asks for (`RootTabs` shows them and dismisses them).
+    private enum Alert { case limit, error }
+    /// The alerts asked for and not dismissed yet, the oldest first. Only the reader takes one away that
+    /// is on screen (its button runs once the alert has closed): SwiftUI never presents an alert that
+    /// replaces another in one update, and its flag stays true. So an import does not clear the last
+    /// error: "Open in" may come while it is up, and the import's own alert, or one waiting, would be lost.
+    private var waitingAlerts: [Alert] = []
+    /// The one alert to show now: the oldest, and only while the Library is the selected tab. An alert
+    /// asked for under another tab is drawn over that tab and lost, or not presented and stuck, so it
+    /// waits for the return; with two waiting, the second shows once the first is dismissed.
+    private var currentAlert: Alert? { tabs.isSelected(.library) ? waitingAlerts.first : nil }
+    /// The free tier is full: the "Library is full" alert shows. False dismisses it.
+    var showLimitReached: Bool {
+        get { currentAlert == .limit }
+        set { setAlert(.limit, newValue) }
+    }
+    /// The alert with `errorTitle` and `errorMessage` shows.
+    var showsError: Bool { currentAlert == .error }
+
+    /// "Library is full" is on screen for the Catalog and the Library is about to be selected ("Open
+    /// in"): it stays up as the Library's, before any alert waiting here.
+    func takeOverLimitAlert() {
+        waitingAlerts.removeAll { $0 == .limit }
+        waitingAlerts.insert(.limit, at: 0)
+    }
+
+    private func setAlert(_ alert: Alert, _ asked: Bool) {
+        if !asked {
+            waitingAlerts.removeAll { $0 == alert }
+        } else if !waitingAlerts.contains(alert) {
+            waitingAlerts.append(alert)
+        }
+    }
+
+    /// The book the reader opens (navigation); the screen clears it on the way back, and leaving the
+    /// tab clears it (`SelectedTab`).
     var openedBook: String?
     var query = ""
     var shelf: ShelfFilter = .all
@@ -49,13 +83,16 @@ final class LibraryViewModel {
     @ObservationIgnored let startupSweep: Task<Void, Never>
     @ObservationIgnored private let crashReporter: any CrashReporter
     @ObservationIgnored private let libraryWait: Duration
+    @ObservationIgnored private let tabs: SelectedTab
+    @ObservationIgnored private let notice: TransientNotice
 
     static let openFailedTitle = "Can't open this book"
     static let deleteFailedTitle = "Can't delete this book"
 
     /// `startupSweep`: the app start's orphan sweep; every import waits for it. `crashReporter`
     /// gets the failures of a delete or a touch. `libraryWait`: how long an imported book may take
-    /// to show in the list before loading ends anyway.
+    /// to show in the list before loading ends anyway. `tabs`: which tab is selected. `notice`: the
+    /// app's own, over every tab.
     init(
         library: any BookLibraryRepository,
         preferences: any ReadingPreferences,
@@ -63,6 +100,8 @@ final class LibraryViewModel {
         deleteBook: DeleteBookUseCase,
         startupSweep: Task<Void, Never>,
         crashReporter: any CrashReporter,
+        tabs: SelectedTab,
+        notice: TransientNotice,
         libraryWait: Duration = .seconds(3)
     ) {
         self.library = library
@@ -72,6 +111,9 @@ final class LibraryViewModel {
         self.startupSweep = startupSweep
         self.crashReporter = crashReporter
         self.libraryWait = libraryWait
+        self.tabs = tabs
+        self.notice = notice
+        tabs.onLeave(.library) { [weak self] in self?.openedBook = nil }
         Task { [weak self, library] in
             for await list in library.getAllBooks() {
                 guard let self else { return }
@@ -143,7 +185,8 @@ final class LibraryViewModel {
 
     /// Imports a picked or "Open in" file, `displayName` being the name the reader sees, and opens
     /// it once it is in the list -- unless `opensBook` is off or a later import has been asked for
-    /// meanwhile (of queued imports only the last one opens). A security-scoped `url` (the file
+    /// meanwhile (of queued imports only the last one opens). With another tab selected by then it is
+    /// not opened, now or later: the app's notice says it is in the library. A security-scoped `url` (the file
     /// picker's) is accessed for the import only. The single entry for every import; the returned
     /// task ends with it.
     @discardableResult
@@ -151,7 +194,6 @@ final class LibraryViewModel {
         runningImports += 1
         importRequests += 1
         let request = importRequests
-        errorMessage = nil
         let previous = lastImport
         let task = Task {
             defer {
@@ -177,7 +219,13 @@ final class LibraryViewModel {
                 // Loading ends only once the book is in the list: dropping it before showed
                 // "Your library is empty" while the book opened over it.
                 await awaitInLibrary(uri)
-                if opensBook, request == importRequests, !Task.isCancelled { openedBook = uri }
+                guard opensBook, request == importRequests, !Task.isCancelled else { return }
+                if tabs.isSelected(.library) {
+                    openedBook = uri
+                } else {
+                    // The list may still not show it (`libraryWait` ran out): then the file's name.
+                    notice.showInLibrary(books.first { $0.uri == uri }?.title ?? displayName)
+                }
             case .limitReached:
                 showLimitReached = true
             case .failed(let message):
@@ -212,17 +260,19 @@ final class LibraryViewModel {
         }
     }
 
-    /// Opens a library book: touched first (it moves to the top), then opened.
+    /// Opens a library book: touched first (it moves to the top), then opened, unless the Library was
+    /// left meanwhile (also when the reader is back by then: nothing opens late).
     @discardableResult
     func openBookFromLibrary(_ uri: String) -> Task<Void, Never> {
-        Task {
+        let visit = tabs.changes
+        return Task {
             do {
                 try await library.touchBook(uri)
             } catch {
                 // It only leaves the order as it was: the book still opens.
                 report(error, "Book touch failed")
             }
-            openedBook = uri
+            if tabs.changes == visit { openedBook = uri }
         }
     }
 
@@ -249,12 +299,14 @@ final class LibraryViewModel {
     }
 
     func dismissError() {
+        setAlert(.error, false)
         errorMessage = nil
     }
 
     private func showError(_ title: String, _ message: String) {
         errorTitle = title
         errorMessage = message
+        setAlert(.error, true)
     }
 
     /// Records `error` as a non-fatal, unless it is a cancellation.

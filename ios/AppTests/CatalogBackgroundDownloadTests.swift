@@ -230,6 +230,28 @@ struct CatalogBackgroundDownloadTests {
         #expect(becameActive(h) == nil, "one restart only")
     }
 
+    @Test("cut in the background, started again on the return, ended while another tab is selected: the book is in the library, not open, and the notice says so")
+    func cutRestartEndsUnderAnotherTab() async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook()
+        try await readCutInBackground(h, host, book)
+
+        let second = Gate()
+        h.catalog.downloadGate = second
+        let restart = try #require(becameActive(h), "the return restarts it")
+        await h.catalog.downloadCalls.wait(2)
+        h.tabs.select(.words)
+        #expect(h.notice.text == nil, "nothing is ready yet")
+        second.open()
+        await restart.value
+
+        #expect(try await h.library.exists(h.uri(of: book)))
+        #expect(h.viewModel.openedBook == nil, "a reader was pushed into a tab that is not selected")
+        #expect(h.announced.texts == ["“\(book.title)” is in your library"])
+    }
+
     @Test("cut on two trips to the background in a row: started again after each return, then the book opens")
     func cutOnTwoTrips() async throws {
         let host = FakeHost()
@@ -485,7 +507,8 @@ struct CatalogBackgroundDownloadTests {
         weak var released: CatalogViewModel?
         do {
             let viewModel = CatalogViewModel(
-                catalog: h.catalog, openBook: h.openBook, startupSweep: Task {}, appActivity: activity)
+                catalog: h.catalog, openBook: h.openBook, startupSweep: Task {}, appActivity: activity,
+                tabs: h.tabs, notice: h.notice)
             released = viewModel
             #expect(activity.observerCount == 1)
         }

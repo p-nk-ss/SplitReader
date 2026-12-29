@@ -914,6 +914,160 @@ struct ReaderViewModelLifecycleTests {
         #expect(h.failure == "Broken book")
     }
 
+    // MARK: - The reader's tab is left
+
+    @Test("leave() stores the place on top, ends the session, closes the translation and stops the speech within the call; nothing that comes later — SwiftUI's disappearances, the list's reports, a show — writes or runs anything")
+    func leaveIsFinal() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let sessions = Sessions()
+            let synthesizer = FakeSpeechSynthesizer()
+            let activity = FakeAppActivity()
+            let viewModel = try await Self.reader(
+                rig, files: files, book: plainBook(), clock: ManualClock(), sessions: sessions, activity: activity,
+                speech: synthesizer)
+            let translation = try #require(viewModel.translation)
+            var left = 0
+            viewModel.onLeft = { left += 1 }
+            viewModel.shown()
+            let list = FakeReaderList(for: viewModel)
+            list.place = Self.onTop
+            sessions.at(40)
+            let uri = ReaderHarness.uri
+
+            viewModel.leave()
+            #expect(rig.preferences.getReadingPosition(uri) == Self.onTop, "the place on top is not stored when leave() returns")
+            #expect(translation.isClosed)
+            #expect(synthesizer.calls == [.stop])
+            #expect(left == 1)
+            await eventually { !sessions.repository.recorded.isEmpty }
+            #expect(sessions.spans == [[Self.t0, 40]])
+
+            // The book is read on, or deleted with its reading data, elsewhere: its data is not this reader's.
+            rig.preferences.forgetBook(uri)
+            sessions.at(100)
+            list.place = ReadingPosition(chapter: 2, paragraph: 1, offset: 0)
+            viewModel.close()
+            viewModel.hidden()
+            list.flushPosition()  // the list's own going
+            viewModel.bookEndChanged(true)
+            viewModel.shown()
+            activity.send(.resignedActive, .enteredBackground, .becameActive)
+            viewModel.hidden()
+            viewModel.leave()
+
+            #expect(rig.preferences.getReadingPosition(uri) == .START, "a place was stored after leave()")
+            #expect(rig.preferences.getProgress(uri) == nil)
+            #expect(rig.preferences.getExcerpt(uri) == nil)
+            #expect(!rig.preferences.isFinished(uri))
+            #expect(translation.isClosed && translation.opens == 1, "the translation opened again")
+            #expect(synthesizer.calls == [.stop], "a late stop would cut another reader's Listen")
+            #expect(left == 1)
+            #expect(viewModel.sessions?.startedAt == nil, "a session runs in a reader that was left")
+            #expect(sessions.spans == [[Self.t0, 40]])
+        }
+    }
+
+    @Test("leave() of a reader already closed (Back, the model still alive) leaves the app's one speech alone: another reader's Listen may run; shown again and left, it stops its own")
+    func leaveAfterClose() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let synthesizer = FakeSpeechSynthesizer()
+            @MainActor func shownReader() async throws -> ReaderViewModel {
+                let viewModel = try await Self.reader(
+                    rig, files: files, book: plainBook(), clock: ManualClock(), speech: synthesizer)
+                viewModel.shown()
+                return viewModel
+            }
+            let closed = try await shownReader()
+            closed.hidden()
+            closed.close()
+            try #require(synthesizer.calls == [.stop])
+            closed.leave()
+            #expect(synthesizer.calls == [.stop], "a closed reader's leave stopped the speech")
+            #expect(closed.translation?.isClosed == true)
+
+            let returned = try await shownReader()
+            returned.hidden()
+            returned.close()
+            returned.shown()
+            returned.leave()
+            #expect(synthesizer.calls == [.stop, .stop, .stop], "a reader shown again keeps speaking after it left")
+        }
+    }
+
+    @Test("leave() closes the sheet over the reader", arguments: ReaderSheet.allCases)
+    func leaveClosesTheSheet(_ sheet: ReaderSheet) async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let h = try ReaderHarness(files: files, book: plainBook())
+        await h.viewModel.load()
+        h.viewModel.shown()
+        h.viewModel.open(sheet)
+
+        h.viewModel.leave()
+
+        #expect(h.viewModel.sheet == nil)
+    }
+
+    @Test("leave() while the book loads: the load that still ends opens no translation, a show starts no session, onLeft is not called")
+    func leaveWhileLoading() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let files = try ReaderTestFiles()
+            defer { files.close() }
+            let gate = Gate()
+            let sessions = Sessions()
+            let h = try ReaderHarness(
+                files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
+                live: rig.live, makeTranslation: { rig.model($0, activity: $1) }, makeSessions: { sessions.make($0) })
+            var left = 0
+            h.viewModel.onLeft = { left += 1 }
+            let load = Task { await h.viewModel.load() }
+            await eventually { gate.reached }
+
+            h.viewModel.leave()
+            gate.open()  // its task is not cancelled yet: the load runs to its end
+            await load.value
+            h.viewModel.shown()
+            h.viewModel.hidden()
+
+            let translation = try #require(h.viewModel.translation)
+            #expect(translation.isClosed && translation.opens == 0)
+            #expect(h.viewModel.sessions?.startedAt == nil)
+            #expect(left == 0, "leaving while loading changed nothing the Library shows")
+        }
+    }
+
+    @Test("leave() before the load began: nothing is loaded")
+    func leaveBeforeLoading() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let h = try ReaderHarness(files: files, book: plainBook())
+
+        h.viewModel.leave()
+        await h.viewModel.load()
+
+        #expect(h.parser.calls == 0)
+        #expect(h.content == nil)
+    }
+
+    @Test("leave() from the failure screen calls no onLeft")
+    func leaveFromFailure() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let h = try ReaderHarness(files: files, results: [.failure(FakeFailure("Broken book"))])
+        var left = 0
+        h.viewModel.onLeft = { left += 1 }
+        await h.viewModel.load()
+        try #require(h.failure == "Broken book")
+
+        h.viewModel.leave()
+
+        #expect(left == 0)
+    }
+
     @Test("whileShown() follows the book's bookmarks until its task is cancelled")
     func whileShownFollowsBookmarks() async throws {
         let files = try ReaderTestFiles()

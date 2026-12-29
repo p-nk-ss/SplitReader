@@ -10,6 +10,7 @@ ios/
 ├── project.yml              # XcodeGen spec; Mirrolit.xcodeproj is generated from it, never committed
 ├── Generated/               # Info.plist additions gen.sh writes from project.yml (gitignored)
 ├── App/                     # the Mirrolit app target (SwiftUI); App/Debug: Bergamot probe, debug launch arguments
+│   ├── Navigation/          # the tabs (RootTabs) and the owner of which one is selected (SelectedTab)
 │   ├── Reader/              # the reader screen, its view model and translation model, bars, footer, banners, sheets
 │   │   └── List/            # the row list (UIKit): controller, jump and hold, layout, cells, TextKit paragraphs
 │   ├── Theme/               # reader palettes, reading and chrome fonts, LiveAppearance
@@ -18,7 +19,7 @@ ios/
 │   ├── Translation/         # TranslationComposition (Offline HQ for the app), background work for downloads
 │   └── Resources/OFL.txt    # the fonts' licence
 ├── AppTests/                # MirrolitTests: hosted unit tests of the view models and the reader list, fakes in Support/
-├── AppUITests/              # MirrolitUITests: 10 smoke tests, one journey per class and file; what they share in Support/
+├── AppUITests/              # MirrolitUITests: 11 smoke tests, one journey per class and file; what they share in Support/
 ├── Packages/
 │   ├── MirrolitCore/        # models, parsers, ParseBookUseCase, golden model (tests read the root golden/ and e2e/books/);
 │   │                        #   also MirrolitCoreTestSupport, the fakes of Core's ports every test target links
@@ -109,9 +110,10 @@ macOS (`#if canImport(BergamotKit)`).
 | Bookmarks smoke test (`BookmarksSmokeUITests.testBookmarks`, about three minutes, no packs; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/BookmarksSmokeUITests/testBookmarks` |
 | Almanac smoke test (`AlmanacSmokeUITests.testAlmanac`, under a minute, no packs, `-debugSessionHeadStart 300`; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/AlmanacSmokeUITests/testAlmanac` |
 | Catalog smoke test (`CatalogSmokeUITests`, about a minute, no network: `-debugCatalog` over the committed fixtures; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/CatalogSmokeUITests` |
+| Hidden download smoke test (`HiddenDownloadSmokeUITests.testDownloadEndsUnderAnotherTab`, under a minute, no packs, no network: `-debugCatalog` with a book that takes 8 s; repeat on the iPad) | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/HiddenDownloadSmokeUITests` |
 | Saved words smoke test (`SavedWordsSmokeUITests.testSavedWords`, under a minute; the real en→de pack, skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/SavedWordsSmokeUITests/testSavedWords` |
 | Read-aloud smoke test (`ReadAloudSmokeUITests.testReadAloud`, about a minute; the real en→de pack and `-debugSpeech`, silent; skipped without the variable; repeat on the iPad) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build -only-testing:MirrolitUITests/ReadAloudSmokeUITests/testReadAloud` |
-| Every UI smoke test with translation (the whole UI target, 10 tests, about 21 minutes on each device, the packs given: without them `testTranslation`, `testTranslators`, `testWordPopup`, `testSavedWords` and `testReadAloud` are skipped; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
+| Every UI smoke test with translation (the whole UI target, 11 tests, about 22 minutes on each device, the packs given: without them `testTranslation`, `testTranslators`, `testWordPopup`, `testSavedWords` and `testReadAloud` are skipped; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters, Display and Bookmarks sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
 
@@ -329,8 +331,9 @@ changed nothing). The shown book's `ReaderReady` calls `shown()` (`onAppear`), `
 "Stored-data streams") and `hidden()` (`onDisappear`: the list reports
 its place, the session ends, the translation closes and `onLeave` runs, again after every later
 save). SwiftUI gives no order between the two `onDisappear`s, nor a sign of a real leave: a tab
-switch under the reader (an "Open in" while a Catalog book is open) runs both too, and keeps the
-list. So a hidden reader keeps no engine, and a return is a `shown()` after `hidden()` or `close()`:
+switch under the reader runs both too, and keeps the list. (The app's own tab change closes the
+reader for good, `leave()`: see "A reader only in the selected tab"; the return below is what the
+module does when SwiftUI shows a screen again.) So a hidden reader keeps no engine, and a return is a `shown()` after `hidden()` or `close()`:
 the bars show with the full delay, a new session starts, and a closed translation is opened again.
 It is the same `ReaderTranslationModel` (one per view model, a `let`): `bookLoaded` on a closed model
 reopens it, with a fresh engine, use case, selection translator and call queue (the closed engine
@@ -713,7 +716,7 @@ value; its swipe action (and VoiceOver action) "Delete" asks first. No words: "N
 words match" (`words_no_match`), no hint, and the count line counts every saved word; it is decided
 only once the search's own list has arrived, and while the two lists disagree for a moment nothing
 is shown. The search field ("Search words…", always shown, as in Catalog and Library) matches the
-start of the word or of the translation; while it holds text the language filter is ignored. The
+start of the word or of the translation, ignoring case; while it holds text the language filter is ignored. The
 tab's two observations (every word, the displayed list) are followed while it shows; a failed read is
 observed again by `MirrolitData` ("Stored-data streams"), and the lists keep their last value
 meanwhile. Nothing selected on regular width: "Select a word"
@@ -733,7 +736,7 @@ neutrals, as the list.
 3. `normalizeWord` keeps a trailing combining mark with its letter ("café" stays "café"; Kotlin trims per UTF-16 unit).
 4. "1 week ago" (Android "1 weeks ago"); a future save time reads "Today"; month labels in English. The date groups count calendar days in the device's calendar and time zone (Android: whole 24-hour periods since the save) — a word saved at 23:00 reads "Yesterday" at 08:00 the next morning (the user's answer of 2026-12-19); a day whose midnight does not exist (daylight saving starting at 00:00, Cairo or Santiago) is one day too.
 5. The language pills come from every word; a picked language whose last word goes puts the filter back on All.
-6. The search escapes `%`, `_` and `\` and trims the query.
+6. The search ignores case in every script ("Übung" finds "übung", "привіт" finds "Привіт"; Android's `LIKE` folds ASCII letters only), reads `%`, `_` and `\` as plain characters and trims the query. Accents count ("ubung" does not find "übung"), but a base letter finds a word where it carries combining signs, as `LIKE` does ("क" finds "किताब", "ك" finds "كِتاب"; so "e" finds an "é" stored decomposed). No locale is used: "ß" and "ﬁ" count as "ss" and "fi", whole, and "i" does not find the Turkish "İ". The rule is `SavedWordSearch`.
 7. Words saved at the same time are ordered by id, newest first.
 8. A note change writes only the note.
 9. A failed write is reported as a non-fatal and shows nothing (Android would crash).
@@ -960,7 +963,8 @@ it again; cut otherwise it starts again once per tap, then the button shows the 
   `NLLanguageDetector`, and Offline HQ — `BergamotManifest` (Android's
   `app/src/main/assets/bergamot/manifest.json`, read as it is), `BergamotModelStore` (packs in
   `AppPaths.bergamotDir/<src>-<tgt>/`, downloaded resumably, every file hash-checked into
-  `hashes.v1`, installed when the marker `installed.v1` is written last), `BergamotEngine` (the
+  `hashes.v1`, installed when the marker `installed.v1` is written last; leftovers go at the app's
+  start, below), `BergamotEngine` (the
   library on one thread of its own, two models resident), `SplitPrefixes` (Moses' prefix lists,
   read in place from a folder: Android's `app/src/main/assets/bergamot/ssplit`) and
   `BergamotTranslationProvider` (a pair through English when neither side is English).
@@ -971,6 +975,15 @@ through the store before its first load; a pack it finds damaged is deleted only
 install the provider saw (`markCorrupt(_:observed:)`), and the provider downloads it again once in
 the same call. Give `OfflineHQ.provider` to `TranslationRepositoryImpl` under `.bergamot` and
 `OfflineHQ.prefixes` as its `AbbreviationSource`, so both sentence splitters read the same lists.
+
+**Leftover packs.** Once at each start of the app, in a background task nothing waits for,
+`BergamotModelStore.removeLeftovers` removes the pack folders nobody will use again: one stamped by
+another manifest version (or without a stamp) at once, an unfinished download of the current version
+once nothing in it has changed for 7 days (until then the next download resumes its `.part`). An
+installed pack is never removed, nor a folder whose marker, stamp or dates cannot be read, nor a
+name that is not `<src>-<tgt>` of a pair the app knows. Each folder is judged under its pair's lock;
+a pair being downloaded is skipped. A folder that cannot be removed is tried again at the next start;
+nothing is shown. (Android keeps such folders.)
 
 **Tests.** The simulator run of MirrolitData (commands above) includes `OfflineHQEndToEndTests`:
 `TranslateTextUseCase` over the first chapter of `e2e/books/en-novel.epub`, en→de, with the real
@@ -1011,6 +1024,11 @@ source named) with Retry.
 
 **A catalog book becomes a library book** only through the Library's import
 (`ImportBookUseCase`), so the free tier's three-book limit applies as to any file.
+
+**A book that is ready while another tab shows is not opened**, neither then nor on the return: the app
+says `“<title>” is in your library` for 4 s (`AppContainer.notice`, drawn over whatever tab shows, no
+touches taken, announced to VoiceOver). The same for a Library import and for a download started again
+after a system cut. See "A reader only in the selected tab" below. `HiddenDownloadSmokeUITests` runs it.
 
 **A download the system cut starts again.** A "Read" download runs inside background work; when
 the system's background time runs out `BackgroundWork` itself throws `BackgroundWorkCutError` (only
@@ -1054,6 +1072,22 @@ opens without a download.
 manifest; the smoke test `CatalogSmokeUITests` runs the whole journey on it (popular list,
 search, Standard Ebooks, a download that opens the reader, offline, the fallback, the limit). The
 real servers are not reached by any test.
+
+## A reader only in the selected tab
+
+`SelectedTab` (`App/Navigation`, made by `AppContainer`) owns which tab is selected; `RootTabs` binds to
+it. The Catalog's and the Library's view models ask it before they open a book. Selecting another tab
+closes the left tab's reader inside that call: the list reports its place, the session ends, and from
+then on that reader stores nothing (`ReaderViewModel.leave`); then `openedBook` is cleared and SwiftUI
+pops the screen. SwiftUI's own disappearances come some hundreds of milliseconds later (measured in
+the simulator), when the book may already be open in the Library or deleted: they change nothing. A
+reader hides the tab bar, so in practice only "Open in" changes the tab under one.
+
+The alerts wait for their tab too: "Library is full" (a catalog download, an import), "Can't open this
+book" and "Can't delete this book", asked for under another tab, show nothing there and come when the
+tab is selected again, once; two waiting come one after the other. "Open in" never takes away an alert
+that is up (SwiftUI does not present an alert that replaces another): it stays until the reader closes it,
+the Catalog's "Library is full" as the Library's, and the next one follows.
 
 ## Open in Mirrolit
 

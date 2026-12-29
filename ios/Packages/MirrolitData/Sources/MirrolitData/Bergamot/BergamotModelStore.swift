@@ -12,7 +12,8 @@ import Synchronization
 /// store writes `hashes.v1` (the sha256 of each pack file, "Differs from Android" 7) and then the
 /// marker `installed.v1`: a pack is installed only when its marker holds this manifest's version.
 /// `manifest.version` is written first into a fresh directory; a directory stamped by another
-/// version is wiped before downloading, so a v1 `.part` is never resumed into a v2 pack.
+/// version is wiped before downloading, so a v1 `.part` is never resumed into a v2 pack. The app's
+/// start removes the folders nobody asked for again (`removeLeftovers`).
 ///
 /// One writer per pair: an `ensure` that finds the pair's download running mirrors its progress
 /// while it waits for the pair's lock, then either finds the pack installed, shares a final failure
@@ -43,6 +44,8 @@ public final class BergamotModelStore: OfflineModelStore {
     static let almostDone: Float = 0.99
     /// The most a vocab, target vocab or shortlist may inflate to (they have no size in the manifest).
     static let smallFileCap: Int64 = 64 << 20
+    /// How long an unfinished download is kept for resuming after its last change: 7 days.
+    static let leftoverAge: TimeInterval = 7 * 24 * 3600
 
     private let rootDir: URL
     private let manifest: BergamotManifest
@@ -65,7 +68,9 @@ public final class BergamotModelStore: OfflineModelStore {
     struct TestHooks: Sendable {
         /// Runs after a scan, before its result is published.
         var afterScan: (@Sendable () async -> Void)?
-        /// Removes a pack directory (`delete`, `markCorrupt`).
+        /// Runs under the pair's lock once a folder is judged a leftover, before it is removed.
+        var beforeLeftoverRemoval: (@Sendable () async -> Void)?
+        /// Removes a pack directory (`delete`, `markCorrupt`, `removeLeftovers`).
         var removeDirectory: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
         /// Runs before a file (`model.bin`, …) is inflated; what it throws is read as gunzip's error.
         var beforeInflate: (@Sendable (String) throws -> Void)?
@@ -286,18 +291,53 @@ public final class BergamotModelStore: OfflineModelStore {
         try? await lock.lock(cancellable: false)
         let current = state.withLock { $0.pairs[pair.id]!.generation }
         if observed == nil || observed == current {
-            let dir = packDir(pair)
-            // The marker first: a failed or killed delete never leaves a marker over missing files,
-            // and the lock-free fast path of `ensure` stops answering 1 at once. Then the stamp: a
-            // directory left without it is wiped by the next download, never reused file by file
-            // (only the model has a manifest hash to catch a damaged leftover).
-            try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.marker))
-            try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.stamp))
-            let remove = hooks.withLock { $0.removeDirectory }
-            try? remove(dir)
+            removeFolder(packDir(pair))
         }
         lock.unlock()
         await refreshInstalled()
+    }
+
+    /// Removes a pack folder, best effort, under the pair's lock. The marker first: a failed or
+    /// killed removal never leaves a marker over missing files, and the lock-free fast path of
+    /// `ensure` stops answering 1 at once. Then the stamp: a directory left without it is wiped by
+    /// the next download (or by the next start's clean-up), never reused file by file (only the model
+    /// has a manifest hash to catch a damaged leftover).
+    private func removeFolder(_ dir: URL) {
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.marker))
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.stamp))
+        let remove = hooks.withLock { $0.removeDirectory }
+        try? remove(dir)
+    }
+
+    /// The clean-up at the app's start: removes the pack folders nothing will use again. One whose
+    /// stamp is not this manifest's version (or that has none) goes at once: `ensure` would wipe it
+    /// too. An unfinished one of this version goes once nothing in it has changed for `leftoverAge`:
+    /// until then `ensure` resumes it.
+    ///
+    /// Each folder is judged and removed under its pair's lock, and only if the lock is free: a
+    /// download running or queued for the pair keeps its folder and is not waited for. Never touched:
+    /// an installed pack, a folder whose marker, stamp or dates cannot be read (before the device's
+    /// first unlock an installed pack looks so), a name the store does not give, a file, a link. A
+    /// removal that fails is left for the next start. The age trusts the device's clock, and an
+    /// `ensure` arriving in the instant before the removal starts from 0; both can lose only an
+    /// unfinished download, never a pack.
+    public func removeLeftovers(now: Date) async {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: rootDir.path)) ?? []
+        for pair in names.sorted().compactMap(Self.pair(named:)) {
+            await removeLeftover(pair, now: now)
+        }
+    }
+
+    private func removeLeftover(_ pair: ModelPair, now: Date) async {
+        let lock = pairLock(pair)
+        guard lock.lockIfFree() else { return }
+        defer { lock.unlock() }
+        let dir = packDir(pair)
+        guard isLeftover(dir, now: now) else { return }
+        if let judged = hooks.withLock({ $0.beforeLeftoverRemoval }) { await judged() }
+        // Someone asked for the pair while the folder was judged: it is theirs.
+        guard lock.waiting == 0 else { return }
+        removeFolder(dir)
     }
 
     public func installed() -> AsyncStream<[InstalledPack]> {
@@ -608,9 +648,59 @@ public final class BergamotModelStore: OfflineModelStore {
 
     private func stampMatches(_ dir: URL) -> Bool { holds(dir.appendingPathComponent(Self.stamp)) }
 
-    private func holds(_ file: URL) -> Bool {
-        guard let data = try? Data(contentsOf: file) else { return false }
-        return String(decoding: data, as: UTF8.self) == version
+    private func holds(_ file: URL) -> Bool { versionIn(file) == .current }
+
+    private enum VersionFile { case current, other, missing, unreadable }
+
+    /// What a marker or stamp file says.
+    private func versionIn(_ file: URL) -> VersionFile {
+        do {
+            return String(decoding: try Data(contentsOf: file), as: UTF8.self) == version ? .current : .other
+        } catch CocoaError.fileReadNoSuchFile {
+            return .missing
+        } catch {
+            return .unreadable
+        }
+    }
+
+    /// Whether `dir` is a folder no `ensure` will reuse, or an unfinished one left alone for
+    /// `leftoverAge` (`removeLeftovers`). Anything that cannot be read says no.
+    private func isLeftover(_ dir: URL, now: Date) -> Bool {
+        // The entry itself, a link not followed.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: dir.path)
+        guard attributes?[.type] as? FileAttributeType == .typeDirectory else { return false }
+        switch versionIn(dir.appendingPathComponent(Self.marker)) {
+        case .current, .unreadable: return false
+        case .other, .missing: break
+        }
+        switch versionIn(dir.appendingPathComponent(Self.stamp)) {
+        case .unreadable: return false
+        case .other, .missing: return true
+        case .current:
+            guard let changed = Self.lastChange(dir) else { return false }
+            return now.timeIntervalSince(changed) >= Self.leftoverAge
+        }
+    }
+
+    /// The newest modification date of `dir` and everything in it; nil when one cannot be read.
+    private static func lastChange(_ dir: URL) -> Date? {
+        let fileManager = FileManager.default
+        guard let names = try? fileManager.subpathsOfDirectory(atPath: dir.path) else { return nil }
+        var newest: Date?
+        for path in [dir.path] + names.map({ dir.appendingPathComponent($0).path }) {
+            guard let date = (try? fileManager.attributesOfItem(atPath: path))?[.modificationDate] as? Date else { return nil }
+            newest = max(newest ?? date, date)
+        }
+        return newest
+    }
+
+    /// The pair whose folder is named `name`; nil for a name the store does not give.
+    private static func pair(named name: String) -> ModelPair? {
+        let parts = name.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let source = Language.fromCodeOrNull(String(parts[0])),
+              let target = Language.fromCodeOrNull(String(parts[1])) else { return nil }
+        return ModelPair(source: source, target: target)
     }
 
     private func scanInstalled() -> [InstalledPack] {
@@ -619,12 +709,7 @@ public final class BergamotModelStore: OfflineModelStore {
         let names = (try? fileManager.contentsOfDirectory(atPath: rootDir.path)) ?? []
         return names.compactMap { name -> InstalledPack? in
             let dir = rootDir.appendingPathComponent(name, isDirectory: true)
-            guard isInstalled(dir: dir) else { return nil }
-            let parts = name.split(separator: "-", omittingEmptySubsequences: false)
-            guard parts.count == 2,
-                  let source = Language.fromCodeOrNull(String(parts[0])),
-                  let target = Language.fromCodeOrNull(String(parts[1])),
-                  let pair = ModelPair(source: source, target: target) else { return nil }
+            guard isInstalled(dir: dir), let pair = Self.pair(named: name) else { return nil }
             return InstalledPack(pair: pair, bytes: Self.treeSize(dir))
         }.sorted { $0.pair.id < $1.pair.id }
     }
@@ -731,6 +816,15 @@ final class PackLock: Sendable {
                 return state.waiters.remove(at: index)
             }
             removed?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    /// Takes the lock if nobody holds it; false (and no waiting) otherwise.
+    func lockIfFree() -> Bool {
+        state.withLock { state in
+            guard !state.locked else { return false }
+            state.locked = true
+            return true
         }
     }
 

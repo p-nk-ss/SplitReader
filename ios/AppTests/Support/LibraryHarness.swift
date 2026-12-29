@@ -13,6 +13,12 @@ final class LibraryHarness {
     let preferences = FakeReadingPreferences()
     let entitlement = FakeEntitlement()
     let crashReporter = FakeCrashReporter()
+    /// Which tab is selected: the Library, unless the test selects another.
+    let tabs = SelectedTab()
+    /// The app's notice, on a clock that stands still, and what it said to VoiceOver.
+    let notice: TransientNotice
+    let noticeClock = TestClock()
+    let announced = Announced()
     let viewModel: LibraryViewModel
 
     init(
@@ -25,6 +31,7 @@ final class LibraryHarness {
             .appendingPathComponent("mirrolit-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         self.library = library
+        notice = TransientNotice(clock: noticeClock, announce: { [announced] in announced.texts.append($0) })
         files = FakeBookFiles(root: root)
         let environment = ParserEnvironment(
             filesDir: root.appendingPathComponent("files", isDirectory: true),
@@ -41,6 +48,7 @@ final class LibraryHarness {
             deleteBook: DeleteBookUseCase(library: library, preferences: preferences, files: files, lock: lock),
             startupSweep: startupSweep,
             crashReporter: crashReporter,
+            tabs: tabs, notice: notice,
             libraryWait: libraryWait)
     }
 

@@ -164,6 +164,13 @@ final class ReaderViewModel {
     /// The screen has gone (`hidden`): from then on every save calls `onLeft` again.
     @ObservationIgnored private(set) var hasLeft = false
 
+    /// The reader's tab was left (`leave`): it loads, shows and stores nothing any more.
+    @ObservationIgnored private var isGone = false
+
+    /// Closed (`close`) and not shown since: the speech was stopped then, and the app's one synthesizer
+    /// may speak for another reader by now.
+    @ObservationIgnored private var isClosed = false
+
     /// Called when the screen leaves (`hidden`) and after every save that arrives afterwards (the
     /// list's last report may come after the screen has gone): the Library re-reads its cards.
     @ObservationIgnored var onLeft: (() -> Void)?
@@ -243,10 +250,12 @@ final class ReaderViewModel {
     /// show with the full delay, the screen counts as not left, and a closed translation opens again
     /// (`reopenTranslation`).
     func shown() {
+        guard !isGone else { return }
         hasShown = true
         bars.start()
         guard case .ready(let content) = state else { return }
         isShown = true
+        isClosed = false
         if away {
             // A return (a tab switch under the reader): as at a first show.
             away = false
@@ -276,6 +285,7 @@ final class ReaderViewModel {
     /// each later save, so the order of the list's last report and the screen's going does not
     /// matter.
     func hidden() {
+        guard !isGone else { return }
         isShown = false
         away = true
         flushPlace()  // before the session ends: it stores how far the reader came
@@ -316,9 +326,27 @@ final class ReaderViewModel {
     /// `onLeft`: leaving while the book loads or from its failure changed nothing, and the shown
     /// book's `hidden` has its own.
     func close() {
+        guard !isGone else { return }
         away = true
+        isClosed = true
         closeTranslation()
         speech?.stop()
+    }
+
+    /// The reader's tab was left (`SelectedTab`), and the reader leaves with it for good: when this
+    /// returns the list has reported its place, the session has ended and `onLeft` has run (the shown
+    /// book's, as `hidden`), the translation is closed, the speech stopped (unless `close` had stopped it
+    /// already) and the sheet over the reader closed. From then on nothing here writes the book's data or
+    /// runs: SwiftUI's disappearances and the list's last reports arrive some hundreds of milliseconds
+    /// later, when the same book may already be read on in another reader, or deleted. Legal in any
+    /// state; a second call does nothing.
+    func leave() {
+        guard !isGone else { return }
+        if isShown { hidden() }
+        // Closed already: only the translation, which a load that ended since may have opened.
+        if isClosed { closeTranslation() } else { close() }
+        sheet = nil
+        isGone = true
     }
 
     /// While the book's screen is shown (`ReaderReady.task`): follows the book's bookmarks, so the top
@@ -450,7 +478,8 @@ final class ReaderViewModel {
     /// its body waits for it first: a fast tab flip during the load cancels the first call's task
     /// and starts the return's before the first has reached a cancellation point; deciding at once
     /// would leave the return with nothing to do and the cancelled load with the spinner for good. A
-    /// waiter whose own task was cancelled meanwhile returns without loading.
+    /// waiter whose own task was cancelled meanwhile returns without loading. A reader whose tab was left
+    /// (`leave`) loads nothing.
     func load() async {
         var waited = false
         while loadRunning {
@@ -458,7 +487,7 @@ final class ReaderViewModel {
             await withCheckedContinuation { loadWaiters.append($0) }
         }
         if waited, Task.isCancelled { return }
-        guard !loadStarted else { return }
+        guard !loadStarted, !isGone else { return }
         loadStarted = true
         loadRunning = true
         defer {
@@ -523,7 +552,7 @@ final class ReaderViewModel {
     /// The list's top paragraph changed: saved with the progress, and the excerpt for the Library's
     /// "Continue reading" card (none at the very start: nothing has been read).
     func onReadingPositionChanged(_ position: ReadingPosition) {
-        guard case .ready(let content) = state else { return }
+        guard !isGone, case .ready(let content) = state else { return }
         let book = content.book
         self.position = position
         preferences.saveReadingPosition(uri, position)
@@ -540,7 +569,7 @@ final class ReaderViewModel {
     /// The list entered (`true`) or left the end-of-book state. Entering it marks the book finished;
     /// leaving it never clears that.
     func bookEndChanged(_ atEnd: Bool) {
-        guard atEnd != bookEndVisible else { return }
+        guard !isGone, atEnd != bookEndVisible else { return }
         bookEndVisible = atEnd
         if atEnd {
             preferences.markFinished(uri)

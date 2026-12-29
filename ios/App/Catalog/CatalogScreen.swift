@@ -77,7 +77,6 @@ struct CatalogScreen: View {
             }
         }
         .task { viewModel.start() }
-        .libraryLimitAlert(isPresented: $viewModel.showLimitReached)
     }
 
     /// The field's text; only a real change is a new search (the field may write its text back).

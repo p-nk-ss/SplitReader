@@ -90,7 +90,9 @@ extension ReaderSmokeTestCase {
 
     /// The screen agrees with the reported place: paragraph `place` is laid out with its row's top
     /// `place.offset` points above the list's top edge (the text view is `TextBlockView.inkOutset`,
-    /// 4 pt, larger than its row's text on every side; ±1.5 pt for rounding).
+    /// 4 pt, larger than its row's text on every side; ±1.5 pt for rounding). A chapter's start (paragraph
+    /// 0, offset 0) is also the place reported with that chapter's masthead on top, however far it is
+    /// scrolled: then the masthead must be at the list's top edge, the paragraph somewhere below it.
     func assertOnTop(
         _ app: XCUIApplication, _ place: Place, _ what: String, file: StaticString = #filePath, line: UInt = #line
     ) {
@@ -99,7 +101,12 @@ extension ReaderSmokeTestCase {
             return XCTFail("\(what): the probe says \(place), but that paragraph is not on screen", file: file, line: line)
         }
         let rowTop = text.frame.minY + 4
-        let expected = topOfList(app) - CGFloat(place.offset)
+        let top = topOfList(app)
+        if place.paragraph == 0, place.offset == 0, rowTop > top + 1.5 {
+            let masthead = element(app, "masthead_\(place.chapter)")
+            if masthead.exists, masthead.frame.minY <= top + 1.5, masthead.frame.maxY > top { return }
+        }
+        let expected = top - CGFloat(place.offset)
         XCTAssertEqual(rowTop, expected, accuracy: 1.5,
                        "\(what): the probe says \(place), but that paragraph's top is at \(rowTop), not \(expected)",
                        file: file, line: line)

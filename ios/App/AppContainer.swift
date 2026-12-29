@@ -6,7 +6,8 @@ import MirrolitData
 /// hands them to the screens. Starts the orphan sweep (`SweepOrphanBookFilesUseCase`) once, in the
 /// background; every import waits for it (`LibraryViewModel`), so the sweep never judges the files
 /// of an import that has just begun. The same task then removes the "Open in" copies left in the
-/// Inbox over an hour ago (`IncomingFiles.removeStaleInboxCopies`).
+/// Inbox over an hour ago (`IncomingFiles.removeStaleInboxCopies`). Another task, which nothing waits
+/// for, removes leftover language-pack folders (`BergamotModelStore.removeLeftovers`).
 @MainActor
 final class AppContainer {
     let paths: AppPaths
@@ -30,6 +31,8 @@ final class AppContainer {
     let importBook: ImportBookUseCase
     /// The start's orphan sweep (and Inbox clean-up): imports await it.
     let startupSweep: Task<Void, Never>
+    /// The start's clean-up of leftover language-pack folders: nothing waits for it (tests do).
+    let packCleanUp: Task<Void, Never>
     /// Reads picture sizes when the reader loads a book.
     let pictureSizes = PictureSizes()
     /// Offline HQ, the translation repository, settings and detector: the app's one instance.
@@ -46,6 +49,12 @@ final class AppContainer {
     /// The app's activity from UIKit's notifications: one for the app's life; every reader, the
     /// Catalog, the Library summary, the Almanac and the speech stop hear it.
     let appActivity: any AppActivity
+    /// Which tab is selected: `RootTabs` binds to it, the Catalog and the Library ask it before they
+    /// open a book, and leaving a tab closes that tab's reader (`SelectedTab`).
+    let selectedTab = SelectedTab()
+    /// The app's own notice, drawn over whatever tab shows: a book that became ready while its tab
+    /// was not selected.
+    let notice = TransientNotice()
     /// The speech stop (`SpeechLifecycle`): heard for the container's life.
     private var speechStop: AppActivityObservation?
     private let catalog: any CatalogRepository
@@ -74,8 +83,8 @@ final class AppContainer {
 
     /// `stores` gives the key-value store for a suite name (`ReadingProgressManager.suiteName`,
     /// `EntitlementRepositoryImpl.suiteName`, `TranslationComposition`'s two); tests give in-memory
-    /// stores. `now`: the clock the Inbox clean-up judges ages by. `resources`: the bundle Offline
-    /// HQ's manifest and prefix lists are read from (a missing or unreadable one throws
+    /// stores. `now`: the clock the Inbox and language-pack clean-ups judge ages by. `resources`: the
+    /// bundle Offline HQ's manifest and prefix lists are read from (a missing or unreadable one throws
     /// `TranslationLaunchError`). `translators`: the online engines' transport, the Keychain and
     /// Apple's translation (no default: a test passes fakes, so none touches the real Keychain).
     /// `fetcher`: nil is the network. `catalogTransport`: the catalog's requests (nil: the network,
@@ -158,6 +167,9 @@ final class AppContainer {
             await sweep()
             IncomingFiles.removeStaleInboxCopies(in: inbox, now: now())
         }
+        packCleanUp = Task.detached(priority: .utility) { [store = translation.offlineHQ.store] in
+            await store.removeLeftovers(now: now())
+        }
         // Speech stops when the app enters the background (Android never stops).
         speechStop = appActivity.observe { [speechSynthesizer] event in
             if SpeechLifecycle.stops(at: event) { speechSynthesizer.stop() }
@@ -167,7 +179,7 @@ final class AppContainer {
     /// The Library screen's view model: one for the app's life.
     private(set) lazy var libraryViewModel = LibraryViewModel(
         library: library, preferences: preferences, importBook: importBook, deleteBook: deleteBook,
-        startupSweep: startupSweep, crashReporter: crashReporter)
+        startupSweep: startupSweep, crashReporter: crashReporter, tabs: selectedTab, notice: notice)
 
     /// The Settings screen's view model: one for the app's life (its streams are followed only
     /// while the screen shows).
@@ -179,7 +191,8 @@ final class AppContainer {
     /// Catalog first appears, not here. It hears the container's one `appActivity` (a cut download's
     /// return).
     private(set) lazy var catalogViewModel = CatalogViewModel(
-        catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep, appActivity: appActivity)
+        catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep, appActivity: appActivity,
+        tabs: selectedTab, notice: notice)
 
     /// The Words screen's view model: one for the app's life (its streams are followed only while
     /// the screen shows).
@@ -205,9 +218,10 @@ final class AppContainer {
     /// The reader's view model for the book `uri`: one per opened reader, with one notice that its
     /// Save and its Listen share (one notice under the top bar, a newer text replacing the older), and
     /// its session tracker over the container's sessions, hearing the container's one `appActivity`.
-    func makeReaderViewModel(uri: String) -> ReaderViewModel {
+    /// `tab`: the tab whose reader it is; leaving that tab closes it (`SelectedTab`).
+    func makeReaderViewModel(uri: String, in tab: AppTab) -> ReaderViewModel {
         let notice = TransientNotice()
-        return ReaderViewModel(
+        let reader = ReaderViewModel(
             uri: uri, files: files, parse: parse, preferences: preferences, appearance: appearance,
             pictureSizes: pictureSizes,
             makeTranslation: { [translation, preferences, appearance] uri, appActivity in
@@ -232,6 +246,8 @@ final class AppContainer {
                     crashReporter: crashReporter)
             },
             appActivity: appActivity)
+        selectedTab.readerOpened(reader, in: tab)
+        return reader
     }
 
     /// `duration` in whole milliseconds.
@@ -241,4 +257,17 @@ final class AppContainer {
 
     /// "Open in Mirrolit": imports through the Library's view model, then removes the Inbox copy.
     private(set) lazy var incomingFiles = IncomingFiles(library: libraryViewModel, inbox: inbox)
+
+    /// "Open in Mirrolit" (`onOpenURL`): switches to the Library and imports `url` there. The only change
+    /// of tab that can come while an alert is up; the Catalog's "Library is full" then stays up as the
+    /// Library's (`LibraryViewModel.waitingAlerts` says why).
+    @discardableResult
+    func openIn(_ url: URL) -> Task<Void, Never> {
+        if catalogViewModel.showLimitReached {
+            catalogViewModel.showLimitReached = false
+            libraryViewModel.takeOverLimitAlert()
+        }
+        selectedTab.select(.library)
+        return incomingFiles.handle(url)
+    }
 }

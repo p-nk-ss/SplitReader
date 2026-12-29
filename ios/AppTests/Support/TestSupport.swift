@@ -17,3 +17,9 @@ let repoRoot: URL = {
 func fixture(_ name: String) -> URL {
     repoRoot.appendingPathComponent("e2e/books").appendingPathComponent(name)
 }
+
+/// What a notice said to VoiceOver, in order.
+@MainActor
+final class Announced {
+    var texts: [String] = []
+}

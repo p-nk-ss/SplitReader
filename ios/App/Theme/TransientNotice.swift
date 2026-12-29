@@ -42,6 +42,12 @@ final class TransientNotice {
         }
     }
 
+    /// A book became ready while its tab was not selected (a catalog download, an import): said for 4 s
+    /// instead of opening it under the tab that shows.
+    func showInLibrary(_ title: String) {
+        show("“\(title)” is in your library", for: .seconds(4))
+    }
+
     /// Posts `text` as a VoiceOver announcement.
     static func voiceOver(_ text: String) {
         UIAccessibility.post(notification: .announcement, argument: text)
