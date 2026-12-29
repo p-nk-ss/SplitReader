@@ -298,26 +298,35 @@ struct SavedWordContractTests {
         }
     }
 
-    @Test("search is a literal prefix of the word or the translation, ASCII letters case-folded only, % and _ plain", arguments: PortAdapter.allCases)
+    @Test("search is a literal prefix of the word or the translation, case ignored in every script, % and _ plain", arguments: PortAdapter.allCases)
     func search(_ adapter: PortAdapter) async throws {
         try await withPorts(adapter, .alone) { (p: Ports) async throws in
-            for (i, text) in ["Hello", "help", "\u{C9}lan", "50%off", "a_b", "axb", "back\\slash"].enumerated() {
+            for (i, text) in ["Hello", "help", "\u{C9}lan", "50%off", "a_b", "axb", "back\\slash", "\u{FC}bung", "Привіт"].enumerated() {
                 _ = try await p.words.insertIfAbsent(word(text, savedAt: Int64(10 - i)))
             }
             _ = try await p.words.insertIfAbsent(word("zz", translation: "Haus", savedAt: 1))
+            _ = try await p.words.insertIfAbsent(word("yy", translation: "Ёлка", savedAt: 0))
 
             func found(_ query: String) async -> Set<String> { Set(await current(p.words.search(query)).map(\.word)) }
-            #expect(await found("he") == ["Hello", "help"], "ASCII case folded")
+            #expect(await found("he") == ["Hello", "help"], "case ignored")
             #expect(await found("HEL") == ["Hello", "help"])
             #expect(await found("ello").isEmpty, "a prefix, not a substring")
-            #expect(await found("\u{E9}").isEmpty, "non-ASCII letters are not folded")
+            #expect(await found("\u{E9}") == ["\u{C9}lan"], "case ignored outside ASCII too")
             #expect(await found("\u{C9}") == ["\u{C9}lan"])
-            #expect(await found("a_") == ["a_b"], "_ is a plain character")
+            #expect(await found("\u{DC}bung") == ["\u{FC}bung"])
+            #expect(await found("привіт") == ["Привіт"])
+            #expect(await found("ПРИ") == ["Привіт"])
+            #expect(await found("ривіт").isEmpty, "a prefix, not a substring, in every script")
+            #expect(await found("ёл") == ["yy"], "the translation's case is ignored too")
+            #expect(await found("E").isEmpty, "accents still count")
+            #expect(await found("ubung").isEmpty, "accents still count")
+            #expect(await found("e\u{301}l") == ["\u{C9}lan"], "an accent matches in either Unicode form")
+            #expect(await found("A_") == ["a_b"], "_ is a plain character")
             #expect(await found("%").isEmpty, "% is a plain character")
             #expect(await found("50%") == ["50%off"])
             #expect(await found("back\\") == ["back\\slash"], "\\ is a plain character")
             #expect(await found("hau") == ["zz"], "the translation matches too")
-            #expect(await found("") .count == 8, "an empty query matches every word")
+            #expect(await found("") .count == 11, "an empty query matches every word")
         }
     }
 

@@ -716,7 +716,7 @@ value; its swipe action (and VoiceOver action) "Delete" asks first. No words: "N
 words match" (`words_no_match`), no hint, and the count line counts every saved word; it is decided
 only once the search's own list has arrived, and while the two lists disagree for a moment nothing
 is shown. The search field ("Search words…", always shown, as in Catalog and Library) matches the
-start of the word or of the translation; while it holds text the language filter is ignored. The
+start of the word or of the translation, ignoring case; while it holds text the language filter is ignored. The
 tab's two observations (every word, the displayed list) are followed while it shows; a failed read is
 observed again by `MirrolitData` ("Stored-data streams"), and the lists keep their last value
 meanwhile. Nothing selected on regular width: "Select a word"
@@ -736,7 +736,7 @@ neutrals, as the list.
 3. `normalizeWord` keeps a trailing combining mark with its letter ("café" stays "café"; Kotlin trims per UTF-16 unit).
 4. "1 week ago" (Android "1 weeks ago"); a future save time reads "Today"; month labels in English. The date groups count calendar days in the device's calendar and time zone (Android: whole 24-hour periods since the save) — a word saved at 23:00 reads "Yesterday" at 08:00 the next morning (the user's answer of 2026-12-19); a day whose midnight does not exist (daylight saving starting at 00:00, Cairo or Santiago) is one day too.
 5. The language pills come from every word; a picked language whose last word goes puts the filter back on All.
-6. The search escapes `%`, `_` and `\` and trims the query.
+6. The search ignores case in every script ("Übung" finds "übung", "привіт" finds "Привіт"; Android's `LIKE` folds ASCII letters only), reads `%`, `_` and `\` as plain characters and trims the query. Accents count ("ubung" does not find "übung").
 7. Words saved at the same time are ordered by id, newest first.
 8. A note change writes only the note.
 9. A failed write is reported as a non-fatal and shows nothing (Android would crash).

@@ -6,8 +6,8 @@ import Testing
 @testable import MirrolitData
 
 /// A port of `SavedWordMapperTest.kt` and the iOS rules of `SavedWordRepositoryImpl`: `SavedWordDao.kt`'s
-/// statements with Plan 4B's "Differs from Android" 2 (insert-if-absent in one statement), 6 (escaped
-/// prefix search), 7 (ties by id DESC) and 8 (a note change writes only the note), live streams, and
+/// statements with Plan 4B's "Differs from Android" 2 (insert-if-absent in one statement), 6 (literal
+/// prefix search, case ignored in every script), 7 (ties by id DESC) and 8 (a note change writes only the note), live streams, and
 /// the book's row changing under the words. A real GRDB database with the production schema.
 struct SavedWordRepositoryTests {
     private let uri = String(repeating: "ab", count: 32)
@@ -193,13 +193,13 @@ struct SavedWordRepositoryTests {
         }
     }
 
-    @Test("search folds ASCII case only", arguments: Storage.allCases)
-    func searchFoldsAsciiOnly(storage: Storage) async throws {
+    @Test("search ignores case in every script", arguments: Storage.allCases)
+    func searchIgnoresCase(storage: Storage) async throws {
         try await withRepository(on: storage) { _, repo in
             try await addSearchWords(repo)
             #expect(await searched(repo, "RU") == ["run", "rush", "ab"])
             #expect(await searched(repo, "бе") == ["run"])
-            #expect(await searched(repo, "БЕ").isEmpty)
+            #expect(await searched(repo, "БЕ") == ["run"])
         }
     }
 
@@ -245,13 +245,6 @@ struct SavedWordRepositoryTests {
             #expect(await searched(repo, " ru").isEmpty)
             #expect(await searched(repo, "ru ").isEmpty)
         }
-    }
-
-    @Test("likePrefix escapes \\, % and _ with a backslash and appends %")
-    func likePrefixEscapes() {
-        #expect(SavedWordRepositoryImpl.likePrefix("ru") == "ru%")
-        #expect(SavedWordRepositoryImpl.likePrefix("a%b_c\\d") == "a\\%b\\_c\\\\d%")
-        #expect(SavedWordRepositoryImpl.likePrefix("") == "%")
     }
 
     // MARK: updateNote and delete
@@ -347,7 +340,7 @@ struct SavedWordRepositoryTests {
     func endsWhenCollectorStops() async throws {
         try await withRepository(on: .inMemory) { f, repo in
             let log = StatementLog(f.database)
-            let query = "SELECT * FROM saved_words WHERE word LIKE"
+            let query = "SELECT * FROM saved_words ORDER BY"
             let collector = StreamCollector(repo.search("r"))
             defer { collector.stop() }
             await collector.waitFor(count: 1)

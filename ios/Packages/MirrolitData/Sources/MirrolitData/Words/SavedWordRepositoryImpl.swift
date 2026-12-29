@@ -7,8 +7,10 @@ import MirrolitCore
 ///
 /// Differs from Android (Plan 4B): the duplicate check and the insert are one statement, and the
 /// result says whether a row was written (2; Android finds, then inserts, with no transaction, and
-/// there is no unique index here either); search escapes `%`, `_` and `\` (6); equal `savedAt` are
-/// ordered by `id DESC` (7); a note change writes only the note (8).
+/// there is no unique index here either); search ignores case in every script
+/// (Android's `LIKE` folds ASCII letters only) and reads `%`, `_` and `\` as plain characters: the
+/// rows are matched here, not in SQL (6); equal `savedAt` are ordered by `id DESC` (7); a note change
+/// writes only the note (8).
 public final class SavedWordRepositoryImpl: SavedWordRepository {
     private let database: AppDatabase
     private let crashReporter: any CrashReporter
@@ -24,18 +26,16 @@ public final class SavedWordRepositoryImpl: SavedWordRepository {
         self.pause = pause
     }
 
-    /// A `LIKE … ESCAPE '\'` pattern matching every text that starts with `query` literally.
-    static func likePrefix(_ query: String) -> String {
-        var pattern = ""
-        for scalar in query.unicodeScalars {
-            if scalar == "\\" || scalar == "%" || scalar == "_" { pattern.unicodeScalars.append("\\") }
-            pattern.unicodeScalars.append(scalar)
-        }
-        return pattern + "%"
+    private static let everyWord = "SELECT * FROM saved_words ORDER BY savedAt DESC, id DESC"
+
+    /// Whether `text` starts with `query`: Swift's matching with no locale, so every script's case is
+    /// ignored, every character is plain and accents count. An empty query starts every text.
+    private static func matches(_ text: String, _ query: String) -> Bool {
+        query.isEmpty || text.range(of: query, options: [.caseInsensitive, .anchored]) != nil
     }
 
     public func observeAll() -> AsyncStream<[SavedWord]> {
-        observe(sql: "SELECT * FROM saved_words ORDER BY savedAt DESC, id DESC", arguments: [])
+        observe(sql: Self.everyWord, arguments: [])
     }
 
     public func observeByLang(_ code: String) -> AsyncStream<[SavedWord]> {
@@ -45,25 +45,25 @@ public final class SavedWordRepositoryImpl: SavedWordRepository {
     }
 
     public func search(_ query: String) -> AsyncStream<[SavedWord]> {
-        let pattern = Self.likePrefix(query)
-        return observe(
-            sql: """
-                SELECT * FROM saved_words WHERE word LIKE ? ESCAPE '\\' OR translation LIKE ? ESCAPE '\\'
-                ORDER BY savedAt DESC, id DESC
-                """,
-            arguments: [pattern, pattern])
+        observe(sql: Self.everyWord, arguments: []) {
+            Self.matches($0.word, query) || Self.matches($0.translation, query)
+        }
     }
 
-    /// Every observed query: the current list, then each change that alters it. Never ends by itself
-    /// (`ObservedValues`): a failed read is reported once per outage as "Saved words read failed" and
-    /// observed again.
-    private func observe(sql: String, arguments: StatementArguments) -> AsyncStream<[SavedWord]> {
+    /// Every observed query: the current list (the rows `isIncluded` keeps), then each change that
+    /// alters it. Never ends by itself (`ObservedValues`): a failed read is reported once per outage
+    /// as "Saved words read failed" and observed again.
+    private func observe(
+        sql: String, arguments: StatementArguments,
+        where isIncluded: @escaping @Sendable (SavedWord) -> Bool = { _ in true }
+    ) -> AsyncStream<[SavedWord]> {
         let crashReporter = crashReporter
         return ObservedValues.stream(
             in: database.writer, queueLabel: "SavedWordRepositoryImpl.observe", pause: pause,
             report: { crashReporter.recordNonFatal($0, message: "Saved words read failed") },
             fetch: { db in
-                try SavedWordRecord.fetchAll(db, sql: sql, arguments: arguments).map { $0.toDomain() }
+                try SavedWordRecord.fetchAll(db, sql: sql, arguments: arguments)
+                    .map { $0.toDomain() }.filter(isIncluded)
             })
     }
 

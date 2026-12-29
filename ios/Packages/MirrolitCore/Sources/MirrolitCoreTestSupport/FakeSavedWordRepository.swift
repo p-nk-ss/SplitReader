@@ -7,8 +7,8 @@ import MirrolitCore
 ///   for byte as SQLite's `=` does (NFC and NFD "café" are two words), giving the row the next id;
 /// - lists are ordered by savedAt DESC, id DESC; `observeByLang` compares the code byte for byte;
 /// - `search` is a literal prefix match on the word or the translation (`%`, `_` and `\` are plain
-///   characters), case-insensitive for ASCII letters only (SQLite's `LIKE … ESCAPE`), the query used
-///   as given;
+///   characters), case ignored in every script, accents counted, the query used as given (an empty
+///   one matches every word);
 /// - `updateNote` and `delete` of a missing row change nothing and do not throw;
 /// - over a shared `InMemoryDatabase`, a word for a book with no row is refused (`ForeignKeyFailure`;
 ///   none written) and a deleted book leaves its words with no book. Made alone, no book is checked.
@@ -172,20 +172,15 @@ public final class FakeSavedWordRepository: SavedWordRepository, @unchecked Send
             switch filter {
             case .all: true
             case let .lang(code): sameBytes(word.sourceLang, code)
-            case let .search(query): hasASCIIInsensitivePrefix(word.word, query)
-                || hasASCIIInsensitivePrefix(word.translation, query)
+            case let .search(query): hasPrefixIgnoringCase(word.word, query)
+                || hasPrefixIgnoringCase(word.translation, query)
             }
         }
         .sorted { ($0.savedAt, $0.id) > ($1.savedAt, $1.id) }
     }
 
-    /// SQLite `LIKE 'query%'` with the wildcards escaped: a literal prefix, ASCII letters folded.
-    private static func hasASCIIInsensitivePrefix(_ text: String, _ prefix: String) -> Bool {
-        let fold = { (scalar: Unicode.Scalar) -> UInt32 in
-            (65...90).contains(scalar.value) ? scalar.value + 32 : scalar.value
-        }
-        let text = Array(text.unicodeScalars), prefix = Array(prefix.unicodeScalars)
-        guard prefix.count <= text.count else { return false }
-        return zip(text, prefix).allSatisfy { fold($0) == fold($1) }
+    /// Data's match: no locale, no wildcards.
+    private static func hasPrefixIgnoringCase(_ text: String, _ prefix: String) -> Bool {
+        prefix.isEmpty || text.range(of: prefix, options: [.caseInsensitive, .anchored]) != nil
     }
 }
