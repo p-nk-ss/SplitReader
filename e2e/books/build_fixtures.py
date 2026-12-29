@@ -820,6 +820,22 @@ def build_protected_epub(out_dir: str) -> str:
     return name
 
 
+def build_leftover_encryption(out_dir: str) -> str:
+    """F-DRM-LEFTOVER: encryption.xml still lists the chapters, but they are plain pages: it opens."""
+    name = "leftover-encryption.epub"
+    files = {
+        "c1.xhtml": chapter_html("Chapter One", RIVER_PARAGRAPHS[:1]),
+        "c2.xhtml": chapter_html("Chapter Two", RIVER_PARAGRAPHS[1:2]).encode("utf-16"),  # little-endian, with a BOM
+    }
+    the_opf = opf("mirrolit-e2e-leftover", "A Freed Book", "Test Author", "en", ["c1", "c2"], ["c1", "c2"])
+    aes = "http://www.w3.org/2001/04/xmlenc#aes128-cbc"
+    entries = epub_entries(the_opf, nav_xhtml([("c1", "One"), ("c2", "Two")]), files)
+    entries.insert(2, ("META-INF/encryption.xml", _encryption_xml([("OEBPS/c1.xhtml", aes), ("OEBPS/c2.xhtml", aes)]),
+                       zipfile.ZIP_DEFLATED))
+    write_zip(os.path.join(out_dir, name), entries)
+    return name
+
+
 def build_obfuscated_fonts(out_dir: str) -> str:
     """F-FONTS: encryption.xml lists only fonts, obfuscated both known ways: an ordinary book."""
     name = "obfuscated-fonts.epub"
@@ -1284,6 +1300,7 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_same_name_pictures(out_dir))
     built.append(build_same_name_fb2(out_dir))
     built.append(build_protected_epub(out_dir))
+    built.append(build_leftover_encryption(out_dir))
     built.append(build_obfuscated_fonts(out_dir))
     built.append(build_empty_first_chapter(out_dir))
     built.append(build_empty_book(out_dir))

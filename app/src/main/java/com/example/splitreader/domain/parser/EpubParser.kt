@@ -10,6 +10,7 @@ import com.example.splitreader.domain.parser.util.MAX_DECOMPRESSED
 import com.example.splitreader.domain.parser.util.MarkupBudget
 import com.example.splitreader.domain.parser.util.StagedFiles
 import com.example.splitreader.domain.parser.util.effectiveMaxDecompressed
+import com.example.splitreader.domain.parser.util.looksEncrypted
 import com.example.splitreader.domain.parser.util.readZipEntries
 import com.example.splitreader.domain.parser.util.stableId
 import com.example.splitreader.domain.parser.util.sweepStaleSpillDirs
@@ -144,7 +145,8 @@ class EpubParser @Inject constructor(
         if (encryptionXml != null) {
             budget.beforeTree(encryptionXml)
             val encrypted = encryptedFiles(encryptionXml)
-            if (spineDocs.any { it.entry in encrypted }) {
+            // Listed is not enough: the list may have outlived the protection.
+            if (spineDocs.any { it.entry in encrypted && looksEncrypted(entryMap.getValue(it.entry)) }) {
                 throw IllegalStateException("This EPUB is DRM-protected and can't be opened.")
             }
         }

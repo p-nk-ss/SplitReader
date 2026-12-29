@@ -41,17 +41,22 @@ class EpubParserProtectedTest {
     private fun encryption(vararg data: String) =
         """<?xml version="1.0"?><encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#">${data.joinToString("")}</encryption>""".toByteArray()
 
-    /** What the user gets from a book of two readable chapters with this encryption.xml. */
+    private val one = html("""<h1>One</h1><p>Text.</p><div><img src="p.png" alt="a picture"/></div>""").toByteArray()
+    private val two = html("<h1>Two</h1><p>Text.</p>").toByteArray()
+    private val noise = Random(7).nextBytes(20_000)
+
+    /** What the user gets from a book of two chapters, readable unless told otherwise, with this encryption.xml. */
     private suspend fun outcome(
         encryptionXml: ByteArray?,
-        second: ByteArray = html("<h1>Two</h1><p>Text.</p>").toByteArray(),
+        first: ByteArray = one,
+        second: ByteArray = two,
         xmlName: String = "META-INF/encryption.xml",
     ): String {
         val uri = TestEpub.write(
             tmp.root,
             listOf(
-                "OEBPS/nav.xhtml" to html("<nav>Contents</nav>").toByteArray(),
-                "OEBPS/c1.xhtml" to html("""<h1>One</h1><p>Text.</p><div><img src="p.png" alt="a picture"/></div>""").toByteArray(),
+                "OEBPS/nav.xhtml" to noise,
+                "OEBPS/c1.xhtml" to first,
                 "OEBPS/Text/ch 2.xhtml" to second,
                 "OEBPS/p.png" to picture("P"),
                 "OEBPS/f.otf" to Random(1).nextBytes(100),
@@ -70,8 +75,7 @@ class EpubParserProtectedTest {
 
     @Test
     fun `an encrypted chapter refuses the book and leaves no file`() = runTest {
-        val noise = Random(7).nextBytes(20_000)
-        assertEquals(refused, outcome(encryption(encrypted("OEBPS/c1.xhtml"), encrypted("OEBPS/Text/ch 2.xhtml")), noise))
+        assertEquals(refused, outcome(encryption(encrypted("OEBPS/c1.xhtml"), encrypted("OEBPS/Text/ch 2.xhtml")), noise, noise))
         val left = listOf(File(context.filesDir, "covers"), File(context.filesDir, "images"), context.cacheDir)
             .flatMap { it.list().orEmpty().toList() }
         assertEquals(emptyList<String>(), left)
@@ -79,15 +83,41 @@ class EpubParserProtectedTest {
 
     @Test
     fun `one encrypted chapter is enough, its name percent-encoded or not`() = runTest {
-        assertEquals(refused, outcome(encryption(encrypted("OEBPS/Text/ch 2.xhtml"))))
-        assertEquals(refused, outcome(encryption(encrypted("OEBPS/Text/ch%202.xhtml"))))
+        assertEquals(refused, outcome(encryption(encrypted("OEBPS/Text/ch 2.xhtml")), second = noise))
+        assertEquals(refused, outcome(encryption(encrypted("OEBPS/Text/ch%202.xhtml")), second = noise))
+        assertEquals(refused, outcome(encryption(encrypted("OEBPS/Text/ch+2.xhtml")), second = noise))
+    }
+
+    @Test
+    fun `ciphertext that begins like markup is refused`() = runTest {
+        assertEquals(refused, outcome(encryption(encrypted("OEBPS/c1.xhtml")), first = "<".toByteArray() + noise))
+    }
+
+    @Test
+    fun `a book whose protection was removed opens though its list stayed`() = runTest {
+        val list = encryption(encrypted("OEBPS/c1.xhtml"), encrypted("OEBPS/Text/ch 2.xhtml"))
+        assertEquals(opened, outcome(list))
+        val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+        assertEquals(opened, outcome(list, first = bom + one, second = "\n <!-- note -->\n".toByteArray() + two))
+        assertEquals(opened, outcome(list, second = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + String(two).toByteArray(Charsets.UTF_16LE)))
+    }
+
+    @Test
+    fun `one listed chapter that cannot be read refuses the book though another can`() = runTest {
+        val list = encryption(encrypted("OEBPS/c1.xhtml"), encrypted("OEBPS/Text/ch 2.xhtml"))
+        assertEquals(refused, outcome(list, second = noise))
+    }
+
+    @Test
+    fun `an unreadable chapter that is not listed does not count`() = runTest {
+        assertEquals("opened: [One]", outcome(encryption(encrypted("OEBPS/c1.xhtml")), second = noise))
     }
 
     @Test
     fun `an entry without a method or with another prefix counts`() = runTest {
-        assertEquals(refused, outcome(encryption(encrypted("OEBPS/c1.xhtml", algorithm = null))))
-        assertEquals(refused, outcome(encryption(encrypted("OEBPS/c1.xhtml")).toString(Charsets.UTF_8).replace("enc:", "").toByteArray()))
-        assertEquals(refused, outcome(encryption(encrypted("OEBPS/c1.xhtml")), xmlName = "meta-inf/Encryption.xml"))
+        assertEquals(refused, outcome(encryption(encrypted("OEBPS/c1.xhtml", algorithm = null)), noise))
+        assertEquals(refused, outcome(encryption(encrypted("OEBPS/c1.xhtml")).toString(Charsets.UTF_8).replace("enc:", "").toByteArray(), noise))
+        assertEquals(refused, outcome(encryption(encrypted("OEBPS/c1.xhtml")), noise, xmlName = "meta-inf/Encryption.xml"))
     }
 
     @Test
@@ -99,15 +129,15 @@ class EpubParserProtectedTest {
 
     @Test
     fun `font obfuscation named for a chapter is not protection`() = runTest {
-        assertEquals(opened, outcome(encryption(encrypted("OEBPS/c1.xhtml", "http://www.idpf.org/2008/embedding"))))
-        assertEquals(opened, outcome(encryption(encrypted("OEBPS/c1.xhtml", "http://ns.adobe.com/pdf/enc#RC"))))
+        assertEquals("opened: [Two]", outcome(encryption(encrypted("OEBPS/c1.xhtml", "http://www.idpf.org/2008/embedding")), noise))
+        assertEquals("opened: [Two]", outcome(encryption(encrypted("OEBPS/c1.xhtml", "http://ns.adobe.com/pdf/enc#RC")), noise))
     }
 
     @Test
     fun `the method that counts is the file's own, not its key's`() = runTest {
         val key = """<KeyInfo><enc:EncryptedKey><enc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-1_5"/><enc:CipherData><enc:CipherReference URI="OEBPS/c1.xhtml"/></enc:CipherData></enc:EncryptedKey></KeyInfo>"""
         val data = """<enc:EncryptedData>$key<enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><enc:CipherData><enc:CipherReference URI="OEBPS/f.otf"/></enc:CipherData></enc:EncryptedData>"""
-        assertEquals(opened, outcome(encryption(data)))
+        assertEquals("opened: [Two]", outcome(encryption(data), noise))
     }
 
     @Test
