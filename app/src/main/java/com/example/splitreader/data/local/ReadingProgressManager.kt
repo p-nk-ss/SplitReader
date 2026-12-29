@@ -2,6 +2,8 @@ package com.example.splitreader.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.splitreader.domain.model.BookLayout
+import com.example.splitreader.domain.model.CarriedPlace
 import com.example.splitreader.domain.model.Language
 import com.example.splitreader.domain.model.OrientationLock
 import com.example.splitreader.domain.model.ReadingAppearance
@@ -16,6 +18,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -105,10 +108,27 @@ class ReadingProgressManager @Inject constructor(
 
     // The chapter deliberately keeps the legacy "last_chapter_" key: its meaning never changed, so
     // Home shows chapter progress for books that have not been reopened (migrated) yet.
+    // Every place written is in today's numbers and says so in the same write: an unmarked one is
+    // always as versionCode 32 left it.
     private fun SharedPreferences.Editor.putPosition(bookUri: String, p: ReadingPosition) =
-        putInt("last_chapter_$bookUri", p.chapter)
+        putInt("place_layout_$bookUri", BookLayout.TODAY)
+            .putInt("last_chapter_$bookUri", p.chapter)
             .putInt("last_paragraph_$bookUri", p.paragraph)
             .putInt("last_paragraph_offset_$bookUri", p.offset)
+
+    override fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace) {
+        if (prefs.getInt("place_layout_$bookUri", BookLayout.V32) >= BookLayout.TODAY) return
+        val edit = prefs.edit().putInt("place_layout_$bookUri", BookLayout.TODAY)
+        if (prefs.contains("last_chapter_$bookUri")) {
+            val then = getReadingPosition(bookUri)
+            val now = convert(then)
+            if (now.position != then) edit.putPosition(bookUri, now.position)
+            if (now.position != then || prefs.contains("progress_$bookUri")) edit.putFloat("progress_$bookUri", now.progress)
+        }
+        // Not written: this process goes on with the new place, which a later write may still save
+        // together with its mark; after a restart without one the old place is there, unmarked.
+        if (!edit.commit()) throw IOException("The place in a book could not be written")
+    }
 
     override fun isReadingPositionMigrated(bookUri: String): Boolean =
         prefs.getBoolean("position_v2_$bookUri", false)
@@ -256,7 +276,7 @@ class ReadingProgressManager @Inject constructor(
 
     private companion object {
         val PER_BOOK_KEY_PREFIXES = listOf(
-            "last_chapter_", "last_paragraph_", "last_paragraph_offset_", "position_v2_",
+            "place_layout_", "last_chapter_", "last_paragraph_", "last_paragraph_offset_", "position_v2_",
             "progress_", "last_excerpt_", "finished_", "source_language_",
         )
     }

@@ -1,5 +1,7 @@
 package com.example.splitreader.fakes
 
+import com.example.splitreader.domain.model.BookLayout
+import com.example.splitreader.domain.model.CarriedPlace
 import com.example.splitreader.domain.model.Language
 import com.example.splitreader.domain.model.ReadingAppearance
 import com.example.splitreader.domain.model.ReadingPosition
@@ -27,6 +29,21 @@ internal class FakeReadingPreferences(
     val forgotten = mutableListOf<String>()
     override fun saveReadingPosition(bookUri: String, position: ReadingPosition) {
         positions[bookUri] = position
+        layouts[bookUri] = BookLayout.TODAY
+    }
+
+    /** In whose numbers each place is; a test that seeds [positions] alone seeds one of versionCode 32. */
+    val layouts = mutableMapOf<String, Int>()
+    /** Thrown by [carryPlaceOver] before it changes anything. */
+    var failCarry: Throwable? = null
+    override fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace) {
+        failCarry?.let { throw it }
+        if ((layouts[bookUri] ?: BookLayout.V32) >= BookLayout.TODAY) return
+        positions[bookUri]?.let(convert)?.let {
+            positions[bookUri] = it.position
+            progress[bookUri] = it.progress
+        }
+        layouts[bookUri] = BookLayout.TODAY
     }
     override fun getReadingPosition(bookUri: String) = positions[bookUri] ?: ReadingPosition.START
     override fun saveExcerpt(bookUri: String, text: String) {
@@ -45,12 +62,12 @@ internal class FakeReadingPreferences(
         log?.add("prefs forget $bookUri"); bookThreads += Thread.currentThread().name
         forgotten += bookUri
         positions.remove(bookUri); excerpts.remove(bookUri); progress.remove(bookUri)
-        finished.remove(bookUri); sourceLanguages.remove(bookUri)
+        finished.remove(bookUri); layouts.remove(bookUri); sourceLanguages.remove(bookUri)
     }
     override fun copyBook(from: String, to: String) {
         log?.add("prefs copy $from $to"); bookThreads += Thread.currentThread().name
         fun <V> MutableMap<String, V>.copy() { val v = get(from); if (v != null) put(to, v) else remove(to) }
-        positions.copy(); excerpts.copy(); progress.copy(); sourceLanguages.copy()
+        positions.copy(); excerpts.copy(); progress.copy(); sourceLanguages.copy(); layouts.copy()
         if (from in finished) finished += to else finished -= to
     }
     /** A stored choice the app no longer has (e.g. "LIBRE_TRANSLATE"); [getTranslatorProvider] is then null. */

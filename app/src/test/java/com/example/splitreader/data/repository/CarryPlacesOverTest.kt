@@ -1,0 +1,516 @@
+package com.example.splitreader.data.repository
+
+import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.splitreader.data.local.AppDatabase
+import com.example.splitreader.data.local.BookEntity
+import com.example.splitreader.data.local.BookmarkEntity
+import com.example.splitreader.data.local.NoteEntity
+import com.example.splitreader.data.local.ReadingProgressManager
+import com.example.splitreader.data.local.SavedWordEntity
+import com.example.splitreader.domain.model.Book
+import com.example.splitreader.domain.model.BookLayout
+import com.example.splitreader.domain.model.CarriedMark
+import com.example.splitreader.domain.model.CarriedPlace
+import com.example.splitreader.domain.model.EarlierLayout
+import com.example.splitreader.domain.model.ReadingPosition
+import com.example.splitreader.domain.repository.BookLibraryRepository
+import com.example.splitreader.domain.repository.ReadingPreferences
+import com.example.splitreader.domain.usecase.AddBookToLibraryUseCase
+import com.example.splitreader.domain.usecase.CarryPlacesOverUseCase
+import com.example.splitreader.domain.usecase.DeleteBookUseCase
+import com.example.splitreader.domain.usecase.SameBook
+import com.example.splitreader.fakes.FakeBookContentKeys
+import com.example.splitreader.fakes.FakeBookFiles
+import com.example.splitreader.fakes.FakeCrashReporter
+import com.example.splitreader.fakes.FakeEntitlementRepository
+import com.example.splitreader.fakes.renumberedBook
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.IOException
+import java.util.Collections
+
+/**
+ * What a reader saved under versionCode 32 is carried over to today's paragraph numbers once: with
+ * the app killed, or a write failing, at any point; for removed books and books that come from another
+ * folder; and without touching what was saved in today's numbers.
+ *
+ * A real database file and real SharedPreferences, the two stores that share no transaction. The state
+ * of version 32 is written past the repositories: rows with `layoutVersion` 0, places without a mark.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class CarryPlacesOverTest {
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val dbName = "carry-over.db"
+    private lateinit var db: AppDatabase
+    private lateinit var library: BookLibraryRepositoryImpl
+    private val prefs: SharedPreferences = context.getSharedPreferences("reading_progress", Context.MODE_PRIVATE)
+    private lateinit var places: ReadingProgressManager
+    private val crash = FakeCrashReporter()
+    private val keys = FakeBookContentKeys()
+
+    private val uri = "content://media/document%3A1"
+    private val otherUri = "content://downloads/msf%3A1"
+    private val book = renumberedBook(uri)
+
+    @Before
+    fun setUp() {
+        prefs.edit().clear().commit()
+        context.getDatabasePath(dbName).delete()
+        start()
+    }
+
+    /** Starts the app: everything held in memory is new. */
+    private fun start() {
+        db = Room.databaseBuilder(context, AppDatabase::class.java, dbName).allowMainThreadQueries().build()
+        library = BookLibraryRepositoryImpl(db.bookDao())
+        places = ReadingProgressManager(context)
+    }
+
+    private fun restart() {
+        db.close()
+        start()
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+        context.getDatabasePath(dbName).delete()
+    }
+
+    private suspend fun open(
+        book: Book = this.book,
+        preferences: ReadingPreferences = places,
+        library: BookLibraryRepository = this.library,
+    ): Boolean = CarryPlacesOverUseCase(preferences, library, crash, Dispatchers.Unconfined)(book)
+
+    private fun adding() = AddBookToLibraryUseCase(
+        library, FakeEntitlementRepository(), SameBook(library, keys, places, FakeBookFiles(), Dispatchers.Unconfined),
+    )
+
+    private suspend fun oldRow(uri: String = this.uri, removedAt: Long? = null, contentKey: String? = null) = db.bookDao().insertNew(
+        BookEntity(uri, "T", "A", null, 0L, 4, removedAt = removedAt, contentKey = contentKey, layoutVersion = BookLayout.V32)
+    )
+
+    /** As versionCode 32 wrote them. */
+    private fun oldPlace(chapter: Int, paragraph: Int, offset: Int, progress: Float? = 0.5f, uri: String = this.uri) {
+        prefs.edit()
+            .putInt("last_chapter_$uri", chapter).putInt("last_paragraph_$uri", paragraph).putInt("last_paragraph_offset_$uri", offset)
+            .apply { if (progress != null) putFloat("progress_$uri", progress) }
+            .commit()
+    }
+
+    private suspend fun oldBookmarks(vararg at: Pair<Int, Int>, uri: String = this.uri) = at.forEachIndexed { i, (c, p) ->
+        db.bookmarkDao().insert(BookmarkEntity(bookUri = uri, chapterIndex = c, paragraphIndex = p, createdAt = 100L + i))
+    }
+
+    private suspend fun word(chapter: Int, paragraph: Int) = db.savedWordDao().insert(
+        SavedWordEntity(
+            word = "w", sourceLang = "en", targetLang = "ru", translation = "t", bookUri = uri, bookTitle = "T",
+            chapterIndex = chapter, paragraphIndex = paragraph, contextSnippet = "",
+        )
+    )
+
+    private suspend fun note(chapter: Int, paragraph: Int, updatedAt: Long = 1L, body: String = "$chapter-$paragraph") =
+        db.noteDao().upsert(NoteEntity(uri, chapter, paragraph, body, createdAt = 1L, updatedAt = updatedAt))
+
+    private suspend fun bookmarks(uri: String = this.uri) =
+        db.bookmarkDao().listForBook(uri).map { Triple(it.id, it.chapterIndex, it.paragraphIndex) }.sortedBy { it.first }
+
+    private fun rows(sql: String): List<String> = db.openHelper.readableDatabase.query(sql).use { c ->
+        buildList { while (c.moveToNext()) add((0 until c.columnCount).joinToString(",") { c.getString(it) ?: "null" }) }
+    }
+
+    private suspend fun layout(uri: String = this.uri) = db.bookDao().layoutVersionOf(uri)
+    private fun placeIsMarked(uri: String = this.uri) = prefs.contains("place_layout_$uri")
+
+    /** The place on "x" and bookmarks on "moved" and "y": see [renumberedBook]. */
+    private suspend fun readInVersion32(uri: String = this.uri) {
+        oldPlace(1, 3, 40, uri = uri)
+        oldBookmarks(1 to 1, 1 to 4, uri = uri)
+    }
+
+    private val placeNow = ReadingPosition(2, 1, 40)
+    private val bookmarksNow = listOf(Triple(1L, 2, 2), Triple(2L, 2, 3))
+
+    private suspend fun assertCarriedOver(uri: String = this.uri) {
+        assertEquals(placeNow, places.getReadingPosition(uri))
+        assertEquals(5f / 11, places.getProgress(uri)!!, 0.0001f)
+        assertTrue(placeIsMarked(uri))
+        assertEquals(bookmarksNow, bookmarks(uri))
+        assertEquals(BookLayout.TODAY, layout(uri))
+    }
+
+    // ── Once ─────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    fun `everything saved in a book is carried over at its first open and never again`() = runTest {
+        oldRow(); readInVersion32(); word(1, 4); note(0, 1)
+        places.saveExcerpt(uri, "x"); places.markFinished(uri)
+        oldRow("/b/other"); oldBookmarks(1 to 1, uri = "/b/other")
+
+        repeat(2) {
+            assertTrue(open())
+            assertCarriedOver()
+            assertEquals(listOf("2,3"), rows("SELECT chapterIndex, paragraphIndex FROM saved_words"))
+            assertEquals(listOf("1,2,0-1"), rows("SELECT chapterIndex, paragraphIndex, body FROM notes"))
+            assertEquals("x", places.getExcerpt(uri))
+            assertTrue(places.isFinished(uri))
+            restart()
+        }
+
+        assertEquals("another book is left alone", listOf(Triple(3L, 1, 1)), bookmarks("/b/other"))
+        assertEquals(BookLayout.V32, layout("/b/other"))
+        assertEquals(0, crash.recorded.size)
+    }
+
+    @Test
+    fun `two opens at once carry over once`() = runTest {
+        oldRow(); readInVersion32()
+        val carry = CarryPlacesOverUseCase(places, library, crash, Dispatchers.IO)
+
+        List(8) { async(Dispatchers.Default) { carry(book) } }.awaitAll()
+
+        assertCarriedOver()
+    }
+
+    @Test
+    fun `a book that is numbered as it was is only marked`() = runTest {
+        val same = book.copy(earlier = EarlierLayout.unchanged(book.chapters))
+        oldRow(); oldPlace(2, 4, 40, progress = null); oldBookmarks(2 to 1, 2 to 4)
+
+        open(same)
+
+        assertEquals(ReadingPosition(2, 4, 40), places.getReadingPosition(uri))
+        assertNull("a share that was never saved is not made up", places.getProgress(uri))
+        assertEquals(listOf(Triple(1L, 2, 1), Triple(2L, 2, 4)), bookmarks())
+        assertTrue(placeIsMarked())
+        assertEquals(BookLayout.TODAY, layout())
+    }
+
+    // ── A kill or a failure between the two stores ───────────────────────────────────────────
+
+    private inner class NoMarks(private val failure: Throwable) : BookLibraryRepository by library {
+        override suspend fun carryMarksOver(uri: String, convert: (Int, Int) -> CarriedMark) = throw failure
+    }
+
+    private inner class NoPlace(private val failure: Throwable) : ReadingPreferences by places {
+        override fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace) = throw failure
+    }
+
+    @Test
+    fun `killed after the place and before the bookmarks, the next open does the bookmarks alone`() = runTest {
+        oldRow(); readInVersion32()
+        places.carryPlaceOver(uri) { CarriedPlace(placeNow, 5f / 11) }
+        restart()
+        assertEquals(BookLayout.V32, layout())
+
+        open()
+
+        assertCarriedOver()
+    }
+
+    @Test
+    fun `killed after the bookmarks and before the place, the next open does the place alone`() = runTest {
+        oldRow(); readInVersion32()
+        open(preferences = NoPlace(IOException()))
+        restart()
+        assertFalse(placeIsMarked())
+        assertEquals(bookmarksNow, bookmarks())
+
+        open()
+
+        assertCarriedOver()
+    }
+
+    @Test
+    fun `when the bookmarks fail the place is carried over, and they are at the next open`() = runTest {
+        oldRow(); readInVersion32()
+
+        assertFalse(open(library = NoMarks(IOException("disk full"))))
+        assertEquals(placeNow, places.getReadingPosition(uri))
+        assertEquals(listOf("The bookmarks of a book were not carried over"), crash.recorded.map { it.second })
+
+        restart()
+        assertTrue(open())
+        assertCarriedOver()
+    }
+
+    @Test
+    fun `when the place fails the bookmarks are carried over, and it is at the next open`() = runTest {
+        oldRow(); readInVersion32()
+
+        assertTrue(open(preferences = NoPlace(IOException("disk full"))))
+        assertEquals(listOf("The place in a book was not carried over"), crash.recorded.map { it.second })
+        assertEquals("unmarked, as it was", ReadingPosition(1, 3, 40), places.getReadingPosition(uri))
+
+        restart()
+        open()
+        assertCarriedOver()
+    }
+
+    @Test
+    fun `a failure in the middle of the bookmarks, notes and words undoes them all`() = runTest {
+        oldRow(); readInVersion32(); note(0, 0); word(1, 4)
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail BEFORE UPDATE ON saved_words BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        )
+
+        assertFalse(open())
+        assertEquals(listOf(Triple(1L, 1, 1), Triple(2L, 1, 4)), bookmarks())
+        assertEquals(listOf("0,0"), rows("SELECT chapterIndex, paragraphIndex FROM notes"))
+        assertEquals(BookLayout.V32, layout())
+
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail")
+        assertTrue(open())
+        assertCarriedOver()
+        assertEquals(listOf("1,1"), rows("SELECT chapterIndex, paragraphIndex FROM notes"))
+        assertEquals(listOf("2,3"), rows("SELECT chapterIndex, paragraphIndex FROM saved_words"))
+    }
+
+    /** Preferences that cannot be written to disk: `commit()` says so and keeps them in memory only. */
+    private class FullDisk(context: Context) : ContextWrapper(context) {
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+            val real = super.getSharedPreferences(name, mode)
+            return object : SharedPreferences by real {
+                override fun edit(): SharedPreferences.Editor {
+                    val editor = real.edit()
+                    // The editor's own methods return the real one: this must be asked for commit() itself.
+                    return object : SharedPreferences.Editor by editor {
+                        override fun putInt(key: String, value: Int) = apply { editor.putInt(key, value) }
+                        override fun putFloat(key: String, value: Float) = apply { editor.putFloat(key, value) }
+                        override fun commit(): Boolean { editor.commit(); return false }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a place that did not reach the disk is reported, and holds while the app runs`() = runTest {
+        oldRow(); readInVersion32()
+
+        assertTrue(open(preferences = ReadingProgressManager(FullDisk(context))))
+
+        assertEquals(listOf("The place in a book was not carried over"), crash.recorded.map { it.second })
+        assertCarriedOver()
+    }
+
+    // ── Bookmarks, notes and words among themselves ──────────────────────────────────────────
+
+    @Test
+    fun `bookmarks that come to one paragraph become the oldest, the others keep their ids`() = runTest {
+        oldRow()
+        // "y" twice, the second copy bookmarked first; a chain (3 -> 1 -> 2) that overlaps itself.
+        oldBookmarks(1 to 5, 1 to 4, 1 to 3, 1 to 1, 0 to 0)
+
+        open()
+
+        assertEquals(listOf(Triple(1L, 2, 3), Triple(3L, 2, 1), Triple(4L, 2, 2), Triple(5L, 1, 1)), bookmarks())
+    }
+
+    @Test
+    fun `bookmarks the old book had no paragraph for are not taken for one another`() = runTest {
+        oldRow()
+        oldBookmarks(3 to 1, 3 to 8, 7 to 0, 3 to 9) // its file was a longer book then
+
+        open()
+
+        assertEquals(listOf(Triple(1L, 4, 1), Triple(2L, 4, 1), Triple(3L, 4, 0), Triple(4L, 4, 1)), bookmarks())
+    }
+
+    @Test
+    fun `notes that take each other's places all arrive, and of two that meet the later stays`() = runTest {
+        oldRow()
+        for (p in 0..3) note(1, p)
+        note(1, 4, updatedAt = 9L)
+        note(1, 5, updatedAt = 5L)
+
+        open()
+
+        assertEquals(
+            listOf("2,0,1-0", "2,1,1-3", "2,2,1-1", "2,3,1-4", "2,4,1-2"),
+            rows("SELECT chapterIndex, paragraphIndex, body FROM notes ORDER BY 1, 2"),
+        )
+    }
+
+    // ── Books without the one or the other ───────────────────────────────────────────────────
+
+    @Test
+    fun `a book new to the library is in today's numbers from the start`() = runTest {
+        adding().add(book)
+        assertEquals(BookLayout.TODAY, layout())
+        oldBookmarks(2 to 1) // made in this version before the reader has asked for the carrying over
+
+        open()
+
+        assertEquals(listOf(Triple(1L, 2, 1)), bookmarks())
+        assertEquals(ReadingPosition.START, places.getReadingPosition(uri))
+        assertTrue(placeIsMarked())
+    }
+
+    @Test
+    fun `a place without a row is carried over, and the book added later has nothing to carry`() = runTest {
+        oldPlace(1, 3, 40)
+        assertTrue(open())
+        assertEquals(placeNow, places.getReadingPosition(uri))
+
+        adding().add(book)
+        oldBookmarks(2 to 1)
+        open()
+
+        assertEquals(placeNow, places.getReadingPosition(uri))
+        assertEquals(listOf(Triple(1L, 2, 1)), bookmarks())
+    }
+
+    @Test
+    fun `a new row beside an old place, and an old row without a place, each go by their own mark`() = runTest {
+        oldPlace(1, 3, 40)
+        adding().add(book)
+        oldBookmarks(2 to 1)
+        oldRow("/b/unplaced"); oldBookmarks(1 to 1, uri = "/b/unplaced")
+
+        open()
+        open(renumberedBook("/b/unplaced"))
+
+        assertEquals(placeNow, places.getReadingPosition(uri))
+        assertEquals(listOf(Triple(1L, 2, 1)), bookmarks())
+        assertEquals(ReadingPosition.START, places.getReadingPosition("/b/unplaced"))
+        assertEquals(listOf(Triple(2L, 2, 2)), bookmarks("/b/unplaced"))
+    }
+
+    @Test
+    fun `a place written in this version is not taken for an old one`() = runTest {
+        oldPlace(1, 3, 40)
+        places.saveReadingPosition(uri, ReadingPosition(2, 4, 3)) // while the carrying over was failing
+
+        open()
+
+        assertEquals(ReadingPosition(2, 4, 3), places.getReadingPosition(uri))
+    }
+
+    @Test
+    fun `a reader who comes from before version 8 is at the start of the chapter they were in`() = runTest {
+        prefs.edit().putInt("last_chapter_$uri", 1).putInt("last_scroll_${uri}_1", 6).putInt("last_scroll_offset_${uri}_1", 40).commit()
+
+        open()
+
+        assertEquals(ReadingPosition(2, 0, 0), places.getReadingPosition(uri))
+    }
+
+    // ── Saving a book again, and Removed books ───────────────────────────────────────────────
+
+    @Test
+    fun `saving a book again changes neither its bookmarks' numbers nor their mark`() = runTest {
+        oldRow(); readInVersion32()
+        adding().add(book)
+        assertEquals("not carried over yet", BookLayout.V32, layout())
+
+        open()
+        adding().add(book)
+        assertEquals(BookLayout.TODAY, layout())
+        open()
+
+        assertCarriedOver()
+    }
+
+    @Test
+    fun `a book removed before the update and added again is carried over once`() = runTest {
+        oldRow(removedAt = 5L); readInVersion32()
+
+        repeat(2) {
+            adding().add(book)
+            open()
+            assertCarriedOver()
+            restart()
+        }
+    }
+
+    @Test
+    fun `a book removed and added again after it was carried over is left as it is`() = runTest {
+        oldRow(); readInVersion32()
+        open()
+        DeleteBookUseCase(library, places, FakeBookFiles()).delete(uri, alsoReadingData = false)
+        assertEquals(BookLayout.TODAY, layout())
+
+        adding().add(book)
+        open()
+
+        assertCarriedOver()
+    }
+
+    @Test
+    fun `a book deleted with its reading data starts anew`() = runTest {
+        oldRow(); readInVersion32()
+        DeleteBookUseCase(library, places, FakeBookFiles()).delete(uri, alsoReadingData = true)
+        assertFalse(placeIsMarked())
+
+        adding().add(book)
+        open()
+
+        assertEquals(ReadingPosition.START, places.getReadingPosition(uri))
+        assertEquals(BookLayout.TODAY, layout())
+    }
+
+    // ── What others see meanwhile ────────────────────────────────────────────────────────────
+
+    @Test
+    fun `whoever watches the bookmarks and notes sees none in the old numbers, then all in today's`() = runTest {
+        oldRow(); readInVersion32(); note(1, 1)
+        val seen = Collections.synchronizedList(mutableListOf<List<Pair<Int, Int>>>())
+        val watcher = launch(Dispatchers.Default) {
+            BookmarkRepositoryImpl(db.bookmarkDao()).observeForBook(uri).collect { list -> seen += list.map { it.chapterIndex to it.paragraphIndex } }
+        }
+        waitUntil { seen.isNotEmpty() }
+        assertEquals(emptyList<Any>(), NoteRepositoryImpl(db.noteDao()).observeForBook(uri).first())
+
+        open()
+        waitUntil { seen.last().isNotEmpty() }
+        watcher.cancel()
+
+        assertEquals(listOf(emptyList(), listOf(2 to 2, 2 to 3)), seen.distinct())
+        assertEquals(1, NoteRepositoryImpl(db.noteDao()).observeForBook(uri).first().size)
+    }
+
+    /** The Library reads the place when the books table changes, and only then. */
+    @Test
+    fun `the Library is told after the place has been carried over`() = runTest {
+        oldRow(); readInVersion32()
+        val seen = Collections.synchronizedList(mutableListOf<Pair<ReadingPosition, Float?>>())
+        val watcher = launch(Dispatchers.Default) {
+            library.getAllBooks().collect { seen += places.getReadingPosition(uri) to places.getProgress(uri) }
+        }
+        waitUntil { seen.isNotEmpty() }
+
+        open()
+        waitUntil { seen.size > 1 }
+        watcher.cancel()
+
+        assertEquals(listOf(ReadingPosition(1, 3, 40) to 0.5f, placeNow to 5f / 11), seen.distinct())
+    }
+
+    private suspend fun waitUntil(condition: () -> Boolean) = kotlinx.coroutines.withContext(Dispatchers.Default) {
+        withTimeout(10_000) { while (!condition()) kotlinx.coroutines.delay(10) }
+    }
+}

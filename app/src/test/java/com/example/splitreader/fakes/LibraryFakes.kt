@@ -5,6 +5,7 @@ import com.example.splitreader.domain.model.AuthResult
 import com.example.splitreader.domain.model.AuthState
 import com.example.splitreader.domain.model.AuthUser
 import com.example.splitreader.domain.model.Book
+import com.example.splitreader.domain.model.CarriedMark
 import com.example.splitreader.domain.model.LibraryBook
 import com.example.splitreader.domain.model.StoredBook
 import com.example.splitreader.domain.repository.AuthRepository
@@ -78,6 +79,14 @@ internal class FakeBookLibraryRepository(
         if (wasRemoved) { removed -= from; removed += to }
         contentKeys.remove(from)?.let { contentKeys[to] = it }
     }
+
+    /** The books [carryMarksOver] was called for; it fails with [failCarry]. This library has no bookmarks. */
+    val carried = java.util.Collections.synchronizedList(mutableListOf<String>())
+    var failCarry: Throwable? = null
+    override suspend fun carryMarksOver(uri: String, convert: (chapter: Int, paragraph: Int) -> CarriedMark) {
+        carried += uri
+        failCarry?.let { throw it }
+    }
 }
 
 /**
@@ -90,6 +99,7 @@ internal interface UriOnlyLibrary : BookLibraryRepository {
     override suspend fun withContent(contentKey: String): StoredBook? = null
     override suspend fun setContentKey(uri: String, contentKey: String) = Unit
     override suspend fun moveBook(from: String, to: String) = error("no Same book in this test")
+    override suspend fun carryMarksOver(uri: String, convert: (chapter: Int, paragraph: Int) -> CarriedMark) = Unit
 }
 
 /** Content keys by uri; a uri not in [keys] is a file that cannot be read (null). Counts the reads. */

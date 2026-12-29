@@ -3,15 +3,19 @@ package com.example.splitreader.presentation.reader
 import android.app.Application
 import com.example.splitreader.domain.model.Book
 import com.example.splitreader.domain.model.Chapter
+import com.example.splitreader.domain.model.EarlierChapter
+import com.example.splitreader.domain.model.EarlierLayout
+import com.example.splitreader.domain.model.EarlierParagraphs
 import com.example.splitreader.domain.model.Language
 import com.example.splitreader.domain.model.ReadingPosition
 import com.example.splitreader.domain.model.Resolution
 import com.example.splitreader.domain.model.TranslationProvider
 import com.example.splitreader.domain.model.TranslationState
-import com.example.splitreader.fakes.FakeLegacyReadingPositionStore
+import com.example.splitreader.fakes.FakeBookLibraryRepository
 import com.example.splitreader.fakes.FakeReadingPreferences
 import com.example.splitreader.fakes.FakeTranslationRepository
 import com.example.splitreader.fakes.FakeTranslatorSettings
+import java.io.IOException
 import java.util.Collections
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -37,7 +41,7 @@ private fun book(vararg sizes: Int) = Book(
 
 /**
  * A real ReaderViewModel over fakes: the wiring between the VM's user actions and the translation
- * engine, the reading position and the legacy migration. The engine runs on viewModelScope, which
+ * engine, the reading position and what was saved under versionCode 32. The engine runs on viewModelScope, which
  * the rule puts on the test dispatcher, so `advanceUntilIdle()` drives it to completion.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -50,10 +54,10 @@ class ReaderViewModelTest {
         book: Book,
         prefs: FakeReadingPreferences = FakeReadingPreferences(),
         repo: FakeTranslationRepository = FakeTranslationRepository(),
-        legacy: FakeLegacyReadingPositionStore = FakeLegacyReadingPositionStore(),
+        library: FakeBookLibraryRepository = FakeBookLibraryRepository(),
         settings: FakeTranslatorSettings = FakeTranslatorSettings(current = TranslationProvider.QUICK_TRANSLATE),
     ) = ReaderViewModelHarness(
-        book, prefs = prefs, repo = repo, legacy = legacy, settings = settings, ioDispatcher = main.dispatcher,
+        book, prefs = prefs, repo = repo, library = library, settings = settings, ioDispatcher = main.dispatcher,
     )
 
     /** Subscribes to uiState (it is WhileSubscribed), opens the book and waits for it. */
@@ -177,13 +181,81 @@ class ReaderViewModelTest {
         assertEquals("c1p1", h.prefs.excerpts[h.uri.toString()])
     }
 
+    // ── What was saved under versionCode 32 ─────────────────────────────────────────────────────
+
+    /** Two chapters; version 32 had the second one's last paragraph, a quote, before the rest. */
+    private fun quoteMoved(): Book {
+        val book = book(4, 4)
+        return book.copy(
+            earlier = EarlierLayout(
+                listOf(
+                    EarlierChapter(0, EarlierParagraphs(4)),
+                    EarlierChapter(1, EarlierParagraphs.of(intArrayOf(3, 0, 1, 2), quotes = 1, opening = 0)),
+                )
+            )
+        )
+    }
+
     @Test
-    fun `a migration failure still opens the book and is reported`() = runTest(main.dispatcher) {
-        val h = harness(book(3), legacy = FakeLegacyReadingPositionStore(throwOnCheck = true))
+    fun `a place saved under version 32 is where the reader opens the book, and is not moved again`() = runTest(main.dispatcher) {
+        val h = harness(quoteMoved())
+        val uri = h.uri.toString()
+        h.prefs.positions[uri] = ReadingPosition(1, 3, 37) // its number then; "c1p2" today
+        h.prefs.progress[uri] = 0.875f
+
+        val loaded = open(h)
+
+        assertEquals(ReadingPosition(1, 2, 37), loaded.position)
+        assertEquals(ReaderJump(ReadingPosition(1, 2, 37)), loaded.pendingJump)
+        assertEquals(ReadingPosition(1, 2, 37), h.prefs.positions[uri])
+        assertEquals(0.75f, h.prefs.progress.getValue(uri), 0.0001f)
+        assertEquals(listOf(uri), h.library.carried)
+
+        val again = ReaderViewModelHarness(quoteMoved(), prefs = h.prefs, ioDispatcher = main.dispatcher)
+        assertEquals(uri, again.uri.toString())
+        assertEquals(ReadingPosition(1, 2, 37), open(again).position)
+    }
+
+    @Test
+    fun `a place that could not be carried over is reported and the book opens`() = runTest(main.dispatcher) {
+        val prefs = FakeReadingPreferences().apply { failCarry = IOException("boom") }
+        val h = harness(book(3), prefs = prefs)
         open(h)
 
-        assertEquals(1, h.crash.recorded.size)
-        assertEquals("Legacy reading-position migration failed", h.crash.recorded.single().second)
+        assertEquals(listOf("The place in a book was not carried over"), h.crash.recorded.map { it.second })
+        assertEquals("the bookmarks do not wait for the place", listOf(h.uri.toString()), h.library.carried)
+        h.vm.toggleBookmarkAtCurrentPosition()
+        advanceUntilIdle()
+        assertEquals("nor does a new bookmark", 1, h.bookmarks.bookmarks.value.size)
+    }
+
+    /** A number of today written among old ones would be carried over with them at the next open. */
+    @Test
+    fun `no bookmark or word is written into a book whose old ones could not be carried over`() = runTest(main.dispatcher) {
+        val library = FakeBookLibraryRepository().apply { failCarry = IOException("disk full") }
+        val h = harness(book(3), library = library)
+        h.prefs.positions[h.uri.toString()] = ReadingPosition(0, 1, 0)
+        assertEquals("the place does not wait for the bookmarks", ReadingPosition(0, 1, 0), open(h).position)
+        fun saveWord() {
+            h.vm.selectWord("c0p1", 0, 1, 0, 4)
+            advanceUntilIdle()
+            h.vm.saveWord("c0p1", 0, 1)
+            advanceUntilIdle()
+        }
+
+        h.vm.toggleBookmarkAtCurrentPosition()
+        saveWord()
+        assertEquals(0, h.bookmarks.bookmarks.value.size)
+        assertEquals(0, h.savedWords.words.value.size)
+        assertEquals("each write tried again first", 3, h.library.carried.size)
+        assertEquals(3, h.crash.recorded.size)
+
+        library.failCarry = null
+        h.vm.toggleBookmarkAtCurrentPosition()
+        saveWord()
+        assertEquals(1, h.bookmarks.bookmarks.value.size)
+        assertEquals(1, h.savedWords.words.value.size)
+        assertEquals("once done it is not asked for again", 4, h.library.carried.size)
     }
 
     /**
