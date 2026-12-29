@@ -32,6 +32,7 @@ point).
 | `image-chapter.epub` | 2167 | `393ac1c05468bbade55db1c90f9eff539324157854b66643059b73cf9039cc1d` | Image Chapter Book | (ch1 is image-only) ch2: "The old mill still stood…" | F-IMGCH/F-IMGFILES (J-LIB-04, J-RDR-08/13) |
 | `pictures-only.epub` | 1703 | `c8fc529e3c7f5bdc7853be85445577ad9e9c3bae88cb3f5621e910dbcef8c321` | Pictures Only | (no text; two images, no `dc:language`) | F-PICS/F-IMGONLY (J-LIB-04, J-RDR-08, J-TRN-10) |
 | `plus-in-path.epub` | 2074 | `036ed635496abe60c2c10227634e830bf480be2b5998695cfc20e505b698f9fd` | A Plus in the Path | "The old mill still stood…"; the plate `red+plate.png` and the cover `blue+cover.png` must both show | parser golden only |
+| `spine-hrefs.epub` | 3924 | `f12ab6207c3942f2b72525d758ad1126faff56880dbf840c387dfb64ca8de95b` | Roundabout Ways | "As Written: The old mill still stood…"; six chapters, five of them behind an encoded, `../`, other-case or fragment href | parser golden only |
 | `no-description.epub` | 2560 | `c510d2c9ed95ccee1403e2ad5f505dc0c6fd053c3a21aa647281b7830e27d987` | No Description Here | "The old mill still stood at the bend of the river…" | F-NODESC (J-LIB-01, J-LIB-08) |
 | `tiny.epub` | 1578 | `5a4844c2350426897edf58092a7501bcf637e729a26f0ca2d683cd0569bc3a91` | Tiny Book | "A very short first line." (24 chars) | F-TINY (J-LIB-04, J-LIB-08) |
 | `english-with-french.epub` | 2734 | `aa89e5bea460fcaed41a3da51e8994bae7072a575323a9fe0e8ca493f453bc9d` | An English Novel | "The old mill still stood at the bend of the river…" | F-FOREIGN (J-LIB-10) |

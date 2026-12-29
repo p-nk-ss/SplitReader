@@ -1,0 +1,70 @@
+{
+  "file": "spine-hrefs.epub",
+  "fails": false,
+  "title": "Roundabout Ways",
+  "author": "Test Author",
+  "synopsis": "As Written: The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "As Written",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "As Written: The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Part Two",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Part Two: Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar."
+      ],
+      "images": [
+        {
+          "anchorParagraph": 1,
+          "sha256": "5a5dafc3d9e591bf15ba8d039d32f4d455efc964cf9f405bedbec9c7d04208ca"
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "title": "Encoded Letters",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Encoded Letters: Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all."
+      ],
+      "images": []
+    },
+    {
+      "index": 3,
+      "title": "Another Case",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Another Case: The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream."
+      ],
+      "images": []
+    },
+    {
+      "index": 4,
+      "title": "The Last One",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The Last One: Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all."
+      ],
+      "images": []
+    },
+    {
+      "index": 5,
+      "title": "Read Where It Is Written",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Read Where It Is Written: Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar."
+      ],
+      "images": []
+    }
+  ]
+}

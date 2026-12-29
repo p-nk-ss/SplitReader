@@ -66,4 +66,142 @@ class EpubParserPathsTest {
         assertNotNull("no cover", book.coverPath)
         assertEquals("RED", TestEpub.content(book.coverPath!!))
     }
+
+    // ── Spine hrefs ──
+
+    private fun chapter(title: String, extra: String = "") = html("<h1>$title</h1><p>Text of $title.</p>$extra").toByteArray()
+
+    private fun titles(book: Book) = book.chapters.map { it.title }
+
+    /** "One" and "Three" stand where their hrefs say; "Two", between them, is stored as [entry] and named by [href]. */
+    private suspend fun titles(entry: String, href: String, opfPath: String = "OEBPS/content.opf"): List<String> {
+        val dir = opfPath.substringBeforeLast('/')
+        return titles(parse(TestEpub.write(
+            tmp.root,
+            listOf("$dir/c1.xhtml" to chapter("One"), entry to chapter("Two"), "$dir/c3.xhtml" to chapter("Three")),
+            manifest = doc("c1", "c1.xhtml") + doc("c2", href) + doc("c3", "c3.xhtml"),
+            spine = listOf("c1", "c2", "c3"),
+            opfPath = opfPath,
+        )))
+    }
+
+    private val all = listOf("One", "Two", "Three")
+
+    @Test
+    fun `a spine href written as the entry's name is read`() = runTest {
+        assertEquals(all, titles("OEBPS/Text/ch2.xhtml", "Text/ch2.xhtml"))
+        assertEquals(all, titles("OEBPS/Text/ch 2.xhtml", "Text/ch 2.xhtml"))
+    }
+
+    @Test
+    fun `a percent-encoded space in a spine href`() = runTest {
+        assertEquals(all, titles("OEBPS/Text/ch 2.xhtml", "Text/ch%202.xhtml"))
+    }
+
+    @Test
+    fun `a percent-encoded Cyrillic spine href`() = runTest {
+        assertEquals(all, titles("OEBPS/\u0413\u043b\u0430\u0432\u0430.xhtml", "%D0%93%D0%BB%D0%B0%D0%B2%D0%B0.xhtml"))
+    }
+
+    @Test
+    fun `a spine href with an encoded character and a plus`() = runTest {
+        assertEquals(all, titles("OEBPS/a+b c.xhtml", "a+b%20c.xhtml"))
+    }
+
+    @Test
+    fun `a spine href out of the package's folder`() = runTest {
+        assertEquals(all, titles("OEBPS/Text/ch2.xhtml", "../Text/ch2.xhtml", opfPath = "OEBPS/package/content.opf"))
+    }
+
+    @Test
+    fun `a spine href that starts with a dot`() = runTest {
+        assertEquals(all, titles("OEBPS/ch2.xhtml", "./ch2.xhtml"))
+    }
+
+    @Test
+    fun `a spine href in another case`() = runTest {
+        assertEquals(all, titles("OEBPS/Text/Ch2.xhtml", "text/ch2.xhtml"))
+    }
+
+    @Test
+    fun `a spine href with a fragment`() = runTest {
+        assertEquals(all, titles("OEBPS/ch2.xhtml", "ch2.xhtml#start"))
+    }
+
+    /** The hrefs of [spine] over the archive's [files] (path under OEBPS to title). */
+    private suspend fun read(files: List<Pair<String, String>>, spine: List<String>, nav: String = ""): List<String> =
+        titles(parse(TestEpub.write(
+            tmp.root,
+            files.map { (name, title) -> "OEBPS/$name" to chapter(title) },
+            manifest = nav + spine.withIndex().joinToString("") { (i, href) -> doc("c$i", href) },
+            spine = spine.indices.map { "c$it" } + (if (nav.isEmpty()) emptyList() else listOf("nav")),
+        )))
+
+    @Test
+    fun `the name as written goes before the decoded one, the decoded one before another case`() = runTest {
+        val files = listOf("A 1.xhtml" to "upper", "a 1.xhtml" to "decoded", "a%201.xhtml" to "as written")
+        assertEquals(listOf("as written"), read(files, listOf("a%201.xhtml")))
+        assertEquals(listOf("decoded"), read(files.dropLast(1), listOf("a%201.xhtml")))
+    }
+
+    @Test
+    fun `a file two spine items now lead to is read once, at the first of them`() = runTest {
+        val files = listOf("a.xhtml" to "A", "b.xhtml" to "B")
+        assertEquals(listOf("A", "B"), read(files, listOf("a.xhtml#one", "b.xhtml", "a.xhtml#two")))
+    }
+
+    @Test
+    fun `a file read today keeps its place and is not read again through another href`() = runTest {
+        val files = listOf("a.xhtml" to "A", "b.xhtml" to "B")
+        assertEquals("the file comes later in the spine", listOf("B", "A"), read(files, listOf("./a.xhtml", "b.xhtml", "a.xhtml")))
+        assertEquals("the file comes earlier in the spine", listOf("A", "B"), read(files, listOf("a.xhtml", "b.xhtml", "a.xhtml#end", "A.XHTML")))
+    }
+
+    @Test
+    fun `a file the spine names twice as it is written is read twice, as before`() = runTest {
+        assertEquals(listOf("A", "B", "A"), read(listOf("a.xhtml" to "A", "b.xhtml" to "B"), listOf("a.xhtml", "b.xhtml", "a.xhtml")))
+    }
+
+    @Test
+    fun `the navigation document does not become a chapter through another href`() = runTest {
+        val files = listOf("nav.xhtml" to "Contents", "a.xhtml" to "A")
+        val nav = doc("nav", "nav.xhtml", "properties=\"nav\"")
+        assertEquals(listOf("A"), read(files, listOf("nav.xhtml#toc", "a.xhtml"), nav))
+        assertEquals("its own href is resolved too", listOf("A"), read(files, listOf("nav.xhtml#toc", "a.xhtml"), doc("nav", "./nav.xhtml", "properties=\"nav\"")))
+    }
+
+    @Test
+    fun `a found chapter's pictures are looked up from the folder its file is in`() = runTest {
+        val img = """<div><img src="p.png" alt="a picture"/></div>"""
+        val book = parse(TestEpub.write(
+            tmp.root,
+            listOf(
+                // The same name elsewhere, first in the archive: what a lookup by name alone would show.
+                "OEBPS/Other/p.png" to picture("WRONG"),
+                "OEBPS/My Text/p.png" to picture("RIGHT"),
+                "OEBPS/My Text/ch1.xhtml" to chapter("One", img),
+            ),
+            manifest = doc("c1", "../My%20Text/ch1.xhtml"), spine = listOf("c1"), opfPath = "OEBPS/package/content.opf",
+        ))
+        assertEquals("RIGHT", TestEpub.content(book.chapters.single().images.single().path))
+    }
+
+    @Test
+    fun `a found cover page does not repeat the library cover in chapter 1`() = runTest {
+        // The manifest is in lower case throughout; the page names the picture as the archive does.
+        val book = parse(TestEpub.write(
+            tmp.root,
+            listOf(
+                "OEBPS/Text/Cover.xhtml" to html("""<div><img src="../Images/Cover.png" alt="Cover"/></div>""").toByteArray(),
+                "OEBPS/Images/Cover.png" to picture("COVER"),
+                "OEBPS/Text/ch1.xhtml" to chapter("One"),
+            ),
+            manifest = doc("cover", "text/cover.xhtml") + doc("c1", "Text/ch1.xhtml") +
+                """<item id="i" href="images/cover.png" media-type="image/png" properties="cover-image"/>""",
+            spine = listOf("cover", "c1"),
+        ))
+        assertEquals("COVER", TestEpub.content(book.coverPath!!))
+        assertEquals(listOf("One"), titles(book))
+        assertEquals(emptyList<String>(), book.chapters[0].images.map { TestEpub.content(it.path) })
+    }
 }

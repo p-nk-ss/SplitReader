@@ -146,14 +146,10 @@ class EpubParser @Inject constructor(
         val stagedPictures = HashMap<File, String?>()
         val markupFiles = HashMap<File, Boolean>()
 
-        opf.spineIds.filter { id -> id !in opf.navItemIds }.forEach { id ->
+        spineDocs(opf, opfDir, entryMap.keys).forEach { spineDoc ->
             coroutineContext.ensureActive()
-            val href = opf.manifestMap[id] ?: return@forEach
-            val fullPath = "$opfDir$href"
-            val htmlContent = entryMap[fullPath] ?: entryMap[href] ?: return@forEach
-            val result = HtmlChapterExtractor.parse(htmlContent)
-            // The XHTML file's directory is the base for relative image src URLs.
-            val contentDir = fullPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+            val result = HtmlChapterExtractor.parse(entryMap.getValue(spineDoc.entry))
+            val contentDir = spineDoc.contentDir
             fun key(ref: HtmlChapterExtractor.ImageRef) = normalizePath(contentDir + decodeSrc(ref.src))
             fun save(ref: HtmlChapterExtractor.ImageRef): String? {
                 val file = resolveImage(ref.src, contentDir, imageMap) ?: return null
@@ -169,7 +165,10 @@ class EpubParser @Inject constructor(
             }
 
             if (result.isImageOnly) {
-                result.imageRefs.filter { key(it) != coverKey }.mapNotNullTo(pendingImages) { save(it) }
+                // A page found only by the resolved href may spell the cover's path unlike the manifest does.
+                fun isCover(ref: HtmlChapterExtractor.ImageRef) = key(ref) == coverKey ||
+                    (!spineDoc.asWritten && coverSource != null && resolveImage(ref.src, contentDir, imageMap) == coverSource)
+                result.imageRefs.filterNot(::isCover).mapNotNullTo(pendingImages) { save(it) }
                 return@forEach
             }
 
@@ -251,6 +250,47 @@ class EpubParser @Inject constructor(
             ?: doc.selectFirst("item[id=cover], item[id=cover-image]")?.attr("href")
 
         return OpfData(title, author, spineIds, manifestMap, coverHref, navItemIds, description)
+    }
+
+    /** One text file of the spine, to be read as a chapter or an image page. */
+    private class SpineDoc(
+        /** Its name in the archive. */
+        val entry: String,
+        /** The base for its relative picture `src`s: "" or a path ending in "/". */
+        val contentDir: String,
+        /** The manifest names the file exactly as the archive does. */
+        val asWritten: Boolean,
+    )
+
+    /**
+     * The files of the spine in reading order, without the navigation document. An href is looked up
+     * as it is written (under the package's folder, then from the archive's root) and only when that
+     * finds nothing as a path: percent-decoded, without its fragment, `./` and `../` resolved -- by
+     * exact name, then in any case.
+     *
+     * Chapter indices are saved, so a file found only the second way must not disturb a book that
+     * reads whole: it is left out when the spine names it as written anywhere (it is read there),
+     * when another such href already led to it, or when it is the navigation document.
+     */
+    private fun spineDocs(opf: OpfData, opfDir: String, entries: Set<String>): List<SpineDoc> {
+        fun asWritten(href: String): String? = "$opfDir$href".takeIf { it in entries } ?: href.takeIf { it in entries }
+        fun resolved(href: String): String? {
+            val key = normalizePath(opfDir + decodeSrc(href))
+            return key.takeIf { it in entries } ?: entries.firstOrNull { it.equals(key, ignoreCase = true) }
+        }
+        fun dirOf(path: String) = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+
+        val hrefs = opf.spineIds.filter { it !in opf.navItemIds }.mapNotNull { opf.manifestMap[it] }
+        val taken = hrefs.mapNotNullTo(HashSet()) { asWritten(it) }
+        opf.navItemIds.mapNotNullTo(taken) { id -> opf.manifestMap[id]?.let { asWritten(it) ?: resolved(it) } }
+        return hrefs.mapNotNull { href ->
+            val written = asWritten(href)
+            if (written != null) {
+                SpineDoc(written, dirOf("$opfDir$href"), asWritten = true)
+            } else {
+                resolved(href)?.takeIf { taken.add(it) }?.let { SpineDoc(it, dirOf(it), asWritten = false) }
+            }
+        }
     }
 
     /**

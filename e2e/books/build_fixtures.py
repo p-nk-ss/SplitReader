@@ -680,6 +680,59 @@ def build_plus_in_path(out_dir: str) -> str:
     return name
 
 
+def build_spine_hrefs(out_dir: str) -> str:
+    """F-HREFS: manifest hrefs that are not the archive's names letter for letter: percent-encoded,
+    `../`, another case, a fragment. Six chapters: "As Written" and the five the hrefs lead to. The
+    second item for `Part Two.xhtml` and the one for the nav document add none, `here.xhtml` stays where
+    the spine names it as written (last), and the found chapter's `../Pictures/plate.png` is the red one, not the blue one of the same name that comes
+    first in the archive."""
+    name = "spine-hrefs.epub"
+
+    def body(title: str, n: int, extra: str = "") -> bytes:
+        return chapter_html(title, [f"{title}: {RIVER_PARAGRAPHS[n]}"], extra_body=extra).encode("utf-8")
+
+    hrefs = [
+        ("as-written", "as-written.xhtml"),
+        ("encoded", "../Text/Part%20Two.xhtml"),
+        ("cyrillic", "../Text/%D0%93%D0%BB%D0%B0%D0%B2%D0%B0.xhtml"),
+        ("other-case", "../text/OTHER+case.xhtml"),
+        ("fragment", "here.xhtml#start"),
+        ("again", "../Text/Part%20Two.xhtml#second-half"),
+        ("nav-again", "nav.xhtml#toc"),
+        ("last", "./Last%20One.xhtml"),
+        ("late-as-written", "here.xhtml"),
+    ]
+    the_opf = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+        '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        '<dc:identifier id="id">mirrolit-e2e-spine-hrefs</dc:identifier>'
+        '<dc:title>Roundabout Ways</dc:title><dc:creator>Test Author</dc:creator>'
+        '<dc:language>en</dc:language></metadata><manifest>'
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+        + "".join(f'<item id="{i}" href="{h}" media-type="application/xhtml+xml"/>' for i, h in hrefs)
+        + "</manifest><spine>" + "".join(f'<itemref idref="{i}"/>' for i, _ in hrefs) + "</spine></package>"
+    )
+    container = CONTAINER_XML.replace("OEBPS/content.opf", "OEBPS/package/content.opf")
+    plate = '<div><img src="../Pictures/plate.png" alt="the plate"/></div>'
+    deflated, stored = zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED
+    write_zip(os.path.join(out_dir, name), [
+        ("mimetype", b"application/epub+zip", stored),
+        ("META-INF/container.xml", container.encode("utf-8"), deflated),
+        ("OEBPS/package/content.opf", the_opf.encode("utf-8"), deflated),
+        ("OEBPS/package/nav.xhtml", nav_xhtml([("here", "Here")]).replace("<ol>", "<h1>Contents</h1><ol>").encode("utf-8"), deflated),
+        ("OEBPS/Other/plate.png", PNG_1X1_BLUE, stored),
+        ("OEBPS/Pictures/plate.png", PNG_1X1_RED, stored),
+        ("OEBPS/package/as-written.xhtml", body("As Written", 0), deflated),
+        ("OEBPS/Text/Part Two.xhtml", body("Part Two", 1, plate), deflated),
+        ("OEBPS/Text/\u0413\u043b\u0430\u0432\u0430.xhtml", body("Encoded Letters", 2), deflated),
+        ("OEBPS/Text/Other+Case.xhtml", body("Another Case", 0), deflated),
+        ("OEBPS/package/here.xhtml", body("Read Where It Is Written", 1), deflated),
+        ("OEBPS/package/Last One.xhtml", body("The Last One", 2), deflated),
+    ])
+    return name
+
+
 def build_empty_first_chapter(out_dir: str) -> str:
     """F-EMPTY-CH1 / `empty-chapter.epub`: first chapter has zero paragraphs; chapter 2 has content."""
     files = {
@@ -1122,6 +1175,7 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_image_chapter(out_dir))
     built.append(build_pictures_only(out_dir))
     built.append(build_plus_in_path(out_dir))
+    built.append(build_spine_hrefs(out_dir))
     built.append(build_empty_first_chapter(out_dir))
     built.append(build_empty_book(out_dir))
     built.append(build_short_header(out_dir))
