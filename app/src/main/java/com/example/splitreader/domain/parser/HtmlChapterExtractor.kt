@@ -7,9 +7,10 @@ import org.jsoup.nodes.Element
 /**
  * Shared HTML → chapter-content extraction used by every HTML-based format (EPUB, MOBI).
  *
- * Splits a single HTML document into a heading title plus three paragraph buckets:
- * content that appears *before* the chapter heading (a headless lead-in chapter),
- * epigraph/verse paragraphs, and the main body — applying the same heuristics across formats.
+ * Splits a single HTML document into a heading title plus three runs of paragraphs, each in document
+ * order: what stands *before* the chapter heading (a headless lead-in chapter), the epigraph (the
+ * quotes between the heading and the first other text) and the rest of the chapter — applying the
+ * same heuristics across formats.
  */
 object HtmlChapterExtractor {
 
@@ -26,7 +27,7 @@ object HtmlChapterExtractor {
     private val HEADING_TAGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
 
     /** An inline image reference. [src] is the raw HTML src/href; [anchorParagraph] indexes into the
-     * FINAL chapter paragraph list (epigraph + main), before which the image renders. */
+     * chapter's paragraphs (epigraph + main), before which the image renders. */
     data class ImageRef(
         val src: String,
         val anchorParagraph: Int,
@@ -37,6 +38,7 @@ object HtmlChapterExtractor {
     data class Result(
         val headingTitle: String?,
         val preHeadingParagraphs: List<String>,
+        /** The quotes and verse the chapter opens with; [mainParagraphs] follow, later quotes among them. */
         val epigraphParagraphs: List<String>,
         val mainParagraphs: List<String>,
         val imageRefs: List<ImageRef> = emptyList(),
@@ -181,58 +183,57 @@ object HtmlChapterExtractor {
 
         // What each element contributes, decided once (also used by the drop-cap lookahead, so a
         // drop cap only ever merges into text that is actually read).
-        val rowsRead: MutableSet<Element> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+        val rowsRead = identitySet()
+        val quotes = Quotes()
         val texts = arrayOfNulls<String>(elements.size)
-        val quotes = arrayOfNulls<List<String>>(elements.size)
+        val isQuote = BooleanArray(elements.size)
         for ((i, el) in elements.withIndex()) {
             val tag = el.tagName()
             val after = i > headingIdx
             when {
                 i == headingIdx || isImageTag(el) -> Unit
-                // A table in a blockquote is read with the blockquote (as an epigraph), and one in a
-                // list item with that item — never twice. Rows come before their cells' blocks in
-                // document order, so rowsRead is complete for a cell's blocks by the time they come.
+                // A table in a blockquote is read with the blockquote, and one in a list item with
+                // that item — never twice. Rows come before their cells' blocks in document order, so
+                // rowsRead is complete for a cell's blocks by the time they come.
                 tag == "tr" -> if (after && !hasAncestor(el, BLOCKQUOTE) && !hasAncestor(el, ITEM_TAGS)) {
                     texts[i] = rowText(el, contentsTables)?.also { rowsRead.add(el) }
                 }
-                // Blockquotes are read as before v26 (as epigraph, after the heading only); anything
-                // inside one is read through it, or (before the heading) not at all.
-                tag == "blockquote" -> if (after) quotes[i] = blockquoteTexts(el)
-                hasAncestor(el, BLOCKQUOTE) -> Unit
+                // Blockquotes are read after the heading only, by their paragraphs; nothing else in
+                // them is a block of its own.
+                tag == "blockquote" -> if (after) {
+                    texts[i] = quotes.textOfQuote(el)
+                    isQuote[i] = true
+                }
+                hasAncestor(el, BLOCKQUOTE) -> if (tag == "p") {
+                    texts[i] = quotes.textOfParagraph(el)
+                    isQuote[i] = true
+                }
                 !after && !leadInIsChapter -> Unit
-                else -> texts[i] = blockText(el, tocLists, rowsRead)
+                else -> {
+                    texts[i] = blockText(el, tocLists, rowsRead)
+                    // Only a <p> outside a blockquote is ever taken for a quote by its looks: verse set
+                    // in divs (Gutenberg's div.poem > div.stanza, Dracula's "Denn die Todten reiten
+                    // schnell") and every other block type is ordinary text of the chapter.
+                    isQuote[i] = texts[i] != null && tag == "p" && looksLikeEpigraph(el)
+                }
             }
+            if (texts[i] != null) quotes.noteRead(el)
         }
         val merge = mergeDropCaps(elements, texts) { j ->
-            j == headingIdx || quotes[j] != null || (texts[j] != null && elements[j].tagName() == "tr")
+            j == headingIdx || elements[j].tagName().let { (it == "blockquote" && j > headingIdx) || (it == "tr" && texts[j] != null) }
         }
 
         val preHeading = mutableListOf<String>()
-        val epigraph = mutableListOf<String>()
-        val main = mutableListOf<String>()
-        // Anchors recorded in MAIN-relative space (count of main paragraphs so far); offset by
-        // epigraph.size below since the final list is epigraph + main. Images before the heading
-        // open the chapter (final anchor 0, ahead of any epigraph).
-        val imageRefs = mutableListOf<ImageRef>()
-        val leadingImageRefs = mutableListOf<ImageRef>()
+        val leadingImageRefs = mutableListOf<ImageRef>() // before the heading: they open the chapter
+        val chapter = Flow()
         for ((i, el) in elements.withIndex()) {
             val after = i > headingIdx
             when {
                 i == headingIdx || merge.skipImage[i] -> Unit
-                isImageTag(el) -> imageSrc(el)?.let {
-                    if (after) imageRefs.add(ImageRef(it, main.size, inLegacyLayout = true)) else leadingImageRefs.add(ImageRef(it, 0))
-                }
-                quotes[i] != null -> epigraph.addAll(quotes[i]!!)
+                isImageTag(el) -> imageSrc(el)?.let { if (after) chapter.image(it) else leadingImageRefs.add(ImageRef(it, 0)) }
                 else -> texts[i]?.let { t ->
                     val text = (merge.prefix[i] ?: "") + t
-                    when {
-                        !after -> preHeading.add(text)
-                        // Only a <p> is ever an epigraph, as before v26: verse set in divs (Gutenberg's
-                        // div.poem > div.stanza, Dracula's "Denn die Todten reiten schnell") and every
-                        // other new block type stays where it is in the chapter.
-                        el.tagName() == "p" && looksLikeEpigraph(el) -> epigraph.add(text)
-                        else -> main.add(text)
-                    }
+                    if (after) chapter.text(text, isQuote[i]) else preHeading.add(text)
                 }
             }
         }
@@ -240,12 +241,100 @@ object HtmlChapterExtractor {
         val pre = if (preHeading.isEmpty() != legacy.preHeadingParagraphs.isEmpty()) legacy.preHeadingParagraphs else preHeading
         // A heading without text (an image in an <h1>) makes the chapter exist only through its
         // paragraphs — so whether it has any is v25's call too.
-        val hasBody = epigraph.isNotEmpty() || main.isNotEmpty()
         val legacyHasBody = legacy.epigraphParagraphs.isNotEmpty() || legacy.mainParagraphs.isNotEmpty()
-        if (headingTitle == null && hasBody != legacyHasBody) return legacy.copy(preHeadingParagraphs = pre)
+        val content = if (headingTitle == null && chapter.isEmpty() == legacyHasBody) {
+            legacyFlow(elements, headingIdx, contentsTables)
+        } else {
+            chapter
+        }
+        return Result(headingTitle, pre, content.epigraph(), content.main(), leadingImageRefs + content.images)
+    }
 
-        val finalImageRefs = leadingImageRefs + imageRefs.map { it.copy(anchorParagraph = epigraph.size + it.anchorParagraph) }
-        return Result(headingTitle, pre, epigraph, main, finalImageRefs)
+    /** A chapter's paragraphs and pictures as they come in the document. */
+    private class Flow {
+        private val paragraphs = mutableListOf<String>()
+        private var opening = 0
+        val images = mutableListOf<ImageRef>()
+
+        fun text(text: String, isQuote: Boolean) {
+            if (isQuote && opening == paragraphs.size) opening++
+            paragraphs.add(text)
+        }
+
+        fun image(src: String) {
+            images.add(ImageRef(src, paragraphs.size, inLegacyLayout = true))
+        }
+
+        fun isEmpty() = paragraphs.isEmpty()
+
+        /** The quotes before the first other text; a picture does not end them. */
+        fun epigraph(): List<String> = paragraphs.take(opening)
+        fun main(): List<String> = paragraphs.drop(opening)
+    }
+
+    /**
+     * The blockquotes after the heading, each text read once. A blockquote is read by its paragraphs,
+     * those of the blockquotes inside it included, or whole when no paragraph in it has text; so a
+     * blockquote without paragraphs inside one that has some is still read, in its own place. What
+     * stands in a block that is itself read (an item, a paragraph, a quote read whole) is read there.
+     * Elements are asked about in document order: what is around one is decided before it.
+     */
+    private class Quotes {
+        private val quotes = identitySet()
+        private val read = identitySet()
+
+        /** [el] is read as a paragraph with all the text in it, nested lists apart for an item. */
+        fun noteRead(el: Element) { read.add(el) }
+
+        fun textOfQuote(quote: Element): String? {
+            quotes.add(quote)
+            if (quote.select("p").any { it.text().isNotBlank() }) return null
+            return quote.text().trim().takeIf { it.isNotBlank() && !isReadWithin(quote) }
+        }
+
+        /** Null too for a paragraph whose blockquotes all begin before the heading. */
+        fun textOfParagraph(p: Element): String? {
+            if (generateSequence(p.parent()) { it.parent() }.none { it in quotes }) return null
+            return p.text().trim().takeIf { it.isNotBlank() && !isReadWithin(p) }
+        }
+
+        private fun isReadWithin(el: Element): Boolean {
+            var inList = false // of an item further out, which leaves its lists to themselves (itemOwnText)
+            var around = el.parent()
+            while (around != null) {
+                val tag = around.tagName()
+                if (around in read) {
+                    when (tag) {
+                        in ITEM_TAGS -> if (!inList) return true
+                        // A row leaves out a number in its last cell (rowText).
+                        "tr" -> if (!el.text().trim().all { it.isDigit() }) return true
+                        else -> return true
+                    }
+                }
+                if (tag in LIST_TAGS) inList = true
+                around = around.parent()
+            }
+            return false
+        }
+    }
+
+    private fun identitySet(): MutableSet<Element> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+
+    /**
+     * The chapter by v25's rule ([legacyWithHeading], which decides that there is one) in document
+     * order, for a file where v26's blocks have no text: so there is no blockquote with text either.
+     */
+    private fun legacyFlow(elements: List<Element>, headingIdx: Int, contentsTables: Set<Element>): Flow {
+        val chapter = Flow()
+        for (el in elements.subList(headingIdx + 1, elements.size)) {
+            when {
+                isImageTag(el) -> imageSrc(el)?.let(chapter::image)
+                hasAncestor(el, BLOCKQUOTE) -> Unit
+                el.tagName() == "tr" -> rowText(el, contentsTables)?.let { chapter.text(it, isQuote = false) }
+                el.tagName() == "p" -> el.text().trim().takeIf { it.isNotBlank() }?.let { chapter.text(it, looksLikeEpigraph(el)) }
+            }
+        }
+        return chapter
     }
 
     /** v25's rule for a file with a heading, verbatim, over the same element list (extra tags ignored). */
@@ -282,15 +371,15 @@ object HtmlChapterExtractor {
         return Result(headingTitle, preHeading, epigraph, main, finalImageRefs)
     }
 
-    /** A blockquote's paragraphs (or its whole text when it has none), as read since before v26. */
+    /** A blockquote's paragraphs (or its whole text when it has none), as v25 read every blockquote. */
     private fun blockquoteTexts(el: Element): List<String> =
         el.select("p").map { it.text().trim() }.filter { it.isNotBlank() }
             .ifEmpty { listOf(el.text().trim()).filter { it.isNotBlank() } }
 
     /**
      * Counts against [budget], in one walk over the tree, what [blockquoteTexts] will read more than
-     * once: it is called for every blockquote after the heading and reads all the paragraphs inside, so
-     * one at the n-th level is read n times (and a paragraph inside a paragraph with that one again).
+     * once: v25's rule calls it for every blockquote after the heading and it reads all the paragraphs
+     * inside, so one at the n-th level is read n times (and a paragraph inside a paragraph with that one again).
      * The first reading is not counted: it is no more than any paragraph's.
      */
     private fun countRepeats(body: Element, headingEl: Element, budget: MarkupBudget) {
@@ -398,6 +487,7 @@ object HtmlChapterExtractor {
     private val PRE = setOf("pre")
     private val BLOCKQUOTE = setOf("blockquote")
     private val ITEM_TAGS = setOf("li", "dd", "dt")
+    private val LIST_TAGS = setOf("ul", "ol", "dl")
     private val READ_WHOLE_TAGS = setOf("li", "dd", "dt", "pre", "blockquote")
 
     private fun hasAncestor(el: Element, tags: Set<String>): Boolean {
@@ -492,7 +582,7 @@ object HtmlChapterExtractor {
      * contract at all, matching [isContentsTable]'s own `closest("table") == table` check.
      */
     private fun findContentsTables(body: Element): Set<Element> {
-        val result: MutableSet<Element> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+        val result = identitySet()
         for (table in body.select("table")) {
             if (isContentsTable(table)) result.add(table)
         }
@@ -538,7 +628,7 @@ object HtmlChapterExtractor {
      * skipped.
      */
     private fun findTocLists(body: Element): Set<Element> {
-        val result: MutableSet<Element> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+        val result = identitySet()
         for (list in body.select("ul, ol")) {
             if (isTocList(list)) result.add(list)
         }

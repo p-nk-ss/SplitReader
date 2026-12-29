@@ -795,6 +795,49 @@ def build_same_name_fb2(out_dir: str) -> str:
     return "same-name-pictures.fb2"
 
 
+def build_quotes_epub(out_dir: str) -> str:
+    """F-QUOTES: quotes and verse in every place a chapter can have them. An opening quote stays the
+    epigraph, a later one stays where it is, one inside another (with or without paragraphs) is read once."""
+    name = "quotes-in-place.epub"
+    river = RIVER_PARAGRAPHS
+    toc = "".join(f'<li><p{c}><a href="c{n}.xhtml">{t}</a></p></li>' for n, c, t in [
+        (1, ' class="quote"', "First, a quoted line"), (2, "", "Then a plain one"),
+        (3, ' class="quote"', "Then a quoted one"), (4, "", "And a plain one"),
+    ])
+    bodies = {
+        # The opening quote and the opening verse, a letter with its signature, verse in two forms.
+        "c1": '<h1>A Letter</h1><img src="blue.png" alt="a plate"/>'
+              "<blockquote><p>Opening quote, first line.</p><p>Opening quote, second line.</p></blockquote>"
+              f'<p class="epigraph">Opening verse.</p><p>{river[0]}</p>'
+              '<blockquote><p>Dear sister,</p><img src="red.png" alt="a seal"/><p>all is well.</p></blockquote>'
+              f'<p>{river[1]}</p><div class="poem"><p>A verse sung on the way.</p></div>'
+              f'<p style="font-style: italic">A thought nobody heard.</p><p>{river[2]}</p>',
+        # Quotes in quotes, the second time in the middle of the chapter.
+        "c2": "<h1>Quotes in Quotes</h1>"
+              "<blockquote><p>Outer.</p><blockquote><p>Inner.</p></blockquote><p>Outer again.</p></blockquote>"
+              f"<p>{river[0]}</p>"
+              "<blockquote><p>One.</p><blockquote>Two, without a paragraph.</blockquote>"
+              "<blockquote><blockquote><p>Three.</p></blockquote></blockquote></blockquote>"
+              "<blockquote>Four <blockquote>and five.</blockquote></blockquote>"
+              f"<p>{river[1]}</p>",
+        "c3": "<h1>Nothing but Quotes</h1><blockquote><p>The first.</p></blockquote><blockquote>The second.</blockquote>"
+              '<p class="verse">The third.</p>',
+        # What comes first is not a quote: the chapter has no epigraph. A quote in an item is read with it.
+        "c4": f"<h1>A List First</h1><ul><li>An item.</li><li>An item with <blockquote><p>a quote.</p></blockquote></li></ul>"
+              f"<blockquote><p>A quote after the list.</p></blockquote><h3>A later heading</h3><p>{river[2]}</p>",
+        # A heading without text over a contents list: the chapter stands by v25's paragraphs.
+        "c5": f'<h1><img src="red.png" alt="an ornament"/></h1><ul>{toc}</ul>',
+    }
+    files: dict = {"red.png": PNG_1X1_RED, "blue.png": PNG_1X1_BLUE}
+    for cid, body in bodies.items():
+        files[f"{cid}.xhtml"] = ('<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml">'
+                                 f"<head><title>{cid}</title></head><body>{body}</body></html>")
+    ids = list(bodies)
+    the_opf = opf("mirrolit-e2e-quotes", "Quotes in Their Places", "Test Author", "en", ids, ids)
+    write_zip(os.path.join(out_dir, name), epub_entries(the_opf, nav_xhtml([("c1", "A Letter")]), files))
+    return name
+
+
 def _encryption_xml(entries: list[tuple[str, str]]) -> bytes:
     """META-INF/encryption.xml listing (archive path, algorithm)."""
     data = "".join(
@@ -1172,6 +1215,19 @@ def build_mobi_h1_h2(out_dir: str) -> str:
     return "h1-h2.mobi"
 
 
+def build_mobi_quotes(out_dir: str) -> str:
+    """F-QUOTES (MOBI): an opening quote, a letter with a quote in it in the middle, and a lead-in."""
+    html_text = (
+        "<html><body><p>A line before the first heading.</p>"
+        "<h2>One</h2><blockquote><p>An opening quote.</p></blockquote><p>The mill stood at the bend of the river.</p>"
+        "<blockquote><p>Dear sister,</p><blockquote><p>so they say,</p></blockquote><p>all is well.</p></blockquote>"
+        "<p>She read it twice.</p>"
+        "<mbp:pagebreak><h2>Two</h2><p>The river did not wait.</p><blockquote>A line to end with.</blockquote></body></html>"
+    )
+    _build_mobi(os.path.join(out_dir, "quotes-in-place.mobi"), b"Quotes in Place", _palmdoc_header(1, 1, 0), [_html_record(html_text)])
+    return "quotes-in-place.mobi"
+
+
 def build_mobi_plain(out_dir: str) -> str:
     html_text = (
         "<html><body>"
@@ -1299,6 +1355,7 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_spine_hrefs(out_dir))
     built.append(build_same_name_pictures(out_dir))
     built.append(build_same_name_fb2(out_dir))
+    built.append(build_quotes_epub(out_dir))
     built.append(build_protected_epub(out_dir))
     built.append(build_leftover_encryption(out_dir))
     built.append(build_obfuscated_fonts(out_dir))
@@ -1315,6 +1372,7 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_mobi_pagebreaks(out_dir))
     built.append(build_mobi_pagebreaks_and_h2(out_dir))
     built.append(build_mobi_h1_h2(out_dir))
+    built.append(build_mobi_quotes(out_dir))
     built.append(build_mobi_plain(out_dir))
     built.append(build_mobi_distance0(out_dir))
     built.append(build_mobi_huffcdic(out_dir))

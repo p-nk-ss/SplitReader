@@ -37,9 +37,9 @@ class MarkupBudget(private val limit: Long, private var held: Long) {
 
     /**
      * Called before the paragraphs of nested blockquotes are gathered: [items] paragraphs of [chars]
-     * characters in all that will be read a second time and more. Their text stays with the chapter
-     * (the paragraphs themselves are counted by [keep] then). They are gathered twice, by v25's rule
-     * and by today's, both while the tree is there.
+     * characters in all that v25's rule, which decides whether there is a chapter, will read a second
+     * time and more while the tree is there. The chapter keeps each text once; the repeats are counted
+     * as if it kept them and gathered them twice, as it did: more than there is, never less.
      */
     fun beforeRepeats(items: Long, chars: Long) {
         val text = chars * Char.SIZE_BYTES

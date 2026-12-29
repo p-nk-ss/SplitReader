@@ -891,4 +891,141 @@ class HtmlChapterExtractorTest {
         assertEquals(listOf("Text."), r.mainParagraphs)
         assertEquals(listOf("orn.png"), r.imageRefs.map { it.src })
     }
+
+    // ── D1: quotes and verse stay where the book has them, each read once ──
+
+    private fun epigraphAndMain(body: String): Pair<List<String>, List<String>> =
+        HtmlChapterExtractor.parse("<body>$body</body>").let { it.epigraphParagraphs to it.mainParagraphs }
+
+    @Test
+    fun `a quote right under the heading is the chapter's epigraph`() {
+        assertEquals(listOf("letter") to listOf("one", "two"), epigraphAndMain("<h2>T</h2><blockquote><p>letter</p></blockquote><p>one</p><p>two</p>"))
+    }
+
+    @Test
+    fun `a quote, verse or an italic paragraph in the middle of a chapter stays there`() {
+        for (quote in listOf(
+            "<blockquote><p>letter</p></blockquote>", "<blockquote>letter</blockquote>",
+            "<p style=\"font-style: italic\">letter</p>", "<p class=\"cite\">letter</p>", "<div class=\"poem\"><p>letter</p></div>",
+        )) {
+            assertEquals(quote, emptyList<String>() to listOf("one", "letter", "two"), epigraphAndMain("<h2>T</h2><p>one</p>$quote<p>two</p>"))
+        }
+    }
+
+    @Test
+    fun `only the quotes that open the chapter are its epigraph, the later ones stay in place`() {
+        assertEquals(
+            listOf("q1", "q2", "v1") to listOf("one", "q3", "two", "v2"),
+            epigraphAndMain(
+                "<h2>T</h2><blockquote><p>q1</p><p>q2</p></blockquote><p class=\"verse\">v1</p><p>one</p>" +
+                    "<blockquote><p>q3</p></blockquote><p>two</p><p class=\"verse\">v2</p>",
+            ),
+        )
+    }
+
+    @Test
+    fun `whatever text comes first ends the epigraph, a picture does not`() {
+        val quote = "<blockquote><p>q</p></blockquote>"
+        val table = "<table><tr><td>A cell of quite some length</td><td>b</td></tr></table>"
+        for ((first, text) in listOf(
+            "<ul><li>x</li></ul>" to "x", "<h4>x</h4>" to "x", "<h2>x</h2>" to "x", "<div>x</div>" to "x", "<div>x</div><div>y</div>" to "x",
+            "<pre>x</pre>" to "x", "<dl><dt>x</dt></dl>" to "x", table to "A cell of quite some length — b",
+            "<div><img src=\"d.png\" alt=\"X\"/></div><p>yz</p>" to "Xyz", // a drop cap
+        )) {
+            val (epigraph, main) = epigraphAndMain("<h2>T</h2>$first$quote")
+            assertEquals(first, emptyList<String>(), epigraph)
+            assertEquals(first, text to "q", main.first() to main.last())
+        }
+        assertEquals(listOf("q") to listOf("one"), epigraphAndMain("<h2>T</h2><div><img src=\"p.png\" alt=\"a plate\"/></div>$quote<p>one</p>"))
+    }
+
+    @Test
+    fun `a chapter of nothing but quotes is all epigraph`() {
+        assertEquals(
+            listOf("a", "b", "c") to emptyList<String>(),
+            epigraphAndMain("<h2>T</h2><blockquote><p>a</p></blockquote><blockquote>b</blockquote><p class=\"poem\">c</p>"),
+        )
+    }
+
+    @Test
+    fun `a quote inside a quote is read once, in its place`() {
+        assertEquals(listOf("a", "b", "c") to listOf("one"), epigraphAndMain("<h2>T</h2><blockquote><p>a</p><blockquote><p>b</p></blockquote><p>c</p></blockquote><p>one</p>"))
+        assertEquals(
+            emptyList<String>() to listOf("one", "a", "b", "c", "two"),
+            epigraphAndMain("<h2>T</h2><p>one</p><blockquote><p>a</p><blockquote><blockquote><p>b</p></blockquote></blockquote><p>c</p></blockquote><p>two</p>"),
+        )
+    }
+
+    @Test
+    fun `a quote without paragraphs loses nothing, whatever is around it`() {
+        // Straight in one that has paragraphs, in one that has none, beside one that has, in a paragraph of one.
+        assertEquals(listOf("a", "b") to listOf("one"), epigraphAndMain("<h2>T</h2><blockquote><p>a</p><blockquote>b</blockquote></blockquote><p>one</p>"))
+        assertEquals(listOf("a b") to listOf("one"), epigraphAndMain("<h2>T</h2><blockquote>a <blockquote>b</blockquote></blockquote><p>one</p>"))
+        assertEquals(
+            listOf("a", "b") to listOf("one"),
+            epigraphAndMain("<h2>T</h2><blockquote><blockquote>a</blockquote><blockquote><p>b</p></blockquote></blockquote><p>one</p>"),
+        )
+        assertEquals(
+            listOf("a b", "c") to listOf("one"),
+            epigraphAndMain("<h2>T</h2><blockquote><p>a <object><blockquote>b</blockquote></object></p><p>c</p></blockquote><p>one</p>"),
+        )
+        assertEquals(listOf("a") to listOf("one"), epigraphAndMain("<h2>T</h2><blockquote><p> </p>a</blockquote><p>one</p>"))
+    }
+
+    @Test
+    fun `a quote inside a block that is read whole is read with that block only`() {
+        assertEquals(emptyList<String>() to listOf("x a b", "one"), epigraphAndMain("<h2>T</h2><ul><li>x <blockquote><p>a</p> <p>b</p></blockquote></li></ul><p>one</p>"))
+        assertEquals(emptyList<String>() to listOf("t", "x a"), epigraphAndMain("<h2>T</h2><dl><dt>t</dt><dd>x <blockquote>a</blockquote></dd></dl>"))
+        val row = "<table><tr><td>A speaker with a long line</td><td><blockquote>a line</blockquote></td></tr></table>"
+        assertEquals(emptyList<String>() to listOf("A speaker with a long line — a line"), epigraphAndMain("<h2>T</h2>$row"))
+    }
+
+    @Test
+    fun `a quote inside a block that leaves it out is still read`() {
+        // A contents list is skipped; a list's own quote is no item's; a number that ends a row is dropped.
+        val toc = "<ul><li><a href=\"#1\">One</a></li><li><a href=\"#2\">Two</a></li><li><a href=\"#3\">Three</a></li>" +
+            "<li><a href=\"#4\">Four</a></li><li>x <blockquote><p>q</p></blockquote></li></ul>"
+        assertEquals(listOf("q") to listOf("one"), epigraphAndMain("<h2>T</h2>$toc<p>one</p>"))
+        assertEquals(emptyList<String>() to listOf("x", "q", "one"), epigraphAndMain("<h2>T</h2><ul><li>x<ul><blockquote>q</blockquote></ul></li></ul><p>one</p>"))
+        val row = "<table><tr><td>A speaker with a long line</td><td><blockquote>12</blockquote></td></tr></table>"
+        assertEquals(emptyList<String>() to listOf("A speaker with a long line", "12"), epigraphAndMain("<h2>T</h2>$row"))
+    }
+
+    @Test
+    fun `a quote around the heading does not hide the quotes after the heading`() {
+        assertEquals(
+            listOf("q") to emptyList<String>(),
+            epigraphAndMain("<blockquote><h2>T</h2><blockquote><p>q</p></blockquote></blockquote>"),
+        )
+    }
+
+    @Test
+    fun `pictures keep their place among quotes and text`() {
+        val r = HtmlChapterExtractor.parse(
+            "<body><img src=\"0\"/><h2>T</h2><img src=\"1\"/><blockquote><p>q1</p><img src=\"2\"/><p>q2</p></blockquote><img src=\"3\"/><p>one</p>" +
+                "<img src=\"4\"/><blockquote>q3</blockquote><img src=\"5\"/><p>two</p><img src=\"6\"/></body>",
+        )
+        assertEquals(listOf("q1", "q2", "one", "q3", "two"), r.epigraphParagraphs + r.mainParagraphs)
+        assertEquals(listOf("0" to 0, "1" to 0, "2" to 1, "3" to 2, "4" to 3, "5" to 4, "6" to 5), r.imageRefs.map { it.src to it.anchorParagraph })
+    }
+
+    @Test
+    fun `the paragraphs of a contents list under a heading without text keep their order too`() {
+        // v26 skips the list, so the chapter stands by v25's paragraphs.
+        val item = { cls: String, t: String -> "<li><p$cls><a href=\"#$t\">$t</a></p></li>" }
+        val r = HtmlChapterExtractor.parse(
+            "<body><h1><img src=\"t\"/></h1><ul>${item(" class=\"quote\"", "zero")}${item("", "one")}<img src=\"p\"/>${item(" class=\"quote\"", "two")}${item("", "three")}</ul></body>",
+        )
+        assertEquals(listOf("zero") to listOf("one", "two", "three"), r.epigraphParagraphs to r.mainParagraphs)
+        assertEquals(listOf("t" to 0, "p" to 2), r.imageRefs.map { it.src to it.anchorParagraph })
+    }
+
+    @Test
+    fun `an initial in front of a quote stays a picture, as before`() {
+        for (quote in listOf("<blockquote><p>lice was</p></blockquote>", "<blockquote>lice was</blockquote>")) {
+            val r = HtmlChapterExtractor.parse("<body><h2>T</h2><div><img src=\"a.png\" alt=\"A\"/></div>$quote<p>one</p></body>")
+            assertEquals(quote, listOf("lice was") to listOf("one"), r.epigraphParagraphs to r.mainParagraphs)
+            assertEquals(quote, listOf("a.png" to 0), r.imageRefs.map { it.src to it.anchorParagraph })
+        }
+    }
 }

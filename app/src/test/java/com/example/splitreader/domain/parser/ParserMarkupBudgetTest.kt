@@ -161,12 +161,12 @@ class ParserMarkupBudgetTest {
     }
 
     @Test
-    fun `quotes in quotes open, every level's paragraphs read as before`() {
+    fun `quotes in quotes open, their paragraphs read once`() {
         val text = "word ".repeat(200).trim()
         val book = parse(epub(listOf(quotes(4, "<p>$text</p>".repeat(1_000)) + "<p>End.</p>")), 256L * mb)
         val chapter = book.chapters.single()
-        assertEquals(4_001, chapter.paragraphs.size)
-        assertEquals(4_000, chapter.epigraphCount)
+        assertEquals(1_001, chapter.paragraphs.size)
+        assertEquals(1_000, chapter.epigraphCount)
         assertEquals(text, chapter.paragraphs.first())
     }
 
