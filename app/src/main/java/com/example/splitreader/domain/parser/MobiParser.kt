@@ -162,7 +162,7 @@ class MobiParser @Inject constructor(
             if (result.isEmpty) continue
 
             if (result.preHeadingParagraphs.isNotEmpty()) {
-                earlier.add(EarlierChapter(chapters.size, result.preHeadingParagraphs.size))
+                earlier.add(EarlierChapter(chapters.size, result.earlierLeadIn))
                 chapters.add(Chapter(
                     index = chapters.size,
                     title = "Chapter ${chapters.size + 1}",
@@ -171,7 +171,7 @@ class MobiParser @Inject constructor(
             }
             val allParagraphs = result.epigraphParagraphs + result.mainParagraphs
             if (result.headingTitle != null || allParagraphs.isNotEmpty()) {
-                earlier.add(EarlierChapter(chapters.size, result.moves?.count ?: allParagraphs.size, result.moves))
+                earlier.add(EarlierChapter(chapters.size, result.earlier))
                 chapters.add(Chapter(
                     index = chapters.size,
                     title = result.headingTitle ?: "Chapter ${chapters.size + 1}",

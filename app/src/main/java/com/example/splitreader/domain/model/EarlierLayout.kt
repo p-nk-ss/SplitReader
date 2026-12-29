@@ -24,7 +24,7 @@ class EarlierLayout(internal val chapters: List<EarlierChapter>) {
     val chapterCount: Int get() = chapters.size
 
     /** How many paragraphs an old chapter had, 0 for one that did not exist. */
-    fun paragraphCount(chapter: Int): Int = chapters.getOrNull(chapter)?.paragraphCount ?: 0
+    fun paragraphCount(chapter: Int): Int = chapters.getOrNull(chapter)?.paragraphs?.count ?: 0
 
     /**
      * The place of an old (chapter, paragraph), or null when the book had none there. The start of a
@@ -32,8 +32,8 @@ class EarlierLayout(internal val chapters: List<EarlierChapter>) {
      */
     fun placeOf(chapter: Int, paragraph: Int): Place? {
         val old = chapters.getOrNull(chapter) ?: return null
-        if (paragraph !in 0 until maxOf(old.paragraphCount, 1)) return null
-        val moves = old.moves ?: return Place(old.chapterNow, paragraph, isMovedQuote = false)
+        if (paragraph !in 0 until maxOf(old.paragraphs.count, 1)) return null
+        val moves = old.paragraphs.moves ?: return Place(old.chapterNow, paragraph, isMovedQuote = false)
         return Place(old.chapterNow, moves.paragraphNow(paragraph), moves.isMovedQuote(paragraph))
     }
 
@@ -44,19 +44,28 @@ class EarlierLayout(internal val chapters: List<EarlierChapter>) {
     companion object {
         /** Of a book that is numbered as it was. */
         fun unchanged(chapters: List<Chapter>) =
-            EarlierLayout(chapters.mapIndexed { i, chapter -> EarlierChapter(i, chapter.paragraphs.size) })
+            EarlierLayout(chapters.mapIndexed { i, chapter -> EarlierChapter(i, EarlierParagraphs(chapter.paragraphs.size)) })
     }
 }
 
-/** An old chapter: its number now, how many paragraphs it had, and, unless each has kept its number, their numbers now. */
-class EarlierChapter(val chapterNow: Int, val paragraphCount: Int, val moves: ParagraphMoves? = null)
+/** An old chapter: its number now and its paragraphs. */
+class EarlierChapter(val chapterNow: Int, val paragraphs: EarlierParagraphs)
+
+/** How many paragraphs a chapter had and, unless each has kept its number, their numbers now. */
+class EarlierParagraphs(val count: Int, val moves: ParagraphMoves? = null) {
+    companion object {
+        /** [now], [quotes] and [opening] as in [ParagraphMoves], which is kept only when it says anything. */
+        fun of(now: IntArray, quotes: Int = 0, opening: Int = 0) =
+            EarlierParagraphs(now.size, if (now.indices.all { now[it] == it }) null else ParagraphMoves(now, quotes, opening))
+    }
+}
 
 /**
  * The old paragraphs of one chapter, by number: [now] holds their numbers now. The first [quotes] of them
- * were quotes, put before the rest wherever they stood; today only the first [opening] paragraphs are.
+ * were quotes, put before the rest wherever they stood; today those from [opening] on, the number of the
+ * chapter's own first paragraph, are not.
  */
 class ParagraphMoves(private val now: IntArray, private val quotes: Int = 0, private val opening: Int = 0) {
-    val count: Int get() = now.size
     fun paragraphNow(paragraph: Int): Int = now[paragraph]
     fun isMovedQuote(paragraph: Int): Boolean = paragraph < quotes && now[paragraph] >= opening
 }

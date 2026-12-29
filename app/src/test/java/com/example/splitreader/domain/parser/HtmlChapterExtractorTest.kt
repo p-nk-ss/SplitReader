@@ -1046,4 +1046,75 @@ class HtmlChapterExtractorTest {
         val r = HtmlChapterExtractor.parse("<body><p>lead-in</p><ul><li>a<h2>T</h2><blockquote>q</blockquote></li></ul><p>one</p></body>")
         assertEquals(listOf("q") to listOf("one"), r.epigraphParagraphs to r.mainParagraphs)
     }
+
+    @Test
+    fun `lists, pre and the other blocks of a quote with paragraphs are read in their places`() {
+        assertEquals(
+            listOf("p1", "a", "b", "p2", "x\n y", "Head", "div", "t", "d", "p3") to listOf("one", "p4", "c with p", "two"),
+            epigraphAndMain(
+                "<h2>T</h2><blockquote><p>p1</p><ul><li>a<ul><li>b</li></ul></li></ul><p>p2</p><pre>x\n y</pre><h4>Head</h4><div>div</div>" +
+                    "<dl><dt>t</dt><dd>d</dd></dl><p>p3</p></blockquote><p>one</p><blockquote><p>p4</p><ol><li>c <p>with p</p></li></ol></blockquote><p>two</p>",
+            ),
+        )
+        // A list of links is no more text in a quote than outside one.
+        assertEquals(
+            listOf("p1") to listOf("one"),
+            epigraphAndMain("<h2>T</h2><blockquote><p>p1</p><ul><li><a href=\"#1\">a</a></li><li><a href=\"#2\">b</a></li></ul></blockquote><p>one</p>"),
+        )
+    }
+
+    @Test
+    fun `the rows of a quote with paragraphs are read where rows are`() {
+        val rows = (1..6).joinToString("") { "<tr><td>speaker $it</td><td>a long line of the play</td></tr>" }
+        val (_, main) = epigraphAndMain("<h2>T</h2><table>$rows</table><blockquote><p>p</p><table><tr><td>who</td><td>what</td></tr></table></blockquote>")
+        assertEquals(listOf("p", "who — what"), main.drop(6))
+    }
+
+    @Test
+    fun `a quote around the heading is read, before it only where there is a lead-in`() {
+        val quote = "<blockquote><p>before</p><h2>T</h2><p>after</p><ul><li>item</li></ul></blockquote><p>one</p>"
+        val alone = HtmlChapterExtractor.parse("<body>$quote</body>")
+        assertEquals(emptyList<String>(), alone.preHeadingParagraphs)
+        assertEquals(listOf("after", "item") to listOf("one"), alone.epigraphParagraphs to alone.mainParagraphs)
+        val led = HtmlChapterExtractor.parse("<body><blockquote>whole</blockquote><p>lead-in</p>$quote</body>")
+        assertEquals(listOf("whole", "lead-in", "before"), led.preHeadingParagraphs)
+        val bare = HtmlChapterExtractor.parse("<body><p>lead-in</p><blockquote>a<h2>T</h2>b</blockquote><p>one</p></body>")
+        assertEquals("the heading is not text of the lead-in", listOf("lead-in"), bare.preHeadingParagraphs)
+        val item = HtmlChapterExtractor.parse(
+            "<body><p>lead-in</p><ol><li>item<blockquote>quote<ul><li>in it</li></ul></blockquote></li></ol><h2>T</h2><p>one</p></body>",
+        )
+        assertEquals("a quote in an item is read with it, its list apart", listOf("lead-in", "item quote", "in it"), item.preHeadingParagraphs)
+        assertEquals(listOf("after", "item") to listOf("one"), led.epigraphParagraphs to led.mainParagraphs)
+    }
+
+    @Test
+    fun `new text in a quote does not make a chapter where there was none`() {
+        val around = HtmlChapterExtractor.parse("<body><blockquote><h1><img src=\"t\"/></h1><p>text</p></blockquote></body>")
+        assertTrue(around.isImageOnly)
+        val before = HtmlChapterExtractor.parse("<body><blockquote><p>text</p></blockquote><h1>T</h1></body>")
+        assertEquals(emptyList<String>(), before.preHeadingParagraphs)
+        // Nor does it take the place of the text a chapter or page stood by.
+        val links = "<ul><li><p><a href=\"#1\">one</a></p></li><li><p><a href=\"#2\">two</a></p></li></ul>"
+        val stood = HtmlChapterExtractor.parse("<body><blockquote><h1><img src=\"t\"/></h1><p>new</p></blockquote>$links</body>")
+        assertEquals(listOf("one", "two"), stood.epigraphParagraphs + stood.mainParagraphs)
+        val page = HtmlChapterExtractor.parse("<body><div>text of a page without any block<blockquote>new</blockquote></div></body>")
+        assertEquals(listOf("text of a page without any block"), page.mainParagraphs)
+    }
+
+    @Test
+    fun `without a heading a quote without paragraphs is read too`() {
+        val r = HtmlChapterExtractor.parse("<body><p>one</p><blockquote>quote</blockquote><blockquote><div>div</div><ul><li>item</li></ul></blockquote><img src=\"i\"/><p>two</p></body>")
+        assertEquals(listOf("one", "quote", "div", "item", "two"), r.mainParagraphs)
+        assertEquals(listOf(4), r.imageRefs.map { it.anchorParagraph })
+        assertTrue(HtmlChapterExtractor.parse("<body><img src=\"i\"/><blockquote>short</blockquote></body>").isImageOnly)
+    }
+
+    @Test
+    fun `an initial goes to the same text as before, past a quote that was not read`() {
+        val initial = "<div><img src=\"a\" alt=\"A\"/></div>"
+        val led = HtmlChapterExtractor.parse("<body>$initial<blockquote><p>quote</p></blockquote><p>lice was</p><h2>T</h2><p>one</p></body>")
+        assertEquals(listOf("quote", "Alice was"), led.preHeadingParagraphs)
+        val headless = HtmlChapterExtractor.parse("<body>$initial<blockquote>quote</blockquote><p>lice was</p></body>")
+        assertEquals(listOf("quote", "Alice was"), headless.mainParagraphs)
+    }
 }

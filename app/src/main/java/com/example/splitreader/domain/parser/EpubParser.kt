@@ -8,6 +8,7 @@ import com.example.splitreader.domain.model.Chapter
 import com.example.splitreader.domain.model.ChapterImage
 import com.example.splitreader.domain.model.EarlierChapter
 import com.example.splitreader.domain.model.EarlierLayout
+import com.example.splitreader.domain.model.EarlierParagraphs
 import com.example.splitreader.domain.parser.util.MAX_DECOMPRESSED
 import com.example.splitreader.domain.parser.util.MarkupBudget
 import com.example.splitreader.domain.parser.util.StagedFiles
@@ -218,7 +219,7 @@ class EpubParser @Inject constructor(
 
             // Content before the chapter heading -> standalone chapter, named by its number
             if (result.preHeadingParagraphs.isNotEmpty()) {
-                if (spineDoc.asWritten) earlier.add(EarlierChapter(chapters.size, result.preHeadingParagraphs.size))
+                if (spineDoc.asWritten) earlier.add(EarlierChapter(chapters.size, result.earlierLeadIn))
                 chapters.add(Chapter(
                     index = chapters.size,
                     title = "Chapter ${chapters.size + 1}",
@@ -230,7 +231,7 @@ class EpubParser @Inject constructor(
             // Main chapter: the epigraph it opens with, then the rest
             val allParagraphs = result.epigraphParagraphs + result.mainParagraphs
             if (result.headingTitle != null || allParagraphs.isNotEmpty()) {
-                if (spineDoc.asWritten) earlier.add(EarlierChapter(chapters.size, result.moves?.count ?: allParagraphs.size, result.moves))
+                if (spineDoc.asWritten) earlier.add(EarlierChapter(chapters.size, result.earlier))
                 val images = result.imageRefs.mapNotNull { ref ->
                     save(ref)?.let { ChapterImage(ref.anchorParagraph, it, ref.inLegacyLayout) }
                 }
@@ -257,7 +258,7 @@ class EpubParser @Inject constructor(
         }
 
         // Without any text it had one chapter, of the pictures.
-        if (earlier.isEmpty() && hadPictures) earlier.add(EarlierChapter(chapterNow = 0, paragraphCount = 0))
+        if (earlier.isEmpty() && hadPictures) earlier.add(EarlierChapter(chapterNow = 0, EarlierParagraphs(0)))
 
         val coverPath = coverSource?.let { saveCover(context, it, uri.toString(), fullCoverPath.orEmpty(), staged) }
 

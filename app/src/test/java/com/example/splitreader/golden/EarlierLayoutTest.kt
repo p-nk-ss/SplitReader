@@ -142,23 +142,24 @@ class EarlierLayoutTest {
             val numbers = texts.indices.map { requireNotNull(places[it]).paragraph }
             for ((p, text) in texts.withIndex()) {
                 val found = today.paragraphs.getOrNull(numbers[p])
-                // A quote may now be read with the block it is part of, only then.
-                val within = p < chapter.epigraphCount && text !in today.paragraphs && found != null && squeezed(text) in squeezed(found)
+                // A quote may now be read with the block it is part of. (If it is also there by itself, something
+                // must lead to it: see below.)
+                val within = p < chapter.epigraphCount && found != null && squeezed(text) in squeezed(found)
                 if (found != text && !within) add("[$c, $p] '${text.take(40)}' leads to [$to, ${numbers[p]}] '${found?.take(40)}'")
                 // It stood before the chapter's own text and does not now. (New texts before it do not move it.)
                 val moved = p < chapter.epigraphCount && texts.size > chapter.epigraphCount && numbers[p] >= numbers[chapter.epigraphCount]
                 if (places[p]?.isMovedQuote != moved) add("[$c, $p] moved quote: ${places[p]?.isMovedQuote}, should be $moved")
             }
-            // The text kept its order, and so did quotes of the same words (others need not: a quote in
-            // a quote was read after the one around it).
+            // The text kept its order (a paragraph around another was read as that one again), and so did
+            // quotes of the same words (others need not: a quote in a quote was read after the one around it).
             val rest = numbers.drop(chapter.epigraphCount)
             val sameWords = (0 until chapter.epigraphCount).groupBy({ texts[it] }, { numbers[it] }).values.map { it.distinct() }
-            if (rest != rest.distinct().sorted() || sameWords.any { it != it.sorted() }) add("[$c] out of order: $numbers")
+            if (rest != rest.sorted() || sameWords.any { it != it.sorted() }) add("[$c] out of order: $numbers")
             for (p in today.paragraphs.indices - numbers.toSet()) {
                 if (today.paragraphs[p] in texts) add("[$c] '${today.paragraphs[p].take(40)}' was there, but nothing leads to [$to, $p]")
             }
             // The ordinary chapter costs nothing.
-            if (numbers == texts.indices.toList() && places.none { it?.isMovedQuote == true } && layout.chapters[c].moves != null) {
+            if (numbers == texts.indices.toList() && places.none { it?.isMovedQuote == true } && layout.chapters[c].paragraphs.moves != null) {
                 add("[$c] keeps numbers that are what they were")
             }
         }

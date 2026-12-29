@@ -2,7 +2,7 @@ package com.example.splitreader.domain.parser.fb2
 
 import com.example.splitreader.domain.model.EarlierChapter
 import com.example.splitreader.domain.model.EarlierLayout
-import com.example.splitreader.domain.model.ParagraphMoves
+import com.example.splitreader.domain.model.EarlierParagraphs
 import com.example.splitreader.domain.parser.util.BookTooLargeException
 import com.example.splitreader.domain.parser.util.effectiveMaxBinaryBytes
 import com.example.splitreader.domain.parser.util.effectiveMaxDecompressed
@@ -432,7 +432,7 @@ class Fb2DocumentBuilder(
             val before = opening.sumOf { it.size }
             val parts = listOf(preamble, section.epigraph, section.body)
             val count = parts.sumOf { it.oldCount }
-            if (before == 0 && count == parts.sumOf { it.size }) return EarlierChapter(index, count)
+            if (before == 0 && count == parts.sumOf { it.size }) return EarlierChapter(index, EarlierParagraphs(count))
             val now = IntArray(count)
             var old = 0
             var at = 0
@@ -443,8 +443,7 @@ class Fb2DocumentBuilder(
                 }
                 if (texts === preamble) at += before
             }
-            val moved = now.indices.any { now[it] != it } // not when all that is new follows
-            return EarlierChapter(index, count, if (moved) ParagraphMoves(now) else null)
+            return EarlierChapter(index, EarlierParagraphs.of(now))
         }
     }
 
