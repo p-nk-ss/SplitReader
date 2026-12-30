@@ -106,6 +106,8 @@ enum HtmlChapterExtractor {
     }
 
     private static func parse(parsed: (document: Document, namespaces: JsoupNamespaces), inputUnits: Int, _ budget: MarkupBudget?) throws -> Result {
+        // The parse asks nobody whether it is still wanted, and takes the longest.
+        try Task.checkCancellation()
         let doc = parsed.document
         // Project Gutenberg boilerplate/license is wrapped in stable containers; remove it so only
         // the actual book text remains (no-op for non-Gutenberg HTML — selectors won't match).
@@ -115,6 +117,7 @@ enum HtmlChapterExtractor {
         ).remove()
         guard let body = JsoupCompat.body(doc) else { return Result(headingTitle: nil, preHeadingParagraphs: [], epigraphParagraphs: [], mainParagraphs: []) }
         let tree = try Tree(doc, parsed.namespaces, inputUnits: inputUnits)
+        try Task.checkCancellation()
         let headingEl = JsoupCompat.firstDescendant(body) { ["h1", "h2", "h3"].contains($0.tagName()) }
         // Before anything is gathered: only a file with a heading reads its quotes by level.
         if let headingEl, let budget { try countRepeats(body, headingEl, budget) }
