@@ -5,7 +5,8 @@ import Testing
 /// Port of `SynopsisExtractorTest.kt`; the last two tests are Swift-only (Review Focus 1, and the
 /// Jsoup `text()` rules that SwiftSoup does not share). Their expected values come from a run of the
 /// Android code (PARITY.md §8).
-@Suite struct SynopsisExtractorTests {
+// One at a time: these compute without a pause.
+@Suite(.serialized) struct SynopsisExtractorTests {
     @Test("normalize returns null for null or blank")
     func normalizeReturnsNullForNullOrBlank() {
         #expect(SynopsisExtractor.normalize(nil) == nil)

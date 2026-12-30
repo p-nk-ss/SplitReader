@@ -5,7 +5,8 @@ import Testing
 /// A port of `ParserMarkupBudgetTest.kt`: a few KB of a hostile EPUB or MOBI unpack to a text inside the
 /// budget whose tree is not. Such a book is refused before the tree is built, and a real book as large as
 /// the largest known one is not.
-@Suite struct ParserMarkupBudgetTests {
+// One at a time: these compute without a pause.
+@Suite(.serialized) struct ParserMarkupBudgetTests {
     private static let mb = 1024 * 1024
     private let mb = ParserMarkupBudgetTests.mb
     private let smallHeap = Int64(16 * ParserMarkupBudgetTests.mb) // budget 4 MB

@@ -371,8 +371,8 @@ import Testing
 
     // ── Time: the shapes that took the Kotlin parser minutes ──
 
-    /// Read in time that grows with the size of the document, however deep it is. `HtmlStressTests` has the
-    /// same shapes at their full size, in Release.
+    /// Read in time that grows with the size of the document, however deep it is. The size of the Kotlin
+    /// tests in Release only: in Debug these would hold the threads other suites wait on.
     private func expectReadInAMoment(_ expected: [String], _ html: String, _ location: SourceLocation = #_sourceLocation) throws {
         let clock = ContinuousClock()
         var read: [String] = []
@@ -381,10 +381,14 @@ import Testing
         #expect(time < .seconds(20), "\(html.prefix(30)): \(time)", sourceLocation: location)
     }
 
+    #if DEBUG
+    private static let count = 4_000
+    #else
     private static let count = 20_000
+    #endif
     private let manyLines = (0..<HtmlTextOrderTests.count).map { "line number \($0)" }
 
-    @Test("twenty thousand lines are read in a moment")
+    @Test("thousands of lines are read in a moment")
     func manyFlatLines() throws { try expectReadInAMoment(manyLines, "<h1>T</h1>" + manyLines.joined(separator: "<br/>")) }
 
     @Test("lines that each open a tag nobody closes are read in a moment")

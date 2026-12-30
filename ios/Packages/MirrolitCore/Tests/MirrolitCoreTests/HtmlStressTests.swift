@@ -6,8 +6,9 @@ import SwiftSoup
 /// Swift-only: hostile or damaged HTML ends in a result or a thrown error — never a crash, a hang
 /// or unbounded memory (final review C1–C3, I1, I2). Inputs are the reviewer's; recursion sites are
 /// driven at a depth of 100,000 ("returns or throws"), quadratic sites by the time ratio of two
-/// sizes (never an absolute time), as `MobiChapterSplitterTests.noQuadraticScan`.
-@Suite struct HtmlStressTests {
+/// sizes (never an absolute time), as `MobiChapterSplitterTests.noQuadraticScan`. One test at a time:
+/// these compute without a pause, and all together they would hold every thread other suites wait on.
+@Suite(.serialized) struct HtmlStressTests {
 
     private static let DEPTH = 100_000
 
@@ -267,18 +268,22 @@ import SwiftSoup
 
     // ── Bare text (the Kotlin timing tests' shapes) ──
 
-    @Test("20,000 tags left open around lines of bare text are read, each line once", arguments: ["<font>", "<o:p>", "<span>", "<div>", "<blockquote>"])
+    @Test("20,000 tags left open around lines of bare text are read, each line once (2,000 in Debug)", arguments: ["<font>", "<o:p>", "<span>", "<div>", "<blockquote>"])
     func bareTextInOpenTags(tag: String) throws {
+        #if DEBUG
+        let n = 2_000
+        #else
         let n = 20_000
+        #endif
         let result = try parse("<h1>T</h1>" + (0..<n).map { "\(tag)line \($0)<br><br>" }.joined())
         // Android's reading: a blockquote with only bare text is one paragraph.
         let texts = result.epigraphParagraphs + result.mainParagraphs
         #expect(texts.count == (tag == "<blockquote>" ? 1 : n))
-        #expect(texts.last?.hasSuffix("line 19999") == true)
+        #expect(texts.last?.hasSuffix("line \(n - 1)") == true)
     }
 
     @Test("bare text in open tags is linear", arguments: ["<font>", "<o:p>", "<o:p><img src='a'>", "<o:p><i><img alt='A'></i>", "<div>", "<blockquote>"])
     func bareTextLinear(tag: String) {
-        expectLinear("\(tag)line<br>×n", { n in "<h1>T</h1>" + (0..<n).map { "\(tag)line \($0)<br>" }.joined() }, small: 1_000)
+        expectLinear("\(tag)line<br>×n", { n in "<h1>T</h1>" + (0..<n).map { "\(tag)line \($0)<br>" }.joined() }, small: 500)
     }
 }
