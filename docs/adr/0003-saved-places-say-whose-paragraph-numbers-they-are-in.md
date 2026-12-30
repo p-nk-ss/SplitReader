@@ -17,5 +17,5 @@ A place follows its paragraph and keeps its offset (unless the paragraph is part
 - The next change to paragraph numbers needs a new layout number and a way from both older ones, in the parse, or the parse of a version in between.
 - A book that is never opened again keeps its old numbers and their mark; that costs nothing.
 - Saved words outlive a book deleted with its reading data. Those keep the numbers of versionCode 32 with no mark to say so; nothing reads them.
-- The conversion of versionCode 8 (ADR 0001) is deleted. Who updates from a version before 8 straight to this one finds each book at the start of the chapter they were in, and bookmarks a paragraph or more below where they were set.
+- The conversion of versionCode 6 (ADR 0001) is deleted. Who updates from a version before 6 straight to this one finds each book at the start of the chapter they were in, and bookmarks a paragraph or more below where they were set.
 - iOS has no released version with the old numbers and carries nothing over.
