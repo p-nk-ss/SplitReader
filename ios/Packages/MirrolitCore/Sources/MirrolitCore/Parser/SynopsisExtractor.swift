@@ -16,9 +16,9 @@ public enum SynopsisExtractor {
     /// What a cut in the middle of a tag or an entity (33 characters at most) may leave wrong at the end.
     private static let CUT_MARGIN = 64
 
-    /// The text budget on this device, as the parsers have it.
+    /// The heaviest tree on this device, as the parsers have it.
     public static var defaultMaxWeight: Int64 {
-        effectiveMaxDecompressed(maxMemory: ParserEnvironment.defaultMemoryLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory))
+        ParserEnvironment.defaultTreeLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory)
     }
 
     /// Strips HTML and collapses whitespace, trims, and returns nil if blank.
@@ -48,7 +48,7 @@ public enum SynopsisExtractor {
         while true {
             let whole = length >= size
             let part = whole ? raw : raw.takeUTF16(length)
-            if MarkupBudget.markupWeight(part.utf8) > maxWeight { return nil }
+            if MarkupBudget.plus(MarkupBudget.markupWeight(part.utf8), ReopenedFormatting.weight(part, upTo: maxWeight)) > maxWeight { return nil }
             if whole || !part.kotlinContainsIgnoringCase("<table") {
                 // SwiftSoup throws where Jsoup would not (it never does for a String in practice); no text.
                 guard let doc = try? JsoupCompat.parse(part) else { return nil }

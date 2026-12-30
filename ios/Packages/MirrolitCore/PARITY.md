@@ -240,10 +240,18 @@ Each is a thrown error where Android would run on, chosen so that no real book c
   in one tag → `XmlPullParserException` (libxml2 is quadratic in them); strings made from the
   text buffer count against the text budget a second time (`Fb2DocumentBuilder.madeBytes`).
 - Markup budget (`MarkupBudget`): NOT Swift only. The weights are Android's, so that both refuse the
-  same shapes at the same share of the memory limit. SwiftSoup's tree takes two to three times its
-  weight and a whole extraction up to six times (a page of `<br>` alone, macOS, release); the budget
-  lets through 1/16 of the device's memory. Android's repeated reading of nested quotes
+  same shapes at the same share of the memory limit. Android's repeated reading of nested quotes
   (`countRepeats`) is only counted here, never done.
+- Tree limit (`ParserEnvironment.treeLimit`): a deliberate difference from Android, which lets a tree and
+  the text weigh twice the text limit together. Here a tree may also weigh no more than 1/64 of the
+  device's memory (48 MB on a 3 GB device), because an extraction takes up to 16 times the weight (macOS,
+  release): `<br>` with 26 attributes 2.5, plain `<br>` 4, `<img>` without a `src` 6 to 11, nested `<i>` with
+  26 attributes 10, attribute names SwiftSoup has to trim 13, those on `<p>` and `<hr>` 16. That is a
+  quarter of the memory. Of 41 real books the Greek Iliad is the heaviest, with a third of the limit of a
+  3 GB device; the others stay below a sixteenth. The text limit is as before.
+- Reopened formatting (`ReopenedFormatting`): SwiftSoup reopens every unclosed formatting element in the
+  next paragraph, Jsoup the last twelve. `<p><i x1>a<p><i x2>a…` is quadratic (6 KB took 130 MB), so what
+  is reopened is counted into the weight of the tree; 0 where formatting is closed where it was opened.
 
 ## §10 Random documents, both parsers (reading order, December 2026)
 

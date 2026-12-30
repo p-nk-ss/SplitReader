@@ -147,7 +147,7 @@ final class Fb2Parser: BookParser {
             )
         }
         let synopsis = SynopsisExtractor.build(description: doc.annotation, paragraphs: chapters.flatMap(\.paragraphs),
-                                               maxWeight: effectiveMaxDecompressed(maxMemory: env.memoryLimit))
+                                               maxWeight: min(effectiveMaxDecompressed(maxMemory: env.memoryLimit), env.treeLimit))
         return Book(
             title: doc.title,
             author: doc.author,

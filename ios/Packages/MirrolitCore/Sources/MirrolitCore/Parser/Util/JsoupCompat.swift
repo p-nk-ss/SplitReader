@@ -89,7 +89,7 @@ enum JsoupCompat {
     /// parse has an `hr` with a `<p>` in button scope, a literal `</p>` — exactly the end tag Jsoup
     /// processes — is put before that `<hr>` start tag in the source and the source parsed again.
     /// Nothing is ever added to the source but these `</p>`, and only in front of positions that
-    /// `hrStartTags` (a scan following the tokeniser) found to be `hr` start tags; and the plain
+    /// `forEachTag` (a scan following the tokeniser) found to be `hr` start tags; and the plain
     /// parse is kept unless (1) those positions are exactly as many as the `hr` elements, so the n-th
     /// tag is the n-th element, and (2) after re-parsing, the text, comments, script data and every
     /// element and attribute other than the closed `p`s and the reopened formatting elements are
@@ -112,10 +112,11 @@ enum JsoupCompat {
         let plain = try SwiftSoup.parseHTML(html)
         let plainScan = scanHrs(plain)
         guard plainScan.paragraphs.contains(where: { $0 != nil }) else { return plain }
-        let scalars = Array(html.unicodeScalars)
-        let tags = hrStartTags(scalars)
+        let source = Array(html.utf8)
+        var tags: [Int] = []
+        source.withUnsafeBufferPointer { forEachTag($0) { range, name, isEnd in if name == "hr", !isEnd { tags.append(range.lowerBound) } } }
         guard tags.count == plainScan.hrs.count else { return plain }
-        let reference = fingerprint(plain)
+        let reference = try fingerprint(plain)
         var closing = Set<Int>()
         var doc = plain
         var scan = plainScan
@@ -134,10 +135,10 @@ enum JsoupCompat {
             rounds += 1
             if rounds > HR_MAX_ROUNDS { return plain }
             if undoTooCostly(closing, scan) { return plain }
-            doc = try SwiftSoup.parseHTML(insertingParagraphEnds(scalars, tags, before: closing))
+            doc = try SwiftSoup.parseHTML(insertingParagraphEnds(source, tags, before: closing))
             scan = scanHrs(doc)
             guard scan.depth <= plainScan.depth + HR_MAX_EXTRA_DEPTH else { return plain }
-            guard scan.hrs.count == tags.count, fingerprint(doc) == reference else { return plain }
+            guard try scan.hrs.count == tags.count && fingerprint(doc) == reference else { return plain }
         }
         if closing.contains(where: { scan.paragraphs[$0] != nil }) { return plain }
         if undoTooCostly(closing, scan) { return plain }
@@ -263,28 +264,31 @@ enum JsoupCompat {
     }
 
     /// Jsoup's formatting elements (the ones `reconstructFormattingElements` reopens).
-    private static let formattingTags: Set<String> = [
+    static let formattingTags: Set<String> = [
         "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
     ]
 
-    /// Offsets of the `<` of every `<hr>` start tag, found by following the HTML tokeniser's states
-    /// as far as they decide what is a tag: data; tag open and tag name; attribute names and
+    /// Every start and end tag of `s`, from its `<` to after its `>`, with its lowercased name, found by
+    /// following the HTML tokeniser's states as far as they decide what is a tag: data; tag open and tag name; attribute names and
     /// double-quoted, single-quoted and unquoted values; `<!--` comments (ending at `-->` or `--!>`,
     /// or at once for `<!-->` / `<!--->`); CDATA (to `]]>`, as SwiftSoup reads it); other `<!`, `<?`
     /// and `</` + non-letter (bogus comments, to `>`); and the raw-text elements (`script`, `style`,
     /// `xmp`, `iframe`, `noembed`, `noframes`, `textarea`, `title`: to their own end tag;
     /// `plaintext`: to the end). A tag cut off by the end of input is not a tag.
-    private static func hrStartTags(_ s: [Unicode.Scalar]) -> [Int] {
-        func isSpace(_ c: Unicode.Scalar) -> Bool { c == " " || c == "\t" || c == "\n" || c == "\u{0C}" || c == "\r" }
-        func isLetter(_ c: Unicode.Scalar) -> Bool { ("a"..."z").contains(c) || ("A"..."Z").contains(c) }
+    /// A `title` or `textarea` without its end tag holds everything after it, as in the standard, unless
+    /// `endsUnendedText`: there the tokeniser goes on as if it had ended. (`parseClosingParagraphsAtHr`
+    /// leaves such a document as it is.)
+    static func forEachTag(
+        _ s: UnsafeBufferPointer<UInt8>, endsUnendedText: Bool = false, _ body: (_ range: Range<Int>, _ name: String, _ isEnd: Bool) -> Void
+    ) {
+        func isSpace(_ c: UInt8) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0C || c == 0x0D }
+        func isLetter(_ c: UInt8) -> Bool { (0x61...0x7A).contains(lowercased(c)) }
+        func lowercased(_ c: UInt8) -> UInt8 { (0x41...0x5A).contains(c) ? c | 0x20 : c }
         func starts(_ word: String, at i: Int, ignoringCase: Bool = false) -> Bool {
-            let w = Array(word.unicodeScalars)
-            guard i + w.count <= s.count else { return false }
-            for k in 0..<w.count {
-                let c = s[i + k]
-                if c == w[k] { continue }
-                if ignoringCase, c.value < 0x80, String(c).asciiLowercased() == String(w[k]) { continue }
-                return false
+            var at = i
+            for w in word.utf8 {
+                guard at < s.count, s[at] == w || ignoringCase && lowercased(s[at]) == w else { return false }
+                at += 1
             }
             return true
         }
@@ -297,37 +301,36 @@ enum JsoupCompat {
         /// name; nil when the input ends inside it.
         func tag(from start: Int) -> (end: Int, name: String)? {
             var i = start
-            var name = String.UnicodeScalarView()
-            while i < s.count, !isSpace(s[i]), s[i] != "/", s[i] != ">" { name.append(s[i]); i += 1 }
+            var name: [UInt8] = []
+            while i < s.count, !isSpace(s[i]), s[i] != UInt8(ascii: "/"), s[i] != UInt8(ascii: ">") { name.append(s[i]); i += 1 }
             while i < s.count {
                 let c = s[i]
-                if c == ">" { return (i + 1, String(name).asciiLowercased()) }
-                if isSpace(c) || c == "/" { i += 1; continue }
+                if c == UInt8(ascii: ">") { return (i + 1, String(decoding: name, as: UTF8.self).asciiLowercased()) }
+                if isSpace(c) || c == UInt8(ascii: "/") { i += 1; continue }
                 // Attribute name (a leading "=" belongs to it), then an optional value.
                 i += 1
-                while i < s.count, !isSpace(s[i]), s[i] != "/", s[i] != ">", s[i] != "=" { i += 1 }
+                while i < s.count, !isSpace(s[i]), s[i] != UInt8(ascii: "/"), s[i] != UInt8(ascii: ">"), s[i] != UInt8(ascii: "=") { i += 1 }
                 while i < s.count, isSpace(s[i]) { i += 1 }
-                guard i < s.count, s[i] == "=" else { continue }
+                guard i < s.count, s[i] == UInt8(ascii: "=") else { continue }
                 i += 1
                 while i < s.count, isSpace(s[i]) { i += 1 }
                 guard i < s.count else { return nil }
-                if s[i] == "\"" || s[i] == "'" {
+                if s[i] == UInt8(ascii: "\"") || s[i] == UInt8(ascii: "'") {
                     let quote = s[i]
                     i += 1
                     while i < s.count, s[i] != quote { i += 1 }
                     guard i < s.count else { return nil }
                     i += 1
                 } else {
-                    while i < s.count, !isSpace(s[i]), s[i] != ">" { i += 1 }
+                    while i < s.count, !isSpace(s[i]), s[i] != UInt8(ascii: ">") { i += 1 }
                 }
             }
             return nil
         }
         let rawText: Set<String> = ["script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title"]
-        var found: [Int] = []
         var i = 0
         while i < s.count {
-            guard s[i] == "<", i + 1 < s.count else { i += 1; continue }
+            guard s[i] == UInt8(ascii: "<"), i + 1 < s.count else { i += 1; continue }
             let next = s[i + 1]
             if starts("<!--", at: i) {
                 if starts("<!-->", at: i) { i += 5; continue }
@@ -339,16 +342,17 @@ enum JsoupCompat {
             } else if starts("<![CDATA[", at: i) {
                 guard let end = find("]]>", from: i + 9) else { break }
                 i = end + 3
-            } else if next == "!" || next == "?" || (next == "/" && !(i + 2 < s.count && isLetter(s[i + 2]))) {
-                if next == "/", i + 2 < s.count, s[i + 2] == ">" { i += 3; continue }
+            } else if next == UInt8(ascii: "!") || next == UInt8(ascii: "?") || (next == UInt8(ascii: "/") && !(i + 2 < s.count && isLetter(s[i + 2]))) {
+                if next == UInt8(ascii: "/"), i + 2 < s.count, s[i + 2] == UInt8(ascii: ">") { i += 3; continue }
                 guard let end = find(">", from: i + 2) else { break }
                 i = end + 1
-            } else if next == "/" {
+            } else if next == UInt8(ascii: "/") {
                 guard let t = tag(from: i + 2) else { break }
+                body(i..<t.end, t.name, true)
                 i = t.end
             } else if isLetter(next) {
                 guard let t = tag(from: i + 1) else { break }
-                if t.name == "hr" { found.append(i) }
+                body(i..<t.end, t.name, false)
                 i = t.end
                 if t.name == "plaintext" { break }
                 if rawText.contains(t.name) {
@@ -356,10 +360,11 @@ enum JsoupCompat {
                     var from = i
                     var endTag: Int?
                     while let k = find("</" + t.name, from: from, ignoringCase: true) {
-                        let after = k + 2 + t.name.unicodeScalars.count
-                        if after < s.count, isSpace(s[after]) || s[after] == "/" || s[after] == ">" { endTag = k; break }
+                        let after = k + 2 + t.name.utf8.count
+                        if after < s.count, isSpace(s[after]) || s[after] == UInt8(ascii: "/") || s[after] == UInt8(ascii: ">") { endTag = k; break }
                         from = k + 1
                     }
+                    if endTag == nil, endsUnendedText, t.name == "title" || t.name == "textarea" { continue }
                     guard let endTag else { break }
                     i = endTag
                 }
@@ -367,19 +372,18 @@ enum JsoupCompat {
                 i += 1
             }
         }
-        return found
     }
 
-    private static func insertingParagraphEnds(_ s: [Unicode.Scalar], _ tags: [Int], before closing: Set<Int>) -> String {
-        var out = String.UnicodeScalarView()
+    private static func insertingParagraphEnds(_ s: [UInt8], _ tags: [Int], before closing: Set<Int>) -> String {
+        var out: [UInt8] = []
         var last = 0
         for (n, start) in tags.enumerated() where closing.contains(n) {
             out.append(contentsOf: s[last..<start])
-            out.append(contentsOf: "</p>".unicodeScalars)
+            out.append(contentsOf: "</p>".utf8)
             last = start
         }
         out.append(contentsOf: s[last...])
-        return String(out)
+        return String(decoding: out, as: UTF8.self)
     }
 
     /// What the `</p>` insertion may not change — compared as multisets, because closing a `p`
@@ -389,40 +393,43 @@ enum JsoupCompat {
     /// the source's own `</p>`, reopened copies of formatting elements), so for those only the
     /// distinct (tag, attributes) values that have attributes are compared. A `</p>` that landed in
     /// text, a comment, raw text or an attribute value adds its characters there, so it shows.
+    ///
+    /// Kept as counts and hashes (64 bits, seeded per process), since up to three trees are in memory
+    /// with it; the attributes are read as SwiftSoup writes them out, which leaves them as they were
+    /// parsed, where `asList()` would make an object of each (`MarkupBudget`).
     private struct Fingerprint: Equatable {
-        var text: [UInt32] = []
-        var nodes: [[String]] = []
-        var paragraphsAndFormatting = Set<[String]>()
-
-        static func == (a: Fingerprint, b: Fingerprint) -> Bool {
-            a.text.sorted() == b.text.sorted()
-                && a.nodes.sorted { $0.lexicographicallyPrecedes($1) } == b.nodes.sorted { $0.lexicographicallyPrecedes($1) }
-                && a.paragraphsAndFormatting == b.paragraphsAndFormatting
-        }
+        var text: [UInt32: Int] = [:]
+        var nodes: [Int] = []
+        var paragraphsAndFormatting = Set<Int>()
     }
 
-    private static func fingerprint(_ doc: Document) -> Fingerprint {
+    private static func fingerprint(_ doc: Document) throws -> Fingerprint {
         var f = Fingerprint()
+        let out = OutputSettings()
+        let written = StringBuilder()
         var stack: [Node] = [doc]
         while let node = stack.popLast() {
             if let text = node as? TextNode {
-                f.text.append(contentsOf: text.getWholeText().unicodeScalars.map(\.value))
+                for c in text.getWholeText().unicodeScalars { f.text[c.value, default: 0] += 1 }
             } else if let data = node as? DataNode {
-                f.nodes.append(["#data", data.getWholeData()])
+                f.nodes.append(["#data", data.getWholeData()].hashValue)
             } else if let comment = node as? Comment {
-                f.nodes.append(["#comment", comment.getData()])
+                f.nodes.append(["#comment", comment.getData()].hashValue)
             } else if let el = node as? Element {
-                let entry = [el.tagName()] + (el.getAttributes()?.asList() ?? []).flatMap { [$0.getKey(), $0.getValue()] }
+                written.clear()
+                try el.getAttributes()?.html(accum: written, out: out)
+                let entry = [el.tagName(), written.toString()]
                 if el.tagName() == "p" || formattingTags.contains(el.tagName()) {
                     // Without attributes: an added empty p, or a formatting element SwiftSoup's
                     // reconstruction / adoption agency reopened without copying its attributes.
-                    if entry.count > 1 { f.paragraphsAndFormatting.insert(entry) }
+                    if !entry[1].isEmpty { f.paragraphsAndFormatting.insert(entry.hashValue) }
                 } else {
-                    f.nodes.append(entry)
+                    f.nodes.append(entry.hashValue)
                 }
             }
             stack.append(contentsOf: node.getChildNodes().reversed())
         }
+        f.nodes.sort()
         return f
     }
 

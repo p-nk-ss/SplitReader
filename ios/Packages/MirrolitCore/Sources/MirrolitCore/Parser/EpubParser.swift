@@ -118,7 +118,7 @@ final class EpubParser: BookParser {
         let textNames = EntryNames(contents.inMemoryOrder)
         let imageMap = ImageMap(files: contents.onDisk, names: EntryNames(contents.onDiskOrder))
         // Asked before every tree that is built, of a chapter or of the book's own XML files.
-        let budget = MarkupBudget(limit: memoryBudget, held: contents.inMemoryOrder.reduce(0) { $0 + Int64(entryMap[$1]?.count ?? 0) })
+        let budget = MarkupBudget(limit: memoryBudget, trees: env.treeLimit, held: contents.inMemoryOrder.reduce(0) { $0 + Int64(entryMap[$1]?.count ?? 0) })
 
         func entry(_ name: String) -> Data? { textNames.named(name).flatMap { entryMap[$0] } }
         guard let containerXml = entry("META-INF/container.xml") else {
@@ -271,7 +271,7 @@ final class EpubParser: BookParser {
         let coverPath = coverSource.flatMap { saveCover(env, $0.file, source.key, fullCoverPath ?? "", staged) }
 
         try await afterPictures()
-        let synopsis = SynopsisExtractor.build(description: opf.description, paragraphs: chapters.flatMap(\.paragraphs), maxWeight: memoryBudget)
+        let synopsis = SynopsisExtractor.build(description: opf.description, paragraphs: chapters.flatMap(\.paragraphs), maxWeight: min(memoryBudget, env.treeLimit))
         return Book(title: opf.title, author: opf.author, chapters: chapters, filePath: source.key, coverPath: coverPath, synopsis: synopsis)
     }
 

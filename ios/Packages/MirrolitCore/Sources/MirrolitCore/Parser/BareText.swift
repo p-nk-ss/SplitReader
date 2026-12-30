@@ -200,7 +200,8 @@ enum BareText {
 
     /// Marked as the number of a printed page, as EPUB, ARIA or the usual class names have it.
     private static func isPageMark(_ el: Element) -> Bool {
-        guard let attributes = el.getAttributes(), attributes.size() > 0 else { return false }
+        // By name, never through `getAttributes()`: that turns every attribute of the element into an
+        // object that stays as long as the tree, more than the tree itself weighs.
         func attr(_ name: String) -> String { (try? el.attr(name)) ?? "" }
         return attr("epub:type").kotlinContainsIgnoringCase("pagebreak") || scalarsEqual(attr("role"), "doc-pagebreak") ||
             JsoupCompat.classNames(el).contains { name in

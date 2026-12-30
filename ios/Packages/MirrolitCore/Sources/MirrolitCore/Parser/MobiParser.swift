@@ -131,13 +131,13 @@ final class MobiParser: BookParser {
         let author = exth[100] ?? "Unknown"
 
         // ── Chapters: split on MOBI page breaks, then reuse the shared HTML extractor ──
-        let chapters = try buildChapters(html, MarkupBudget(limit: memoryBudget, held: Int64(textBytes.count)))
+        let chapters = try buildChapters(html, MarkupBudget(limit: memoryBudget, trees: env.treeLimit, held: Int64(textBytes.count)))
         if chapters.isEmpty { throw IllegalStateException(message: "No readable text found in MOBI file") }
 
         let coverPath = extractCover(pdb, exth, firstImageIndex, source.key, env, staged)
         try await afterPictures()
 
-        let synopsis = SynopsisExtractor.build(description: exth[103], paragraphs: chapters.flatMap(\.paragraphs), maxWeight: memoryBudget)
+        let synopsis = SynopsisExtractor.build(description: exth[103], paragraphs: chapters.flatMap(\.paragraphs), maxWeight: min(memoryBudget, env.treeLimit))
 
         return Book(title: title, author: author, chapters: chapters, filePath: source.key, coverPath: coverPath, synopsis: synopsis)
     }

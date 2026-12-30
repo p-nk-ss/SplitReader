@@ -96,13 +96,13 @@ enum HtmlChapterExtractor {
     /// picks UTF-8, UTF-16 or UTF-32, otherwise UTF-8 — never a `<meta charset>` — with malformed
     /// bytes replaced as the JDK's decoder does (`JsoupCompat.decode`). What it repeats counts against `budget`.
     static func parse(_ content: Data, budget: MarkupBudget? = nil) throws -> Result {
-        let html = JsoupCompat.decode(content)
-        return try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length, budget)
+        try parse(JsoupCompat.decode(content), budget: budget)
     }
 
     /// Parses an HTML/XHTML fragment or document supplied as a string.
     static func parse(_ html: String, budget: MarkupBudget? = nil) throws -> Result {
-        try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length, budget)
+        try budget?.beforeReopening(html)
+        return try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length, budget)
     }
 
     private static func parse(parsed: (document: Document, namespaces: JsoupNamespaces), inputUnits: Int, _ budget: MarkupBudget?) throws -> Result {

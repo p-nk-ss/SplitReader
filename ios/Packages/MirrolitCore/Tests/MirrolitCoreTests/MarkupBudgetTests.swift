@@ -63,6 +63,18 @@ import Testing
         #expect(refused { try budget.beforeTree(p(7)) })
     }
 
+    /// Swift only.
+    @Test("a tree has a limit of its own, which text and what is kept do not count against")
+    func treeLimit() throws {
+        let budget = MarkupBudget(limit: 1000, trees: 3 * tag, held: 900)
+        try budget.beforeTree(p(3))
+        #expect(refused { try budget.beforeTree(p(4)) })
+        try budget.keep(1)
+        try budget.beforeTree("<p><i>x<p>") // 480, and 160 for the i opened again
+        #expect(refused { try budget.beforeReopening("<p><i>x<p>") })
+        try budget.beforeReopening("<p><i>x</i><p>")
+    }
+
     @Test("what is kept adds up and leaves less for the next tree")
     func kept() throws {
         let budget = MarkupBudget(limit: 2 * item + tag / 2, held: 0) // 208; with a tree 416

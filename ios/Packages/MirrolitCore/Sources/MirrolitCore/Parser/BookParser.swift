@@ -20,17 +20,22 @@ public struct ParserEnvironment: Sendable {
     public var cacheDir: URL
     /// Stands in for `Runtime.maxMemory()`: the budgets in StreamReading are fractions of it.
     public var memoryLimit: Int64
+    /// The most a document's tree may weigh (`MarkupBudget`). iOS only: it takes more of SwiftSoup's
+    /// memory than of Jsoup's to read a tree, and there is no OutOfMemoryError to catch.
+    public var treeLimit: Int64
     public var now: @Sendable () -> Date
 
     public init(
         filesDir: URL,
         cacheDir: URL,
         memoryLimit: Int64 = ParserEnvironment.defaultMemoryLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory),
+        treeLimit: Int64 = ParserEnvironment.defaultTreeLimit(physicalMemory: ProcessInfo.processInfo.physicalMemory),
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.filesDir = filesDir
         self.cacheDir = cacheDir
         self.memoryLimit = memoryLimit
+        self.treeLimit = treeLimit
         self.now = now
     }
 
@@ -38,6 +43,12 @@ public struct ParserEnvironment: Sendable {
     /// large-heap Android device (`effectiveMaxDecompressed` = 250 MB).
     public static func defaultMemoryLimit(physicalMemory: UInt64) -> Int64 {
         Int64(clamping: physicalMemory / 8)
+    }
+
+    /// Reading a document takes up to 16 times the weight of its tree (`MarkupBudget`): a quarter of the
+    /// device's memory. Of the physical memory, not of what is free: a book opens every time or never.
+    public static func defaultTreeLimit(physicalMemory: UInt64) -> Int64 {
+        Int64(clamping: physicalMemory / 64)
     }
 }
 

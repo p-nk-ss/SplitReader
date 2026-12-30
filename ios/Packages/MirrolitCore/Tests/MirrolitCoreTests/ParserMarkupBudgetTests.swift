@@ -98,6 +98,60 @@ import Testing
         }
     }
 
+    // ── iOS only: the limit of a tree ──
+
+    private func parse(_ file: URL, _ dir: URL, deviceGB: UInt64) async throws -> Book {
+        let environment = ParserEnvironment(
+            filesDir: dir.appendingPathComponent("files"), cacheDir: dir.appendingPathComponent("cache"),
+            memoryLimit: ParserEnvironment.defaultMemoryLimit(physicalMemory: deviceGB << 30),
+            treeLimit: ParserEnvironment.defaultTreeLimit(physicalMemory: deviceGB << 30)
+        )
+        let parser: any BookParser = file.pathExtension == "mobi" ? MobiParser() : EpubParser()
+        return try await parser.parse(EpubFixtures.source(file), in: environment)
+    }
+
+    @Test("a tree whose extraction would take more than a quarter of the device's memory is refused", arguments: [3, 6] as [UInt64])
+    func hostileTree(deviceGB: UInt64) async throws {
+        let unit = "<br" + "abcdefghijklmnopqrstuvwxyz".map { " \($0)" }.joined() + ">"
+        let weight = MarkupBudget.markupWeight(unit.utf8)
+        let most = Int64(deviceGB << 30) / 4 / 16 // it takes up to 16 times its weight
+        // Refused before anything of it is built: 3 or 6 MB of text.
+        let hostile = "<h1>T</h1><p>x</p>" + x(unit, Int(most / weight) + 1)
+        try await withTempDir { dir in
+            let tooLarge = BookTooLargeException(message: "Book is too large to open safely.")
+            let file = try epub(dir, [hostile])
+            await #expect(throws: tooLarge) { try await parse(file, dir, deviceGB: deviceGB) }
+            let mobiFile = try mobi(dir, hostile, times: 1)
+            await #expect(throws: tooLarge) { try await parse(mobiFile, dir, deviceGB: deviceGB) }
+        }
+    }
+
+    @Test("a large ordinary book opens on a device of 3 GB")
+    func largeOrdinaryBook() async throws {
+        let row = "<tr><td class=\"line\">" + x("\u{3BC}\u{3AE}\u{3BD}\u{3B9}\u{3BD} ", 4) + "</td><td><a id=\"l\"></a>5</td></tr>\n"
+        // Twice the markup of the largest real book in one file, and as much text as four long novels.
+        let table = "<h1>T</h1><table>" + x(row, 2 * 73_000 / 8) + "</table>"
+        let chapter = "<h1>T</h1>" + x("<p>" + x("word ", 200) + "</p>", 200)
+        try await withTempDir { dir in
+            let book = try await parse(try epub(dir, [table] + Array(repeating: chapter, count: 40)), dir, deviceGB: 3)
+            #expect(book.chapters.map(\.paragraphs.count) == [2 * 73_000 / 8] + Array(repeating: 200, count: 40))
+        }
+    }
+
+    @Test("formatting that every paragraph opens again is refused, in a chapter and in a description")
+    func reopenedFormatting() async throws {
+        // 3 KB, whose tree would take 30 MB; ten times as much would take 3 GB.
+        let hostile = (0..<240).map { "<p><i x\($0)>x" }.joined(), limit = Int64(4 * mb)
+        try await withTempDir { dir in
+            let file = try epub(dir, ["<h1>T</h1>" + hostile])
+            await #expect(throws: BookTooLargeException(message: "Book is too large to open safely.")) { 
+                try await EpubParser().parse(EpubFixtures.source(file), in: ParserEnvironment(filesDir: dir, cacheDir: dir, treeLimit: limit))
+            }
+        }
+        #expect(SynopsisExtractor.normalize("<table>" + hostile, maxWeight: limit) == nil)
+        #expect(SynopsisExtractor.normalize(hostile.replacingOccurrences(of: ">x", with: ">x</i>"), maxWeight: limit) != nil)
+    }
+
     // ── The synopsis: escaped markup holds no `<` until it is decoded ──
 
     @Test("escaped markup in the description or the first paragraph is not all built into a tree")
