@@ -26,10 +26,6 @@ enum HtmlChapterExtractor {
         "litany", "poetry",
     ]
 
-    /// h1–h6: the FIRST h1–h3 in a file is the chapter heading (unchanged); every other heading
-    /// tag — later h1–h3, or h4–h6 anywhere — is read as an ordinary paragraph (see `blockText`).
-    static let HEADING_TAGS: Set<String> = ["h1", "h2", "h3", "h4", "h5", "h6"]
-
     /// An inline image reference. `src` is the raw HTML src/href; `anchorParagraph` indexes into the
     /// chapter's paragraphs (epigraph + main), before which the image renders.
     struct ImageRef: Equatable, Sendable {

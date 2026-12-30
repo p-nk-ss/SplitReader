@@ -1,8 +1,7 @@
 import Foundation
 
 /// Paragraph-level bookmarks within a book. A port of `BookmarkRepository.kt` without `toggle`
-/// (the reader adds or removes, never toggles in the database), `listForBook` and
-/// `replaceForBook` (the legacy migration, a spec non-goal).
+/// (the reader adds or removes, never toggles in the database).
 public protocol BookmarkRepository: Sendable {
     /// The book's bookmarks ordered by chapter, then paragraph: the current list first, then every
     /// change (an equal list is not delivered again). Never ends by itself: a failed read is reported
