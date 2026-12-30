@@ -74,7 +74,7 @@ class Migration4To5Test {
             .build()
         try {
             val sdb = db.openHelper.writableDatabase // migrates, then validates against the entities
-            assertEquals(6, sdb.version) // through v5 to the current version
+            assertEquals(7, sdb.version) // through v5 to the current version
             sdb.query("SELECT title, coverPath, removedAt FROM books WHERE uri = 'content://book/1'").use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals("War and Peace", c.getString(0))
@@ -83,7 +83,11 @@ class Migration4To5Test {
             }
             assertEquals(listOf("content://book/1"), db.bookDao().getAllBooks().first().map { it.uri })
             assertEquals(1, db.bookDao().count())
-            assertEquals(1, db.bookmarkDao().listForBook("content://book/1").size)
+            // The rows themselves: a migrated book is in the old numbers, and observeForBook hides its bookmarks.
+            db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM bookmarks WHERE bookUri = 'content://book/1'").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(1, c.getInt(0))
+            }
         } finally {
             db.close()
         }

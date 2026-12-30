@@ -6,6 +6,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
+import com.example.splitreader.domain.model.BookLayout
+import com.example.splitreader.domain.model.CarriedMark
 import kotlinx.coroutines.flow.Flow
 import java.io.File
 
@@ -24,11 +26,12 @@ interface BookDao {
     // sessions (SET NULL) reference books.uri, and INSERT OR REPLACE deletes the row first, which
     // fires those actions and wipes or orphans the reader's data on every re-import.
     // Upserting a removed book (removedAt = null in the new row) is what brings it back.
+    // It writes every column, layoutVersion too: only saveKeepingCover knows what must be kept.
     @Upsert
     suspend fun upsert(book: BookEntity)
 
     /**
-     * Saves [book]; when it comes without a cover (a re-parse whose picture write failed) the cover
+     * Saves [book], keeping the stored content key and layout; when it comes without a cover (a re-parse whose picture write failed) the cover
      * stored for the book in the library is kept -- while its file is there: a path to a file that
      * is gone would be a card without its cover until a parse writes one again. The read and the write are ONE transaction: as two
      * statements, a removal landing between them (it deletes the cover file) was undone by the write,
@@ -39,9 +42,16 @@ interface BookDao {
         val cover = book.coverPath ?: coverPathOf(book.uri)?.takeIf { stored ->
             try { File(stored).isFile } catch (_: Exception) { false }
         }
-        // The content key is the Same book's, not the parse's: a save never forgets it.
-        val key = book.contentKey ?: anyRow(book.uri)?.contentKey
-        upsert(book.copy(coverPath = cover, contentKey = key))
+        // The content key is the Same book's and the layout is the bookmarks', not the parse's: a save
+        // never forgets the one and never touches the other, for a removed book that comes back too.
+        val stored = anyRow(book.uri)
+        upsert(
+            book.copy(
+                coverPath = cover,
+                contentKey = book.contentKey ?: stored?.contentKey,
+                layoutVersion = stored?.layoutVersion ?: book.layoutVersion,
+            )
+        )
     }
 
     // Not filtered: a touch changes nothing a library read can see on a removed row.
@@ -116,6 +126,79 @@ interface BookDao {
         repointSavedWords(from, to)
         repointReadingSessions(from, to)
         deleteByUri(from)
+    }
+
+    // ── Paragraph numbers ────────────────────────────────────────────────────────────────────
+
+    @Query("SELECT layoutVersion FROM books WHERE uri = :uri")
+    suspend fun layoutVersionOf(uri: String): Int?
+
+    @Query("UPDATE books SET layoutVersion = :layoutVersion WHERE uri = :uri")
+    suspend fun setLayoutVersion(uri: String, layoutVersion: Int)
+
+    @Query("SELECT * FROM bookmarks WHERE bookUri = :uri ORDER BY createdAt, id")
+    suspend fun bookmarksOldestFirst(uri: String): List<BookmarkEntity>
+
+    @Query("UPDATE bookmarks SET chapterIndex = :chapter, paragraphIndex = :paragraph WHERE id = :id")
+    suspend fun setBookmarkPlace(id: Long, chapter: Int, paragraph: Int)
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteBookmark(id: Long)
+
+    @Query("SELECT * FROM notes WHERE bookUri = :uri ORDER BY updatedAt, chapterIndex, paragraphIndex")
+    suspend fun notesLatestLast(uri: String): List<NoteEntity>
+
+    @Query("DELETE FROM notes WHERE bookUri = :uri")
+    suspend fun deleteNotes(uri: String)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertNotes(notes: List<NoteEntity>)
+
+    @Query("SELECT * FROM saved_words WHERE bookUri = :uri")
+    suspend fun savedWordsOf(uri: String): List<SavedWordEntity>
+
+    @Query("UPDATE saved_words SET chapterIndex = :chapter, paragraphIndex = :paragraph WHERE id = :id")
+    suspend fun setSavedWordPlace(id: Long, chapter: Int, paragraph: Int)
+
+    /**
+     * Carries the bookmarks, notes and saved words of [uri], removed or not, from the paragraph numbers
+     * of versionCode 32 to today's, once: they and the mark (`layoutVersion`) are one transaction.
+     */
+    @Transaction
+    suspend fun carryMarksOver(uri: String, convert: (Int, Int) -> CarriedMark) {
+        val layout = layoutVersionOf(uri) ?: return // no row, so nothing that hangs off it
+        if (layout >= BookLayout.TODAY) return
+
+        val taken = HashSet<Pair<Int, Int>>()
+        for (bookmark in bookmarksOldestFirst(uri)) {
+            val now = convert(bookmark.chapterIndex, bookmark.paragraphIndex)
+            when {
+                // Only paragraphs that have become one take a bookmark away; a guess neither goes nor
+                // makes another go.
+                !now.isNearest && !taken.add(now.chapter to now.paragraph) -> deleteBookmark(bookmark.id)
+                now.chapter != bookmark.chapterIndex || now.paragraph != bookmark.paragraphIndex ->
+                    setBookmarkPlace(bookmark.id, now.chapter, now.paragraph)
+            }
+        }
+
+        // A note's place is its key: moved one at a time, one would land on another that has yet to move.
+        val notes = notesLatestLast(uri)
+        val moved = notes.map { note ->
+            val now = convert(note.chapterIndex, note.paragraphIndex)
+            note.copy(chapterIndex = now.chapter, paragraphIndex = now.paragraph)
+        }
+        if (moved != notes) {
+            deleteNotes(uri)
+            insertNotes(moved.associateBy { it.chapterIndex to it.paragraphIndex }.values.toList())
+        }
+
+        for (word in savedWordsOf(uri)) {
+            val now = convert(word.chapterIndex, word.paragraphIndex)
+            if (now.chapter != word.chapterIndex || now.paragraph != word.paragraphIndex) {
+                setSavedWordPlace(word.id, now.chapter, now.paragraph)
+            }
+        }
+        setLayoutVersion(uri, BookLayout.TODAY)
     }
 }
 

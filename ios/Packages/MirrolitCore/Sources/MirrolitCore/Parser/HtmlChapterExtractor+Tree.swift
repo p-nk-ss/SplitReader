@@ -34,7 +34,12 @@ extension HtmlChapterExtractor {
         /// epigraph class, 0 when none has, -1 not known yet.
         private var epigraphAbove: [Int8] = []
         /// Bits of `Below`: the tags among element i's strict descendants.
-        private var below: [UInt8] = []
+        private var below: [UInt16] = []
+        /// Bits of `Ink`: the characters of element i's text.
+        private var ink: [UInt8] = []
+        /// What Jsoup's `text()` knows of element i.
+        private var lists: [Bool] = []
+        private var infos: [JsoupCompat.ElementInfo] = []
 
         /// The tags whose nearest ancestor the rules look up.
         struct Tags: OptionSet {
@@ -60,7 +65,7 @@ extension HtmlChapterExtractor {
 
         /// Groups of tags the rules ask "is any of these below this element" about.
         struct Below: OptionSet {
-            let rawValue: UInt8
+            let rawValue: UInt16
             /// `BLOCK_DESCENDANT_SELECTOR`.
             static let block = Below(rawValue: 1)
             static let image = Below(rawValue: 2)
@@ -71,6 +76,19 @@ extension HtmlChapterExtractor {
             static let anchor = Below(rawValue: 32)
             /// `a[href]`.
             static let link = Below(rawValue: 64)
+            /// A `p` whose text is not blank.
+            static let paragraphWithText = Below(rawValue: 128)
+            /// A `ul`, `ol` or `dl` whose text is not blank.
+            static let listWithText = Below(rawValue: 256)
+        }
+
+        /// What decides whether a text is blank without reading it again at every level.
+        private struct Ink: OptionSet {
+            let rawValue: UInt8
+            /// A char `text()` keeps and that is neither trimmed nor blank: the text is not blank.
+            static let ink = Ink(rawValue: 1)
+            /// A control character: blank at the ends of a text, not inside it.
+            static let control = Ink(rawValue: 2)
         }
 
         private static let BLOCK_TAGS = Set(BLOCK_DESCENDANT_SELECTOR.components(separatedBy: ", "))
@@ -90,7 +108,7 @@ extension HtmlChapterExtractor {
             return b
         }
 
-        /// Which rules produced a paragraph: v25's (`legacyHeadingless`, `legacyWithHeading`) or
+        /// Which rules produced a paragraph: v25's (`legacyHeadingless`, `legacyLeadIn`, `legacyFlow`) or
         /// v26's. Both read the same text; each list is counted against the output budget alone.
         enum Rules: Int { case v25 = 0, v26 = 1 }
 
@@ -104,7 +122,7 @@ extension HtmlChapterExtractor {
         private var maxWork: Int64 = 0
         private var work: Int64 = 0
 
-        init(_ doc: Document, _ namespaces: JsoupNamespaces, inputUnits: Int) {
+        init(_ doc: Document, _ namespaces: JsoupNamespaces, inputUnits: Int) throws {
             self.namespaces = namespaces
             maxUnits = Int64(OUTPUT_UNITS_PER_INPUT_UNIT) * Int64(inputUnits) + Int64(OUTPUT_UNITS_SLACK)
             maxParagraphs = Int64(inputUnits) + Int64(OUTPUT_PARAGRAPHS_SLACK)
@@ -116,11 +134,14 @@ extension HtmlChapterExtractor {
                 elements.append(el)
                 index[ObjectIdentifier(el)] = i
                 parentIndex.append(parent)
+                lists.append(NESTED_LISTS.contains(el.tagName()))
                 if parent < 0 {
+                    infos.append(JsoupCompat.ElementInfo(el.tagName(), namespace: .html, parentPreserveDistance: nil))
                     depth.append(0)
                     nearest.append(contentsOf: repeatElement(-1, count: width))
                 } else {
                     let p = Int(parent)
+                    infos.append(JsoupCompat.ElementInfo(el.tagName(), parent: infos[p]))
                     depth.append(depth[p] + 1)
                     // One element at a time: appending a slice of `nearest` to itself copies it all.
                     for k in 0..<width { nearest.append(nearest[p * width + k]) }
@@ -132,18 +153,42 @@ extension HtmlChapterExtractor {
             }
             maxWork = Int64(WORK_PER_NODE) * Int64(nodeCount) + Int64(WORK_SLACK)
             epigraphAbove = [Int8](repeating: -1, count: elements.count)
-            refreshBelow()
+            try refreshBelow()
         }
 
-        /// Recomputes `below` from the tree as it is now (the glyph rule replaces images with
+        /// Recomputes `below` and `ink` from the tree as it is now (the glyph rule replaces images with
         /// text): an element no longer attached to its parent passes nothing up.
-        func refreshBelow() {
-            below = [UInt8](repeating: 0, count: elements.count)
+        func refreshBelow() throws {
+            below = [UInt16](repeating: 0, count: elements.count)
+            ink = [UInt8](repeating: 0, count: elements.count)
             for i in stride(from: elements.count - 1, to: 0, by: -1) {
+                let el = elements[i]
+                // Its own text nodes; what is below it has been added already.
+                for case let text as TextNode in el.getChildNodes() where ink[i] & Ink.ink.rawValue == 0 {
+                    ink[i] |= Self.ink(of: text.getWholeText(), preserve: infos[i].preserveDistance <= 5).rawValue
+                }
                 let p = Int(parentIndex[i])
-                guard p >= 0, elements[i].parent() === elements[p] else { continue }
-                below[p] |= below[i] | Self.bits(of: elements[i]).rawValue
+                guard p >= 0, el.parent() === elements[p] else { continue }
+                var bits = Self.bits(of: el)
+                let tag = el.tagName()
+                if tag == "p" || NESTED_LISTS.contains(tag), try !textIsBlank(el) {
+                    bits.insert(tag == "p" ? .paragraphWithText : .listWithText)
+                }
+                below[p] |= below[i] | bits.rawValue
+                ink[p] |= ink[i]
             }
+        }
+
+        private static func ink(of text: String, preserve: Bool) -> Ink {
+            var found: Ink = []
+            for c in text.unicodeScalars {
+                if c.value <= 0x20 {
+                    if !c.isKotlinWhitespace { found.insert(.control) }
+                } else if !c.isKotlinWhitespace && (preserve || !JsoupCompat.isLeftOutOfText(c)) {
+                    return .ink
+                }
+            }
+            return found
         }
 
         private func slot(_ el: Element) -> Int? {
@@ -163,9 +208,14 @@ extension HtmlChapterExtractor {
 
         func ownText(_ el: Element) -> String { JsoupCompat.ownText(el, namespaces) }
 
-        /// `text(el).kotlinIsBlank`, stopping at the first char that decides it (`JsoupCompat.textIsBlank`).
-        /// Charged to the work budget.
+        /// `text(el).kotlinIsBlank`, from the characters noted per element; only a text of nothing but
+        /// blanks and control characters has to be read (`JsoupCompat.textIsBlank`, charged to the work budget).
         func textIsBlank(_ el: Element) throws -> Bool {
+            if let i = slot(el) {
+                let known = Ink(rawValue: ink[i])
+                if known.contains(.ink) { return false }
+                if !known.contains(.control) { return true }
+            }
             var visited = 0
             let blank = JsoupCompat.textIsBlank(el, namespaces, visited: &visited)
             try charge(visited)
@@ -179,6 +229,30 @@ extension HtmlChapterExtractor {
             try charge(visited)
             return found
         }
+
+        /// What Jsoup's `text()` knows of `el`.
+        func info(_ el: Element) -> JsoupCompat.ElementInfo {
+            if let i = slot(el) { return infos[i] }
+            let parent = el.parent().map(info)
+            return parent.map { JsoupCompat.ElementInfo(el.tagName(), parent: $0) }
+                ?? JsoupCompat.ElementInfo(el.tagName(), namespace: .html, parentPreserveDistance: nil)
+        }
+
+        // ── Places ──
+
+        /// How many elements there are. Each has a place: its number in document order.
+        var count: Int { elements.count }
+
+        /// `el`'s place; every element of the document has one.
+        func place(of el: Element) -> Int? { slot(el) }
+
+        func element(at place: Int) -> Element { elements[place] }
+
+        /// The place of the parent of the element at `place`; -1 for the document.
+        func parentPlace(_ place: Int) -> Int { Int(parentIndex[place]) }
+
+        /// Whether the element at `place` is a `ul`, `ol` or `dl`.
+        func isList(at place: Int) -> Bool { lists[place] }
 
         // ── Ancestors ──
 
@@ -261,7 +335,8 @@ extension HtmlChapterExtractor {
         /// Whether a strict descendant of `el` is named one of the tags of `kinds` (`select` on
         /// `el`, minus `el` itself).
         func hasDescendant(_ el: Element, _ kinds: Below) -> Bool {
-            if let i = slot(el) { return Below(rawValue: below[i]).intersection(kinds).isEmpty == false }
+            if let i = slot(el) { return !Below(rawValue: below[i]).isDisjoint(with: kinds) }
+            // (A copy: never asked for the bits that take a text to be read.)
             return JsoupCompat.firstDescendant(el) { Self.bits(of: $0).intersection(kinds).isEmpty == false } != nil
         }
 
@@ -313,11 +388,11 @@ extension HtmlChapterExtractor {
     /// The work budget (Swift only; Android has none): per document, the per-element helpers may
     /// visit, copy or move under at most `WORK_PER_NODE × (nodes of the document) + WORK_SLACK`
     /// nodes — a block's text and blank check (`Tree.text`, `Tree.textIsBlank`), a list item's
-    /// copy and its text (`liOwnClone`, `isTocList`, `itemOwnText`), a blockquote's and a cell's
-    /// walks (`blockquoteTexts`, `isLinkCell`, `isLinkTargetCell`), a pre's text (`preText`), and
+    /// copy and its text (`liOwnClone`, `isTocList`, `itemOwnText`), a cell's walks
+    /// (`isLinkCell`, `isLinkTargetCell`), a pre's text (`preText`), and
     /// the glyph rule's replacement (as many as the image has ancestors). Each is linear in what it
-    /// reads, but a book decides how many levels read each node again: nested blockquotes, list
-    /// items or tables with no text, `p`s nested through `button`s, links in every nested row are
+    /// reads, but a book decides how many levels read each node again: list items nested through
+    /// tables, `p`s nested through `button`s, links in every nested row are
     /// quadratic and produce nothing for the output budget to count. Over the golden's and the
     /// corpus's 163 HTML documents the most was 1.99 units per node (0.99 in the golden).
     static let WORK_PER_NODE = 32

@@ -1,0 +1,68 @@
+{
+  "file": "blocks-in-quotes.epub",
+  "fails": false,
+  "title": "What Is in a Quote",
+  "author": "Test Author",
+  "synopsis": "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "A Rule Book",
+      "epigraphCount": 10,
+      "paragraphs": [
+        "The rules.",
+        "First item",
+        "its own item",
+        "Second item",
+        "a line\n  and one set in",
+        "A quoted heading",
+        "A quoted div",
+        "Term",
+        "meaning",
+        "So be it.",
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Again.",
+        "An item later on",
+        "And again.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Chapter 2",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all.",
+        "A quote before the heading.",
+        "Before it too.",
+        "Around it, before."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "In a Quote",
+      "epigraphCount": 1,
+      "paragraphs": [
+        "Around it, after.",
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream."
+      ],
+      "images": []
+    },
+    {
+      "index": 3,
+      "title": "Chapter 4",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "No heading here.",
+        "A quote without a paragraph.",
+        "A div in a quote.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar."
+      ],
+      "images": []
+    }
+  ]
+}

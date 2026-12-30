@@ -7,7 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.splitreader.domain.LanguageDetector
 import com.example.splitreader.domain.model.Book
 import com.example.splitreader.domain.usecase.EndReadingSessionUseCase
-import com.example.splitreader.domain.usecase.MigrateLegacyReadingPositionsUseCase
+import com.example.splitreader.domain.usecase.CarryPlacesOverUseCase
 import com.example.splitreader.domain.usecase.ParseBookUseCase
 import com.example.splitreader.domain.usecase.SaveWordUseCase
 import com.example.splitreader.domain.usecase.ToggleBookmarkUseCase
@@ -17,7 +17,7 @@ import com.example.splitreader.fakes.FakeBookParser
 import com.example.splitreader.fakes.FakeBookmarkRepository
 import com.example.splitreader.fakes.FakeCrashReporter
 import com.example.splitreader.fakes.FakeLanguageDetector
-import com.example.splitreader.fakes.FakeLegacyReadingPositionStore
+import com.example.splitreader.fakes.FakeBookLibraryRepository
 import com.example.splitreader.fakes.FakeReadingPreferences
 import com.example.splitreader.fakes.FakeReadingSessionRepository
 import com.example.splitreader.fakes.FakeSavedWordRepository
@@ -44,7 +44,7 @@ internal class ReaderViewModelHarness(
     val book: Book,
     val prefs: FakeReadingPreferences = FakeReadingPreferences(),
     val repo: FakeTranslationRepository = FakeTranslationRepository(),
-    val legacy: FakeLegacyReadingPositionStore = FakeLegacyReadingPositionStore(),
+    val library: FakeBookLibraryRepository = FakeBookLibraryRepository(),
     val crash: FakeCrashReporter = FakeCrashReporter(),
     val sessions: FakeReadingSessionRepository = FakeReadingSessionRepository(),
     val settings: FakeTranslatorSettings = FakeTranslatorSettings(current = TranslationProvider.QUICK_TRANSLATE),
@@ -68,8 +68,7 @@ internal class ReaderViewModelHarness(
         toggleBookmarkUseCase = ToggleBookmarkUseCase(bookmarks),
         bookmarkRepository = bookmarks,
         endReadingSessionUseCase = EndReadingSessionUseCase(sessions),
-        migrateLegacyReadingPositions = MigrateLegacyReadingPositionsUseCase(legacy, bookmarks),
-        crashReporter = crash,
+        carryPlacesOver = CarryPlacesOverUseCase(prefs, library, crash, ioDispatcher),
         progressManager = prefs,
         languageDetector = detector,
         translatorSettings = settings,
@@ -86,7 +85,7 @@ class MainDispatcherRule(val dispatcher: TestDispatcher = StandardTestDispatcher
 }
 
 /**
- * Waits for the book to open. The VM hops to the real Dispatchers.IO (parsing, migration), which virtual time cannot drive, so this alternates
+ * Waits for the book to open. The VM hops to the real Dispatchers.IO (parsing), which virtual time cannot drive, so this alternates
  * draining the test dispatcher with short real sleeps, bounded by a 10 s wall-clock deadline
  * (a cold Robolectric start alone takes ~2 s on a fast machine).
  */

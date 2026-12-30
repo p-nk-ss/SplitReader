@@ -1,10 +1,13 @@
 package com.example.splitreader.presentation.reader
 
 import android.app.Application
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -109,8 +112,39 @@ class ReaderChapterJumpTest {
         mastheads.onFirst().assertIsDisplayed()
     }
 
-    private fun composeReader(onConsume: () -> Unit = {}) {
-        composeRule.setContent {
+    /**
+     * Android restores the reader after an update that renumbered the book: the list comes back where the
+     * old place was, and the place carried over is the book's start (ReaderViewModel then asks for this jump).
+     */
+    @Test
+    @Config(qualifiers = PHONE_PORTRAIT)
+    fun `a reader restored at an old place goes to the book's start and reports nothing else`() {
+        val restoration = StateRestorationTester(composeRule)
+        var atRestore: () -> Unit = {}
+        composeReader(onConsume = { state = state.copy(pendingJump = null) }) { content ->
+            restoration.setContent {
+                content()
+                DisposableEffect(Unit) { onDispose { atRestore() } }
+            }
+        }
+        state = state.copy(pendingJump = ReaderJump(ReadingPosition(1, 5, 0)))
+        settle()
+        assertEquals(ReadingPosition(1, 5, 0), positions.last())
+        positions.clear()
+
+        atRestore = { state = state.copy(pendingJump = ReaderJump(ReadingPosition.START, atChapterStart = true)) }
+        restoration.emulateSavedInstanceStateRestore()
+        settle()
+
+        assertEquals(setOf(ReadingPosition.START), positions.toSet())
+        composeRule.onAllNodesWithText("— 1 —").onFirst().assertIsDisplayed()
+    }
+
+    private fun composeReader(
+        onConsume: () -> Unit = {},
+        setContent: (@Composable () -> Unit) -> Unit = { composeRule.setContent(it) },
+    ) {
+        setContent {
             SplitReaderTheme {
                 ReaderContent(
                     state = state,

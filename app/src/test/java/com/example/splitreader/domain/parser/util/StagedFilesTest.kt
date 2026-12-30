@@ -100,6 +100,19 @@ class StagedFilesTest {
     }
 
     @Test
+    fun `a failed move over another picture's file gives no path to show, over its own it does`() {
+        for ((owned, missing) in listOf("new" to 0, "old" to 1)) {
+            val target = File(tmp.root, "a.jpg").apply { delete(); writeText(owned) }
+            val staged = StagedFiles()
+            staged.stage(target, isSame = { it.readText() == "new" }) { it.writeText("new") }
+            tmp.root.setWritable(false) // no renames in this folder
+            val failed = try { staged.commit() } finally { tmp.root.setWritable(true) }
+            assertEquals(missing, failed.size)
+            assertEquals(owned, target.readText())
+        }
+    }
+
+    @Test
     fun `a failed move is reported as a lost picture`() {
         val staged = StagedFiles()
         staged.stage(blockedTarget("a.jpg")) { it.writeText("new") }
@@ -132,5 +145,33 @@ class StagedFilesTest {
         assertEquals(null, committed.coverPath)
         assertEquals(listOf(ChapterImage(1, kept.absolutePath)), committed.chapters[0].images)
         assertEquals(book.chapters.map { it.paragraphs }, committed.chapters.map { it.paragraphs })
+    }
+
+    @Test
+    fun `of two pictures staged for one file whose moves fail, the last decides`() {
+        for ((second, missing) in listOf("old" to 0, "new" to 1)) {
+            val target = owned("a.jpg")
+            val staged = StagedFiles()
+            for (content in listOf("other", second)) staged.stage(target, isSame = { it.readText() == content }) { it.writeText(content) }
+            tmp.root.setWritable(false)
+            val failed = try { staged.commit() } finally { tmp.root.setWritable(true) }
+            assertEquals(second, missing, failed.size)
+        }
+    }
+
+    @Test
+    fun `two files are the same when every byte is`() {
+        val block = 64 * 1024
+        for (size in listOf(0, 1, block - 1, block, block + 1, 2 * block)) {
+            val bytes = ByteArray(size) { it.toByte() }
+            val a = File(tmp.root, "a").apply { writeBytes(bytes) }
+            val b = File(tmp.root, "b").apply { writeBytes(bytes) }
+            assertTrue("$size", StagedFiles.sameContent(a, b))
+            for (at in setOf(0, block - 1, block, size - 1).filter { it in 0 until size }) {
+                b.writeBytes(bytes.copyOf().also { it[at] = (it[at] + 1).toByte() })
+                assertFalse("$size, $at", StagedFiles.sameContent(a, b))
+            }
+        }
+        assertFalse(StagedFiles.sameContent(File(tmp.root, "a"), File(tmp.root, "none")))
     }
 }

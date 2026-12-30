@@ -53,8 +53,11 @@ final class Fb2Parser: BookParser {
         }
         do {
             let doc = try readDocument(inputStream, env, filePath, bookHash, staged)
-            if doc.chapters.isEmpty { throw IllegalStateException(message: "No chapters found in fb2 file") }
-            let book = assembleBook(doc, filePath)
+            let book = assembleBook(doc, filePath, env)
+            // The one chapter of a book of pictures has nothing to show when none could be read.
+            if book.chapters.allSatisfy({ $0.paragraphs.isEmpty && $0.images.isEmpty }) {
+                throw IllegalStateException(message: "No chapters found in fb2 file")
+            }
             let committed = staged.commit(book)
             staged.reportLost(crashReporter, book: "an FB2")
             return committed
@@ -82,6 +85,7 @@ final class Fb2Parser: BookParser {
     ) throws -> Fb2Document {
         let maxBytes = effectiveMaxDecompressed(maxMemory: env.memoryLimit)
         let maxBinaryBytes = effectiveMaxBinaryBytes(maxMemory: env.memoryLimit)
+        let pictureNames = PictureNames()
         let builder = Fb2DocumentBuilder(
             maxBytes: maxBytes,
             maxBinaryBytes: maxBinaryBytes,
@@ -93,8 +97,9 @@ final class Fb2Parser: BookParser {
                 // target; nothing here throws -- `stage` notes a failed write itself.)
                 let target = isCover
                     ? self.coverFile(filePath, env)
-                    : ImageStore.targetFile(filesDir: env.filesDir, bytes: bytes, baseName: "\(bookHash)_\(id)")
-                return staged.stage(target, write: { try bytes.write(to: $0) }) ? target.path : nil
+                    : ImageStore.targetFile(filesDir: env.filesDir, bytes: bytes, baseName: "\(bookHash)_\(id)", names: pictureNames, source: id)
+                let isSame = { (owned: URL) in (try? Data(contentsOf: owned)) == bytes }
+                return staged.stage(target, isSame: isCover ? nil : isSame, write: { try bytes.write(to: $0) }) ? target.path : nil
             }
         )
         try readKXmlEvents(input, maxTextBytes: max(maxBytes, maxBinaryBytes)) { event in
@@ -104,7 +109,8 @@ final class Fb2Parser: BookParser {
                 try builder.accept(.start(
                     name: name.kotlinLowercased(),
                     href: self.hrefOf(attributes),
-                    id: attributes.first { scalarsEqual($0.name, "id") }?.value.kotlinTrim()
+                    id: attributes.first { scalarsEqual($0.name, "id") }?.value.kotlinTrim(),
+                    label: attributes.first { scalarsEqual($0.name, "name") }?.value
                 ))
             case let .text(text):
                 try builder.accept(.text(text))
@@ -125,7 +131,7 @@ final class Fb2Parser: BookParser {
 
     /// Binaries are already decoded and written to their final file by `readDocument`'s
     /// `writeBinary`; `Fb2Document.binaries` holds the saved path for each id.
-    private func assembleBook(_ doc: Fb2Document, _ filePath: String) -> Book {
+    private func assembleBook(_ doc: Fb2Document, _ filePath: String, _ env: ParserEnvironment) -> Book {
         let chapters = doc.chapters.map { ch in
             let images = ch.imageRefs.compactMap { ref in
                 doc.binaries[ref.id].map { path in
@@ -140,7 +146,8 @@ final class Fb2Parser: BookParser {
                 images: images
             )
         }
-        let synopsis = SynopsisExtractor.build(description: doc.annotation, paragraphs: chapters.flatMap(\.paragraphs))
+        let synopsis = SynopsisExtractor.build(description: doc.annotation, paragraphs: chapters.flatMap(\.paragraphs),
+                                               maxWeight: min(effectiveMaxDecompressed(maxMemory: env.memoryLimit), env.treeLimit))
         return Book(
             title: doc.title,
             author: doc.author,

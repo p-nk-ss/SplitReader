@@ -136,6 +136,7 @@ class EpubParserOwnedFilesTest {
     fun `a picture whose temp write fails keeps the owned file and the book still opens`() = runTest {
         val uri = epub()
         ownBook(uri)
+        imageFile(uri).writeBytes(newImage) // the picture itself: only that may stay
         // A directory squatting on the temp path makes the temp write throw (like a disk-full write).
         val tempName = "blocked.part-test"
         listOf(coverFile(uri), imageFile(uri)).forEach { File(File(it.parentFile, tempName), "keep").apply { parentFile!!.mkdirs(); writeText("x") } }
@@ -149,8 +150,8 @@ class EpubParserOwnedFilesTest {
         }
 
         assertEquals(1, book.chapters.size)
-        listOf(coverFile(uri), imageFile(uri)).forEach {
-            assertTrue("owned ${it.name} must still be a file with its original bytes", it.isFile && it.readBytes().contentEquals(oldBytes))
+        listOf(coverFile(uri) to oldBytes, imageFile(uri) to newImage).forEach { (it, bytes) ->
+            assertTrue("owned ${it.name} must still be a file with its original bytes", it.isFile && it.readBytes().contentEquals(bytes))
         }
         listOf(coverFile(uri), imageFile(uri)).forEach { File(it.parentFile, tempName).deleteRecursively() }
         // The owned files are intact: the book keeps showing them (they used to vanish for the session).

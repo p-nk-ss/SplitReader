@@ -57,7 +57,9 @@ extension HtmlChapterExtractor {
     /// alone, bottom-up with an explicit stack, and a `ul`/`ol`/`dl` below the item is skipped with
     /// everything inside it. The same tree as `copy()` + `select("ul, ol, dl").remove()`: the
     /// select matches every such element below the item (the item itself is an li, dd or dt), and
-    /// removing one removes the ones inside it. The nodes copied are charged to the work budget.
+    /// removing one removes the ones inside it. The nodes copied are charged to the work budget. Of the
+    /// attributes the copy has only that a link has an `href`, which is all that is asked about it:
+    /// copying them would keep an object for each in the item's own tree (`MarkupBudget`).
     static func liOwnClone(_ li: Element, _ tree: Tree) throws -> Element {
         // Post-order: a node's copy is made once its children's are, so each append is into an
         // element that has no parent yet (SwiftSoup walks up to the root on every append).
@@ -77,7 +79,8 @@ extension HtmlChapterExtractor {
                 for child in el.getChildNodes().reversed() { stack.append((child, false)) }
             } else {
                 let children = copies.removeLast()
-                let copy = Element(el.tag(), el.getBaseUri(), el.getAttributes()?.clone() ?? Attributes())
+                let copy = Element(el.tag(), el.getBaseUri())
+                if el.tagName() == "a", el.hasAttr("href") { try copy.attr("href", "") }
                 for child in children { try copy.appendChild(child) }
                 copies[copies.count - 1].append(copy)
             }
@@ -86,7 +89,8 @@ extension HtmlChapterExtractor {
         return copies[0][0] as! Element
     }
 
-    private static let NESTED_LISTS: Set<String> = ["ul", "ol", "dl"]
+    /// `LIST_TAGS`.
+    static let NESTED_LISTS: Set<String> = ["ul", "ol", "dl"]
 
     /// A `<li>`/`<dd>`/`<dt>`'s own text, excluding any nested list — the nested list's own items are
     /// read separately (see `blockText`), never through their parent item too. Block children (a

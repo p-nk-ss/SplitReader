@@ -2,6 +2,8 @@ package com.example.splitreader.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.splitreader.domain.model.BookLayout
+import com.example.splitreader.domain.model.CarriedPlace
 import com.example.splitreader.domain.model.Language
 import com.example.splitreader.domain.model.OrientationLock
 import com.example.splitreader.domain.model.ReadingAppearance
@@ -9,13 +11,12 @@ import com.example.splitreader.domain.model.ReadingDefaults
 import com.example.splitreader.domain.model.ReadingPosition
 import com.example.splitreader.domain.model.TranslationProvider
 import com.example.splitreader.domain.model.defaultOrientationLock
-import com.example.splitreader.domain.repository.LegacyProgress
-import com.example.splitreader.domain.repository.LegacyReadingPositionStore
 import com.example.splitreader.domain.repository.ReadingPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,7 +24,7 @@ import javax.inject.Singleton
 @Singleton
 class ReadingProgressManager @Inject constructor(
     @ApplicationContext context: Context
-) : ReadingPreferences, LegacyReadingPositionStore {
+) : ReadingPreferences {
     private val prefs = context.getSharedPreferences("reading_progress", Context.MODE_PRIVATE)
 
     // Device form factor, read once. Drives the first-launch orientation default only.
@@ -93,7 +94,10 @@ class ReadingProgressManager @Inject constructor(
         _appearance.value = next
     }
 
-    override fun saveReadingPosition(bookUri: String, position: ReadingPosition) {
+    /** Held while a place is written: one saved while [carryPlaceOver] converts the old one must not be lost to it. */
+    private val placeLock = Any()
+
+    override fun saveReadingPosition(bookUri: String, position: ReadingPosition) = synchronized(placeLock) {
         prefs.edit().putPosition(bookUri, position).apply()
     }
 
@@ -103,34 +107,34 @@ class ReadingProgressManager @Inject constructor(
         offset = prefs.getInt("last_paragraph_offset_$bookUri", 0),
     )
 
-    // The chapter deliberately keeps the legacy "last_chapter_" key: its meaning never changed, so
-    // Home shows chapter progress for books that have not been reopened (migrated) yet.
+    // "last_chapter_" is older than Reading positions: a book last read before versionCode 6 has it
+    // alone, and is at the start of that chapter.
+    //
+    // Every place written is in today's numbers and says so in the same write: an unmarked one is
+    // always as versionCode 32 left it.
     private fun SharedPreferences.Editor.putPosition(bookUri: String, p: ReadingPosition) =
-        putInt("last_chapter_$bookUri", p.chapter)
+        putInt("place_layout_$bookUri", BookLayout.TODAY)
+            .putInt("last_chapter_$bookUri", p.chapter)
             .putInt("last_paragraph_$bookUri", p.paragraph)
             .putInt("last_paragraph_offset_$bookUri", p.offset)
 
-    override fun isReadingPositionMigrated(bookUri: String): Boolean =
-        prefs.getBoolean("position_v2_$bookUri", false)
-
-    override fun legacyProgress(bookUri: String): LegacyProgress? {
-        val chapter = prefs.getInt("last_chapter_$bookUri", 0)
-        val key = "last_scroll_${bookUri}_$chapter"
-        if (!prefs.contains(key)) return null
-        return LegacyProgress(chapter, prefs.getInt(key, 0), prefs.getInt("last_scroll_offset_${bookUri}_$chapter", 0))
+    override fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace): Unit = synchronized(placeLock) {
+        if (prefs.getInt("place_layout_$bookUri", BookLayout.V32) >= BookLayout.TODAY) return
+        val edit = prefs.edit().putInt("place_layout_$bookUri", BookLayout.TODAY)
+        if (prefs.contains("last_chapter_$bookUri")) {
+            val then = getReadingPosition(bookUri)
+            val now = convert(then)
+            if (now.position != then) edit.putPosition(bookUri, now.position)
+            if (now.position != then || prefs.contains("progress_$bookUri")) edit.putFloat("progress_$bookUri", now.progress)
+        }
+        // Not written: this process goes on with the new place, which a later write may still save
+        // together with its mark; after a restart without one the old place is there, unmarked.
+        if (!edit.commit()) throw IOException("The place in a book could not be written")
     }
 
-    override fun completeReadingPositionMigration(bookUri: String, position: ReadingPosition?) {
-        val edit = prefs.edit()
-        if (position != null) edit.putPosition(bookUri, position)
-        legacyScrollKeys(bookUri).forEach { edit.remove(it) }
-        // commit(), not apply(): this write must be durable before returning, see the KDoc on
-        // LegacyReadingPositionStore.completeReadingPositionMigration.
-        edit.putBoolean("position_v2_$bookUri", true).commit()
-    }
-
-    /** `last_scroll_<uri>_<n>` and `last_scroll_offset_<uri>_<n>` — suffix must be a bare chapter
-     *  number, so "/b/a" never matches "/b/a_1"'s keys. */
+    /** What versions before 6 kept the place in, for as long as the book is not forgotten:
+     *  `last_scroll_<uri>_<n>` and `last_scroll_offset_<uri>_<n>`. The suffix must be a bare chapter
+     *  number, so "/b/a" never matches "/b/a_1"'s keys. Nothing reads them. */
     private fun legacyScrollKeys(bookUri: String): List<String> {
         val prefixes = listOf("last_scroll_${bookUri}_", "last_scroll_offset_${bookUri}_")
         return prefs.all.keys.filter { key ->
@@ -255,8 +259,9 @@ class ReadingProgressManager @Inject constructor(
     override fun getTtsPitch(): Float = prefs.getFloat("tts_pitch", ReadingDefaults.TTS_PITCH)
 
     private companion object {
+        // "position_v2_" is no longer written: versions 6 to 32 marked a place moved off `last_scroll_` with it.
         val PER_BOOK_KEY_PREFIXES = listOf(
-            "last_chapter_", "last_paragraph_", "last_paragraph_offset_", "position_v2_",
+            "place_layout_", "last_chapter_", "last_paragraph_", "last_paragraph_offset_", "position_v2_",
             "progress_", "last_excerpt_", "finished_", "source_language_",
         )
     }

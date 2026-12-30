@@ -80,7 +80,7 @@ class BookLibraryRepositoryResaveTest {
     @Test
     fun `re-saving a book keeps its bookmarks`() = runTest {
         library.saveBook(book())
-        assertEquals(1, bookmarks.listForBook(uri).size)
+        assertEquals(1, bookmarks.observeForBook(uri).first().size)
     }
 
     @Test

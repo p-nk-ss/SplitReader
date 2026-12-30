@@ -557,6 +557,14 @@ extension String {
         unicodeScalars.split(separator: delimiter, omittingEmptySubsequences: false).map { String($0) }
     }
 
+    /// A key two strings share exactly when `kotlinEqualsIgnoringCase` calls them equal: every scalar's
+    /// lowercase of its uppercase, which is what `equalIgnoringCase` compares in the end.
+    var kotlinCaseFolded: ExactKey {
+        var folded = String.UnicodeScalarView()
+        for c in unicodeScalars { folded.append(c.javaSimpleUpper.javaSimpleLower) }
+        return ExactKey(String(folded))
+    }
+
     private static func equalIgnoringCase(_ a: Unicode.Scalar, _ b: Unicode.Scalar) -> Bool {
         if a == b { return true }
         let ua = a.javaSimpleUpper, ub = b.javaSimpleUpper

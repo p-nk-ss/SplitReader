@@ -6,7 +6,7 @@ import org.junit.Test
 
 class BookMapperTest {
     @Test fun toDomain_copiesEveryField() {
-        val e = BookEntity("uri://x", "Title", "Author", "cover/p", 123L, 7, "syn")
+        val e = BookEntity("uri://x", "Title", "Author", "cover/p", 123L, 7, "syn", layoutVersion = 1)
         val d = e.toDomain()
         assertEquals(e.uri, d.uri)
         assertEquals(e.title, d.title)

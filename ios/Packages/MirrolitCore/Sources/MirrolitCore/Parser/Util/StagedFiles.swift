@@ -10,7 +10,7 @@ import Foundation
 ///
 /// One per parse; not shared across tasks (hence not `Sendable`).
 public final class StagedFiles {
-    private struct Staged { let temp: URL; let target: URL }
+    private struct Staged { let temp: URL; let target: URL; let ownOnly: Bool }
 
     /// Name of the temp file a picture is staged in, next to its final file; unique per parse.
     private let tempNameFor: (URL) -> String
@@ -48,18 +48,22 @@ public final class StagedFiles {
     /// failed (e.g. disk nearly full) but the owned file from an earlier parse is still there, intact
     /// -- a re-parse that cannot rewrite a picture must not take it away for the session.
     ///
+    /// A cover's file is only ever the cover's; a picture's may be another picture of the book, whose
+    /// name this one has got since. So a picture gives `isSame`, which tells whether the owned file holds
+    /// it, and shows nothing when it does not. After a move that fails, `commit` compares the two files.
+    ///
     /// A failed write is never staged (it can never be moved over the owned file): its temp is
     /// deleted and the loss is noted either way. False only when there is no file to show at all.
-    func stage(_ target: URL, write: (URL) throws -> Void) -> Bool {
+    func stage(_ target: URL, isSame: ((URL) -> Bool)? = nil, write: (URL) throws -> Void) -> Bool {
         let temp = target.deletingLastPathComponent().appendingPathComponent(tempNameFor(target))
         do {
             try write(temp)
-            staged.append(Staged(temp: temp, target: target))
+            staged.append(Staged(temp: temp, target: target, ownOnly: isSame != nil))
             return true
         } catch {
-            try? FileManager.default.removeItem(at: temp)
+            Self.delete(temp)
             noteLost(error)
-            return Self.isFile(target)
+            return Self.isFile(target) && isSame?(target) != false
         }
     }
 
@@ -68,21 +72,27 @@ public final class StagedFiles {
     /// One file that cannot be moved never fails the parse (it would fail on every open of the book):
     /// its temp is deleted, the loss is noted (`reportLost`) and the rest are still moved. Returns the
     /// final paths that hold NO file afterwards -- a book must not reference those. A target that was
-    /// already there when its move failed is still the owned, valid picture and is not returned.
+    /// already there when its move failed is still the owned, valid cover or picture and is not returned,
+    /// unless it is seen to be another picture (`stage`) or the temp is gone and nobody can tell.
     func commit() -> Set<String> {
         var failed: [URL] = []
+        var others: Set<String> = [] // targets that hold another picture
         for s in staged {
             do {
                 try Self.move(s.temp, onto: s.target)
+                others.remove(s.target.path)
             } catch {
-                try? FileManager.default.removeItem(at: s.temp)
+                if s.ownOnly {
+                    if Self.sameContent(s.temp, s.target) { others.remove(s.target.path) } else { others.insert(s.target.path) }
+                }
+                Self.delete(s.temp)
                 noteLost(error)
                 failed.append(s.target)
             }
         }
         staged.removeAll()
         // Looked at only now: the same target may have been staged twice, and a later move may have filled it.
-        return Set(failed.filter { !Self.isFile($0) }.map(\.path))
+        return Set(failed.filter { !Self.isFile($0) || others.contains($0.path) }.map(\.path))
     }
 
     /// `commit`, for the parsers: `book` was built with the FINAL paths before anything was moved, so
@@ -102,10 +112,38 @@ public final class StagedFiles {
         return result
     }
 
+    /// Whether two files hold the same bytes; false when either cannot be read. Read block by block:
+    /// a picture may be of any size.
+    static func sameContent(_ a: URL, _ b: URL) -> Bool {
+        guard let x = try? FileHandle(forReadingFrom: a) else { return false }
+        defer { try? x.close() }
+        guard let y = try? FileHandle(forReadingFrom: b) else { return false }
+        defer { try? y.close() }
+        do {
+            guard try x.seekToEnd() == y.seekToEnd() else { return false }
+            try x.seek(toOffset: 0)
+            try y.seek(toOffset: 0)
+            while true {
+                // One pool per block: `read` hands over autoreleased data.
+                let (same, atEnd) = try autoreleasepool {
+                    let ofA = try x.read(upToCount: BLOCK) ?? Data()
+                    let ofB = try y.read(upToCount: BLOCK) ?? Data()
+                    return (ofA == ofB, ofA.isEmpty)
+                }
+                if !same { return false }
+                if atEnd { return true }
+            }
+        } catch {
+            return false
+        }
+    }
+
+    private static let BLOCK = 64 * 1024
+
     /// Best-effort delete of this parse's temp files (never a target).
     func rollback() {
         for s in staged {
-            try? FileManager.default.removeItem(at: s.temp)
+            Self.delete(s.temp)
         }
         staged.removeAll()
     }
@@ -126,6 +164,10 @@ public final class StagedFiles {
         if remove(target.path) != 0 && errno != ENOENT { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         try FileManager.default.moveItem(at: temp, to: target)
     }
+
+    /// Java `File.delete()`, best-effort: a file, a link or an empty directory -- never a directory with
+    /// something in it, as `FileManager.removeItem` would.
+    private static func delete(_ temp: URL) { _ = remove(temp.path) }
 
     /// Java `File.isFile`: a regular file (a link is followed).
     private static func isFile(_ f: URL) -> Bool {

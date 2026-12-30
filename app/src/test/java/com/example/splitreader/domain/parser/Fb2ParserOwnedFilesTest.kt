@@ -158,6 +158,7 @@ class Fb2ParserOwnedFilesTest {
     fun `a picture whose temp write fails keeps the owned file and the book still opens`() = runTest {
         val uri = bookFile(fb2("\n</FictionBook>\n"))
         ownBook(uri)
+        imageFile(uri).writeBytes("newimage".toByteArray()) // the picture itself: only that may stay
         // A directory squatting on the temp path makes the temp write throw (like a disk-full write).
         val tempName = "blocked.part-test"
         listOf(coverFile(uri), imageFile(uri)).forEach { File(File(it.parentFile, tempName), "keep").apply { parentFile!!.mkdirs(); writeText("x") } }
@@ -171,8 +172,8 @@ class Fb2ParserOwnedFilesTest {
         }
 
         assertEquals(1, book.chapters.size)
-        listOf(coverFile(uri), imageFile(uri)).forEach {
-            assertTrue("owned ${it.name} must still be a file with its original bytes", it.isFile && it.readBytes().contentEquals(oldBytes))
+        listOf(coverFile(uri) to oldBytes, imageFile(uri) to "newimage".toByteArray()).forEach { (it, bytes) ->
+            assertTrue("owned ${it.name} must still be a file with its original bytes", it.isFile && it.readBytes().contentEquals(bytes))
         }
         assertEquals("the owned cover is still the book's cover", coverFile(uri).absolutePath, book.coverPath)
         assertEquals("the owned picture is still in the book", listOf(imageFile(uri).absolutePath), book.chapters.flatMap { c -> c.images.map { it.path } })
@@ -232,5 +233,37 @@ class Fb2ParserOwnedFilesTest {
         assertFalse("no cover from a failed first import", coverFile(uri).exists())
         assertFalse("no picture from a failed first import", imageFile(uri).exists())
         assertEquals("no temp files left", emptyList<File>(), tempFilesOf(uri))
+    }
+
+    @Test
+    fun `a book of pictures alone opens when one can be read, and not otherwise`() = runTest {
+        fun book(binary: String) = bookFile("<FictionBook><body><section><image l:href=\"#img1\"/></section></body>$binary</FictionBook>")
+        val chapter = Fb2Parser().parse(book("<binary id=\"img1\">$newImage</binary>"), context).chapters.single()
+        assertEquals("Chapter 1", chapter.title)
+        assertEquals(1, chapter.images.size)
+        try {
+            Fb2Parser().parse(book(""), context)
+            fail("nothing to show")
+        } catch (e: IllegalStateException) {
+            assertEquals("No chapters found in fb2 file", e.message)
+        }
+    }
+
+    @Test
+    fun `a parse that runs out of memory keeps the owned files and leaves no temps`() = runTest {
+        val uri = Uri.parse("content://books/oom-${System.nanoTime()}.fb2")
+        ownBook(uri)
+        val bytes = (fb2("") + " ".repeat(100_000)).toByteArray()
+        shadowOf(context.contentResolver).registerInputStream(uri, object : InputStream() {
+            private var at = 0
+            override fun read(): Int = if (at < bytes.size) bytes[at++].toInt() and 0xFF else throw OutOfMemoryError("test")
+        })
+        try {
+            Fb2Parser().parse(uri, context)
+            fail("must not be caught here")
+        } catch (e: OutOfMemoryError) {
+            assertEquals("test", e.message)
+        }
+        assertOwnedFilesIntact(uri)
     }
 }

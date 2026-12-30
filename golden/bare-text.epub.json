@@ -1,0 +1,137 @@
+{
+  "file": "bare-text.epub",
+  "fails": false,
+  "title": "Text in No Paragraph",
+  "author": "Test Author",
+  "synopsis": "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Split by Breaks",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "A line, and its second line.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Beside Paragraphs",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Before it.",
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all.",
+        "After it, a link in it.",
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "An item.",
+        "An aside."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Pictures",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "A caption beside it.",
+        "A caption of a figure.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar."
+      ],
+      "images": [
+        {
+          "anchorParagraph": 1,
+          "sha256": "5a5dafc3d9e591bf15ba8d039d32f4d455efc964cf9f405bedbec9c7d04208ca"
+        },
+        {
+          "anchorParagraph": 2,
+          "sha256": "5a5dafc3d9e591bf15ba8d039d32f4d455efc964cf9f405bedbec9c7d04208ca"
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "title": "A Letter",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Dear sister,",
+        "all is well.",
+        "Yours, Ann",
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all."
+      ],
+      "images": []
+    },
+    {
+      "index": 4,
+      "title": "Chapter 5",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar.",
+        "A caption without a heading."
+      ],
+      "images": [
+        {
+          "anchorParagraph": 1,
+          "sha256": "5a5dafc3d9e591bf15ba8d039d32f4d455efc964cf9f405bedbec9c7d04208ca"
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "title": "A Break after Each Paragraph",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar.",
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all.",
+        "In the long grass behind the chapel there was a stone with no name on it, and the children had decided among themselves, without ever discussing it, never to step on that patch of ground.",
+        "The schoolmaster kept a ledger of the weather going back thirty years, and on wet days he read from it aloud, as if the numbers themselves were a kind of story worth telling.",
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar.",
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all.",
+        "In the long grass behind the chapel there was a stone with no name on it, and the children had decided among themselves, without ever discussing it, never to step on that patch of ground.",
+        "The schoolmaster kept a ledger of the weather going back thirty years, and on wet days he read from it aloud, as if the numbers themselves were a kind of story worth telling. And one",
+        "more.",
+        "* * *",
+        "A short verse stays whole."
+      ],
+      "images": [
+        {
+          "anchorParagraph": 0,
+          "sha256": "5a5dafc3d9e591bf15ba8d039d32f4d455efc964cf9f405bedbec9c7d04208ca"
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "title": "An Unknown Tag",
+      "epigraphCount": 2,
+      "paragraphs": [
+        "From London, with love.",
+        "FromParis, with love."
+      ],
+      "images": []
+    },
+    {
+      "index": 7,
+      "title": "Chapter 8",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all.",
+        "A caption",
+        "in two parts."
+      ],
+      "images": [
+        {
+          "anchorParagraph": 1,
+          "sha256": "5a5dafc3d9e591bf15ba8d039d32f4d455efc964cf9f405bedbec9c7d04208ca"
+        }
+      ]
+    }
+  ]
+}

@@ -30,6 +30,10 @@ import javax.inject.Singleton
  * file that now holds another book only gets its key renewed (a removed book whose file is gone is
  * trusted by its stored key).
  *
+ * Paragraph numbers: the place and the bookmarks each move with the mark that says in whose numbers
+ * they are, so a book moves the same before, after or halfway through [CarryPlacesOverUseCase], which
+ * does what is left when the book is opened under its new uri.
+ *
  * Known limit: a book removed before v29 has no key and cannot be matched. Its reading data waits
  * under its old uri as before.
  */

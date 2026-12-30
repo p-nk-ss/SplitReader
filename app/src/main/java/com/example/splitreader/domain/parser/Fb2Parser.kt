@@ -51,8 +51,9 @@ class Fb2Parser internal constructor(
             ?: throw IllegalStateException("Cannot open file stream")
         try {
             val doc = inputStream.use { readDocument(it, context, filePath, bookHash, staged) }
-            if (doc.chapters.isEmpty()) throw IllegalStateException("No chapters found in fb2 file")
             val book = assembleBook(doc, filePath)
+            // The one chapter of a book of pictures has nothing to show when none could be read.
+            if (book.chapters.all { it.paragraphs.isEmpty() && it.images.isEmpty() }) throw IllegalStateException("No chapters found in fb2 file")
             val committed = staged.commit(book)
             staged.reportLost(crashReporter, "an FB2")
             return committed
@@ -82,6 +83,7 @@ class Fb2Parser internal constructor(
     ): Fb2Document {
         val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
             .newPullParser().apply { setInput(input, null) }
+        val pictureNames = PictureNames()
         val builder = Fb2DocumentBuilder(
             writeBinary = { id, bytes, isCover ->
                 if (bytes.isEmpty()) {
@@ -91,12 +93,13 @@ class Fb2Parser internal constructor(
                     // moved over the owned final file, nor fail the commit. A picture that cannot be
                     // written never breaks the parse.
                     val target = try {
-                        if (isCover) coverFile(filePath, context) else ImageStore.targetFile(context, bytes, "${bookHash}_$id")
+                        if (isCover) coverFile(filePath, context) else ImageStore.targetFile(context, bytes, "${bookHash}_$id", pictureNames, id)
                     } catch (e: Exception) {
                         staged.noteLost(e)
                         null
                     }
-                    target?.takeIf { t -> staged.stage(t) { it.writeBytes(bytes) } }?.absolutePath
+                    val isSame = { owned: File -> owned.length() == bytes.size.toLong() && owned.readBytes().contentEquals(bytes) }
+                    target?.takeIf { t -> staged.stage(t, isSame.takeUnless { isCover }) { it.writeBytes(bytes) } }?.absolutePath
                 }
             },
         )
@@ -105,7 +108,12 @@ class Fb2Parser internal constructor(
             coroutineContext.ensureActive()
             when (eventType) {
                 XmlPullParser.START_TAG -> builder.accept(
-                    Fb2Event.Start(parser.name.lowercase(), hrefOf(parser), parser.getAttributeValue(null, "id")?.trim()),
+                    Fb2Event.Start(
+                        name = parser.name.lowercase(),
+                        href = hrefOf(parser),
+                        id = parser.getAttributeValue(null, "id")?.trim(),
+                        label = parser.getAttributeValue(null, "name"),
+                    ),
                 )
                 XmlPullParser.TEXT -> builder.accept(Fb2Event.Text(parser.text ?: ""))
                 XmlPullParser.END_TAG -> builder.accept(Fb2Event.End(parser.name?.lowercase() ?: ""))
@@ -147,6 +155,7 @@ class Fb2Parser internal constructor(
             filePath = filePath,
             coverPath = coverPath,
             synopsis = synopsis,
+            earlier = doc.earlier,
         )
     }
 

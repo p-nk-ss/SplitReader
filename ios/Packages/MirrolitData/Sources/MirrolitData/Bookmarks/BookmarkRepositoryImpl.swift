@@ -3,7 +3,7 @@ import GRDB
 import MirrolitCore
 
 /// The bookmarks on the app database: a port of `BookmarkRepositoryImpl.kt` with `BookmarkDao.kt`'s
-/// statements, without `toggle` and the legacy `listForBook` / `replaceForBook`.
+/// statements, without `toggle`.
 ///
 /// Differs from Android: `add` inserts only when no bookmark is at those coordinates, check and
 /// insert in one statement (Android's `toggle` is a find, then an insert, with no transaction, and

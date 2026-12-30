@@ -1,6 +1,7 @@
 package com.example.splitreader.domain.repository
 
 import com.example.splitreader.domain.model.Book
+import com.example.splitreader.domain.model.CarriedMark
 import com.example.splitreader.domain.model.LibraryBook
 import com.example.splitreader.domain.model.StoredBook
 import kotlinx.coroutines.flow.Flow
@@ -43,4 +44,14 @@ interface BookLibraryRepository {
      * named after [from].
      */
     suspend fun moveBook(from: String, to: String)
+
+    // ── Paragraph numbers (see CarryPlacesOverUseCase) ───────────────────────────────────────
+
+    /**
+     * Rewrites the paragraph numbers of [uri]'s bookmarks, notes and saved words, if they are still
+     * those of versionCode 32, as [convert] says, and marks the book as done, in one transaction. Does
+     * nothing for a book that is done, or that has no row. Of two bookmarks that come to one paragraph
+     * the older stays, of two notes the one written last.
+     */
+    suspend fun carryMarksOver(uri: String, convert: (chapter: Int, paragraph: Int) -> CarriedMark)
 }

@@ -78,7 +78,8 @@ final class MobiParser: BookParser {
         guard let input = InputStream(url: source.file) else { throw IllegalStateException(message: "Cannot open file") }
         input.open()
         defer { input.close() }
-        let bytes = try readAllBounded(input, maxBytes: effectiveMaxDecompressed(maxMemory: env.memoryLimit))
+        let memoryBudget = effectiveMaxDecompressed(maxMemory: env.memoryLimit)
+        let bytes = try readAllBounded(input, maxBytes: memoryBudget)
 
         let pdb = try MobiFile(bytes)
         if pdb.recordCount < 1 { throw IllegalStateException(message: "Invalid MOBI: no records") }
@@ -119,7 +120,7 @@ final class MobiParser: BookParser {
             lastRecord: lastTextRecord,
             compression: compression,
             extraDataFlags: extraDataFlags,
-            maxBytes: effectiveMaxDecompressed(maxMemory: env.memoryLimit),
+            maxBytes: memoryBudget,
             beforeRecord: { try Task.checkCancellation() }
         )
         let html = charset.decode(textBytes)
@@ -130,13 +131,13 @@ final class MobiParser: BookParser {
         let author = exth[100] ?? "Unknown"
 
         // ── Chapters: split on MOBI page breaks, then reuse the shared HTML extractor ──
-        let chapters = try buildChapters(html)
+        let chapters = try buildChapters(html, MarkupBudget(limit: memoryBudget, trees: env.treeLimit, held: Int64(textBytes.count)))
         if chapters.isEmpty { throw IllegalStateException(message: "No readable text found in MOBI file") }
 
         let coverPath = extractCover(pdb, exth, firstImageIndex, source.key, env, staged)
         try await afterPictures()
 
-        let synopsis = SynopsisExtractor.build(description: exth[103], paragraphs: chapters.flatMap(\.paragraphs))
+        let synopsis = SynopsisExtractor.build(description: exth[103], paragraphs: chapters.flatMap(\.paragraphs), maxWeight: min(memoryBudget, env.treeLimit))
 
         return Book(title: title, author: author, chapters: chapters, filePath: source.key, coverPath: coverPath, synopsis: synopsis)
     }
@@ -146,14 +147,17 @@ final class MobiParser: BookParser {
     // Inline illustrations are intentionally not supported for classic MOBI: the decompressed
     // PalmDOC text stream has no surviving <img> anchors (image records are addressed by index via
     // EXTH), so there is nothing to anchor into the chapter flow. Only the cover is extracted.
-    private func buildChapters(_ html: String) throws -> [Chapter] {
+    private func buildChapters(_ html: String, _ budget: MarkupBudget) throws -> [Chapter] {
+        try budget.beforeSplit(html)
         let fragments = MobiChapterSplitter.split(html)
 
         var chapters: [Chapter] = []
         for fragment in fragments {
             // Swift only (final review M4): Kotlin has no ensureActive() here; output is unchanged.
             try Task.checkCancellation()
-            let result = try HtmlChapterExtractor.parse(fragment)
+            try budget.beforeTree(fragment)
+            let result = try HtmlChapterExtractor.parse(fragment, budget: budget)
+            try budget.keep(result.itemCount)
             if result.isEmpty { continue }
 
             if !result.preHeadingParagraphs.isEmpty {

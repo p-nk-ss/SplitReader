@@ -1,0 +1,27 @@
+{
+  "file": "image-chapter.epub",
+  "fails": false,
+  "title": "Image Chapter Book",
+  "author": "Test Author",
+  "synopsis": "A content file with only an illustration, before the first text chapter.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Chapter One",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar.",
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all."
+      ],
+      "images": [
+        {
+          "anchorParagraph": 0,
+          "sha256": "5a5dafc3d9e591bf15ba8d039d32f4d455efc964cf9f405bedbec9c7d04208ca"
+        }
+      ]
+    }
+  ]
+}

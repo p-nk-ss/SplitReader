@@ -2,16 +2,22 @@ package com.example.splitreader.presentation.reader
 
 import android.app.Application
 import com.example.splitreader.domain.model.Book
+import com.example.splitreader.domain.model.BookLayout
 import com.example.splitreader.domain.model.Chapter
+import com.example.splitreader.domain.model.EarlierChapter
+import com.example.splitreader.domain.model.EarlierLayout
+import com.example.splitreader.domain.model.EarlierParagraphs
 import com.example.splitreader.domain.model.Language
 import com.example.splitreader.domain.model.ReadingPosition
 import com.example.splitreader.domain.model.Resolution
 import com.example.splitreader.domain.model.TranslationProvider
 import com.example.splitreader.domain.model.TranslationState
-import com.example.splitreader.fakes.FakeLegacyReadingPositionStore
+import com.example.splitreader.fakes.FakeBookLibraryRepository
 import com.example.splitreader.fakes.FakeReadingPreferences
 import com.example.splitreader.fakes.FakeTranslationRepository
 import com.example.splitreader.fakes.FakeTranslatorSettings
+import com.example.splitreader.fakes.lostIn
+import java.io.IOException
 import java.util.Collections
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -37,7 +43,7 @@ private fun book(vararg sizes: Int) = Book(
 
 /**
  * A real ReaderViewModel over fakes: the wiring between the VM's user actions and the translation
- * engine, the reading position and the legacy migration. The engine runs on viewModelScope, which
+ * engine, the reading position and what was saved under versionCode 32. The engine runs on viewModelScope, which
  * the rule puts on the test dispatcher, so `advanceUntilIdle()` drives it to completion.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -50,10 +56,10 @@ class ReaderViewModelTest {
         book: Book,
         prefs: FakeReadingPreferences = FakeReadingPreferences(),
         repo: FakeTranslationRepository = FakeTranslationRepository(),
-        legacy: FakeLegacyReadingPositionStore = FakeLegacyReadingPositionStore(),
+        library: FakeBookLibraryRepository = FakeBookLibraryRepository(),
         settings: FakeTranslatorSettings = FakeTranslatorSettings(current = TranslationProvider.QUICK_TRANSLATE),
     ) = ReaderViewModelHarness(
-        book, prefs = prefs, repo = repo, legacy = legacy, settings = settings, ioDispatcher = main.dispatcher,
+        book, prefs = prefs, repo = repo, library = library, settings = settings, ioDispatcher = main.dispatcher,
     )
 
     /** Subscribes to uiState (it is WhileSubscribed), opens the book and waits for it. */
@@ -166,7 +172,7 @@ class ReaderViewModelTest {
     @Test
     fun `an empty first chapter does not mark the book started`() = runTest(main.dispatcher) {
         val h = harness(book(0, 3))
-        h.prefs.positions[h.uri.toString()] = ReadingPosition(1, 0, 0)
+        h.prefs.saveReadingPosition(h.uri.toString(), ReadingPosition(1, 0, 0))
         val loaded = open(h)
         assertNull("pendingJump after load", loaded.pendingJump)
 
@@ -177,13 +183,136 @@ class ReaderViewModelTest {
         assertEquals("c1p1", h.prefs.excerpts[h.uri.toString()])
     }
 
-    @Test
-    fun `a migration failure still opens the book and is reported`() = runTest(main.dispatcher) {
-        val h = harness(book(3), legacy = FakeLegacyReadingPositionStore(throwOnCheck = true))
-        open(h)
+    // ── What was saved under versionCode 32 ─────────────────────────────────────────────────────
 
-        assertEquals(1, h.crash.recorded.size)
-        assertEquals("Legacy reading-position migration failed", h.crash.recorded.single().second)
+    /** Two chapters; version 32 had the second one's last paragraph, a quote, before the rest. */
+    private fun quoteMoved(): Book {
+        val book = book(4, 4)
+        return book.copy(
+            earlier = EarlierLayout(
+                listOf(
+                    EarlierChapter(0, EarlierParagraphs(4)),
+                    EarlierChapter(1, EarlierParagraphs.of(intArrayOf(3, 0, 1, 2), quotes = 1, opening = 0)),
+                )
+            )
+        )
+    }
+
+    @Test
+    fun `a place saved under version 32 is where the reader opens the book, and is not moved again`() = runTest(main.dispatcher) {
+        val h = harness(quoteMoved())
+        val uri = h.uri.toString()
+        h.prefs.positions[uri] = ReadingPosition(1, 3, 37) // its number then; "c1p2" today
+        h.prefs.progress[uri] = 0.875f
+
+        val loaded = open(h)
+
+        assertEquals(ReadingPosition(1, 2, 37), loaded.position)
+        assertEquals(ReaderJump(ReadingPosition(1, 2, 37)), loaded.pendingJump)
+        assertEquals(ReadingPosition(1, 2, 37), h.prefs.positions[uri])
+        assertEquals(0.75f, h.prefs.progress.getValue(uri), 0.0001f)
+        assertEquals(listOf(uri), h.library.carried)
+
+        val again = ReaderViewModelHarness(quoteMoved(), prefs = h.prefs, ioDispatcher = main.dispatcher)
+        assertEquals(uri, again.uri.toString())
+        assertEquals(ReadingPosition(1, 2, 37), open(again).position)
+    }
+
+    /**
+     * The paragraph of the place cannot be found (a fault in the parser). Opened at the old number, the
+     * reader would save that number as one of today's with the first scroll.
+     */
+    @Test
+    fun `a place whose paragraph is not found opens at its chapter's start and stays carried over`() = runTest(main.dispatcher) {
+        val h = harness(quoteMoved().lostIn(1))
+        val uri = h.uri.toString()
+        h.prefs.positions[uri] = ReadingPosition(1, 3, 37)
+        h.prefs.progress[uri] = 0.875f
+
+        val loaded = open(h)
+
+        assertEquals(ReadingPosition(1, 0, 0), loaded.position)
+        assertEquals(ReaderJump(ReadingPosition(1, 0, 0)), loaded.pendingJump)
+        assertEquals(ReadingPosition(1, 0, 0), h.prefs.positions[uri])
+        assertEquals(0.5f, h.prefs.progress.getValue(uri), 0.0001f)
+        assertEquals("marked", BookLayout.TODAY, h.prefs.layouts[uri])
+        assertEquals(listOf("The paragraph of a saved place was not found"), h.crash.recorded.map { it.second })
+
+        h.vm.onReadingPositionChanged(loaded.position.copy(offset = 12)) // the first scroll
+        assertEquals(ReadingPosition(1, 0, 12), h.prefs.positions[uri])
+        val again = ReaderViewModelHarness(quoteMoved(), prefs = h.prefs, ioDispatcher = main.dispatcher)
+        assertEquals("not moved again", ReadingPosition(1, 0, 12), open(again).position)
+    }
+
+    /**
+     * A reader screen that Android restores after the update brings its list back at the item of the old
+     * place. Without a jump it would stay there and save that as today's place.
+     */
+    @Test
+    fun `a place carried over to the book's start is jumped to, once`() = runTest(main.dispatcher) {
+        val quoteFirst = book(4, 4).copy(
+            earlier = EarlierLayout(
+                listOf(
+                    EarlierChapter(0, EarlierParagraphs.of(intArrayOf(3, 0, 1, 2), quotes = 1, opening = 0)),
+                    EarlierChapter(1, EarlierParagraphs(4)),
+                )
+            )
+        )
+        val h = harness(quoteFirst)
+        h.prefs.positions[h.uri.toString()] = ReadingPosition(0, 0, 37) // in the quote
+
+        val loaded = open(h)
+
+        assertEquals(ReadingPosition.START, loaded.position)
+        assertEquals(ReaderJump(ReadingPosition.START, atChapterStart = true), loaded.pendingJump)
+
+        val again = ReaderViewModelHarness(quoteFirst, prefs = h.prefs, ioDispatcher = main.dispatcher)
+        assertNull("in today's numbers already", open(again).pendingJump)
+        assertNull("never read", open(harness(quoteFirst)).pendingJump)
+    }
+
+    @Test
+    fun `a place that did not reach the disk is reported and the book opens at it`() = runTest(main.dispatcher) {
+        val prefs = FakeReadingPreferences().apply { failCarry = IOException("boom") }
+        val h = harness(quoteMoved(), prefs = prefs)
+        prefs.positions[h.uri.toString()] = ReadingPosition(1, 3, 37)
+
+        assertEquals("today's number, not the old one", ReadingPosition(1, 2, 37), open(h).position)
+
+        assertEquals(listOf("The place in a book was not carried over"), h.crash.recorded.map { it.second })
+        assertEquals("the bookmarks do not wait for the place", listOf(h.uri.toString()), h.library.carried)
+        h.vm.toggleBookmarkAtCurrentPosition()
+        advanceUntilIdle()
+        assertEquals("nor does a new bookmark", 1, h.bookmarks.bookmarks.value.size)
+    }
+
+    /** A number of today written among old ones would be carried over with them at the next open. */
+    @Test
+    fun `no bookmark or word is written into a book whose old ones could not be carried over`() = runTest(main.dispatcher) {
+        val library = FakeBookLibraryRepository().apply { failCarry = IOException("disk full") }
+        val h = harness(book(3), library = library)
+        h.prefs.positions[h.uri.toString()] = ReadingPosition(0, 1, 0)
+        assertEquals("the place does not wait for the bookmarks", ReadingPosition(0, 1, 0), open(h).position)
+        fun saveWord() {
+            h.vm.selectWord("c0p1", 0, 1, 0, 4)
+            advanceUntilIdle()
+            h.vm.saveWord("c0p1", 0, 1)
+            advanceUntilIdle()
+        }
+
+        h.vm.toggleBookmarkAtCurrentPosition()
+        saveWord()
+        assertEquals(0, h.bookmarks.bookmarks.value.size)
+        assertEquals(0, h.savedWords.words.value.size)
+        assertEquals("each write tried again first", 3, h.library.carried.size)
+        assertEquals(3, h.crash.recorded.size)
+
+        library.failCarry = null
+        h.vm.toggleBookmarkAtCurrentPosition()
+        saveWord()
+        assertEquals(1, h.bookmarks.bookmarks.value.size)
+        assertEquals(1, h.savedWords.words.value.size)
+        assertEquals("once done it is not asked for again", 4, h.library.carried.size)
     }
 
     /**

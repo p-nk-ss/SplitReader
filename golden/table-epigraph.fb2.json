@@ -1,0 +1,35 @@
+{
+  "file": "table-epigraph.fb2",
+  "fails": false,
+  "title": "An Epigraph in a Table",
+  "author": "Test Author",
+  "synopsis": null,
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "One",
+      "epigraphCount": 1,
+      "paragraphs": [
+        "Then — now",
+        "A letter.",
+        "Its writer",
+        "Over nothing.",
+        "A postscript."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "1",
+      "epigraphCount": 1,
+      "paragraphs": [
+        "Before the notes.",
+        "A note.",
+        "Its reader"
+      ],
+      "images": []
+    }
+  ]
+}

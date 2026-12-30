@@ -23,8 +23,10 @@ data class GoldenBook(
         return gson.toJson(this).replace("\r\n", "\n").trimEnd('\n') + "\n"
     }
 
-    private companion object {
-        val gson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().serializeNulls().create()
+    companion object {
+        private val gson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().serializeNulls().create()
+
+        fun fromJson(json: String): GoldenBook = gson.fromJson(json, GoldenBook::class.java)
     }
 }
 

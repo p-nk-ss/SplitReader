@@ -7,4 +7,6 @@ data class Book(
     val filePath: String,
     val coverPath: String? = null,
     val synopsis: String? = null,
+    /** The numbers saved places may still have (see [EarlierLayout]); of no other use. */
+    val earlier: EarlierLayout = EarlierLayout.unchanged(chapters),
 )

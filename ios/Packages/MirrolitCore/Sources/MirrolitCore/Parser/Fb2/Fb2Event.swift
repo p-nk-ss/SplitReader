@@ -1,11 +1,11 @@
 import Foundation
 
-/// A namespace-agnostic FB2 XML event. The adapter resolves `href` (any *href attr, '#' stripped)
-/// and `id` so the builder stays free of parser/attribute concerns.
+/// A namespace-agnostic FB2 XML event. The adapter resolves `href` (any *href attr, '#' stripped), `id`
+/// and `label` (the name attr) so the builder stays free of parser/attribute concerns.
 ///
 /// Equality is exact (scalar by scalar), as Kotlin's data-class `equals`.
 enum Fb2Event: Equatable, Sendable {
-    case start(name: String, href: String? = nil, id: String? = nil)
+    case start(name: String, href: String? = nil, id: String? = nil, label: String? = nil)
     case text(String)
     case end(name: String)
 
@@ -18,7 +18,7 @@ enum Fb2Event: Equatable, Sendable {
             }
         }
         switch (lhs, rhs) {
-        case let (.start(n1, h1, i1), .start(n2, h2, i2)): return scalarsEqual(n1, n2) && same(h1, h2) && same(i1, i2)
+        case let (.start(n1, h1, i1, l1), .start(n2, h2, i2, l2)): return scalarsEqual(n1, n2) && same(h1, h2) && same(i1, i2) && same(l1, l2)
         case let (.text(t1), .text(t2)): return scalarsEqual(t1, t2)
         case let (.end(n1), .end(n2)): return scalarsEqual(n1, n2)
         default: return false

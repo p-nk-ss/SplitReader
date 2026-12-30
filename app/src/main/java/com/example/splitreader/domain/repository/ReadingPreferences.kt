@@ -1,5 +1,6 @@
 package com.example.splitreader.domain.repository
 
+import com.example.splitreader.domain.model.CarriedPlace
 import com.example.splitreader.domain.model.Language
 import com.example.splitreader.domain.model.ReadingAppearance
 import com.example.splitreader.domain.model.ReadingPosition
@@ -8,7 +9,10 @@ import kotlinx.coroutines.flow.StateFlow
 
 /** Persists per-book reading position and reader display/translation preferences. */
 interface ReadingPreferences {
-    /** Persists [position] as [bookUri]'s progress. */
+    /**
+     * Persists [position] as [bookUri]'s progress. It is in today's paragraph numbers, and is marked so
+     * in the same write ([carryPlaceOver] then leaves it alone).
+     */
     fun saveReadingPosition(bookUri: String, position: ReadingPosition)
     /** [bookUri]'s saved Reading position; [ReadingPosition.START] if it was never read. */
     fun getReadingPosition(bookUri: String): ReadingPosition
@@ -22,7 +26,7 @@ interface ReadingPreferences {
     fun isFinished(bookUri: String): Boolean
     /**
      * Forgets everything stored for [bookUri] (position, progress, excerpt, finished, its source
-     * language, migration state), so the same file imported again starts as a new book.
+     * language, whose numbers the place is in), so the same file imported again starts as a new book.
      */
     fun forgetBook(bookUri: String)
 
@@ -32,6 +36,17 @@ interface ReadingPreferences {
      * Synchronous disk write: call off the main thread.
      */
     fun copyBook(from: String, to: String)
+
+    /**
+     * Rewrites the place of [bookUri], if it is still in the numbers of versionCode 32, as [convert]
+     * says, with its progress and the mark that it is in today's -- all in one write that is on disk
+     * when this returns, so a process death leaves the old place unmarked or the new one marked. Does
+     * nothing when the mark is there; a book without a place only gets the mark, and [convert] is not
+     * asked. Excerpt and finished stay. A place saved meanwhile is not lost: it is written after.
+     * Synchronous disk write: call off the main thread.
+     * @throws java.io.IOException when it could not be written; it is tried again after a restart.
+     */
+    fun carryPlaceOver(bookUri: String, convert: (ReadingPosition) -> CarriedPlace)
     /** The language the reader chose for [bookUri]'s text; null = detect it (the default). */
     fun getSourceLanguage(bookUri: String): Language?
     fun saveSourceLanguage(bookUri: String, language: Language?)

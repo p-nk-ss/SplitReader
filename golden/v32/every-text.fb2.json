@@ -1,0 +1,65 @@
+{
+  "file": "every-text.fb2",
+  "fails": false,
+  "title": "Every Text in Its Place",
+  "author": "Test Author",
+  "synopsis": "What the chapter is about.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Part One · One",
+      "epigraphCount": 3,
+      "paragraphs": [
+        "The book's epigraph.",
+        "Its author",
+        "The chapter's epigraph.",
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "All is well.",
+        "The river does not wait,",
+        "nor does the spring.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Part One · Two",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "A paragraph in a cell.",
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all."
+      ],
+      "images": []
+    },
+    {
+      "index": 2,
+      "title": "Part Two · Three",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream."
+      ],
+      "images": []
+    },
+    {
+      "index": 3,
+      "title": "Part Two",
+      "epigraphCount": 1,
+      "paragraphs": [
+        "It has a text of its own.",
+        "An introduction."
+      ],
+      "images": []
+    },
+    {
+      "index": 4,
+      "title": "1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The first note."
+      ],
+      "images": []
+    }
+  ]
+}

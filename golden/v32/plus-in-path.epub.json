@@ -1,0 +1,21 @@
+{
+  "file": "plus-in-path.epub",
+  "fails": false,
+  "title": "A Plus in the Path",
+  "author": "Test Author",
+  "synopsis": "Picture file names with a plus sign.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Chapter One",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar."
+      ],
+      "images": []
+    }
+  ]
+}

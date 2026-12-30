@@ -1,0 +1,82 @@
+{
+  "file": "same-name-pictures.epub",
+  "fails": false,
+  "title": "Pictures of One Name",
+  "author": "Test Author",
+  "synopsis": "Different pictures whose file names come out the same.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "Pair 1",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+        "Between them."
+      ],
+      "images": [
+        {
+          "anchorParagraph": 1,
+          "sha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d"
+        },
+        {
+          "anchorParagraph": 2,
+          "sha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d"
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "title": "Pair 2",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar.",
+        "Between them."
+      ],
+      "images": [
+        {
+          "anchorParagraph": 1,
+          "sha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d"
+        },
+        {
+          "anchorParagraph": 2,
+          "sha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d"
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "title": "Pair 3",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Nobody remembered exactly when the bridge had washed out, only that the detour through the orchard had become so familiar it no longer felt like a detour at all.",
+        "Between them."
+      ],
+      "images": [
+        {
+          "anchorParagraph": 1,
+          "sha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d"
+        },
+        {
+          "anchorParagraph": 2,
+          "sha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d"
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "title": "The First Again",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream."
+      ],
+      "images": [
+        {
+          "anchorParagraph": 1,
+          "sha256": "f6c17dd6da7aad0da75e5dd4f2838385b6913c759584a5da5f8d99a5f1d31e4d"
+        }
+      ]
+    }
+  ]
+}

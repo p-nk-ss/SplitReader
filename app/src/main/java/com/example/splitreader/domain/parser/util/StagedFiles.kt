@@ -3,6 +3,7 @@ package com.example.splitreader.domain.parser.util
 import com.example.splitreader.domain.CrashReporter
 import com.example.splitreader.domain.model.Book
 import java.io.File
+import java.io.InputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -21,7 +22,7 @@ class StagedFiles(
     /** Name of the temp file a picture is staged in, next to its final [File]; unique per parse. */
     private val tempNameFor: (target: File) -> String = DEFAULT_TEMP_NAME,
 ) {
-    private class Staged(val temp: File, val target: File)
+    private class Staged(val temp: File, val target: File, val ownOnly: Boolean)
 
     private val staged = mutableListOf<Staged>()
 
@@ -58,20 +59,24 @@ class StagedFiles(
      * failed (e.g. disk nearly full) but the owned file from an earlier parse is still there, intact
      * -- a re-parse that cannot rewrite a picture must not take it away for the session.
      *
+     * A cover's file is only ever the cover's; a picture's may be another picture of the book, whose
+     * name this one has got since. So a picture gives [isSame], which tells whether the owned file holds
+     * it, and shows nothing when it does not. After a move that fails, [commit] compares the two files.
+     *
      * A failed write is never staged (it can never be moved over the owned file): its temp is
      * deleted and the loss is noted either way. False only when there is no file to show at all.
      */
-    fun stage(target: File, write: (temp: File) -> Unit): Boolean {
+    fun stage(target: File, isSame: ((owned: File) -> Boolean)? = null, write: (temp: File) -> Unit): Boolean {
         var temp: File? = null
         return try {
             temp = File(target.parentFile, tempNameFor(target))
             write(temp)
-            staged.add(Staged(temp, target))
+            staged.add(Staged(temp, target, ownOnly = isSame != null))
             true
         } catch (e: Exception) {
             try { temp?.delete() } catch (_: Exception) { /* best-effort */ }
             noteLost(e)
-            isFile(target)
+            isFile(target) && (isSame == null || try { isSame(target) } catch (_: Exception) { false })
         }
     }
 
@@ -81,10 +86,12 @@ class StagedFiles(
      * One file that cannot be moved never fails the parse (it would fail on every open of the book):
      * its temp is deleted, the loss is noted ([reportLost]) and the rest are still moved. Returns the
      * final paths that hold NO file afterwards -- a book must not reference those. A target that was
-     * already there when its move failed is still the owned, valid picture and is not returned.
+     * already there when its move failed is still the owned, valid cover or picture and is not returned,
+     * unless it is seen to be another picture ([stage]) or the temp is gone and nobody can tell.
      */
     fun commit(): Set<String> {
         val failed = mutableListOf<File>()
+        val others = HashSet<File>() // targets that hold another picture
         for (s in staged) {
             try {
                 try {
@@ -92,7 +99,9 @@ class StagedFiles(
                 } catch (_: AtomicMoveNotSupportedException) {
                     Files.move(s.temp.toPath(), s.target.toPath(), StandardCopyOption.REPLACE_EXISTING)
                 }
+                others -= s.target
             } catch (e: Exception) {
+                if (s.ownOnly) { if (sameContent(s.temp, s.target)) others -= s.target else others += s.target }
                 try { s.temp.delete() } catch (_: Exception) { /* best-effort */ }
                 noteLost(e)
                 failed += s.target
@@ -100,7 +109,7 @@ class StagedFiles(
         }
         staged.clear()
         // Looked at only now: the same target may have been staged twice, and a later move may have filled it.
-        return failed.filterNot { isFile(it) }.mapTo(LinkedHashSet()) { it.absolutePath }
+        return failed.filterNot { isFile(it) && it !in others }.mapTo(LinkedHashSet()) { it.absolutePath }
     }
 
     /**
@@ -130,6 +139,37 @@ class StagedFiles(
     }
 
     companion object {
+        /** Whether two files hold the same bytes; false when either cannot be read. */
+        fun sameContent(a: File, b: File): Boolean = try {
+            a.length() == b.length() && a.inputStream().use { x ->
+                b.inputStream().use { y ->
+                    val ofA = ByteArray(BLOCK)
+                    val ofB = ByteArray(BLOCK)
+                    var same: Boolean
+                    do {
+                        val n = readFully(x, ofA)
+                        same = n == readFully(y, ofB) && (0 until n).all { ofA[it] == ofB[it] }
+                    } while (same && n == BLOCK)
+                    same
+                }
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+        private const val BLOCK = 64 * 1024
+
+        /** Fills [block], or as much of it as is left; returns how much. */
+        private fun readFully(from: InputStream, block: ByteArray): Int {
+            var n = 0
+            while (n < block.size) {
+                val read = from.read(block, n, block.size - n)
+                if (read < 0) break
+                n += read
+            }
+            return n
+        }
+
         /** Marks a staged file's temp name: `<final name>.part-<UUID>`. */
         private const val TEMP_MARKER = ".part-"
         const val STALE_TEMP_MILLIS = 60 * 60 * 1000L

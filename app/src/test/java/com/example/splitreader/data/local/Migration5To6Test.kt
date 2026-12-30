@@ -20,7 +20,7 @@ import java.io.File
 /**
  * v5 -> v6 adds `books.contentKey` (the SHA-256 of the book file, for the Same book lookup). A
  * database built from the committed v5 schema, with a book in the library and a removed one, must
- * open at v6 with both rows, their bookmarks and their removal intact and no content key yet. Room validates the migrated tables against the entities on
+ * open at the current version with both rows, their bookmarks and their removal intact and no content key yet. Room validates the migrated tables against the entities on
  * open, so a migration that drifts from [BookEntity] fails here too.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -66,7 +66,7 @@ class Migration5To6Test {
     }
 
     @Test
-    fun `a v5 library opens at v6 with its books, removed books and bookmarks kept and no content keys`() = runTest {
+    fun `a v5 library opens now with its books, removed books and bookmarks kept and no content keys`() = runTest {
         createV5()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
@@ -75,7 +75,7 @@ class Migration5To6Test {
             .build()
         try {
             val sdb = db.openHelper.writableDatabase // migrates, then validates against the entities
-            assertEquals(6, sdb.version)
+            assertEquals(7, sdb.version)
             sdb.query("SELECT uri, title, removedAt, contentKey FROM books ORDER BY uri").use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals("War and Peace", c.getString(1))
@@ -86,7 +86,11 @@ class Migration5To6Test {
                 assertTrue(c.isNull(3))
             }
             assertEquals(listOf("content://book/1"), db.bookDao().getAllBooks().first().map { it.uri })
-            assertEquals(1, db.bookmarkDao().listForBook("content://book/1").size)
+            // The rows themselves: a migrated book is in the old numbers, and observeForBook hides its bookmarks.
+            db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM bookmarks WHERE bookUri = 'content://book/1'").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(1, c.getInt(0))
+            }
         } finally {
             db.close()
         }

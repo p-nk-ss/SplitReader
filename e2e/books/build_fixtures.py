@@ -661,6 +661,405 @@ def build_pictures_only(out_dir: str) -> str:
     return name
 
 
+def build_plus_in_path(out_dir: str) -> str:
+    """F-PLUS: a `+` in a picture's src and in the cover's href is a plus, not a form-encoded space."""
+    name = "plus-in-path.epub"
+    files = {
+        "img/blue+cover.png": PNG_1X1_BLUE,
+        "img/red+plate.png": PNG_1X1_RED,
+        "c1.xhtml": chapter_html("Chapter One", RIVER_PARAGRAPHS[:2],
+                                 extra_body='<div><img src="img/red+plate.png" alt="the red plate"/></div>'),
+    }
+    manifest_extra = (
+        '<item id="plate-img" href="img/red+plate.png" media-type="image/png"/>'
+        '<item id="cover-img" href="./img/blue+cover.png" media-type="image/png" properties="cover-image"/>'
+    )
+    the_opf = opf("mirrolit-e2e-plus", "A Plus in the Path", "Test Author", "en", ["c1"], ["c1"],
+                  description="Picture file names with a plus sign.", extra_items=manifest_extra)
+    write_zip(os.path.join(out_dir, name), epub_entries(the_opf, nav_xhtml([("c1", "Chapter One")]), files))
+    return name
+
+
+def build_plus_for_space(out_dir: str) -> str:
+    """F-PLUS-SPACE: a tool that wrote `+` for a space in a picture's src, the cover's and a spine href.
+    `one+two.png` exists both ways: the plus (red) is the one meant, not the space (blue)."""
+    name = "plus-for-space.epub"
+    files = {
+        "img/blue cover.png": PNG_1X1_BLUE,
+        "img/one two.png": PNG_1X1_BLUE,
+        "img/one+two.png": PNG_1X1_RED,
+        "img/red plate.png": PNG_1X1_RED,
+        "ch 1.xhtml": chapter_html("Chapter One", RIVER_PARAGRAPHS[:2], extra_body=(
+            '<div><img src="img/red+plate.png" alt="the red plate"/></div><p>Between them.</p>'
+            '<div><img src="img/one+two.png" alt="the red one"/></div>')),
+    }
+    the_opf = opf("mirrolit-e2e-plus-space", "A Plus for a Space", "Test Author", "en", ["c"], ["c"], extra_items=(
+        '<item id="cover-img" href="img/blue+cover.png" media-type="image/png" properties="cover-image"/>'
+    )).replace('href="c.xhtml"', 'href="ch+1.xhtml"')
+    write_zip(os.path.join(out_dir, name), epub_entries(the_opf, nav_xhtml([("ch+1", "Chapter One")]), files))
+    return name
+
+
+def build_spine_hrefs(out_dir: str) -> str:
+    """F-HREFS: manifest hrefs that are not the archive's names letter for letter: percent-encoded,
+    `../`, another case, a fragment. Six chapters: "As Written" and the five the hrefs lead to. The
+    second item for `Part Two.xhtml` and the one for the nav document add none, `here.xhtml` stays where
+    the spine names it as written (last), and the found chapter's `../Pictures/plate.png` is the red one, not the blue one of the same name that comes
+    first in the archive."""
+    name = "spine-hrefs.epub"
+
+    def body(title: str, n: int, extra: str = "") -> bytes:
+        return chapter_html(title, [f"{title}: {RIVER_PARAGRAPHS[n]}"], extra_body=extra).encode("utf-8")
+
+    hrefs = [
+        ("as-written", "as-written.xhtml"),
+        ("encoded", "../Text/Part%20Two.xhtml"),
+        ("cyrillic", "../Text/%D0%93%D0%BB%D0%B0%D0%B2%D0%B0.xhtml"),
+        ("other-case", "../text/OTHER+case.xhtml"),
+        ("fragment", "here.xhtml#start"),
+        ("again", "../Text/Part%20Two.xhtml#second-half"),
+        ("nav-again", "nav.xhtml#toc"),
+        ("last", "./Last%20One.xhtml"),
+        ("late-as-written", "here.xhtml"),
+    ]
+    the_opf = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+        '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        '<dc:identifier id="id">mirrolit-e2e-spine-hrefs</dc:identifier>'
+        '<dc:title>Roundabout Ways</dc:title><dc:creator>Test Author</dc:creator>'
+        '<dc:language>en</dc:language></metadata><manifest>'
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+        + "".join(f'<item id="{i}" href="{h}" media-type="application/xhtml+xml"/>' for i, h in hrefs)
+        + "</manifest><spine>" + "".join(f'<itemref idref="{i}"/>' for i, _ in hrefs) + "</spine></package>"
+    )
+    container = CONTAINER_XML.replace("OEBPS/content.opf", "OEBPS/package/content.opf")
+    plate = '<div><img src="../Pictures/plate.png" alt="the plate"/></div>'
+    deflated, stored = zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED
+    write_zip(os.path.join(out_dir, name), [
+        ("mimetype", b"application/epub+zip", stored),
+        ("META-INF/container.xml", container.encode("utf-8"), deflated),
+        ("OEBPS/package/content.opf", the_opf.encode("utf-8"), deflated),
+        ("OEBPS/package/nav.xhtml", nav_xhtml([("here", "Here")]).replace("<ol>", "<h1>Contents</h1><ol>").encode("utf-8"), deflated),
+        ("OEBPS/Other/plate.png", PNG_1X1_BLUE, stored),
+        ("OEBPS/Pictures/plate.png", PNG_1X1_RED, stored),
+        ("OEBPS/package/as-written.xhtml", body("As Written", 0), deflated),
+        ("OEBPS/Text/Part Two.xhtml", body("Part Two", 1, plate), deflated),
+        ("OEBPS/Text/\u0413\u043b\u0430\u0432\u0430.xhtml", body("Encoded Letters", 2), deflated),
+        ("OEBPS/Text/Other+Case.xhtml", body("Another Case", 0), deflated),
+        ("OEBPS/package/here.xhtml", body("Read Where It Is Written", 1), deflated),
+        ("OEBPS/package/Last One.xhtml", body("The Last One", 2), deflated),
+    ])
+    return name
+
+
+def build_found_lead_ins(out_dir: str) -> str:
+    """F-HREFS: text before the heading, a chapter of its own, in files that the href names as written
+    (2nd, 4th) and in files found only by its decoded form (1st, 3rd)."""
+    def body(n: int) -> str:
+        return chapter_html(None, [f"Before {n}."], extra_body=f"<h1>Heading {n}</h1><p>After {n}.</p>")
+
+    names = ["Part 1.xhtml", "part2.xhtml", "Part 3.xhtml", "part4.xhtml"]
+    files = {name: body(n) for n, name in enumerate(names, 1)}
+    ids = [f"c{n}" for n in range(1, 5)]
+    the_opf = opf("mirrolit-e2e-found-lead-ins", "Before the Headings", "Test Author", "en", ids, ids)
+    for n, name in enumerate(names, 1):
+        the_opf = the_opf.replace(f'href="c{n}.xhtml"', f'href="{name.replace(" ", "%20")}"')
+    write_zip(os.path.join(out_dir, "found-lead-ins.epub"), epub_entries(the_opf, nav_xhtml([("part2", "Two")]), files))
+    return "found-lead-ins.epub"
+
+
+def build_found_pictures(out_dir: str) -> str:
+    """F-HREFS: a book of one page with a picture, found only by the decoded href."""
+    files = {"Plate 1.xhtml": chapter_html(None, [], extra_body='<div><img src="red.png" alt="a red one"/></div>'), "red.png": PNG_1X1_RED}
+    the_opf = opf("mirrolit-e2e-found-pictures", "One Plate", "Test Author", "en", ["c1"], ["c1"])
+    the_opf = the_opf.replace('href="c1.xhtml"', 'href="Plate%201.xhtml"')
+    write_zip(os.path.join(out_dir, "found-pictures.epub"), epub_entries(the_opf, nav_xhtml([("c1", "Plate")]), files))
+    return "found-pictures.epub"
+
+
+def build_same_name_pictures(out_dir: str) -> str:
+    """F-SAMENAME: two pictures whose saved file names would be the same, in three ways: one name in two
+    folders; names only of letters a file name cannot keep; names equal in their first 83 characters.
+    Red then blue each time, and the first red one again at the end."""
+    name = "same-name-pictures.epub"
+    long = "a-very-long-picture-name-" * 4
+    pairs = [
+        ("one/fig1.png", "two/fig1.png"),
+        ("\u0440\u0438\u0441.png", "\u0434\u043e\u043c.png"),
+        (f"{long}1.png", f"{long}2.png"),
+    ]
+    files: dict = {}
+    for n, (red, blue) in enumerate(pairs, 1):
+        files[red], files[blue] = PNG_1X1_RED, PNG_1X1_BLUE
+        extra = f'<div><img src="{red}" alt="a red one"/></div><p>Between them.</p><div><img src="{blue}" alt="a blue one"/></div>'
+        files[f"c{n}.xhtml"] = chapter_html(f"Pair {n}", [RIVER_PARAGRAPHS[n - 1]], extra_body=extra)
+    files["c4.xhtml"] = chapter_html("The First Again", [RIVER_PARAGRAPHS[0]],
+                                     extra_body='<div><img src="one/fig1.png" alt="a red one"/></div>')
+    ids = [f"c{n}" for n in range(1, 5)]
+    the_opf = opf("mirrolit-e2e-same-name", "Pictures of One Name", "Test Author", "en", ids, ids,
+                  description="Different pictures whose file names come out the same.")
+    write_zip(os.path.join(out_dir, name), epub_entries(the_opf, nav_xhtml([("c1", "Pair 1")]), files))
+    return name
+
+
+def build_same_name_fb2(out_dir: str) -> str:
+    """F-SAMENAME (FB2): two binaries whose ids come out as one file name."""
+    import base64
+    red, blue = (base64.b64encode(p).decode("ascii") for p in (PNG_1X1_RED, PNG_1X1_BLUE))
+    with open(os.path.join(out_dir, "same-name-pictures.fb2"), "w", encoding="utf-8") as f:
+        f.write(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">'
+            '<description><title-info><author><first-name>Test</first-name><last-name>Author</last-name></author>'
+            '<book-title>Binaries of One Name</book-title></title-info></description><body>'
+            f'<section><title><p>Red</p></title><p>{RIVER_PARAGRAPHS[0]}</p><image l:href="#рис.png"/></section>'
+            f'<section><title><p>Blue</p></title><p>{RIVER_PARAGRAPHS[1]}</p><image l:href="#дом.png"/></section></body>'
+            f'<binary id="рис.png" content-type="image/png">{red}</binary>'
+            f'<binary id="дом.png" content-type="image/png">{blue}</binary></FictionBook>\n')
+    return "same-name-pictures.fb2"
+
+
+def build_quotes_epub(out_dir: str) -> str:
+    """F-QUOTES: quotes and verse in every place a chapter can have them. An opening quote stays the
+    epigraph, a later one stays where it is, one inside another (with or without paragraphs) is read once."""
+    name = "quotes-in-place.epub"
+    river = RIVER_PARAGRAPHS
+    toc = "".join(f'<li><p{c}><a href="c{n}.xhtml">{t}</a></p></li>' for n, c, t in [
+        (1, ' class="quote"', "First, a quoted line"), (2, "", "Then a plain one"),
+        (3, ' class="quote"', "Then a quoted one"), (4, "", "And a plain one"),
+    ])
+    bodies = {
+        # The opening quote and the opening verse, a letter with its signature, verse in two forms.
+        "c1": '<h1>A Letter</h1><img src="blue.png" alt="a plate"/>'
+              "<blockquote><p>Opening quote, first line.</p><p>Opening quote, second line.</p></blockquote>"
+              f'<p class="epigraph">Opening verse.</p><p>{river[0]}</p>'
+              '<blockquote><p>Dear sister,</p><img src="red.png" alt="a seal"/><p>all is well.</p></blockquote>'
+              f'<p>{river[1]}</p><div class="poem"><p>A verse sung on the way.</p></div>'
+              f'<p style="font-style: italic">A thought nobody heard.</p><p>{river[2]}</p>',
+        # Quotes in quotes, the second time in the middle of the chapter.
+        "c2": "<h1>Quotes in Quotes</h1>"
+              "<blockquote><p>Outer.</p><blockquote><p>Inner.</p></blockquote><p>Outer again.</p></blockquote>"
+              f"<p>{river[0]}</p>"
+              "<blockquote><p>One.</p><blockquote>Two, without a paragraph.</blockquote>"
+              "<blockquote><blockquote><p>Three.</p></blockquote></blockquote></blockquote>"
+              "<blockquote>Four <blockquote>and five.</blockquote></blockquote>"
+              f"<p>{river[1]}</p>",
+        "c3": "<h1>Nothing but Quotes</h1><blockquote><p>The first.</p></blockquote><blockquote>The second.</blockquote>"
+              '<p class="verse">The third.</p>',
+        # What comes first is not a quote: the chapter has no epigraph. A quote in an item is read with it.
+        "c4": f"<h1>A List First</h1><ul><li>An item.</li><li>An item with <blockquote><p>a quote.</p></blockquote></li></ul>"
+              f"<blockquote><p>A quote after the list.</p></blockquote><h3>A later heading</h3><p>{river[2]}</p>",
+        # A heading without text over a contents list: the chapter stands by v25's paragraphs.
+        "c5": f'<h1><img src="red.png" alt="an ornament"/></h1><ul>{toc}</ul>',
+    }
+    files: dict = {"red.png": PNG_1X1_RED, "blue.png": PNG_1X1_BLUE}
+    for cid, body in bodies.items():
+        files[f"{cid}.xhtml"] = ('<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml">'
+                                 f"<head><title>{cid}</title></head><body>{body}</body></html>")
+    ids = list(bodies)
+    the_opf = opf("mirrolit-e2e-quotes", "Quotes in Their Places", "Test Author", "en", ids, ids)
+    write_zip(os.path.join(out_dir, name), epub_entries(the_opf, nav_xhtml([("c1", "A Letter")]), files))
+    return name
+
+
+def build_blocks_in_quotes(out_dir: str) -> str:
+    """F-QUOTES: lists, pre, headings and divs beside the paragraphs of a quote; quotes before and around
+    a heading; quotes without paragraphs in a file without a heading."""
+    river = RIVER_PARAGRAPHS
+    blocks = ("<ul><li>First item<ul><li>its own item</li></ul></li><li><p>Second item</p></li></ul>"
+              "<pre>a line\n  and one set in</pre><h4>A quoted heading</h4><div>A quoted div</div><dl><dt>Term</dt><dd>meaning</dd></dl>")
+    bodies = [
+        f"<h1>A Rule Book</h1><blockquote><p>The rules.</p>{blocks}<p>So be it.</p></blockquote><p>{river[0]}</p>"
+        f"<blockquote><p>Again.</p><ol><li>An item later on</li></ol><p>And again.</p></blockquote><p>{river[1]}</p>",
+        f"<p>{river[2]}</p><blockquote>A quote before the heading.</blockquote><p>Before it too.</p>"
+        f"<blockquote><p>Around it, before.</p><h2>In a Quote</h2><p>Around it, after.</p></blockquote><p>{river[0]}</p>",
+        f"<p>No heading here.</p><blockquote>A quote without a paragraph.</blockquote><blockquote><div>A div in a quote.</div></blockquote><p>{river[1]}</p>",
+    ]
+    ids = [f"c{n}" for n in range(1, 4)]
+    files = {f"c{n}.xhtml": chapter_html(None, [], extra_body=b) for n, b in enumerate(bodies, 1)}
+    the_opf = opf("mirrolit-e2e-blocks-in-quotes", "What Is in a Quote", "Test Author", "en", ids, ids)
+    write_zip(os.path.join(out_dir, "blocks-in-quotes.epub"), epub_entries(the_opf, nav_xhtml([("c1", "One")]), files))
+    return "blocks-in-quotes.epub"
+
+
+def build_bare_text(out_dir: str) -> str:
+    """F-BARE: text in no paragraph: prose split by <br>, text beside a <p>, captions, bare text in a quote;
+    beside it what stays out: page numbers, links; a file without a heading, where only captions are read; a long
+    text with a <br> after each paragraph beside a short verse; an unknown tag after a heading in a quote."""
+    river = RIVER_PARAGRAPHS
+    fig = '<figure><img src="red.png" alt=""/><figcaption>{}</figcaption></figure>'.format
+    bodies = [
+        f"<h1>Split by Breaks</h1>{river[0]}<br/><br/>A line,<br/>and its second line.<br/><br/><i>{river[1]}</i>",
+        f'<h1>Beside Paragraphs</h1><div>Before it.<p>{river[2]}</p>After it, <a href="#x">a link</a> in it.</div><span class="pagenum">Page 7</span>'
+        f'<p>{river[0]}</p>8<hr/><a href="c1.xhtml">Back</a> | <a href="c3.xhtml">Next</a><ul><li>An item.</li></ul><aside>An aside.</aside>',
+        f'<h1>Pictures</h1><p>{river[0]}</p><div><img src="red.png" alt=""/><span>A caption beside it.</span></div>{fig("A caption of a figure.")}<p>{river[1]}</p>',
+        f"<h1>A Letter</h1><p>{river[0]}</p><blockquote>Dear sister,<p>all is well.</p><br/>Yours, <i>Ann</i></blockquote><p>{river[2]}</p>",
+        f"<b>On every page</b><p>{river[1]}</p>{fig('A caption without a heading.')}",
+        fig("A plate alone makes no chapter."),
+        f"<h1>A Break after Each Paragraph</h1>{'<br/>'.join(river * 2)} <i>And one<br/>more.</i><br/>* * *<br/><!-- a pair --> &#160;<br/>"
+        "A short verse<br/>stays whole.",
+        '<h1>An Unknown Tag</h1><blockquote><h4>From </h4><st1:place xmlns:st1="urn:schemas-microsoft-com:office:smarttags">London</st1:place>, with love.</blockquote>'
+        '<blockquote><h4>From</h4><st1:place xmlns:st1="urn:schemas-microsoft-com:office:smarttags">Paris</st1:place>, with love.</blockquote>',
+        f'<p>{river[2]}</p><figure><img src="red.png" alt=""/><span>A caption<br/>&#160;<br/>in two parts.</span></figure>',
+    ]
+    ids = [f"c{n}" for n in range(1, 10)]
+    files: dict = {f"c{n}.xhtml": chapter_html(None, [], extra_body=b) for n, b in enumerate(bodies, 1)}
+    files["red.png"] = PNG_1X1_RED
+    the_opf = opf("mirrolit-e2e-bare-text", "Text in No Paragraph", "Test Author", "en", ids, ids)
+    write_zip(os.path.join(out_dir, "bare-text.epub"), epub_entries(the_opf, nav_xhtml([("c1", "One")]), files))
+    return "bare-text.epub"
+
+
+def build_cover_spelled_otherwise(out_dir: str) -> str:
+    """F-COVER-ONLY: all the book has is its cover, on a page that writes the plus in its name as %2B."""
+    files = {"c1.xhtml": chapter_html(None, [], extra_body='<div><img src="blue%2Bcover.png" alt=""/></div>'), "blue+cover.png": PNG_1X1_BLUE}
+    the_opf = opf("mirrolit-e2e-cover-only", "Nothing but a Cover", "Test Author", "en", ["c1"], ["c1"], cover_id="cover-img",
+                  extra_items='<item id="cover-img" href="blue+cover.png" media-type="image/png" properties="cover-image"/>')
+    write_zip(os.path.join(out_dir, "cover-spelled-otherwise.epub"), epub_entries(the_opf, nav_xhtml([("c1", "One")]), files))
+    return "cover-spelled-otherwise.epub"
+
+
+def _write_fb2(path: str, title: str, bodies: str) -> None:
+    """An FB2 with two binaries, #red and #blue."""
+    import base64
+    red, blue = (base64.b64encode(p).decode("ascii") for p in (PNG_1X1_RED, PNG_1X1_BLUE))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">'
+            '<description><title-info><author><first-name>Test</first-name><last-name>Author</last-name></author>'
+            f'<book-title>{title}</book-title></title-info></description>{bodies}'
+            f'<binary id="red" content-type="image/png">{red}</binary>'
+            f'<binary id="blue" content-type="image/png">{blue}</binary></FictionBook>\n')
+
+
+def build_every_text_fb2(out_dir: str) -> str:
+    """F-FB2-TEXT: texts and pictures that stand where a chapter's paragraphs do not: a part's epigraph
+    and picture, plates and tables in sections of their own, author's lines, table rows, a section's
+    annotation. The chapters are "One", "Two", the part with an introduction of its own and what is
+    inside it, and the notes; none of the rest makes one."""
+    river = RIVER_PARAGRAPHS
+    t = "<title><p>{}</p></title>".format
+    red, blue = '<image l:href="#red"/>', '<image l:href="#blue"/>'
+    body = (
+        "<body><epigraph><p>The book's epigraph.</p><text-author>Its author</text-author></epigraph>"
+        f"<section>{t('Frontispiece')}{blue}</section>"
+        f"<section>{t('Part One')}<epigraph><p>The part's epigraph.</p></epigraph>{red}"
+        f"<section>{t('One')}<epigraph><p>The chapter's epigraph.</p></epigraph><annotation><p>What the chapter is about.</p></annotation>"
+        f"<p>{river[0]}</p><cite><p>All is well.</p><text-author>Your brother</text-author></cite>"
+        "<poem><stanza><v>The river does not wait,</v><v>nor does the spring.</v></stanza><text-author>A poet</text-author></poem>"
+        f"<p>{river[1]}</p></section>"
+        f"<section>{t('A Table')}<table><tr><th>Year</th><th>Level</th></tr><tr><td>1812</td><td>7</td></tr>"
+        f"<tr><td>1813</td><td> </td><td>low {red}</td></tr></table></section>"
+        f"<section>{t('Two')}<table><tr><td>Before</td><td><p>A paragraph in a cell.</p></td><td>after</td></tr></table><p>{river[2]}</p></section>"
+        "</section>"
+        f"<section>{t('Part Two')}<epigraph><p>It has a text of its own.</p></epigraph><p>An introduction.</p>"
+        f"<section>{t('Three')}<p>{river[0]}</p></section></section>"
+        f"<section>{t('Endpiece')}{blue}</section></body>"
+        f"<body name=\"notes\">{t('Notes')}<section id=\"n1\">{t('1')}<p>The first note.</p></section>"
+        f"<section id=\"n2\">{t('2')}<table><tr><td>A note</td><td>in a table</td></tr></table></section></body>"
+    )
+    _write_fb2(os.path.join(out_dir, "every-text.fb2"), "Every Text in Its Place", body)
+    return "every-text.fb2"
+
+
+def build_pictures_only_fb2(out_dir: str) -> str:
+    """F-PICS (FB2): sections of pictures alone: one chapter."""
+    _write_fb2(os.path.join(out_dir, "pictures-only.fb2"), "Two Plates",
+               '<body><section><title><p>The First</p></title><image l:href="#red"/></section>'
+               '<section><image l:href="#blue"/></section></body>')
+    return "pictures-only.fb2"
+
+
+def build_table_epigraph_fb2(out_dir: str) -> str:
+    """F-FB2-TEXT: the book's epigraph is a table, the notes have one in words; a
+    section inside the first chapter has nothing but an epigraph; author's lines."""
+    _write_fb2(os.path.join(out_dir, "table-epigraph.fb2"), "An Epigraph in a Table",
+               "<body><epigraph><table><tr><td>Then</td><td>now</td></tr></table></epigraph>"
+               "<section><title><p>One</p></title><p>A letter.</p><cite><text-author>Its writer</text-author></cite><section><epigraph><p>Over nothing.</p></epigraph></section><p>A postscript.</p></section></body>"
+               '<body name="notes"><epigraph><p>Before the notes.</p></epigraph><section><title><p>1</p></title><p>A note.</p><cite><text-author>Its reader</text-author></cite></section></body>')
+    return "table-epigraph.fb2"
+
+
+def build_more_text_fb2(out_dir: str) -> str:
+    """F-FB2-TEXT: titles alone, dates, a poem's epigraph, every body's epigraph and picture, text in no
+    paragraph, an author's `<p>`; in the notes an empty footnote, whose number is no text."""
+    t = "<title><p>{}</p></title>".format
+    red, blue = '<image l:href="#red"/>', '<image l:href="#blue"/>'
+    _write_fb2(
+        os.path.join(out_dir, "more-text.fb2"), "More Text in Its Place",
+        f"<body>{red}{t('The Book')}<epigraph><p>The book's epigraph.</p><text-author><p>Its author</p></text-author><date>1812</date></epigraph>"
+        f"<section>{t('CHAPTER I')}</section>"
+        f"<section>{t('A Sergeant of the Guard')}<epigraph><p>A proverb.</p><text-author><p>The people</p></text-author></epigraph>"
+        f"<p>{RIVER_PARAGRAPHS[0]}</p><poem>{t('A Song')}<epigraph><p>To the river.</p><text-author>A friend</text-author></epigraph>"
+        "<stanza><v>The river does not wait,</v><v>nor does the spring.</v></stanza><date>1831</date></poem>"
+        f"Text in <emphasis>no</emphasis> paragraph.<cite><p>Dear mother, all is well.</p><date>5 May</date></cite><p>{RIVER_PARAGRAPHS[1]}</p></section>"
+        f"<section>{t('Part Two')}<section>{t('CHAPTER II')}</section><section>{t('The Guide')}<p>{RIVER_PARAGRAPHS[2]}</p></section></section>"
+        f"<section>{t('THE END')}</section></body>"
+        f'<body name="notes">{t("Notes")}{blue}<epigraph><p>Before the notes.</p></epigraph>'
+        f"<section>{t('1')}</section><section>{t('2')}<p>The second note.</p></section></body>")
+    return "more-text.fb2"
+
+
+def _encryption_xml(entries: list[tuple[str, str]]) -> bytes:
+    """META-INF/encryption.xml listing (archive path, algorithm)."""
+    data = "".join(
+        f'<enc:EncryptedData><enc:EncryptionMethod Algorithm="{algorithm}"/>'
+        f'<enc:CipherData><enc:CipherReference URI="{uri}"/></enc:CipherData></enc:EncryptedData>'
+        for uri, algorithm in entries
+    )
+    return ('<?xml version="1.0" encoding="UTF-8"?><encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" '
+            f'xmlns:enc="http://www.w3.org/2001/04/xmlenc#">{data}</encryption>').encode("utf-8")
+
+
+def build_protected_epub(out_dir: str) -> str:
+    """F-DRM-EPUB: both chapters are listed as encrypted (and are noise): refused with a message."""
+    name = "protected.epub"
+    noise = b"".join(hashlib.sha256(bytes([n])).digest() for n in range(12))
+    files = {"c1.xhtml": noise, "c2.xhtml": noise[::-1]}
+    the_opf = opf("mirrolit-e2e-protected", "A Protected Book", "Test Author", "en", ["c1", "c2"], ["c1", "c2"])
+    aes = "http://www.w3.org/2001/04/xmlenc#aes128-cbc"
+    entries = epub_entries(the_opf, nav_xhtml([("c1", "One"), ("c2", "Two")]), files)
+    entries.insert(2, ("META-INF/encryption.xml", _encryption_xml([("OEBPS/c1.xhtml", aes), ("OEBPS/c2.xhtml", aes)]),
+                       zipfile.ZIP_DEFLATED))
+    write_zip(os.path.join(out_dir, name), entries)
+    return name
+
+
+def build_leftover_encryption(out_dir: str) -> str:
+    """F-DRM-LEFTOVER: encryption.xml still lists the chapters, but they are plain pages: it opens."""
+    name = "leftover-encryption.epub"
+    files = {
+        "c1.xhtml": chapter_html("Chapter One", RIVER_PARAGRAPHS[:1]),
+        "c2.xhtml": chapter_html("Chapter Two", RIVER_PARAGRAPHS[1:2]).encode("utf-16"),  # little-endian, with a BOM
+    }
+    the_opf = opf("mirrolit-e2e-leftover", "A Freed Book", "Test Author", "en", ["c1", "c2"], ["c1", "c2"])
+    aes = "http://www.w3.org/2001/04/xmlenc#aes128-cbc"
+    entries = epub_entries(the_opf, nav_xhtml([("c1", "One"), ("c2", "Two")]), files)
+    entries.insert(2, ("META-INF/encryption.xml", _encryption_xml([("OEBPS/c1.xhtml", aes), ("OEBPS/c2.xhtml", aes)]),
+                       zipfile.ZIP_DEFLATED))
+    write_zip(os.path.join(out_dir, name), entries)
+    return name
+
+
+def build_obfuscated_fonts(out_dir: str) -> str:
+    """F-FONTS: encryption.xml lists only fonts, obfuscated both known ways: an ordinary book."""
+    name = "obfuscated-fonts.epub"
+    files = {"c1.xhtml": chapter_html("Chapter One", RIVER_PARAGRAPHS[:2])}
+    fonts = {"fonts/a.otf": b"not a real font", "fonts/b.otf": b"nor is this one"}
+    the_opf = opf("mirrolit-e2e-fonts", "A Book with Its Own Fonts", "Test Author", "en", ["c1"], ["c1"],
+                  extra_items='<item id="fa" href="fonts/a.otf" media-type="font/otf"/>'
+                              '<item id="fb" href="fonts/b.otf" media-type="font/otf"/>')
+    entries = epub_entries(the_opf, nav_xhtml([("c1", "One")]), files, extra_files=fonts)
+    entries.insert(2, ("META-INF/encryption.xml", _encryption_xml([
+        ("OEBPS/fonts/a.otf", "http://www.idpf.org/2008/embedding"),
+        ("OEBPS/fonts/b.otf", "http://ns.adobe.com/pdf/enc#RC"),
+    ]), zipfile.ZIP_DEFLATED))
+    write_zip(os.path.join(out_dir, name), entries)
+    return name
+
+
 def build_empty_first_chapter(out_dir: str) -> str:
     """F-EMPTY-CH1 / `empty-chapter.epub`: first chapter has zero paragraphs; chapter 2 has content."""
     files = {
@@ -980,6 +1379,19 @@ def build_mobi_h1_h2(out_dir: str) -> str:
     return "h1-h2.mobi"
 
 
+def build_mobi_quotes(out_dir: str) -> str:
+    """F-QUOTES (MOBI): an opening quote, a letter with a quote in it in the middle, and a lead-in."""
+    html_text = (
+        "<html><body><p>A line before the first heading.</p>"
+        "<h2>One</h2><blockquote><p>An opening quote.</p></blockquote><p>The mill stood at the bend of the river.</p>"
+        "<blockquote><p>Dear sister,</p><blockquote><p>so they say,</p></blockquote><p>all is well.</p></blockquote>"
+        "<p>She read it twice.</p>"
+        "<mbp:pagebreak><h2>Two</h2><p>The river did not wait.</p><blockquote>A line to end with.</blockquote></body></html>"
+    )
+    _build_mobi(os.path.join(out_dir, "quotes-in-place.mobi"), b"Quotes in Place", _palmdoc_header(1, 1, 0), [_html_record(html_text)])
+    return "quotes-in-place.mobi"
+
+
 def build_mobi_plain(out_dir: str) -> str:
     html_text = (
         "<html><body>"
@@ -1102,11 +1514,29 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_vocabulary(out_dir))
     built.append(build_image_chapter(out_dir))
     built.append(build_pictures_only(out_dir))
+    built.append(build_plus_in_path(out_dir))
+    built.append(build_plus_for_space(out_dir))
+    built.append(build_spine_hrefs(out_dir))
+    built.append(build_found_lead_ins(out_dir))
+    built.append(build_found_pictures(out_dir))
+    built.append(build_same_name_pictures(out_dir))
+    built.append(build_same_name_fb2(out_dir))
+    built.append(build_quotes_epub(out_dir))
+    built.append(build_blocks_in_quotes(out_dir))
+    built.append(build_bare_text(out_dir))
+    built.append(build_cover_spelled_otherwise(out_dir))
+    built.append(build_protected_epub(out_dir))
+    built.append(build_leftover_encryption(out_dir))
+    built.append(build_obfuscated_fonts(out_dir))
     built.append(build_empty_first_chapter(out_dir))
     built.append(build_empty_book(out_dir))
     built.append(build_short_header(out_dir))
     built.append(build_corrupt_epub(out_dir))
     built.append(build_full_features_fb2(out_dir))
+    built.append(build_every_text_fb2(out_dir))
+    built.append(build_pictures_only_fb2(out_dir))
+    built.append(build_table_epigraph_fb2(out_dir))
+    built.append(build_more_text_fb2(out_dir))
     built.append(build_full_features_xml(out_dir))
     built.append(build_no_chapters_fb2(out_dir))
     built.append(build_russian_1251_fb2(out_dir))
@@ -1115,6 +1545,7 @@ def build_all(out_dir: str) -> list[str]:
     built.append(build_mobi_pagebreaks(out_dir))
     built.append(build_mobi_pagebreaks_and_h2(out_dir))
     built.append(build_mobi_h1_h2(out_dir))
+    built.append(build_mobi_quotes(out_dir))
     built.append(build_mobi_plain(out_dir))
     built.append(build_mobi_distance0(out_dir))
     built.append(build_mobi_huffcdic(out_dir))

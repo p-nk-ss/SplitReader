@@ -8,10 +8,8 @@ import Testing
 /// names (written to one key, read from another; forgetting one book deleting another book's keys),
 /// which the store's keys show.
 ///
-/// Not ported (iOS has no legacy keys, no migration and no `copyBook`): "the chapter shares the
-/// legacy last_chapter key…", "legacyProgress reads…", "completing a migration…", "migrating a book
-/// leaves a book whose uri extends it untouched", "a migration with no legacy progress…", and both
-/// "copying a book…" cases.
+/// Not ported (iOS has no legacy keys and no `copyBook`): "a book last read before version 6 is at
+/// the start of its chapter" and both "copying a book…" cases.
 struct ReadingProgressManagerTests {
     @Test("an unread book is at START")
     func unreadIsAtStart() {

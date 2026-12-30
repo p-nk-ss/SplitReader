@@ -7,7 +7,6 @@ import com.example.splitreader.domain.LanguageDetector
 import com.example.splitreader.domain.model.Book
 import com.example.splitreader.domain.model.Bookmark
 import com.example.splitreader.domain.model.Language
-import com.example.splitreader.domain.model.ReadingPosition
 import com.example.splitreader.domain.model.ReadingSession
 import com.example.splitreader.domain.model.Resolution
 import com.example.splitreader.domain.model.SavedWord
@@ -19,8 +18,6 @@ import com.example.splitreader.domain.model.stats.DailyMinutes
 import com.example.splitreader.domain.model.stats.LangMinutes
 import com.example.splitreader.domain.parser.BookParser
 import com.example.splitreader.domain.repository.BookmarkRepository
-import com.example.splitreader.domain.repository.LegacyProgress
-import com.example.splitreader.domain.repository.LegacyReadingPositionStore
 import com.example.splitreader.domain.repository.ReadingSessionRepository
 import com.example.splitreader.domain.repository.SavedWordRepository
 import com.example.splitreader.domain.repository.SpeechSynthesizer
@@ -111,16 +108,6 @@ internal class FakeCrashReporter : CrashReporter {
     }
 }
 
-/** Every book is already migrated, unless [throwOnCheck] makes the check itself fail. */
-internal class FakeLegacyReadingPositionStore(var throwOnCheck: Boolean = false) : LegacyReadingPositionStore {
-    override fun isReadingPositionMigrated(bookUri: String): Boolean {
-        if (throwOnCheck) throw IllegalStateException("boom")
-        return true
-    }
-    override fun legacyProgress(bookUri: String): LegacyProgress? = null
-    override fun completeReadingPositionMigration(bookUri: String, position: ReadingPosition?) = Unit
-}
-
 internal class FakeBookmarkRepository : BookmarkRepository {
     val bookmarks = MutableStateFlow<List<Bookmark>>(emptyList())
     private var nextId = 1L
@@ -138,10 +125,6 @@ internal class FakeBookmarkRepository : BookmarkRepository {
         } else {
             add(bookUri, chapterIndex, paragraphIndex)
         }
-    }
-    override suspend fun listForBook(bookUri: String): List<Bookmark> = bookmarks.value.filter { it.bookUri == bookUri }
-    override suspend fun replaceForBook(bookUri: String, bookmarks: List<Bookmark>) {
-        this.bookmarks.update { all -> all.filterNot { it.bookUri == bookUri } + bookmarks }
     }
 
     private fun Bookmark.matches(uri: String, chapter: Int, paragraph: Int) =

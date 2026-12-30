@@ -84,6 +84,18 @@ object Migrations {
         }
     }
 
+    /**
+     * `layoutVersion`: in whose numbers the book's bookmarks, notes and saved words are (BookLayout).
+     * 0 for every book there is: those of versionCode 32, carried over when the book is next opened.
+     */
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE books ADD COLUMN layoutVersion INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
     /** All migrations in ascending order, for the database builder and tests. */
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+    val ALL: Array<Migration> = arrayOf(
+        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
+    )
 }

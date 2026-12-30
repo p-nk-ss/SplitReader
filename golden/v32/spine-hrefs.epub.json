@@ -1,0 +1,29 @@
+{
+  "file": "spine-hrefs.epub",
+  "fails": false,
+  "title": "Roundabout Ways",
+  "author": "Test Author",
+  "synopsis": "As Written: The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream.",
+  "hasCover": false,
+  "coverSha256": null,
+  "chapters": [
+    {
+      "index": 0,
+      "title": "As Written",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "As Written: The old mill still stood at the bend of the river, though its wheel had not turned since the summer the millpond ran dry and the fish went with it downstream."
+      ],
+      "images": []
+    },
+    {
+      "index": 1,
+      "title": "Read Where It Is Written",
+      "epigraphCount": 0,
+      "paragraphs": [
+        "Read Where It Is Written: Every morning the ferryman crossed before the mist had lifted, and every evening he crossed back again, so that the villagers set their clocks by the creak of his single oar."
+      ],
+      "images": []
+    }
+  ]
+}

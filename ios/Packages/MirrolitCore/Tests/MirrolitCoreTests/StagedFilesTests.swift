@@ -136,6 +136,71 @@ import MirrolitCoreTestSupport
         }
     }
 
+    private func setWritable(_ dir: URL, _ on: Bool) throws {
+        try fm.setAttributes([.posixPermissions: on ? 0o755 : 0o555], ofItemAtPath: dir.path)
+    }
+
+    @Test("a failed move over another picture's file gives no path to show, over its own it does", arguments: [("new", 0), ("old", 1)])
+    func failedMoveOverAnothersFile(owned: String, missing: Int) throws {
+        try withTempDir { (tmp: URL) throws in
+            let target = tmp.appendingPathComponent("a.jpg")
+            try Data(owned.utf8).write(to: target)
+            let staged = StagedFiles()
+            _ = staged.stage(target, isSame: { (try? self.text($0)) == "new" }, write: write("new"))
+            try setWritable(tmp, false) // no renames in this folder
+            let failed = staged.commit()
+            try setWritable(tmp, true)
+            #expect(failed.count == missing)
+            #expect(try text(target) == owned)
+        }
+    }
+
+    @Test("of two pictures staged for one file whose moves fail, the last decides", arguments: [("old", 0), ("new", 1)])
+    func lastOfTwoDecides(second: String, missing: Int) throws {
+        try withTempDir { (tmp: URL) throws in
+            let target = try owned("a.jpg", in: tmp)
+            let staged = StagedFiles()
+            for content in ["other", second] {
+                _ = staged.stage(target, isSame: { (try? self.text($0)) == content }, write: write(content))
+            }
+            try setWritable(tmp, false)
+            let failed = staged.commit()
+            try setWritable(tmp, true)
+            #expect(failed.count == missing)
+        }
+    }
+
+    /// Swift only: Kotlin has this case in `PictureNamesTest` alone.
+    @Test("a failed write shows the owned file only when it holds the same picture", arguments: [("old", true), ("new", false)])
+    func failedWriteOverAnothersFile(content: String, shown: Bool) throws {
+        try withTempDir { (tmp: URL) throws in
+            let target = try owned("a.jpg", in: tmp)
+            #expect(StagedFiles().stage(target, isSame: { (try? self.text($0)) == content }, write: { _ in throw DiskFull() }) == shown)
+        }
+    }
+
+    @Test("two files are the same when every byte is")
+    func sameContent() throws {
+        try withTempDir { (tmp: URL) throws in
+            let block = 64 * 1024
+            let a = tmp.appendingPathComponent("a"), b = tmp.appendingPathComponent("b")
+            for size in [0, 1, block - 1, block, block + 1, 2 * block] {
+                let bytes = Data((0..<size).map { UInt8(truncatingIfNeeded: $0) })
+                try bytes.write(to: a)
+                try bytes.write(to: b)
+                #expect(StagedFiles.sameContent(a, b), "\(size)")
+                for at in Set([0, block - 1, block, size - 1]) where (0..<size).contains(at) {
+                    var other = bytes
+                    other[at] &+= 1
+                    try other.write(to: b)
+                    #expect(!StagedFiles.sameContent(a, b), "\(size), \(at)")
+                }
+            }
+            #expect(!StagedFiles.sameContent(a, tmp.appendingPathComponent("none")))
+            #expect(!StagedFiles.sameContent(tmp.appendingPathComponent("none"), tmp.appendingPathComponent("none")))
+        }
+    }
+
     @Test("a failed move is reported as a lost picture")
     func failedMoveIsReported() throws {
         try withTempDir { (tmp: URL) throws in

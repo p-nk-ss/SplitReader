@@ -6,8 +6,9 @@ import SwiftSoup
 /// Swift-only: hostile or damaged HTML ends in a result or a thrown error — never a crash, a hang
 /// or unbounded memory (final review C1–C3, I1, I2). Inputs are the reviewer's; recursion sites are
 /// driven at a depth of 100,000 ("returns or throws"), quadratic sites by the time ratio of two
-/// sizes (never an absolute time), as `MobiChapterSplitterTests.noQuadraticScan`.
-@Suite struct HtmlStressTests {
+/// sizes (never an absolute time), as `MobiChapterSplitterTests.noQuadraticScan`. One test at a time:
+/// these compute without a pause, and all together they would hold every thread other suites wait on.
+@Suite(.serialized) struct HtmlStressTests {
 
     private static let DEPTH = 100_000
 
@@ -140,10 +141,11 @@ import SwiftSoup
 
     // ── I2: output budget ──
 
-    @Test("nested blockquotes that re-read every paragraph below them hit the output budget")
-    func nestedBlockquotesThrow() {
-        // 2,000 levels: 2,001,000 paragraphs on Android.
-        #expect(throws: tooLarge) { try parse("<h1>t</h1>" + r("<blockquote><p>a</p>", 2_000)) }
+    @Test("a paragraph inside 2,000 nested blockquotes is read once, in linear time")
+    func nestedBlockquotesReadOnce() throws {
+        // Version 32 read it once per blockquote around it: 2,001,000 paragraphs.
+        #expect(try parse("<h1>t</h1>" + r("<blockquote><p>a</p>", 2_000)).epigraphParagraphs.count == 2_000)
+        expectLinear("<h1>t</h1> + <blockquote><p>a</p>×n", { "<h1>t</h1>" + r("<blockquote><p>a</p>", $0) }, small: 1_000)
     }
 
     // ── Plan 1B Task 1: shapes that produce no output (followups §1.1, §1.2) ──
@@ -183,9 +185,10 @@ import SwiftSoup
         expectEndsLinear(name, make, n: n)
     }
 
-    @Test("nested empty blockquotes end at the work budget, in linear time (§1.2: blockquoteTexts)")
-    func emptyBlockquotesLinear() {
-        expectTooLargeAndLinear("<h1>t</h1> + <blockquote>×n", { "<h1>t</h1>" + r("<blockquote>", $0) }, n: 1_000)
+    @Test("nested empty blockquotes open, in linear time")
+    func emptyBlockquotesLinear() throws {
+        #expect(try parse("<h1>t</h1>" + r("<blockquote>", 2_000)).epigraphParagraphs.isEmpty)
+        expectEndsLinear("<h1>t</h1> + <blockquote>×n", { "<h1>t</h1>" + r("<blockquote>", $0) }, n: 2_000)
     }
 
     @Test("list items nested through tables end at the work budget, in linear time (§1.2: liOwnClone)")
@@ -193,9 +196,11 @@ import SwiftSoup
         expectTooLargeAndLinear("<h1>t</h1><ul> + <li><table><tr><td>×n", { "<h1>t</h1><ul>" + r("<li><table><tr><td>", $0) }, n: 400)
     }
 
-    @Test("nested tables behind an empty first row end at the work budget, in linear time (§1.2: textIsBlank)")
-    func blankRowTablesLinear() {
-        expectTooLargeAndLinear("<h1>t</h1> + <table><tr><td></td></tr><tr><td>×n", { "<h1>t</h1>" + r("<table><tr><td></td></tr><tr><td>", $0) }, n: 600)
+    @Test("nested tables behind an empty first row open, in linear time (a row knows whether it is blank)")
+    func blankRowTablesLinear() throws {
+        let make = { (n: Int) in "<h1>t</h1>" + self.r("<table><tr><td></td></tr><tr><td>", n) }
+        #expect(try parse(make(600)).mainParagraphs.isEmpty)
+        expectEndsLinear("<h1>t</h1> + <table><tr><td></td></tr><tr><td>×n", make, n: 600)
     }
 
     @Test("paragraphs nested through buttons end at the work budget, in linear time (§1.2: text of every p)")
@@ -248,20 +253,37 @@ import SwiftSoup
         #expect(outcomes == ["parsed", "CancellationError"])
     }
 
-    @Test("150 nested blockquotes around 300-unit paragraphs open, counted once against the output budget (§1.5)")
+    @Test("150 nested blockquotes around 300-unit paragraphs open, each paragraph read once")
     func outputBudgetCountsOnce() throws {
-        // Each blockquote re-reads the paragraphs below it: 11,325 paragraphs, 3,397,500 units per
-        // rules' list (6,795,000 for both), against 64 × 47,860 + 1,048,576 = 4,111,616. Android
-        // opens this file.
         let html = "<h1>t</h1>" + r("<blockquote><p>" + String(repeating: "a", count: 300) + "</p>", 150)
         #expect(html.utf16.count == 47_860)
-        #expect(try parse(html).epigraphParagraphs.count == 11_325)
+        #expect(try parse(html).epigraphParagraphs.count == 150)
     }
 
-    @Test("a few nested blockquotes are read as before")
+    @Test("a few nested blockquotes are read in the order of the text")
     func fewNestedBlockquotes() throws {
-        let result = try parse("<h1>t</h1>" + r("<blockquote><p>a</p>", 3))
-        // Each blockquote reads every p below it: 3 + 2 + 1.
-        #expect(result.epigraphParagraphs.count == 6)
+        let result = try parse("<h1>t</h1>" + (1...3).map { "<blockquote><p>a\($0)</p>" }.joined())
+        #expect(scalarsEqual(result.epigraphParagraphs, ["a1", "a2", "a3"]))
+    }
+
+    // ── Bare text (the Kotlin timing tests' shapes) ──
+
+    @Test("20,000 tags left open around lines of bare text are read, each line once (2,000 in Debug)", arguments: ["<font>", "<o:p>", "<span>", "<div>", "<blockquote>"])
+    func bareTextInOpenTags(tag: String) throws {
+        #if DEBUG
+        let n = 2_000
+        #else
+        let n = 20_000
+        #endif
+        let result = try parse("<h1>T</h1>" + (0..<n).map { "\(tag)line \($0)<br><br>" }.joined())
+        // Android's reading: a blockquote with only bare text is one paragraph.
+        let texts = result.epigraphParagraphs + result.mainParagraphs
+        #expect(texts.count == (tag == "<blockquote>" ? 1 : n))
+        #expect(texts.last?.hasSuffix("line \(n - 1)") == true)
+    }
+
+    @Test("bare text in open tags is linear", arguments: ["<font>", "<o:p>", "<o:p><img src='a'>", "<o:p><i><img alt='A'></i>", "<div>", "<blockquote>"])
+    func bareTextLinear(tag: String) {
+        expectLinear("\(tag)line<br>×n", { n in "<h1>T</h1>" + (0..<n).map { "\(tag)line \($0)<br>" }.joined() }, small: 500)
     }
 }

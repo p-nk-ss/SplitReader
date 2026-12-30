@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.splitreader.domain.repository.ReadingPreferences
 import com.example.splitreader.domain.repository.SpeechSynthesizer
 import com.example.splitreader.domain.repository.TranslatorSettings
-import com.example.splitreader.domain.CrashReporter
 import com.example.splitreader.domain.LanguageDetector
 import com.example.splitreader.domain.model.Book
 import com.example.splitreader.domain.model.Bookmark
@@ -26,9 +25,9 @@ import com.example.splitreader.domain.model.progressAt
 import com.example.splitreader.domain.model.paragraphsAdvanced
 import com.example.splitreader.domain.parser.SynopsisExtractor
 import com.example.splitreader.domain.repository.BookmarkRepository
+import com.example.splitreader.domain.usecase.CarryPlacesOverUseCase
 import com.example.splitreader.domain.usecase.DetectBookLanguageUseCase
 import com.example.splitreader.domain.usecase.EndReadingSessionUseCase
-import com.example.splitreader.domain.usecase.MigrateLegacyReadingPositionsUseCase
 import com.example.splitreader.domain.usecase.ParseBookUseCase
 import com.example.splitreader.domain.usecase.SaveWordResult
 import com.example.splitreader.domain.usecase.SaveWordUseCase
@@ -36,7 +35,6 @@ import com.example.splitreader.domain.usecase.ToggleBookmarkUseCase
 import com.example.splitreader.domain.usecase.TranslateTextUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -47,7 +45,6 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import com.example.splitreader.domain.model.TranslatorConfigState
 
@@ -62,8 +59,7 @@ class ReaderViewModel @Inject constructor(
     private val toggleBookmarkUseCase: ToggleBookmarkUseCase,
     private val bookmarkRepository: BookmarkRepository,
     private val endReadingSessionUseCase: EndReadingSessionUseCase,
-    private val migrateLegacyReadingPositions: MigrateLegacyReadingPositionsUseCase,
-    private val crashReporter: CrashReporter,
+    private val carryPlacesOver: CarryPlacesOverUseCase,
     private val progressManager: ReadingPreferences,
     private val languageDetector: LanguageDetector,
     private val translatorSettings: TranslatorSettings,
@@ -262,20 +258,9 @@ class ReaderViewModel @Inject constructor(
     }
 
     private suspend fun handleBookLoaded(book: Book) {
-        // The migration's prefs write is a synchronous commit(); keep it off the main thread.
-        val showIllustrations = _state.value.appearance.showIllustrations
-        try {
-            withContext(Dispatchers.IO) { migrateLegacyReadingPositions(book, showIllustrations) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Don't fail the book open. The flag is written before bookmarks, so a failure there leaves
-            // them in legacy coordinates rather than retrying (see MigrateLegacyReadingPositionsUseCase).
-            // A failure BEFORE the flag is written leaves the book unmigrated, so it retries on the next open
-            // (by design; a persistent pre-flag failure would eventually treat bookmarks added in new
-            // coordinates as legacy).
-            crashReporter.recordNonFatal(e, "Legacy reading-position migration failed")
-        }
+        // Before anything saved in this book is read: it may still be in the numbers of versionCode 32.
+        val carriedOver = carryPlacesOver(book)
+        marksAreCarriedOver = carriedOver.marks
         val saved = progressManager.getReadingPosition(book.filePath).coercedTo(book)
         // Detected even when the reader chose a language, so the picker can show what was detected.
         val detection = detectBookLanguage(book)
@@ -293,7 +278,13 @@ class ReaderViewModel @Inject constructor(
                 sourceDetection = detection,
                 chosenSource = chosen,
                 targetLanguage = targetLang,
-                pendingJump = saved.takeUnless { p -> book.isAtStart(p) }?.let(::ReaderJump),
+                pendingJump = when {
+                    !book.isAtStart(saved) -> ReaderJump(saved)
+                    // The list may come back from saved state on the item the old place was at, and
+                    // would save it as today's.
+                    carriedOver.place -> ReaderJump(ReadingPosition.START, atChapterStart = true)
+                    else -> null
+                },
             )
         }
         // Seed the restored paragraph so it translates first, before the screen's first visible-range report.
@@ -307,6 +298,21 @@ class ReaderViewModel @Inject constructor(
         // Begin tracking reading time now that the book is on screen
         resumeSession()
         observeBookmarks(book.filePath)
+    }
+
+    /** Whether the open book's bookmarks and words are in today's numbers (false: it failed when the book opened). */
+    private var marksAreCarriedOver = true
+
+    /**
+     * Runs [write], which saves a paragraph number of [book]. While older ones of the book are still in
+     * the numbers of versionCode 32 it tries to carry them over first, and without that writes nothing:
+     * a number of today among them would be carried over with them later, to another paragraph.
+     */
+    private fun writeMark(book: Book, write: suspend () -> Unit) {
+        viewModelScope.launch {
+            if (!marksAreCarriedOver) marksAreCarriedOver = carryPlacesOver(book).marks
+            if (marksAreCarriedOver) write()
+        }
     }
 
     private fun observeBookmarks(bookUri: String) {
@@ -487,7 +493,7 @@ class ReaderViewModel @Inject constructor(
     fun toggleBookmarkAtCurrentPosition() {
         val book = _state.value.book ?: return
         val p = _state.value.position
-        viewModelScope.launch {
+        writeMark(book) {
             toggleBookmarkUseCase(book.filePath, p.chapter, p.paragraph)
         }
     }
@@ -495,7 +501,7 @@ class ReaderViewModel @Inject constructor(
     /** Removes a specific bookmark (used by the bookmarks list). */
     fun removeBookmarkAt(chapterIndex: Int, paragraphIndex: Int) {
         val book = _state.value.book ?: return
-        viewModelScope.launch {
+        writeMark(book) {
             toggleBookmarkUseCase(book.filePath, chapterIndex, paragraphIndex)
         }
     }
@@ -673,7 +679,7 @@ class ReaderViewModel @Inject constructor(
         val context = book.chapters
             .getOrNull(chapterIndex)?.paragraphs?.getOrElse(paragraphIndex) { "" }
             ?.take(120) ?: ""
-        viewModelScope.launch {
+        writeMark(book) {
             val result = saveWordUseCase(
                 word = word,
                 contextSnippet = context,

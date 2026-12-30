@@ -157,7 +157,9 @@ import MirrolitCoreTestSupport
             "cover png": opens(cover: "png"),
             "cover gif": opens(cover: "gif"),
             "cover unknown is jpg": opens(cover: "jpg"),
-            "cover record past the end": opens(), // record() throws inside extractCover: caught, the cover is lost
+            // record() throws inside extractCover: caught, the cover is lost. The text record then runs on
+            // over the picture's bytes, which are bare text after the last </p>.
+            "cover record past the end": opens(chapters: [hello + ["\u{FFFD}\u{FFFD}\u{FFFD}cover"]]),
             "cover offset negative": opens(cover: "jpg"), // firstImageIndex - 1: the text record is the "cover"
             "cover offset wraps": opens(),
             "empty cover record": opens(cover: "jpg"),
@@ -210,7 +212,7 @@ import MirrolitCoreTestSupport
             let crashes = FakeCrashReporter()
             let bytes = try #require(MobiEdgeCases.all.first { $0.name == "cover record past the end" }).bytes
             let got = try await outcome(bytes, dir, parser: MobiParser(crashReporter: crashes))
-            #expect(got.matches(.opens(title: "Builder Test", author: "Unknown", cover: nil, chapters: [["One", "Hello there, a paragraph with enough words."]])))
+            #expect(got.matches(.opens(title: "Builder Test", author: "Unknown", cover: nil, chapters: [["One", "Hello there, a paragraph with enough words.", "\u{FFFD}\u{FFFD}\u{FFFD}cover"]])))
             #expect(crashes.calls.map(\.message) == ["1 picture of a MOBI book could not be saved"])
             #expect(crashes.calls.first?.error is MobiOutOfBounds)
         }
