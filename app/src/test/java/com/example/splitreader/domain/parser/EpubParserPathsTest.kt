@@ -130,6 +130,17 @@ class EpubParserPathsTest {
     }
 
     @Test
+    fun `a page's picture that reaches the cover's file only through another spelling stays`() = runTest {
+        val text = "<h1>One</h1><p>Text.</p>"
+        for (src in listOf("A+B.PNG", "other/a+b.png")) {
+            val page = """<div><img src="$src" alt=""/></div>"""
+            assertEquals(src, listOf(listOf("RED")), pictures(coverBook(page, text)))
+            // A page found only by the resolved href was not there before: it repeats nothing.
+            assertEquals(src, listOf(emptyList<String>()), pictures(coverBook(page, text, found = true)))
+        }
+    }
+
+    @Test
     fun `a plus in the cover's href is a plus`() = runTest {
         val book = parse(TestEpub.write(
             tmp.root,

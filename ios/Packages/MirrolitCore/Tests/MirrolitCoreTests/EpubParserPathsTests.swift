@@ -124,6 +124,17 @@ import Testing
         #expect(try await coverBook(#"<div><img src="a%2Bb.png" alt=""/></div>"#, stored: false) == [])
     }
 
+    @Test("a page's picture that reaches the cover's file only through another spelling stays")
+    func pictureThatReachesTheCoverOtherwise() async throws {
+        let text = "<h1>One</h1><p>Text.</p>"
+        for src in ["A+B.PNG", "other/a+b.png"] {
+            let page = #"<div><img src="\#(src)" alt=""/></div>"#
+            #expect(try await coverBook(page, text) == [["RED"]], "\(src)")
+            // A page found only by the resolved href was not there before: it repeats nothing.
+            #expect(try await coverBook(page, text, found: true) == [[]], "\(src)")
+        }
+    }
+
     @Test("a plus in the cover's href is a plus")
     func plusInCover() async throws {
         try await withTempDir { dir in
