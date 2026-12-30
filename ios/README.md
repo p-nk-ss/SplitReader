@@ -46,9 +46,16 @@ Both were the newest tagged releases on 2026-11-29. `MirrolitCore` itself builds
 ZIPFoundation's own manifest compiles it in Swift 5 mode. Never UIKit / SwiftUI / GRDB in Core: it
 must keep building and testing on macOS with `swift test`.
 
+The parsers read every text of a book once, where the book has it. A book too large to read safely is
+refused ("Book is too large to open safely."), because memory that runs out ends the app: the text may
+take 1/32 of the device's memory (300 MB at most), and the tree of one document, whose weight is estimated
+before it is built, 1/64 (`ParserEnvironment`, `MarkupBudget`). The second limit is iOS only, so a file Android opens may be refused here (`PARITY.md` §9).
+
 `MirrolitData` depends on `MirrolitCore`, GRDB (pinned `exact:`, its `Package.resolved` is
 committed) and BergamotKit. It holds the app's SQLite database (`AppDatabase`, with exactly the
-Android app's Room v6 tables: `Database/Schema.swift`) and the Swift bridge to the engine:
+tables of the Android app's Room v6: `Database/Schema.swift`) and the Swift bridge to the engine. Room v7's
+`books.layoutVersion` is Android's alone: it carries places saved by a released version over to new
+paragraph numbers (`docs/adr/0003`), and no iOS version has been released.
 
 | Package | Version | Used for |
 |---------|---------|----------|
@@ -92,6 +99,7 @@ macOS (`#if canImport(BergamotKit)`).
 | Generate the Xcode project | `ios/tools/gen.sh` |
 | MirrolitCore tests (macOS) | `swift test --package-path ios/Packages/MirrolitCore` |
 | Parser golden only (the Android output for every book in `e2e/books`) | `swift test --package-path ios/Packages/MirrolitCore --filter ParserGoldenTests` |
+| Parser suites in release (hostile files, order of the text, FB2, golden). Part of the check of every parser change: the hostile shapes have their full size, 20,000 repeats, only in a release build | the command under this table |
 | Parser corpus check (after the Android corpus export, see `golden/README.md`) | `GOLDEN_EXTRA_GOLDEN=<Android export> GOLDEN_EXTRA_BOOKS=<books> swift test --package-path ios/Packages/MirrolitCore -c release --filter ParserCorpusTests` |
 | Replay one MOBI fuzz case (named in `$TMPDIR/mirrolit-mobi-fuzz-last-case-*.txt` after a crash) | `MOBI_FUZZ_CASE='<seed>#<iteration>' swift test --package-path ios/Packages/MirrolitCore --filter MobiParserTests/fuzz` |
 | MirrolitData tests (macOS, without the Bergamot tests; the xcframework must be built: SwiftPM checks the local binary target even where it is not linked) | `swift test --package-path ios/Packages/MirrolitData` |
@@ -116,6 +124,10 @@ macOS (`#if canImport(BergamotKit)`).
 | Every UI smoke test with translation (the whole UI target, 11 tests, about 22 minutes on each device, the packs given: without them `testTranslation`, `testTranslators`, `testWordPopup`, `testSavedWords` and `testReadAloud` are skipped; on both devices before a merge) | `TEST_RUNNER_BERGAMOT_PACKS=$PWD/ios/tools/bergamot/packs xcodebuild test -project ios/Mirrolit.xcodeproj -scheme MirrolitUITests -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath ios/build` |
 | Smoke test with its screenshots written to a folder (`library-<iphone\|ipad>-<appearance>.png`, plus the delete sheet and Settings; the reader's as `reader-<name>-…`: Paper with and without bars, Night, the Chapters, Display and Bookmarks sheets, Settings "Reading", the failure's card and pill; with the packs, `testTranslation`'s two columns in Paper and Night, the progress pill, the language picker's FROM and TO tabs, the untranslated banner and, on the iPad, `reader-two-columns-landscape-…` — taken of the window, which the simulator saves sideways: that file is turned upright by hand, e.g. `sips -r 270`) | `TEST_RUNNER_MIRROLIT_SCREENSHOT_DIR=<folder> TEST_RUNNER_MIRROLIT_APPEARANCE=dark xcodebuild test … -scheme MirrolitUITests …` after `xcrun simctl ui <device> appearance dark` (the variable only names the files; set the appearance back to `light` afterwards) |
 | Reader-spike UI tests | `xcodebuild test -project ios/Mirrolit.xcodeproj -scheme ReaderSpike -destination 'platform=iOS Simulator,name=iPad Pro 11-inch (M5)' -derivedDataPath ios/build -only-testing:ReaderSpikeUITests/ReaderSpikeUITests` (repeat with `name=iPhone 17`: some tests run on one idiom only and skip on the other) |
+
+The parser suites in release:
+
+    swift test -c release --package-path ios/Packages/MirrolitCore --filter 'HtmlStressTests|HtmlTextOrderTests|Fb2EveryTextTests|ParserGoldenTests'
 
 `swift test` runs MirrolitData's tests on macOS without the Bergamot ones (BergamotKit has iOS
 slices only); the simulator run with `xcodebuild` includes them. Both need

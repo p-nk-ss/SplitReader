@@ -10,7 +10,7 @@ The place is in SharedPreferences, the bookmarks, notes and saved words are in R
 - **A failure never stops the opening.** A write that fails is reported, and tried again at the next open, or before the next bookmark or word is written. A number whose place now cannot be worked out (a fault in the parse) is not tried again, for the reader would save the old number as today's at the first scroll: the place goes to the start of its chapter, a bookmark, note or word keeps its number, and they are marked as carried over, with one report.
 - **A place that was carried over is always jumped to,** the book's start too: a reader restored by Android after the update comes back where the old number was.
 
-A place follows its paragraph and keeps its offset, but never past text the reader has not seen: from a quote that has moved down from the chapter's top, and from the very start of a chapter, it goes to the start of the chapter. A bookmark, a note and a saved word always follow their paragraph. Two bookmarks that come to one paragraph become the older one, two notes the later one. A number the old book did not have (its file has changed) goes to the nearest it had.
+A place follows its paragraph and keeps its offset (unless the paragraph is part of a bigger one now, where the offset says nothing), but never past text the reader has not seen: from a quote that has moved down from the chapter's top, and from the very start of a chapter, it goes to the start of the chapter. A bookmark, a note and a saved word always follow their paragraph. Two bookmarks that come to one paragraph become the older one, two notes the later one. A number the old book did not have (its file has changed) goes to the nearest it had.
 
 ## Consequences
 
