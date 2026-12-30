@@ -58,8 +58,8 @@ Per-journey device fields below name the device class; write the actual OS versi
 | J-RDR-11 | Phone: stacked reading, words, rotation | P0 | L | phone | | | |
 | J-RDR-12 | Orientation lock and first-run defaults | P0 | L | phone + tablet | | | |
 | J-RDR-13 | Illustrated book keeps the place | P0 | L | tablet | | | |
-| J-RDR-14 | Upgrade from a pre-v6 build | P0 | L | phone | | | |
-| J-RDR-15 | Legacy migration edge cases | P1 | C | phone | | | |
+| J-RDR-14 | Update from version 32 | P0 | L | phone | | | |
+| J-RDR-15 | Update from version 32: edge cases | P1 | C | phone or emulator | | | |
 | J-RDR-16 | Phone: system bars, themes, keyboard on Android 15 | P0 | L | phone | | | |
 | J-RDR-17 | Tablet: rail and taskbar insets | P0 | L | tablet | | | |
 | J-RDR-18 | Paid engine: hidden translation stops metered requests | P0 | L | any | | | |
@@ -279,9 +279,9 @@ Verification, reset and deletion belong here.
 | 2 | `adb install -r` current build; open | no data reset; Alice in Library; the paragraph translates instantly from cache (DAT-001) | ☐ | ☐ | |
 | 3 | Add a bookmark, reopen Bookmarks | listed, no crash (DAT-002) | ☐ | ☐ | |
 | 4 | Make Alice most recent (hero); re-import `alice-illustrated.epub` | empty centre text but intact layout; synopsis appears after re-import (DAT-004) | ☐ | ☐ | |
-| 5 | Wipe; install v3 APK; F-ALICE, F-PROSE; 1 bookmark, 1 note, 1 saved word; F-PROSE to ch. 4 | noted | ☐ | ☐ | |
+| 5 | Wipe; install v3 APK; F-ALICE, F-PROSE; 1 bookmark (mid-chapter in F-PROSE), 1 note, 1 saved word; F-PROSE to mid-ch. 4 | noted | ☐ | ☐ | |
 | 6 | `adb install -r` current build | bookmark, note, word, session present on the right book, no duplicates (DAT-003) | ☐ | ☐ | |
-| 7 | Open F-PROSE | same chapter and % (DAT-006, IMP-009) | ☐ | ☐ | |
+| 7 | Open F-PROSE; Bookmarks | opens at the start of ch. 4, not at the paragraph noted (DAT-006); bookmark one paragraph below where it was set (BMK-006); layout unchanged (IMP-009) | ☐ | ☐ | |
 | 8 | Release build: check `fallbackToDestructiveMigration` is debug-only (or unknown schema version) | fails loudly, library not wiped (DAT-005) | ☐ | ☐ | |
 
 ## J-LIB-17. Release artifact audit (P0, L; build machine + one real device)
@@ -368,30 +368,36 @@ Verification, reset and deletion belong here.
 | 9 | Read ~5 forward; jump to a chapter-1 bookmark; Back | never negative (POS-018) | ☐ | ☐ | |
 | 10 | Bookmark on a plate; go to chapter 1; tap it | lands on the plate, not one item off (ILL-014) | ☐ | ☐ | |
 
-## J-RDR-14. Upgrade from a pre-v6 build (P0, L; phone or tablet; Play v5 with F-LEGACY data; second legacy profile)
+## J-RDR-14. Update from version 32 (P0, L; phone or tablet; both builds from Play, updated in place)
 
 | # | Do | Expect | P | F | Notes |
 |---|---|---|---|---|---|
-| 1 | On v5 note F-LONG's and F-ALICE's top paragraphs and all bookmark labels/dates | | ☐ | ☐ | |
-| 2 | `adb install -r` current build; launch | Night, Mono, size 22, split 0.4, illustrations off unchanged (APP-005) | ☐ | ☐ | |
-| 3 | Open F-LONG | text edge 12dp from screen edge (APP-005); same paragraph as on v5 (POS-002, POS-020) | ☐ | ☐ | |
-| 4 | Bookmarks | label and creation time kept (BMK-009); two bookmarks on one paragraph appear once, earlier kept (BMK-008) | ☐ | ☐ | |
-| 5 | Tap each old bookmark | each lands where it did on v5 (BMK-006) | ☐ | ☐ | |
-| 6 | Reopen F-LONG twice more | position does not drift (POS-021) | ☐ | ☐ | |
-| 7 | F-ALICE, illustrations on | chapter numbers match v5; same paragraph (ILL-002) | ☐ | ☐ | |
-| 8 | Second legacy profile, margins never touched | default 32dp reproduces the v5 look (APP-004) | ☐ | ☐ | |
+| 1 | On v32: Night, Mono, size 22, split 0.4, illustrations off, margins 12. `quotes-in-place.epub`: bookmark "The old mill…" (A Letter · ¶ 8), "Every morning…" (A Letter · ¶ 9), "An item." (A List First · ¶ 3); leave at "The old mill…" of Quotes in Quotes, partly scrolled off | | ☐ | ☐ | |
+| 2 | `every-text.fb2`: bookmark "All is well." (Part One · One · ¶ 5), "nor does the spring." (¶ 7), "Nobody remembered…" (Part One · Two · ¶ 2); leave at "The old mill…" of the first chapter (¶ 4), partly scrolled off | | ☐ | ☐ | |
+| 3 | `en-novel.epub`: bookmarks in chapters 1 and 5, leave mid-chapter 3; note texts and numbers | | ☐ | ☐ | |
+| 4 | Update through Play; launch | three books present; all six appearance settings unchanged (APP-005) | ☐ | ☐ | |
+| 5 | Open `quotes-in-place.epub`; Bookmarks; tap each | same paragraph, scrolled as before; same texts, now A Letter · ¶ 4 and ¶ 7, A List First · ¶ 1 (POS-002) | ☐ | ☐ | |
+| 6 | Open `every-text.fb2`; Bookmarks; tap each | same paragraph, scrolled as before, "The part's epigraph." and "What the chapter is about." above it (POS-020); same texts, now ¶ 8, ¶ 11 and Part One · Two · ¶ 8 (POS-002) | ☐ | ☐ | |
+| 7 | Open `en-novel.epub`; Bookmarks | place, texts and numbers exactly as noted (POS-002) | ☐ | ☐ | |
+| 8 | Reopen each book; restart the app; reopen again | nothing has moved (POS-021) | ☐ | ☐ | |
+| 9 | `quotes-in-place.epub`: add a bookmark, save a word | bookmark on the paragraph at the top, beside the old ones (BMK-001); word in Words | ☐ | ☐ | |
 
-## J-RDR-15. Legacy migration edge cases (P1, C; phone Auto orientation; dev build for step 7)
+## J-RDR-15. Update from version 32: edge cases (P1, C; phone or emulator, Auto orientation; debug builds of v32 and current)
+
+Each step: prepare on v32, `adb install -r` the current build, open the book for the first time.
 
 | # | Do | Expect | P | F | Notes |
 |---|---|---|---|---|---|
-| 1 | Install over v5; F-ALICE bookmark just past a plate: list, then tap | preview and "¶ n" right; one scroll (POS-009) | ☐ | ☐ | |
-| 2 | Fresh v5 data; F-LONG; rotate ×3 during first load | no crash; bookmarks once each (POS-010) | ☐ | ☐ | |
-| 3 | Fresh v5 data; open F-LONG, swipe app away within 2 s; relaunch | position and bookmarks consistent (POS-012) | ☐ | ☐ | |
-| 4 | v5 data with illustrations shown; turn them off before first opening F-ALICE | opens; position correct or off by at most the plates above it (ILL-018) | ☐ | ☐ | |
-| 5 | Import F-EMPTY1 | no crash; opens at (chapter, 0, 0) (POS-024) | ☐ | ☐ | |
-| 6 | Restore a pre-migration backup (or clear the migrated flag); open the book | migration reruns, same position (POS-025) | ☐ | ☐ | |
-| 7 | Dev build: kill between position write and bookmarks write; relaunch | position stable; bookmarks not migrated twice (POS-022) | ☐ | ☐ | |
+| 1 | `en-novel.epub`, `quotes-in-place.epub`, `every-text.fb2`: rotate while each loads | no crash; bookmarks once each, on their texts (POS-010); default margins as on v32 (APP-004) | ☐ | ☐ | |
+| 2 | Open `quotes-in-place.epub`, swipe the app away within 2 s; relaunch, open | place and bookmarks on their texts (POS-012) | ☐ | ☐ | |
+| 3 | `every-text.fb2` deleted on v32 with the checkbox unticked; after the update add it again | place and bookmarks return, on their texts (LIB-023); a second open moves nothing (POS-021) | ☐ | ☐ | |
+| 4 | `quotes-in-place.epub`: bookmark on "Dear sister," (A Letter · ¶ 4), left at "One." of Quotes in Quotes | opens at the start of Quotes in Quotes ("Outer."); the bookmark is A Letter · ¶ 5, on "Dear sister," (POS-009) | ☐ | ☐ | |
+| 5 | Same book left at "Dear sister," | opens at the very start of the book (POS-009) | ☐ | ☐ | |
+| 6 | Same book, bookmarks on both "Inner." (¶ 2 first, then ¶ 4); compare the `bookmarks` rows | one "Inner.", ¶ 2 (BMK-008); `id`, `label`, `createdAt` of the first (BMK-009) | ☐ | ☐ | |
+| 7 | `alice-illustrated.epub` left below several plates; illustrations off before the first open, then on | same paragraph both times, bookmark on it (ILL-018, ILL-002) | ☐ | ☐ | |
+| 8 | `empty-first-chapter.epub` left at the top | no crash; opens at the top (POS-024) | ☐ | ☐ | |
+| 9 | Back up on v32 (`adb shell bmgr backupnow io.mirrolit.app`), uninstall, install the current build, restore | library back; places and bookmarks on their texts, on a second open too; a picked file may have to be added again (POS-025) | ☐ | ☐ | |
+| 10 | Kill the process at a breakpoint on `library.carryMarksOver`; relaunch, open | place not moved twice; bookmarks on their texts (POS-022) | ☐ | ☐ | |
 
 ## J-RDR-16. Phone: system bars, themes, keyboard on Android 15 (P0, L; Pixel 7 phone API 35, gesture nav first; Paper)
 

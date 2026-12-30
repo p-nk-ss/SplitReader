@@ -28,7 +28,7 @@ before larger releases (+ tablet API 26); manual journeys on a real device befor
 | J-LIB-13 | Google account and Drive on a Play-installed build, on a real network | P0 | manual, network, tablet, phone | 14 | 14 |
 | J-LIB-14 | A reading week on real hardware: Almanac stats, saved words with audio, screen fit | P1 | manual, network, tablet, phone | 8 | 9 |
 | J-LIB-15 | In-app update between two Play builds | P0 | manual, network, phone, tablet | 8 | 7 |
-| J-LIB-16 | Upgrading an old install in place (DB v2 / v3 → current) | P0 | manual, tablet | 8 | 7 |
+| J-LIB-16 | Upgrading an old install in place (DB v2 / v3 → current) | P0 | manual, tablet | 8 | 8 |
 | J-LIB-17 | Release artifact audit before a Play upload | P0 | manual | 9 | 9 |
 | J-LIB-18 | Odd files that need a human eye | P1 | manual, tablet | 4 | 4 |
 | J-LIB-19 | Removing a book and adding it again: the place and bookmarks are kept unless the reader deletes them | P0 | smoke, full, tablet, phone | 10 | 8 |
@@ -45,8 +45,8 @@ before larger releases (+ tablet API 26); manual journeys on a real device befor
 | J-RDR-11 | Phone: hands-on stacked reading, words and rotation | P0 | manual, phone, rotation | 12 | 12 |
 | J-RDR-12 | Orientation lock and first-run defaults on phone and tablet | P0 | manual, phone, tablet, rotation | 8 | 7 |
 | J-RDR-13 | Illustrated book: toggles, language switch and session count keep the place | P0 | manual, network | 10 | 7 |
-| J-RDR-14 | Upgrade in place from a pre-v6 build: look, position and bookmarks carry over | P0 | manual | 8 | 9 |
-| J-RDR-15 | Legacy migration edge cases: rotations, kills and restores | P1 | manual, rotation | 7 | 7 |
+| J-RDR-14 | Updating from version 32: every place and bookmark stays on its text | P0 | manual | 9 | 5 |
+| J-RDR-15 | Updating from version 32: interruptions, moved quotes, removed books and a backup | P1 | manual, rotation | 10 | 13 |
 | J-RDR-16 | Phone: system bars, themes and the keyboard on Android 15 | P0 | manual, phone | 8 | 6 |
 | J-RDR-17 | Tablet: rail and taskbar insets across the API matrix | P0 | manual, tablet | 6 | 5 |
 | J-RDR-18 | Paid engine: hiding the translation stops metered requests | P0 | manual, network | 6 | 2 |
@@ -533,12 +533,12 @@ The system picker hands out a different uri for one file from its "Recent" and "
 2. `adb install -r` the current build (no uninstall), open → ✓ no crash, no data reset; Alice is still in the Library; the same paragraph's translation appears instantly from the cache without a translator call (DAT-001).
 3. Open Alice → add a bookmark → reopen the Bookmarks dialog → ✓ the bookmark is listed; no crash (DAT-002).
 4. Make Alice the most recently opened → hero → ✓ centre text empty (legacy synopsis = null) but the widened layout is intact, no placeholder or crash. Re-import `alice-illustrated.epub` → ✓ the synopsis now appears (DAT-004).
-5. Wipe; install the **v3** APK; import F-ALICE and F-PROSE; add one bookmark, one note, save one word, read F-PROSE to chapter 4 at a known %; note all of them.
+5. Wipe; install the **v3** APK; import F-ALICE and F-PROSE; add one bookmark (in F-PROSE, on a paragraph in the middle of a chapter), one note, save one word, read F-PROSE to the middle of chapter 4; note all of them.
 6. `adb install -r` the current build → ✓ the bookmark, note, saved word and today's reading session are all present and attached to the right book, nothing duplicated (DAT-003).
-7. Open F-PROSE → ✓ same chapter and progress % as noted on the old build (DAT-006); layout and position unchanged by the v22 table-parsing change (IMP-009).
+7. Open F-PROSE → ✓ it opens at the start of chapter 4, not at the paragraph noted: places of versions before 6 are not converted any more (DAT-006). Bookmarks → ✓ the bookmark is in its chapter, one paragraph below where it was set (BMK-006). The text is laid out as on the old build, unchanged by the v22 table-parsing change (IMP-009).
 8. Release build: inspect the Room builder (and/or install it over a DB with an unknown schema version) → ✓ `fallbackToDestructiveMigration` is debug-only; the release build fails loudly instead of silently wiping the library (DAT-005).
 
-**Covers:** DAT-001, DAT-002, DAT-003, DAT-004, DAT-005, DAT-006, IMP-009
+**Covers:** DAT-001, DAT-002, DAT-003, DAT-004, DAT-005, DAT-006, BMK-006, IMP-009
 
 
 ### J-LIB-17 — Release artifact audit before a Play upload
@@ -632,21 +632,23 @@ at its first failed checkpoint; record the failing IDs, not the journey alone.
 **Automated** journeys (J-RDR-01 … J-RDR-09) are Maestro-able: no real sign-in/purchase, no paid API keys,
 no simulated failures, no two-build upgrades. Device preconditions that Maestro cannot set (system font
 scale, seeded prefs) are applied via `adb` before the flow starts. **Manual** journeys (J-RDR-10 … J-RDR-20)
-need hands-on gestures, visual judgement, two Play builds, paid keys or seeded legacy data.
+need hands-on gestures, visual judgement, two builds, paid keys or data of an older version.
 
 ## Fixtures
 
 | Fixture | What it is | Used by |
 |---|---|---|
-| F-ALICE | Gutenberg illustrated "Alice's Adventures in Wonderland" (EPUB): cover-only first page, Rackham-style images before chapter headings, one large plate, one tall plate, multi-chapter | 01, 06, 07, 08, 10, 11, 13 |
-| F-LONG | Long multi-chapter English EPUB (≥ 20 chapters, plain text, chapter mastheads) | 02, 03, 04, 05, 08, 11, 12, 16 |
+| F-ALICE | Gutenberg illustrated "Alice's Adventures in Wonderland" (EPUB): cover-only first page, Rackham-style images before chapter headings, one large plate, one tall plate, multi-chapter | 01, 06, 07, 08, 10, 11, 13, 15 |
+| F-LONG | Long multi-chapter English EPUB (≥ 20 chapters, plain text, chapter mastheads) | 02, 03, 04, 05, 08, 11, 12, 14, 15, 16 |
 | F-SHORT | Short single-chapter English EPUB (≈ 30 paragraphs) | 04 |
 | F-RUR | "R.U.R." play, table-laid-out drama (EPUB) | 08 |
 | F-IMGONLY | EPUB/FB2 made only of images, no text — the suite uses F-PICS (`pictures-only.epub`) | 08 |
 | F-IMGFILES | EPUB whose some content files contain only images (no text) | 13 |
 | F-FB2 / F-MOBI | Any FB2 and any MOBI novel with chapters | 05, 06 |
-| F-EMPTY1 | Degenerate EPUB whose first chapter has zero paragraphs | 15 |
-| F-LEGACY | App data captured on a pre-v6 build (Play v5) with F-LONG and F-ALICE opened mid-chapter, bookmarks incl. a labelled one, one just past an illustration, two that collapse onto one paragraph; Night theme, Mono font, size 22, split 0.4, illustrations off, margins 12 | 14, 15 |
+| F-EMPTY1 | `empty-first-chapter.epub`: its first chapter has a title and zero paragraphs | 15 |
+| F-QUOTES | `quotes-in-place.epub`: quotes and verse inside chapters, which version 32 showed at the chapter's top | 14, 15 |
+| F-FB2TEXT | `every-text.fb2`: a part epigraph, an annotation, a table and poem authors, which version 32 did not show | 14, 15 |
+| F-V32 | App data of version 32: the books of the step opened mid-chapter, each with bookmarks | 15 |
 
 Default engine for automated journeys: Offline HQ (default since v23) with the EN→RU pack pre-installed, so
 translation works without network keys.
@@ -884,32 +886,40 @@ translation works without network keys.
 
 **Covers:** ILL-012, POS-015, BMK-010, POS-014, POS-017, POS-018, ILL-014
 
-### J-RDR-14 — Upgrade in place from a pre-v6 build: look, position and bookmarks carry over
-**Priority** P0 · **Tags** manual · **Devices** real phone or tablet · **Fixtures** F-LEGACY; a second legacy profile where the margins slider was never touched · **Preconditions** Play v5 installed with F-LEGACY data; the current build ready to install over it (`adb install -r`).
+### J-RDR-14 — Updating from version 32: every place and bookmark stays on its text
+**Priority** P0 · **Tags** manual · **Devices** real phone or tablet · **Fixtures** F-QUOTES, F-FB2TEXT, F-LONG (three books: the free library is enough) · **Preconditions** version 32 installed from Play; the new build in a Play track, installed over it without uninstalling (Play signs its builds with another key, so `adb install` cannot update them).
 
-1. On v5 note F-LONG's top paragraph and F-ALICE's top paragraph and all bookmark labels/dates.
-2. Install the current build over v5; launch → ✓ Night theme, Mono font, size 22, split 0.4 and illustrations off are unchanged (APP-005).
-3. Open F-LONG → ✓ the text edge is now 12dp from the screen edge (the previously inert value) (APP-005); it opens on the same paragraph as on v5 (POS-002, POS-020).
-4. Open Bookmarks → ✓ the labelled bookmark keeps its label and creation time (BMK-009); the two bookmarks that collapse to one paragraph appear once, the earlier one kept (BMK-008).
-5. Tap each old bookmark → ✓ each lands on the same paragraph as on v5 (BMK-006).
-6. Back; reopen F-LONG twice more → ✓ the position does not drift on the second/third open (POS-021).
-7. Open F-ALICE; turn illustrations on → ✓ chapter numbers match v5 and the saved position is the same paragraph (ILL-002).
-8. On the second legacy profile (margins never touched) install over v5 and open a book without touching the slider → ✓ the default 32dp margin reproduces the v5 look (APP-004).
+Paragraphs of many books have other numbers than in version 32. Each book's place, bookmarks, notes and saved words are carried over when it is first opened (`docs/adr/0003`). Bookmarks shows a bookmark as "chapter · ¶ n" and the text it is on: the text must stay, the number may change. "Bookmark this page" marks the paragraph at the top of the page, so scroll that paragraph to the top first; if the book ends too soon for that, bookmark the paragraph that is at the top and note its text.
 
-**Covers:** APP-005, POS-002, POS-020, BMK-009, BMK-008, BMK-006, POS-021, ILL-002, APP-004
+1. On version 32 set Night theme, Mono font, size 22, split 0.4, illustrations off, margins 12. Open F-QUOTES and bookmark "The old mill…" (A Letter · ¶ 8), "Every morning the ferryman…" (A Letter · ¶ 9) and "An item." (A List First · ¶ 3). Leave it with "The old mill…" of the chapter "Quotes in Quotes" at the top, partly scrolled off.
+2. Open F-FB2TEXT and bookmark "All is well." (Part One · One · ¶ 5), "nor does the spring." (Part One · One · ¶ 7) and "Nobody remembered…" (Part One · Two · ¶ 2). Leave it with "The old mill…" of the first chapter (¶ 4) at the top, partly scrolled off.
+3. Open F-LONG, bookmark a paragraph in chapter 1 and one in chapter 5, and leave it in the middle of chapter 3. Note the texts and numbers.
+4. Update through Play; launch → ✓ all three books are in the Library; theme, font, size, split, illustrations and margins are unchanged (APP-005).
+5. Open F-QUOTES → ✓ "The old mill…" of "Quotes in Quotes" is at the top, scrolled as far as before (POS-002). Bookmarks → ✓ the same three texts, now A Letter · ¶ 4, A Letter · ¶ 7 and A List First · ¶ 1; each one tapped leads to its text (POS-002).
+6. Open F-FB2TEXT → ✓ the same "The old mill…" is at the top, scrolled as far as before; "The part's epigraph." and "What the chapter is about.", which version 32 did not show, stand above it (POS-020). Bookmarks → ✓ the same three texts, now ¶ 8 and ¶ 11 of Part One · One and ¶ 8 of Part One · Two (POS-002).
+7. Open F-LONG → ✓ the place, the texts and the numbers are exactly those noted: this book reads as it did (POS-002).
+8. Close and open each book, then restart the app and open each once more → ✓ no place and no bookmark has moved (POS-021).
+9. In F-QUOTES add a bookmark on another paragraph and save a word → ✓ the bookmark is listed beside the old ones on the paragraph that was at the top (BMK-001); the word is in Words.
 
-### J-RDR-15 — Legacy migration edge cases: rotations, kills and restores
-**Priority** P1 · **Tags** manual, rotation · **Devices** real phone (Auto orientation); dev/test build for step 7 · **Fixtures** F-LEGACY (fresh copy per step group), F-EMPTY1 · **Preconditions** v5 data as in J-RDR-14, books not yet opened on the new build.
+**Covers:** APP-005, POS-002, POS-020, POS-021, BMK-001
 
-1. Install the current build over v5. Open F-ALICE; on its bookmark just past an illustration check the Bookmarks list → ✓ preview text and "¶ n" are right (POS-009); tap it → ✓ one scroll, no double-scroll (POS-009).
-2. Restore fresh v5 data; open F-LONG and rotate immediately during the first load, ×3 → ✓ no crash; bookmarks appear once each, not duplicated or shifted (POS-010).
-3. Restore fresh v5 data; open F-LONG and swipe the app away from Recents within 2 s; relaunch and open F-LONG → ✓ position and bookmarks intact and consistent (POS-012).
-4. Restore v5 data saved with illustrations shown; on the new build turn "Show illustrations" off before first opening F-ALICE → ✓ opens without a crash; position is correct or off by at most the plate count above it (accepted limitation) (ILL-018).
-5. Import F-EMPTY1 and open it → ✓ no crash; it opens at (chapter, 0, 0) (POS-024).
-6. Restore an Android backup made before the migration (or clear the migrated flag keeping the legacy keys via `run-as`); open the affected book → ✓ migration runs again, no crash, same converted position as the first time (POS-025).
-7. Dev build only: trigger migration and kill the process between the position write and the bookmarks write (debug hook); relaunch and open the book → ✓ position migrated and stable; bookmarks not migrated twice (POS-022).
+### J-RDR-15 — Updating from version 32: interruptions, moved quotes, removed books and a backup
+**Priority** P1 · **Tags** manual, rotation · **Devices** phone or emulator (Auto orientation) · **Fixtures** F-V32 (a fresh copy for each step), F-QUOTES, F-FB2TEXT, F-LONG, F-ALICE, F-EMPTY1 · **Preconditions** debug builds of version 32 and of the current code from one machine, so that `adb install -r` updates one with the other; Settings → "Premium (debug)" on; the margins slider never touched. In each step prepare on version 32, install the current build over it, then open the book for the first time.
 
-**Covers:** POS-009, POS-010, POS-012, ILL-018, POS-024, POS-025, POS-022
+1. F-LONG with bookmarks: rotate at once while it loads; do the same with F-QUOTES and F-FB2TEXT → ✓ no crash; every bookmark is listed once, on its text; the margins look as on version 32 (POS-010, APP-004).
+2. F-QUOTES with bookmarks: open it and swipe the app away within 2 s; relaunch and open it → ✓ the place and the bookmarks are on their texts (POS-012).
+3. On version 32 delete F-FB2TEXT, leaving "Also delete my reading progress, bookmarks and notes" unticked. Update, then add the file again → ✓ it opens at the paragraph it was left at, with its bookmarks on their texts; a second open moves nothing (LIB-023, POS-021).
+4. On version 32 bookmark "Dear sister," in F-QUOTES (A Letter · ¶ 4) and leave the book with "One." of "Quotes in Quotes" (¶ 5) at the top. Update and open → ✓ the book opens at the start of "Quotes in Quotes", with "Outer." at the top: version 32 showed the quote before text that stands above it now. Bookmarks → ✓ "Dear sister," is A Letter · ¶ 5 and leads below "The old mill…", where the letter stands in the book (POS-009).
+5. On version 32 leave F-QUOTES with "Dear sister," at the top. Update and open → ✓ the book opens at its very start, on the title of the first chapter (POS-009).
+6. On version 32 bookmark both "Inner." of "Quotes in Quotes" (¶ 2 first, then ¶ 4) and note their rows in the `bookmarks` table (Android Studio, App Inspection). Update and open → ✓ one "Inner." is listed, ¶ 2 (BMK-008); its row is the first one's, with the same `id`, `label` and `createdAt` (BMK-009).
+7. F-ALICE left at a paragraph of prose below several plates, illustrations shown, a bookmark there. Update, turn "Show illustrations" off, then open it → ✓ the same paragraph is at the top and the bookmark is on it (ILL-018); turn illustrations on → ✓ still the same paragraph of the same chapter (ILL-002).
+8. F-EMPTY1 left at the top. Update and open → ✓ no crash; it opens at the top (POS-024).
+9. With F-QUOTES and F-FB2TEXT on version 32 make a backup (`adb shell bmgr backupnow io.mirrolit.app`), uninstall, install the current build and let Android restore → ✓ the library is back. Open the books → ✓ places and bookmarks are on their texts, on a second open too (POS-025). A book picked from files may answer "Can't access this file — reopen it via "Open book".": Android does not give the access back; add the file again → ✓ its place and bookmarks return.
+10. Put a breakpoint in `CarryPlacesOverUseCase` on the call of `library.carryMarksOver`, open F-QUOTES with bookmarks, and kill the process there; relaunch without the debugger and open it → ✓ the place is right and has not moved twice; the bookmarks are on their texts (POS-022).
+
+Books last opened before version 6 and never since are not converted any more; what they do is checked in J-LIB-16 (DAT-006, BMK-006).
+
+**Covers:** POS-010, APP-004, POS-012, LIB-023, POS-021, POS-009, BMK-008, BMK-009, ILL-018, ILL-002, POS-024, POS-025, POS-022
 
 ### J-RDR-16 — Phone: system bars, themes and the keyboard on Android 15
 **Priority** P0 · **Tags** manual, phone · **Devices** real phone on Android 15 (API 35), gesture navigation first · **Fixtures** F-LONG · **Preconditions** Paper theme; a few saved words.
@@ -995,8 +1005,8 @@ Expected to fail until fixed; report, never block. Run as one probing session.
 | J-RDR-11 | manual · phone | P0 | 12 |
 | J-RDR-12 | manual · orientation | P0 | 7 |
 | J-RDR-13 | manual · network | P0 | 7 |
-| J-RDR-14 | manual · upgrade | P0 | 9 |
-| J-RDR-15 | manual · migration | P1 | 7 |
+| J-RDR-14 | manual · upgrade | P0 | 5 |
+| J-RDR-15 | manual · upgrade edge cases | P1 | 13 |
 | J-RDR-16 | manual · phone insets | P0 | 6 |
 | J-RDR-17 | manual · tablet insets | P0 | 5 |
 | J-RDR-18 | manual · network · paid | P0 | 2 |
@@ -1004,8 +1014,8 @@ Expected to fail until fixed; report, never block. Run as one probing session.
 | J-RDR-20 | manual · known-bug | P2 | 6 |
 
 Notes: APP-016/APP-017 are tagged `smoke`/`full` in the catalog but need a paid key, so they run in manual
-J-RDR-18. BMK-014 is tagged `full` but is a known bug, so it sits in J-RDR-20. ILL-002 is tagged `full` but
-needs a two-build upgrade, so it runs in J-RDR-14.
+J-RDR-18. BMK-014 is tagged `full` but is a known bug, so it sits in J-RDR-20. ILL-002 needs a
+two-build upgrade, so it runs in J-RDR-15.
 
 
 # Mirrolit — E2E journeys: translation, Offline HQ, word popup, online engines, ML Kit, language detection, settings

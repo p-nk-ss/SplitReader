@@ -39,7 +39,7 @@ point).
 | `same-name-pictures.epub` | 4203 | `e3792aa53af4ebbbaa17649eaaa5baac7924dcac4691ff256fa938d4f51c612a` | Pictures of One Name | "The old mill still stood…"; a red then a blue picture in each of three chapters, their file names colliding three ways | parser golden only |
 | `same-name-pictures.fb2` | 1135 | `703f783d05cd69999d1b7ec9d974c23298da2884e26d8e5d62535755cffa739d` | Binaries of One Name | "The old mill still stood…"; binaries `рис.png` (red) and `дом.png` (blue) | parser golden only |
 | `protected.epub` | 2495 | `3d899733e1f581eede595758b6c62a05e02e64f89100b87faf6d047c58aa980d` | — | n/a (both chapters noise and listed in `META-INF/encryption.xml`; refused) | parser golden only |
-| `quotes-in-place.epub` | 3803 | `3f70d1e56a7254678c5e2e625eb1d6486c46566186a3868f33af3fb7a11cc6f7` | Quotes in Their Places | "Opening quote, first line."; quotes and verse at the start, in the middle, in one another, in a list | parser golden only |
+| `quotes-in-place.epub` | 3803 | `3f70d1e56a7254678c5e2e625eb1d6486c46566186a3868f33af3fb7a11cc6f7` | Quotes in Their Places | "Opening quote, first line."; quotes and verse at the start, in the middle, in one another, in a list | F-QUOTES (J-RDR-14, J-RDR-15); parser golden |
 | `blocks-in-quotes.epub` | 2614 | `0a07ce68158ea74d16a5c5000dc89a7f7864d2a34777e1c4a2fcf7f530cfaefe` | What Is in a Quote | "The rules."; lists, pre and a heading beside a quote's paragraphs, quotes before, around and without a heading | parser golden only |
 | `bare-text.epub` | 5486 | `ef14f673759cb3d1f716aa8bd5c21043b7f1a92416783dbb5a8953b1409439fa` | Text in No Paragraph | "The old mill still stood…"; prose split by breaks, text beside paragraphs, captions, bare text in a quote; a long text with a break after each paragraph, a short verse, an unknown tag after a heading; page numbers and links that stay out | parser golden only |
 | `cover-spelled-otherwise.epub` | 1629 | `e0d35a6af3ae019d7cb83bd628cbf127070d7de037fac771089f9bc8d607691a` | Nothing but a Cover | (no text: the cover, its plus written %2B on the page) | parser golden only |
@@ -64,13 +64,13 @@ point).
 | `plain-prose.epub` | 4329 | `9c178312305d994e3d9db61f32e4728ba813e3331f8939c7722d59d19c64db5a` | Plain Prose | "The old mill still stood at the bend of the river…" | F-PROSE (J-LIB-04) |
 | `prose-one-chapter.epub` | 2112 | `0b7a13495f3b2f4c6f7a14500a9d7dbcb5af1fb27110bb3c7d951d8d100cef27` | Prose in One Chapter | "The old mill still stood at the bend of the river… (s1)" — 56 paragraphs in ONE chapter, tails "(s1)"…"(s56)" | F-PROSE-1CH (J-TRN-08 step 13) |
 | `long-chapter.epub` | 3693 | `b06fa8eb3a3f0b0bd76484ffa1c8ad6aa55be1a396dca27956672ab38cea9fef` | One Very Long Chapter | "The old mill still stood at the bend of the river…" | `long-chapter.epub` (J-TRN-10) |
-| `empty.epub` / `empty-book.epub` | 1401 (each) | `5d9d0b6bf420d21f41ac351a58072117c3d734c391ee6fc63b4486e651a0edb0` | Empty Book | (no extractable content) | F-EMPTY / F-EMPTY1 / `empty-book.epub` (J-LIB-03, J-RDR-15, J-TRN-10) |
-| `empty-first-chapter.epub` / `empty-chapter.epub` | 1961 (each) | `749621b8cf132631a825612866a644afe7a0a29a273552458c239dc865c50eb8` | Empty First Chapter | (ch1: heading only, 0 paragraphs; ch2 has text) | F-EMPTY-CH1 / `empty-chapter.epub` (J-LIB-18, J-TRN-10) |
+| `empty.epub` / `empty-book.epub` | 1401 (each) | `5d9d0b6bf420d21f41ac351a58072117c3d734c391ee6fc63b4486e651a0edb0` | Empty Book | (no extractable content) | F-EMPTY / `empty-book.epub` (J-LIB-03, J-TRN-10) |
+| `empty-first-chapter.epub` / `empty-chapter.epub` | 1961 (each) | `749621b8cf132631a825612866a644afe7a0a29a273552458c239dc865c50eb8` | Empty First Chapter | (ch1: heading only, 0 paragraphs; ch2 has text) | F-EMPTY-CH1 / F-EMPTY1 / `empty-chapter.epub` (J-LIB-18, J-RDR-15, J-TRN-10) |
 | `short-header.epub` | 4 | `8dcc7e601606217f3b754766511182a916b17e9a26a94c9d887104eba92e9bb2` | — | n/a (4 bytes, shorter than the header-sniff length) | F-SHORT (library/ERR-008) (J-LIB-03) |
 | `corrupt.epub` | 68 | `7872b98743fa0c180b527523f73538a88121f2e30b122eb4f9f85e46d3b74ea8` | — | n/a (truncated/broken zip) | F-CORRUPT-EPUB (J-LIB-03) |
 | `full-features.fb2` | 9340 | `690ad5060f48c6e9313d42001e5a4d627270ede36d6bedff30ffbf42f9006ff3` | The Complete Letters | "The letter arrived on a grey morning, long after…" | F-FB2 (J-LIB-01/05, J-RDR-08) |
 | `full-features.xml` | 9340 | `690ad5060f48c6e9313d42001e5a4d627270ede36d6bedff30ffbf42f9006ff3` | The Complete Letters | "The letter arrived on a grey morning, long after…" | F-FB2-XML (J-LIB-18, PRS-015) |
-| `every-text.fb2` | 2745 | `d0a977830e2e29565652646e843e2be23c65a70b305b1d18513918353cd480f9` | Every Text in Its Place | "The book's epigraph."; a part's epigraph and picture, plates and tables in sections of their own, author's lines, a section's annotation | parser golden only |
+| `every-text.fb2` | 2745 | `d0a977830e2e29565652646e843e2be23c65a70b305b1d18513918353cd480f9` | Every Text in Its Place | "The book's epigraph."; a part's epigraph and picture, plates and tables in sections of their own, author's lines, a section's annotation | F-FB2TEXT (J-RDR-14, J-RDR-15); parser golden |
 | `pictures-only.fb2` | 733 | `c6d4136caf99667878a45094604ee1941f41254c1453e66837471849c7ac426e` | Two Plates | (two pictures and one title, no text) | parser golden only |
 | `table-epigraph.fb2` | 1068 | `886a756404309bdaf941e5136a5d2555ede31b96abd1be866b1251b6e3be31d7` | An Epigraph in a Table | "Then — now"; the notes have an epigraph too | parser golden only |
 | `more-text.fb2` | 2242 | `b6ea553456eec60725a52a6b05399f0bad5111de04967479ba288fc879f374c1` | More Text in Its Place | "The book's epigraph."; titles alone, dates, a poem's epigraph, text in no paragraph, notes with an epigraph and an empty footnote | parser golden only |
@@ -191,9 +191,8 @@ byte-for-byte deterministic writes (no timestamps involved).
 - `full-features.fb2`'s long `<cite>` is a repeated-sentence block well past 5000 characters (by
   construction, not hand-written prose) — matches the spec's letter ("a cite > 5000 chars") but
   isn't naturalistic text.
-- No separate `F-LEGACY`/`F-EMPTY1` *files* were built: `F-LEGACY` (J-RDR-14/15) is a **seeded app
-  data/profile state** from a prior Play build, not a book — out of scope for this task.
-  `F-EMPTY1` is covered by the existing `empty.epub`/`empty-book.epub` pair.
+- `F-V32` (J-RDR-15) is not a file: it is the **app data of version 32** (places and bookmarks set there),
+  made by hand on that build before the update. `F-EMPTY1` is `empty-first-chapter.epub`.
 - `app/src/androidTest/assets/qa-pd/gutenberg-11.epub` (plain Alice, the brief's "plain English
   novel EPUB") was left at its existing path rather than copied into `e2e/books/` — flag if a
   later task wants every fixture under one directory for a single `adb push`.
