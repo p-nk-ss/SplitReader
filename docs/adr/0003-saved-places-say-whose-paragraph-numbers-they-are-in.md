@@ -1,6 +1,6 @@
 # On Android every store of paragraph numbers says whose numbers they are, and is carried over by itself
 
-A Reading position names a paragraph by its number (ADR 0001), so a parser that puts a chapter's quotes where the book has them, or reads text that was dropped, changes what every saved number means. versionCode 33 does both. We carry each book's saved numbers over once, when it is first opened: the parse itself says where every paragraph of versionCode 32 is now (`Book.earlier`), derived from the reading rules and never by comparing texts.
+A Reading position names a paragraph by its number (ADR 0001), so a parser that puts a chapter's quotes where the book has them, or reads text that was dropped, changes what every saved number means. The release after versionCode 32 does both. We carry each book's saved numbers over once, when it is first opened: the parse itself says where every paragraph of versionCode 32 is now (`Book.earlier`), derived from the reading rules and never by comparing texts.
 
 The place is in SharedPreferences, the bookmarks, notes and saved words are in Room, and no transaction covers both. So neither store trusts the other:
 

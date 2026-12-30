@@ -19,7 +19,7 @@ import kotlin.concurrent.thread
 /**
  * Real SharedPreferences under Robolectric: the plausible defects are key names (a position written
  * to one key and read from another; forgetting one book deleting another book's keys), which a fake
- * cannot observe. The keys of versions before 8 are seeded raw, exactly as those wrote them: nothing
+ * cannot observe. The keys of versions before 6 are seeded raw, exactly as those wrote them: nothing
  * reads them any more, but they go with their book.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -63,7 +63,7 @@ class ReadingProgressManagerReadingPositionTest {
     }
 
     @Test
-    fun `a book last read before version 8 is at the start of its chapter`() {
+    fun `a book last read before version 6 is at the start of its chapter`() {
         seedLegacy("/b/x", chapter = 4, item = 9, offset = 0)
         assertEquals(ReadingPosition(4, 0, 0), manager.getReadingPosition("/b/x"))
     }
@@ -76,7 +76,7 @@ class ReadingProgressManagerReadingPositionTest {
         manager.saveExcerpt("/b/x", "excerpt")
         manager.markFinished("/b/x")
         manager.saveSourceLanguage("/b/x", com.example.splitreader.domain.model.Language.GERMAN)
-        prefs.edit().putBoolean("position_v2_/b/x", true).commit() // written by versions 8 to 32
+        prefs.edit().putBoolean("position_v2_/b/x", true).commit() // written by versions 7 to 32
 
         prefs.edit().putString("last_book_uri", "/b/x").commit() // written by versions up to 27
 

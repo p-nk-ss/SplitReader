@@ -32,7 +32,4 @@ class BookmarkRepositoryImpl @Inject constructor(
             dao.insert(BookmarkEntity(bookUri = bookUri, chapterIndex = chapterIndex, paragraphIndex = paragraphIndex))
         }
     }
-
-    override suspend fun listForBook(bookUri: String): List<Bookmark> =
-        dao.listForBook(bookUri).map { it.toDomain() }
 }

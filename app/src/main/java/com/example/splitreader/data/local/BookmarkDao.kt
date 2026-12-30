@@ -28,7 +28,4 @@ interface BookmarkDao {
 
     @Query("DELETE FROM bookmarks WHERE bookUri = :uri AND chapterIndex = :ch AND paragraphIndex = :p")
     suspend fun deleteAt(uri: String, ch: Int, p: Int)
-
-    @Query("SELECT * FROM bookmarks WHERE bookUri = :uri ORDER BY chapterIndex, paragraphIndex")
-    suspend fun listForBook(uri: String): List<BookmarkEntity>
 }

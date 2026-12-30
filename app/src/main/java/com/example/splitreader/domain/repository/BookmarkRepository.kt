@@ -9,5 +9,4 @@ interface BookmarkRepository {
     suspend fun add(bookUri: String, chapterIndex: Int, paragraphIndex: Int, label: String? = null)
     suspend fun remove(bookUri: String, chapterIndex: Int, paragraphIndex: Int)
     suspend fun toggle(bookUri: String, chapterIndex: Int, paragraphIndex: Int)
-    suspend fun listForBook(bookUri: String): List<Bookmark>
 }

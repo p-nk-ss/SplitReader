@@ -37,6 +37,7 @@ import com.example.splitreader.presentation.reader.ReaderUiState
 import com.example.splitreader.presentation.reader.ReaderViewModel
 import com.example.splitreader.presentation.reader.pollUntil
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -183,7 +184,7 @@ class CarriedBooksTest {
             db.bookmarkDao().insert(BookmarkEntity(bookUri = uri, chapterIndex = c, paragraphIndex = p, createdAt = i.toLong()))
         }
         carryOver(book)
-        val now = db.bookmarkDao().listForBook(uri).associateBy { it.createdAt.toInt() }
+        val now = db.bookmarkDao().observeForBook(uri).first().associateBy { it.createdAt.toInt() }
         val texts = now.values.mapNotNull { book.textAt(it.chapterIndex, it.paragraphIndex) }.toSet()
         var moved = 0
         for ((i, at) in marked.withIndex()) {

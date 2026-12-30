@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.splitreader.data.local.AppDatabase
 import com.example.splitreader.data.local.BookEntity
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -37,10 +38,10 @@ class BookmarkRepositoryListTest {
     fun tearDown() = db.close()
 
     @Test
-    fun `listForBook orders by chapter then paragraph`() = runTest {
+    fun `observeForBook orders by chapter then paragraph`() = runTest {
         repo.add("/b/x", 1, 0)
         repo.add("/b/x", 0, 7)
         repo.add("/b/x", 0, 2)
-        assertEquals(listOf(0 to 2, 0 to 7, 1 to 0), repo.listForBook("/b/x").map { it.chapterIndex to it.paragraphIndex })
+        assertEquals(listOf(0 to 2, 0 to 7, 1 to 0), repo.observeForBook("/b/x").first().map { it.chapterIndex to it.paragraphIndex })
     }
 }

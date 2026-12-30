@@ -103,7 +103,7 @@ class RemovedBookTest {
         assertEquals(AddResult.Added, add.add(book()))
 
         assertEquals(listOf(uri), library.getAllBooks().first().map { it.uri })
-        assertEquals(listOf(1 to 0), bookmarks.listForBook(uri).map { it.chapterIndex to it.paragraphIndex })
+        assertEquals(listOf(1 to 0), bookmarks.observeForBook(uri).first().map { it.chapterIndex to it.paragraphIndex })
         assertEquals(listOf("mine"), notes.observeForBook(uri).first().map { it.body })
         assertEquals(ReadingPosition(1, 0, 12), prefs.getReadingPosition(uri))
         assertEquals(0.6f, prefs.getProgress(uri))
@@ -179,7 +179,7 @@ class RemovedBookTest {
         assertEquals(AddResult.Added, add.add(book()))
 
         assertEquals(4, library.bookCount())
-        assertEquals(1, bookmarks.listForBook(uri).size)
+        assertEquals(1, bookmarks.observeForBook(uri).first().size)
     }
 
     @Test
@@ -219,7 +219,7 @@ class RemovedBookTest {
         assertEquals(listOf(uri), files.deleted)
 
         add.add(book())
-        assertEquals(emptyList<Any>(), bookmarks.listForBook(uri))
+        assertEquals(emptyList<String?>(), rows("SELECT bookUri FROM bookmarks"))
     }
 
     @Test

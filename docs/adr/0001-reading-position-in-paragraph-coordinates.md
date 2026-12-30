@@ -7,4 +7,4 @@ The reader used to persist the top visible LazyColumn item index as "progress" a
 - Positions saved before this change were in item coordinates. A one-off migration converts them per book when the book is first opened, using a frozen copy of the old layout arithmetic. It does not use the live screen index, because that index may change later.
 - Progress is one position per book. The old per-chapter scroll keys were only ever read for the last chapter.
 
-**2026-12-29:** the one-off migration is deleted, versions before 8 being long gone. What the numbers of paragraphs mean has changed since, and saved places are carried over to the new ones: ADR 0003.
+**2026-12-29:** the one-off migration is deleted, versions before 6 being long gone. What the numbers of paragraphs mean has changed since, and saved places are carried over to the new ones: ADR 0003.

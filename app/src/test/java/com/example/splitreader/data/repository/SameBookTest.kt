@@ -82,6 +82,9 @@ class SameBookTest {
     @After
     fun tearDown() = db.close()
 
+    /** The stored rows, shown to a reader or not. */
+    private fun bookmarksUnder(uri: String) = rows("SELECT bookUri FROM bookmarks WHERE bookUri = '$uri'").size
+
     private fun rows(sql: String): List<String?> =
         db.openHelper.readableDatabase.query(sql).use { c ->
             buildList { while (c.moveToNext()) add(if (c.isNull(0)) null else c.getString(0)) }
@@ -110,7 +113,7 @@ class SameBookTest {
     }
 
     private suspend fun assertReadingDataUnder(uri: String) {
-        assertEquals(listOf(1 to 0), bookmarks.listForBook(uri).map { it.chapterIndex to it.paragraphIndex })
+        assertEquals(listOf(1 to 0), bookmarks.observeForBook(uri).first().map { it.chapterIndex to it.paragraphIndex })
         assertEquals(listOf("mine"), notes.observeForBook(uri).first().map { it.body })
         assertEquals(listOf<String?>(uri), rows("SELECT bookUri FROM saved_words"))
         assertEquals(listOf<String?>(uri), rows("SELECT bookUri FROM reading_sessions"))
@@ -171,7 +174,7 @@ class SameBookTest {
 
         // Nothing moved: the removed book still waits under its old uri.
         assertEquals(listOf<String?>(recent), rows("SELECT uri FROM books WHERE removedAt IS NOT NULL"))
-        assertEquals(1, bookmarks.listForBook(recent).size)
+        assertEquals(1, bookmarksUnder(recent))
         assertEquals(0.6f, prefs.getProgress(recent))
 
         entitlement.setPremium(true)
@@ -187,8 +190,8 @@ class SameBookTest {
         assertEquals(AddResult.Added, add.add(book("/b/other")))
 
         assertEquals(setOf("/b/other", recent), library.getAllBooks().first().map { it.uri }.toSet())
-        assertEquals(1, bookmarks.listForBook(recent).size)
-        assertEquals(emptyList<Any>(), bookmarks.listForBook("/b/other"))
+        assertEquals(1, bookmarksUnder(recent))
+        assertEquals(0, bookmarksUnder("/b/other"))
         assertEquals(listOf<String?>("dick"), rows("SELECT contentKey FROM books WHERE uri = '/b/other'"))
     }
 
@@ -201,7 +204,7 @@ class SameBookTest {
 
         assertEquals(setOf(downloads, recent), library.getAllBooks().first().map { it.uri }.toSet())
         assertEquals(listOf<String?>(null), rows("SELECT contentKey FROM books WHERE uri = '$downloads'"))
-        assertEquals(1, bookmarks.listForBook(recent).size)
+        assertEquals(1, bookmarksUnder(recent))
     }
 
     @Test
@@ -270,8 +273,8 @@ class SameBookTest {
         assertEquals(AddResult.Added, add.add(book(downloads)))
 
         assertEquals(setOf(downloads, recent), library.getAllBooks().first().map { it.uri }.toSet())
-        assertEquals(1, bookmarks.listForBook(recent).size)
-        assertEquals(emptyList<Any>(), bookmarks.listForBook(downloads))
+        assertEquals(1, bookmarksUnder(recent))
+        assertEquals(0, bookmarksUnder(downloads))
         assertEquals(listOf<String?>("other"), rows("SELECT contentKey FROM books WHERE uri = '$recent'"))
         assertEquals(listOf<String?>("moby"), rows("SELECT contentKey FROM books WHERE uri = '$downloads'"))
         assertEquals(emptyList<String>(), files.deleted)

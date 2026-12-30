@@ -139,8 +139,10 @@ class CarryPlacesOverTest {
     private suspend fun note(chapter: Int, paragraph: Int, updatedAt: Long = 1L, body: String = "$chapter-$paragraph") =
         db.noteDao().upsert(NoteEntity(uri, chapter, paragraph, body, createdAt = 1L, updatedAt = updatedAt))
 
-    private suspend fun bookmarks(uri: String = this.uri) =
-        db.bookmarkDao().listForBook(uri).map { Triple(it.id, it.chapterIndex, it.paragraphIndex) }.sortedBy { it.first }
+    /** The stored rows, also those still in the old numbers. */
+    private fun bookmarks(uri: String = this.uri): List<Triple<Long, Int, Int>> = db.openHelper.readableDatabase
+        .query("SELECT id, chapterIndex, paragraphIndex FROM bookmarks WHERE bookUri = ? ORDER BY id", arrayOf<Any?>(uri))
+        .use { c -> buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getInt(1), c.getInt(2))) } }
 
     private fun rows(sql: String): List<String> = db.openHelper.readableDatabase.query(sql).use { c ->
         buildList { while (c.moveToNext()) add((0 until c.columnCount).joinToString(",") { c.getString(it) ?: "null" }) }
@@ -489,7 +491,7 @@ class CarryPlacesOverTest {
     }
 
     @Test
-    fun `a reader who comes from before version 8 is at the start of the chapter they were in`() = runTest {
+    fun `a reader who comes from before version 6 is at the start of the chapter they were in`() = runTest {
         prefs.edit().putInt("last_chapter_$uri", 1).putInt("last_scroll_${uri}_1", 6).putInt("last_scroll_offset_${uri}_1", 40).commit()
 
         open()

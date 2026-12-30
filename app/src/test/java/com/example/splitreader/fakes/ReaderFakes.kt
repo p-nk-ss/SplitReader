@@ -126,7 +126,6 @@ internal class FakeBookmarkRepository : BookmarkRepository {
             add(bookUri, chapterIndex, paragraphIndex)
         }
     }
-    override suspend fun listForBook(bookUri: String): List<Bookmark> = bookmarks.value.filter { it.bookUri == bookUri }
 
     private fun Bookmark.matches(uri: String, chapter: Int, paragraph: Int) =
         bookUri == uri && chapterIndex == chapter && paragraphIndex == paragraph
