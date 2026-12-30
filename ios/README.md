@@ -49,7 +49,7 @@ must keep building and testing on macOS with `swift test`.
 The parsers read every text of a book once, where the book has it. A book too large to read safely is
 refused ("Book is too large to open safely."), because memory that runs out ends the app: the text may
 take 1/32 of the device's memory (300 MB at most), and the tree of one document, whose weight is estimated
-before it is built, 1/64 (`ParserEnvironment`, `MarkupBudget`). The second limit is iOS only, so a file Android opens may be refused here (`PARITY.md` §9).
+before it is built, 1/32 too (`ParserEnvironment`, `MarkupBudget`). The second limit is iOS only, so a file Android opens may be refused here (`PARITY.md` §9).
 
 `MirrolitData` depends on `MirrolitCore`, GRDB (pinned `exact:`, its `Package.resolved` is
 committed) and BergamotKit. It holds the app's SQLite database (`AppDatabase`, with exactly the

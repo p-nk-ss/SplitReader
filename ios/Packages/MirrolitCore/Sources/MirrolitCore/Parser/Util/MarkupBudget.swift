@@ -8,13 +8,14 @@ import Foundation
 ///
 /// Every size here is an estimate made before the thing itself is built, with the weights of
 /// `MarkupBudget.kt` (measured with Jsoup), so that both platforms refuse the same shapes at the same
-/// share of their budget. SwiftSoup's tree is heavier: two to three times its weight, eight for nested
-/// formatting elements. Reading it makes an object of every attribute of an element whose names are asked
-/// for (a picture without a `src`), or which has a name SwiftSoup has to trim: with 27 attributes each, 13
-/// times the weight, and 16 when an `<hr>` in a `<p>` needs a second tree (measured on macOS in release).
-/// So there is `trees` beside `limit`, iOS only: 1/64 of the device's memory, whose 16 times are a quarter
-/// of it (`ParserEnvironment.defaultTreeLimit`), while the text keeps the 1/32 it had. There is no
-/// OutOfMemoryError to catch here: this is the only guard.
+/// share of their budget. Reading a document takes 2.3 to 3.6 times the weight with SwiftSoup, for the usual
+/// shapes (measured on macOS in release). So there is `trees` beside `limit`, iOS only: 1/32 of the device's
+/// memory for a tree (`ParserEnvironment.defaultTreeLimit`), of which such a document takes about 0.11.
+///
+/// It is no promise for contrived ones. SwiftSoup makes an object of every attribute of an element whose
+/// attributes are listed (a picture without a `src`) or one of whose names it has to trim: pages of nothing
+/// but such elements, or of nested formatting elements with many attributes, take 11 to 16 times the weight,
+/// 0.35 to 0.5 of the memory at the limit. There is no OutOfMemoryError to catch here: this is the only guard.
 ///
 /// The arithmetic saturates: sizes come from hostile files, and must be refused, not trap.
 final class MarkupBudget {
@@ -39,11 +40,6 @@ final class MarkupBudget {
     private func beforeTree(weight: Int64) throws {
         tree = weight
         try require(passing: weight)
-    }
-
-    /// Called before the tree of `html`, the last document, is built from its decoded text.
-    func beforeReopening(_ html: String) throws {
-        try require(passing: Self.plus(tree, ReopenedFormatting.weight(html, upTo: min(trees, Self.times(limit, 2)))))
     }
 
     /// Called before `text` is cut into chapters: each piece starts at a tag.
@@ -84,7 +80,7 @@ final class MarkupBudget {
         }
     }
 
-    static func plus(_ a: Int64, _ b: Int64) -> Int64 {
+    private static func plus(_ a: Int64, _ b: Int64) -> Int64 {
         let (sum, overflow) = a.addingReportingOverflow(b)
         return overflow ? .max : sum // nothing here is negative
     }

@@ -45,10 +45,11 @@ public struct ParserEnvironment: Sendable {
         Int64(clamping: physicalMemory / 8)
     }
 
-    /// Reading a document takes up to 16 times the weight of its tree (`MarkupBudget`): a quarter of the
-    /// device's memory. Of the physical memory, not of what is free: a book opens every time or never.
+    /// A document of the usual kind takes two to four times the weight of its tree to read, about 0.11 of
+    /// the device's memory at this limit; a contrived one up to 16 times, half of it (`MarkupBudget`).
+    /// Of the physical memory, not of what is free: a book opens every time or never.
     public static func defaultTreeLimit(physicalMemory: UInt64) -> Int64 {
-        Int64(clamping: physicalMemory / 64)
+        Int64(clamping: physicalMemory / 32)
     }
 }
 

@@ -101,8 +101,7 @@ enum HtmlChapterExtractor {
 
     /// Parses an HTML/XHTML fragment or document supplied as a string.
     static func parse(_ html: String, budget: MarkupBudget? = nil) throws -> Result {
-        try budget?.beforeReopening(html)
-        return try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length, budget)
+        try parse(parsed: JsoupCompat.parseWithNamespaces(html), inputUnits: html.utf16Length, budget)
     }
 
     private static func parse(parsed: (document: Document, namespaces: JsoupNamespaces), inputUnits: Int, _ budget: MarkupBudget?) throws -> Result {

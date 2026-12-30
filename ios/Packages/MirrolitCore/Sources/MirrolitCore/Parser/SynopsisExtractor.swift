@@ -48,7 +48,7 @@ public enum SynopsisExtractor {
         while true {
             let whole = length >= size
             let part = whole ? raw : raw.takeUTF16(length)
-            if MarkupBudget.plus(MarkupBudget.markupWeight(part.utf8), ReopenedFormatting.weight(part, upTo: maxWeight)) > maxWeight { return nil }
+            if MarkupBudget.markupWeight(part.utf8) > maxWeight { return nil }
             if whole || !part.kotlinContainsIgnoringCase("<table") {
                 // SwiftSoup throws where Jsoup would not (it never does for a String in practice); no text.
                 guard let doc = try? JsoupCompat.parse(part) else { return nil }

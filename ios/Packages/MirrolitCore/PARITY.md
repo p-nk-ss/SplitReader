@@ -243,15 +243,16 @@ Each is a thrown error where Android would run on, chosen so that no real book c
   same shapes at the same share of the memory limit. Android's repeated reading of nested quotes
   (`countRepeats`) is only counted here, never done.
 - Tree limit (`ParserEnvironment.treeLimit`): a deliberate difference from Android, which lets a tree and
-  the text weigh twice the text limit together. Here a tree may also weigh no more than 1/64 of the
-  device's memory (48 MB on a 3 GB device), because an extraction takes up to 16 times the weight (macOS,
-  release): `<br>` with 26 attributes 2.5, plain `<br>` 4, `<img>` without a `src` 6 to 11, nested `<i>` with
-  26 attributes 10, attribute names SwiftSoup has to trim 13, those on `<p>` and `<hr>` 16. That is a
-  quarter of the memory. Of 41 real books the Greek Iliad is the heaviest, with a third of the limit of a
-  3 GB device; the others stay below a sixteenth. The text limit is as before.
-- Reopened formatting (`ReopenedFormatting`): SwiftSoup reopens every unclosed formatting element in the
-  next paragraph, Jsoup the last twelve. `<p><i x1>a<p><i x2>a…` is quadratic (6 KB took 130 MB), so what
-  is reopened is counted into the weight of the tree; 0 where formatting is closed where it was opened.
+  the text weigh twice the text limit together. Here a tree may also weigh no more than 1/32 of the
+  device's memory (96 MB on a 3 GB device). Reading a document of the usual kind takes 2.3 to 3.6 times
+  the weight (macOS, release), about 0.11 of the memory at the limit. Contrived pages may take 0.35 to 0.5
+  of it: nothing but `<img>` without a `src` 6 to 11 times the weight, nested `<i>` with 26 attributes 10,
+  attribute names SwiftSoup has to trim 13, those on `<p>` and `<hr>` 16. Of 41 real books the Greek Iliad
+  is the heaviest, with a sixth of the limit of a 3 GB device; a dictionary of 30,000 `<dt>`/`<dd>` in one
+  file takes half of it. The text limit is as before.
+- Not guarded: SwiftSoup reopens every formatting element left open in each following paragraph (Jsoup the
+  last twelve), so thousands of different unclosed formatting tags make its tree grow far beyond the
+  weight. No estimate is made of it: one that was tried refused ordinary books.
 
 ## §10 Random documents, both parsers (reading order, December 2026)
 

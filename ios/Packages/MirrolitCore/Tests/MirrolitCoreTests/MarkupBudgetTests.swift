@@ -70,9 +70,6 @@ import Testing
         try budget.beforeTree(p(3))
         #expect(refused { try budget.beforeTree(p(4)) })
         try budget.keep(1)
-        try budget.beforeTree("<p><i>x<p>") // 480, and 160 for the i opened again
-        #expect(refused { try budget.beforeReopening("<p><i>x<p>") })
-        try budget.beforeReopening("<p><i>x</i><p>")
     }
 
     @Test("what is kept adds up and leaves less for the next tree")

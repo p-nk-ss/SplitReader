@@ -264,7 +264,7 @@ enum JsoupCompat {
     }
 
     /// Jsoup's formatting elements (the ones `reconstructFormattingElements` reopens).
-    static let formattingTags: Set<String> = [
+    private static let formattingTags: Set<String> = [
         "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
     ]
 
@@ -275,12 +275,7 @@ enum JsoupCompat {
     /// and `</` + non-letter (bogus comments, to `>`); and the raw-text elements (`script`, `style`,
     /// `xmp`, `iframe`, `noembed`, `noframes`, `textarea`, `title`: to their own end tag;
     /// `plaintext`: to the end). A tag cut off by the end of input is not a tag.
-    /// A `title` or `textarea` without its end tag holds everything after it, as in the standard, unless
-    /// `endsUnendedText`: there the tokeniser goes on as if it had ended. (`parseClosingParagraphsAtHr`
-    /// leaves such a document as it is.)
-    static func forEachTag(
-        _ s: UnsafeBufferPointer<UInt8>, endsUnendedText: Bool = false, _ body: (_ range: Range<Int>, _ name: String, _ isEnd: Bool) -> Void
-    ) {
+    private static func forEachTag(_ s: UnsafeBufferPointer<UInt8>, _ body: (_ range: Range<Int>, _ name: String, _ isEnd: Bool) -> Void) {
         func isSpace(_ c: UInt8) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0C || c == 0x0D }
         func isLetter(_ c: UInt8) -> Bool { (0x61...0x7A).contains(lowercased(c)) }
         func lowercased(_ c: UInt8) -> UInt8 { (0x41...0x5A).contains(c) ? c | 0x20 : c }
@@ -364,7 +359,6 @@ enum JsoupCompat {
                         if after < s.count, isSpace(s[after]) || s[after] == UInt8(ascii: "/") || s[after] == UInt8(ascii: ">") { endTag = k; break }
                         from = k + 1
                     }
-                    if endTag == nil, endsUnendedText, t.name == "title" || t.name == "textarea" { continue }
                     guard let endTag else { break }
                     i = endTag
                 }

@@ -110,12 +110,12 @@ import Testing
         return try await parser.parse(EpubFixtures.source(file), in: environment)
     }
 
-    @Test("a tree whose extraction would take more than a quarter of the device's memory is refused", arguments: [3, 6] as [UInt64])
+    @Test("a page of nothing but elements with many attributes is refused before its tree is built", arguments: [3, 6] as [UInt64])
     func hostileTree(deviceGB: UInt64) async throws {
         let unit = "<br" + "abcdefghijklmnopqrstuvwxyz".map { " \($0)" }.joined() + ">"
         let weight = MarkupBudget.markupWeight(unit.utf8)
-        let most = Int64(deviceGB << 30) / 4 / 16 // it takes up to 16 times its weight
-        // Refused before anything of it is built: 3 or 6 MB of text.
+        let most = Int64(deviceGB << 30) / 32
+        // 4 or 8 MB of text.
         let hostile = "<h1>T</h1><p>x</p>" + x(unit, Int(most / weight) + 1)
         try await withTempDir { dir in
             let tooLarge = BookTooLargeException(message: "Book is too large to open safely.")
@@ -138,18 +138,30 @@ import Testing
         }
     }
 
-    @Test("formatting that every paragraph opens again is refused, in a chapter and in a description")
-    func reopenedFormatting() async throws {
-        // 3 KB, whose tree would take 30 MB; ten times as much would take 3 GB.
-        let hostile = (0..<240).map { "<p><i x\($0)>x" }.joined(), limit = Int64(4 * mb)
-        try await withTempDir { dir in
-            let file = try epub(dir, ["<h1>T</h1>" + hostile])
-            await #expect(throws: BookTooLargeException(message: "Book is too large to open safely.")) { 
-                try await EpubParser().parse(EpubFixtures.source(file), in: ParserEnvironment(filesDir: dir, cacheDir: dir, treeLimit: limit))
+    @Test("tables whose anchors close themselves, or are never closed, open on a device of 3 GB")
+    func anchorsInTables() async throws {
+        // SwiftSoup's trees of these are hardly larger than the source; only an estimate can go wrong.
+        let anchors = (0..<400).map { "<tr><td><a id=\"r\($0)\"/>Text \($0)</td><td>text</td></tr>" }.joined()
+        let index = (0..<150).map { "<tr><td><a href=\"c\($0).html\">Title \($0)<td>\($0)" }.joined()
+        for (table, paragraphs) in [(anchors, 500), (index, 2_000)] {
+            await #expect(throws: Never.self, "\(table.prefix(40))") {
+                try await withTempDir { dir in
+                    let file = try epub(dir, ["<h1>T</h1><table>\(table)</table>" + x("<p>Text.</p>", paragraphs)])
+                    let book = try await parse(file, dir, deviceGB: 3)
+                    try #require(book.chapters.count == 1)
+                    #expect(book.chapters[0].paragraphs.suffix(paragraphs) == ArraySlice(Array(repeating: "Text.", count: paragraphs)))
+                }
             }
         }
-        #expect(SynopsisExtractor.normalize("<table>" + hostile, maxWeight: limit) == nil)
-        #expect(SynopsisExtractor.normalize(hostile.replacingOccurrences(of: ">x", with: ">x</i>"), maxWeight: limit) != nil)
+    }
+
+    @Test("a dictionary of 30,000 entries in one file opens on a device of 3 GB")
+    func dictionary() async throws {
+        let entries = (0..<30_000).map { "<dt id=\"w\($0)\"><b>word \($0)</b></dt>\n<dd class=\"entry\">What <i>word \($0)</i> means, and how it is used.</dd>\n" }.joined()
+        try await withTempDir { dir in
+            let book = try await parse(try epub(dir, ["<h1>A</h1><dl>\(entries)</dl>"]), dir, deviceGB: 3)
+            #expect(book.chapters.map(\.paragraphs.count) == [60_000])
+        }
     }
 
     // ── The synopsis: escaped markup holds no `<` until it is decoded ──
