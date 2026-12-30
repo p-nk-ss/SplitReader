@@ -76,7 +76,7 @@ class ReadingProgressManagerReadingPositionTest {
         manager.saveExcerpt("/b/x", "excerpt")
         manager.markFinished("/b/x")
         manager.saveSourceLanguage("/b/x", com.example.splitreader.domain.model.Language.GERMAN)
-        prefs.edit().putBoolean("position_v2_/b/x", true).commit() // written by versions 7 to 32
+        prefs.edit().putBoolean("position_v2_/b/x", true).commit() // written by versions 6 to 32
 
         prefs.edit().putString("last_book_uri", "/b/x").commit() // written by versions up to 27
 
