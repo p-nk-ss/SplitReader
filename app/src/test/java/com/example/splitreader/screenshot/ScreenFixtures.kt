@@ -257,13 +257,13 @@ object ScreenFixtures {
             epubUrl = "https://www.gutenberg.org/ebooks/84.epub.images",
         ),
         CatalogBook(
-            source = CatalogSource.STANDARD_EBOOKS,
-            id = "charles-dickens/a-christmas-carol",
+            source = CatalogSource.GUTENBERG,
+            id = "46",
             title = "A Christmas Carol",
             author = "Charles Dickens",
             languages = listOf("en"),
             coverUrl = null,
-            epubUrl = "https://standardebooks.org/ebooks/charles-dickens/a-christmas-carol/downloads/a-christmas-carol.epub",
+            epubUrl = "https://www.gutenberg.org/ebooks/46.epub.images",
         ),
     )
 
@@ -276,6 +276,21 @@ object ScreenFixtures {
         downloadingId = null,
         hasSearched = true,
         showLimitDialog = false,
+    )
+
+    /** Standard Ebooks: books the reader gets in the browser. */
+    val standardEbooks = CatalogUiState(
+        selectedSource = CatalogSource.STANDARD_EBOOKS,
+        books = listOf(
+            "charles-dickens/a-christmas-carol" to "A Christmas Carol",
+            "charles-dickens/great-expectations" to "Great Expectations",
+        ).map { (id, title) ->
+            CatalogBook(
+                source = CatalogSource.STANDARD_EBOOKS, id = id, title = title, author = "Charles Dickens",
+                languages = listOf("en"), coverUrl = null, pageUrl = "https://standardebooks.org/ebooks/$id",
+            )
+        },
+        hasSearched = true,
     )
 
     val catalogEmpty = CatalogUiState(

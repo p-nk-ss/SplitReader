@@ -47,6 +47,27 @@ class CompactScreensScreenshotTest : ScreenshotTest() {
 
     @Test
     @Config(qualifiers = PHONE_PORTRAIT)
+    fun catalog_standard_ebooks_portrait_paper_1x() = captureScreen(
+        "catalog_standard_ebooks_portrait_paper_1x",
+        theme = ReaderThemeKey.PAPER,
+        fontScale = 1f,
+    ) {
+        CatalogScreen(
+            uiState = ScreenFixtures.standardEbooks.copy(
+                ownedPageBooks = setOf(ScreenFixtures.standardEbooks.books.last().id),
+            ),
+            driveState = ScreenFixtures.driveStateSignedOut,
+            onQueryChange = {},
+            onSourceSelected = {},
+            onDownload = {},
+            onRetry = {},
+            onPickFromDrive = {},
+            onSignInWithGoogle = {},
+        )
+    }
+
+    @Test
+    @Config(qualifiers = PHONE_PORTRAIT)
     fun almanac_portrait_paper_1x() = captureScreen(
         "almanac_portrait_paper_1x",
         theme = ReaderThemeKey.PAPER,

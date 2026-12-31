@@ -11,8 +11,10 @@ public enum TranslationBanner: Equatable, Sendable {
     /// none), `persistent` when retrying will not help (no or invalid key, an unsupported pair).
     case failed(message: String, short: String, persistent: Bool)
     /// System (Apple)'s languages for a pair are not downloaded: nothing is translated until iOS's
-    /// own sheet downloads them.
-    case needsDownload(message: String)
+    /// own sheet downloads them. `waiting`: the sheet has closed and they are still missing (a
+    /// download that goes on, or one the reader refused: iOS does not say which); translation starts by
+    /// itself once they are here.
+    case needsDownload(message: String, waiting: Bool = false)
 
     /// A Retry brings the same answer back: a persistent failure or the needs-download card (R-G).
     /// While one is the banner the reader's bars do not hide by themselves (`ReaderBars`), and a
@@ -63,13 +65,27 @@ public enum TranslationBanner: Equatable, Sendable {
 ///   supported the needs-download card (its pair kept for Download), installed since the engine asked
 ///   is tried again once — spent until a translation arrives, a reset, a Retry, or iOS's sheet found
 ///   the pair installed. A check answered after the rule's state moved on, or after a newer check, is
-///   dropped.
+///   dropped. No answer in time says nothing about the pair: unless it is waited for (R-K) it is the
+///   transient failure "took too long" (R-B and R-L hold for it), and the system is asked again as in
+///   R-K until it answers, the engine moves on or is asked again; the late answer decides as here.
 /// - R-F a reset (language, provider, key) forgets the keep, the System retry, the pair and the
 ///   running check, and makes the next state count; the banner stays until that state. The
 ///   background flag and a running preparing delay are left as they are.
 /// - R-J `failing` (for the word lookup's own retry): set by a failing banner and by a hidden
 ///   failure; a state with more translations than before, under no failing banner and with no reset
 ///   awaited, is a recovery (`.recovered`) and clears it.
+/// - R-K waiting for System's languages (2026-12-31): iOS's sheet for a pair closed and the pair is
+///   still not installed. The card says so (`waiting`) and the system is asked about the pair every
+///   `systemWaitInterval`, only while the app is active and no sheet is open (a return asks at once);
+///   installed, the engine takes the languages. A paragraph's pair is waited for the same way without
+///   touching the banner. The wait ends with the pair installed or unsupported, a reset, the close;
+///   the model keeps `waitingPairs` over a close and hands them back once the reader is open again for
+///   the same languages and translator (`systemPairsKept`: asked at once). Nothing here downloads.
+/// - R-L a Retry is seen to run (2026-12-31): on a transient failure, or on System's unsupported pair,
+///   it shows "Translating…" at once, and a failure answered within `retryRun` is held until that time
+///   is over (System's needs-download card is held the same way). Work and the empty banner take its
+///   place at once. A persistent failure of another kind keeps
+///   itself (R-C).
 /// - `closed`: the banner is written empty (always), every flag is forgotten, and every event is
 ///   ignored until `opened`.
 ///
@@ -90,6 +106,8 @@ public struct TranslationBannerRule: Equatable, Sendable {
     /// What the system says about a pair (Data's `SystemPairStatus`).
     public enum SystemAnswer: Equatable, Sendable {
         case installed, supported, unsupported
+        /// The system did not answer in time.
+        case noAnswer
     }
 
     /// How the engine is asked again.
@@ -111,6 +129,8 @@ public struct TranslationBannerRule: Equatable, Sendable {
         case backgrounded
         /// The app is active again (from the background or from `.inactive`).
         case foregrounded
+        /// The app stopped being active (also on the way to the background).
+        case resignedActive
         /// The banner's Retry.
         case retry
         /// "Translate the rest of this chapter" was sent to the engine.
@@ -119,8 +139,17 @@ public struct TranslationBannerRule: Equatable, Sendable {
         case reset
         /// The answer of the check started by `.checkSystemPair(_, token)`.
         case systemPairChecked(token: Int, SystemAnswer)
+        /// iOS's download sheet was asked for (`true`), or none is any more.
+        case systemSheet(open: Bool)
         /// iOS's download sheet for a pair closed, and the system's answer for it then.
         case systemDownloadFinished(Pair, SystemAnswer)
+        /// The pairs waited for when the reader's translation closed: it is open again, for the same
+        /// languages and translator.
+        case systemPairsKept([Pair])
+        /// The answers to `.waitForSystemPairs(_, token, _)`.
+        case systemPairsAnswered(token: Int, [Pair: SystemAnswer])
+        /// The time of `.startRetryRun(token)` is over.
+        case retryRunElapsed(token: Int)
         /// The reader closed its translation.
         case closed
         /// The translation is opened again after a close.
@@ -139,6 +168,12 @@ public struct TranslationBannerRule: Equatable, Sendable {
         /// `.systemPairChecked(token)`.
         case checkSystemPair(Pair, token: Int)
         case cancelSystemCheck
+        /// After the delay ask the system about each pair, then report `.systemPairsAnswered(token)`.
+        case waitForSystemPairs([Pair], token: Int, after: Duration)
+        case cancelSystemWait
+        /// Start `retryRun`, then report `.retryRunElapsed(token)`.
+        case startRetryRun(token: Int)
+        case cancelRetryRun
         /// A failed word lookup of the reader's pair may be asked again (after the snapshot is
         /// published).
         case recovered
@@ -147,6 +182,10 @@ public struct TranslationBannerRule: Equatable, Sendable {
     /// How long a `downloadingModel` state without a progress below 1 must last before the banner
     /// says "Preparing translation…" (an installed pack passes through it on every segment).
     public static let preparingDelay = Duration.milliseconds(300)
+    /// How long a Retry shows as work before a failure may take its place.
+    public static let retryRun = Duration.milliseconds(800)
+    /// How often the system is asked about the pairs waited for.
+    public static let systemWaitInterval = Duration.seconds(5)
 
     public private(set) var banner: TranslationBanner = .none
     /// The reader's translation stopped working or waited for its model since it last translated
@@ -171,6 +210,18 @@ public struct TranslationBannerRule: Equatable, Sendable {
     private var preparingDelayToken: Int?
     /// R-D: the running check, and the state it was asked for.
     private var systemCheck: SystemCheck?
+    /// R-K: the pairs waited for, in the order asked; the running wait's token; what holds the wait.
+    public private(set) var waitingPairs: [Pair] = []
+    private var waitToken: Int?
+    /// R-D: the pair of the shown "took too long", asked about again beside the pairs waited for.
+    private var unansweredPair: Pair?
+    private var sheetOpen = false
+    private var inactive = false
+    /// R-L: the running retry's token, and the failure held until its time is over.
+    private var retryRunToken: Int?
+    private var heldFailure: TranslationBanner?
+    /// The last "doesn't support" of a System check: while it is the banner, its Retry is seen to run.
+    private var unsupportedPairFailure: TranslationBanner?
     private var nextToken = 0
     private var closed = false
 
@@ -198,14 +249,33 @@ public struct TranslationBannerRule: Equatable, Sendable {
         case .backgrounded:
             cutByBackground = true
             returnedSinceCut = false
+            inactive = true
+            pauseWait(&effects)
+        case .resignedActive:
+            inactive = true
+            pauseWait(&effects)
         case .foregrounded:
             if cutByBackground, !returnedSinceCut {
                 returnedSinceCut = true
+                // The waiting card must not blink at every return.
+                if case .needsDownload(_, waiting: true) = banner { keepThroughRelaunch = true }
                 ask(.retry, &effects)
             }
+            if inactive {
+                inactive = false
+                resumeWait(after: .zero, &effects)
+            }
         case .retry:
-            keepThroughRelaunch = banner.isPersistent
             systemRetrySpent = false
+            if case .failed(_, _, let persistent) = banner, !persistent || banner == unsupportedPairFailure {
+                keepThroughRelaunch = false
+                write(.translating(0), &effects)
+                let token = takeToken()
+                retryRunToken = token
+                effects.append(.startRetryRun(token: token))
+            } else {
+                keepThroughRelaunch = banner.isPersistent
+            }
             ask(.retry, &effects)
         case .fillChapter:
             keepThroughRelaunch = banner.isPersistent
@@ -217,25 +287,57 @@ public struct TranslationBannerRule: Equatable, Sendable {
                 systemCheck = nil
                 effects.append(.cancelSystemCheck)
             }
+            waitingPairs = []
+            unansweredPair = nil
+            sheetOpen = false
+            pauseWait(&effects)
+            heldFailure = nil
+            if retryRunToken != nil {
+                retryRunToken = nil
+                effects.append(.cancelRetryRun)
+            }
             // The first state after the reset can equal the last one seen (the engine got there
             // before the model followed it again): it must still be handled, or a needs-download
             // card would keep showing with no pair for its Download.
             countsNext = true
         case let .systemPairChecked(token, answer):
             systemPairChecked(token, answer, &effects)
+        case let .systemSheet(open):
+            sheetOpen = open
+            pauseWait(&effects)
+            if !open { resumeWait(after: Self.systemWaitInterval, &effects) }
         case let .systemDownloadFinished(pair, answer):
-            switch answer {
-            case .installed:
-                systemRetrySpent = false
-                ask(.languageReady(pair.source), &effects)
-            case .supported:
-                break
-            case .unsupported:
-                if needsDownloadPair == pair { showSystemUnsupported(pair, &effects) }
+            if answer == .supported || answer == .noAnswer {
+                if !waitingPairs.contains(pair) { waitingPairs.append(pair) }
+                if case .needsDownload = banner, needsDownloadPair == pair { showNeedsDownload(pair, &effects) }
+            }
+            pauseWait(&effects)
+            answered(pair, answer, &effects)
+            resumeWait(after: Self.systemWaitInterval, &effects)
+        case let .systemPairsKept(pairs):
+            for pair in pairs where !waitingPairs.contains(pair) { waitingPairs.append(pair) }
+            pauseWait(&effects)
+            resumeWait(after: .zero, &effects)
+        case let .systemPairsAnswered(token, answers):
+            guard token == waitToken else { break }
+            waitToken = nil
+            for pair in waitingPairs {
+                if let answer = answers[pair] { answered(pair, answer, &effects) }
+            }
+            if let pair = unansweredPair, let answer = answers[pair] { answeredLate(pair, answer, &effects) }
+            resumeWait(after: Self.systemWaitInterval, &effects)
+        case let .retryRunElapsed(token):
+            guard token == retryRunToken else { break }
+            retryRunToken = nil
+            if let held = heldFailure {
+                heldFailure = nil
+                write(held, &effects)
             }
         case .closed:
             if preparingDelayToken != nil { effects.append(.cancelPreparingDelay) }
             if systemCheck != nil { effects.append(.cancelSystemCheck) }
+            pauseWait(&effects)
+            if retryRunToken != nil { effects.append(.cancelRetryRun) }
             // Tokens go on counting: an end reported for a delay or check from before the close never
             // matches one started after the next open.
             let tokens = nextToken
@@ -266,7 +368,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
         // A failing banner still showing keeps (or makes) the reader failing, so a translation that
         // arrives under it — a cached segment, a paragraph in another language — does not spend the
         // recovery; no recovery while a reset is awaited (the translations may be the old language's).
-        if banner.isFailing {
+        if (heldFailure ?? banner).isFailing {
             failing = true
         } else if failing, !awaitingReset, moreTranslations {
             failing = false
@@ -277,6 +379,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
     private mutating func stateChanged(_ state: TranslationState, _ effects: inout [Effect]) {
         // A relaunch asked for while a persistent banner showed: the same answer is on its way.
         if keepThroughRelaunch, state == .translating(0) { return }
+        forgetUnanswered(&effects)
         keepThroughRelaunch = false
         switch state {
         case .idle:
@@ -294,18 +397,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
                 effects.append(.startPreparingDelay(token: token))
             }
         case let .error(message, persistent, short):
-            if cutByBackground, !persistent {
-                // Most likely the system's own cut of a download in the background: not shown.
-                write(.none, &effects)
-                failing = true
-                if returnedSinceCut {
-                    // Back already: asked again once, then the flag is spent.
-                    cutByBackground = false
-                    ask(.retry, &effects)
-                }
-                // Still away: the return asks again.
-                return
-            }
+            if !persistent, hiddenByBackground(&effects) { return }
             cutByBackground = false
             write(.failed(message: message, short: short, persistent: persistent), &effects)
         case let .needsDownload(source, target, _):
@@ -318,6 +410,21 @@ public struct TranslationBannerRule: Equatable, Sendable {
         case .partial, .fallbackNotice:
             break
         }
+    }
+
+    /// R-B: whether a transient failure is hidden, and what follows it.
+    private mutating func hiddenByBackground(_ effects: inout [Effect]) -> Bool {
+        guard cutByBackground else { return false }
+        // Most likely the system's own cut of a download in the background: not shown.
+        write(.none, &effects)
+        failing = true
+        if returnedSinceCut {
+            // Back already: asked again once, then the flag is spent.
+            cutByBackground = false
+            ask(.retry, &effects)
+        }
+        // Still away: the return asks again.
+        return true
     }
 
     private mutating func preparingDelayElapsed(_ token: Int, _ engineNow: TranslationState?, _ effects: inout [Effect]) {
@@ -342,6 +449,10 @@ public struct TranslationBannerRule: Equatable, Sendable {
         systemCheck = nil
         guard lastState == check.asked else { return }
         switch answer {
+        case .noAnswer where waitingPairs.contains(check.pair):
+            showNeedsDownload(check.pair, &effects)
+        case .noAnswer:
+            showTimedOut(check.pair, &effects)
         case .unsupported:
             showSystemUnsupported(check.pair, &effects)
         case .supported:
@@ -358,33 +469,105 @@ public struct TranslationBannerRule: Equatable, Sendable {
 
     private mutating func showNeedsDownload(_ pair: Pair, _ effects: inout [Effect]) {
         needsDownloadPair = pair
-        write(.needsDownload(message: Self.needsDownloadText(pair)), &effects)
+        let waiting = waitingPairs.contains(pair)
+        write(.needsDownload(message: waiting ? Self.waitingText(pair) : Self.needsDownloadText(pair), waiting: waiting), &effects)
+    }
+
+    /// The system's answer for a pair whose sheet has closed or that is waited for (R-K).
+    private mutating func answered(_ pair: Pair, _ answer: SystemAnswer, _ effects: inout [Effect]) {
+        switch answer {
+        case .installed:
+            waitingPairs.removeAll { $0 == pair }
+            systemRetrySpent = false
+            ask(.languageReady(pair.source), &effects)
+        case .unsupported:
+            waitingPairs.removeAll { $0 == pair }
+            if needsDownloadPair == pair { showSystemUnsupported(pair, &effects) }
+        case .supported, .noAnswer:
+            break
+        }
+    }
+
+    /// The system was silent about the pair: neither "doesn't support" nor a download to offer.
+    private mutating func showTimedOut(_ pair: Pair, _ effects: inout [Effect]) {
+        needsDownloadPair = nil
+        if hiddenByBackground(&effects) { return }
+        let error = SystemTranslationUnavailableError(.timedOut)
+        write(.failed(message: error.description, short: error.short, persistent: error.isPersistent), &effects)
+        unansweredPair = pair
+        pauseWait(&effects)
+        resumeWait(after: Self.systemWaitInterval, &effects)
+    }
+
+    /// The system's answer about `unansweredPair`.
+    private mutating func answeredLate(_ pair: Pair, _ answer: SystemAnswer, _ effects: inout [Effect]) {
+        switch answer {
+        case .noAnswer: return
+        case .installed: ask(.languageReady(pair.source), &effects)
+        case .supported: showNeedsDownload(pair, &effects)
+        case .unsupported: showSystemUnsupported(pair, &effects)
+        }
+        unansweredPair = nil
+    }
+
+    /// The failure is no longer what the engine says: nothing more is asked for it.
+    private mutating func forgetUnanswered(_ effects: inout [Effect]) {
+        guard unansweredPair != nil else { return }
+        unansweredPair = nil
+        if waitingPairs.isEmpty { pauseWait(&effects) }
+    }
+
+    /// Asks about the pairs waited for (and the unanswered one) after `delay`, unless there are none or
+    /// the wait is held.
+    private mutating func resumeWait(after delay: Duration, _ effects: inout [Effect]) {
+        var pairs = waitingPairs
+        if let pair = unansweredPair, !pairs.contains(pair) { pairs.append(pair) }
+        guard waitToken == nil, !pairs.isEmpty, !sheetOpen, !inactive else { return }
+        let token = takeToken()
+        waitToken = token
+        effects.append(.waitForSystemPairs(pairs, token: token, after: delay))
+    }
+
+    private mutating func pauseWait(_ effects: inout [Effect]) {
+        guard waitToken != nil else { return }
+        waitToken = nil
+        effects.append(.cancelSystemWait)
     }
 
     /// Listed by the system, but not a pair this device translates: its sheet could never succeed.
     private mutating func showSystemUnsupported(_ pair: Pair, _ effects: inout [Effect]) {
         needsDownloadPair = nil
-        let codes = "\(pair.source.code.uppercased())→\(pair.target.code.uppercased())"
-        let name = TranslationProvider.system.displayName
-        write(.failed(
-            message: "\(name) doesn't support \(codes) on this device — tap Switch translator",
-            short: "\(name) doesn't support \(codes)", persistent: true), &effects)
+        let error = SystemTranslationUnavailableError(.pairUnsupported(pair.source, pair.target))
+        let failure = TranslationBanner.failed(message: error.description, short: error.short, persistent: true)
+        unsupportedPairFailure = failure
+        write(failure, &effects)
     }
 
     private mutating func ask(_ ask: Ask, _ effects: inout [Effect]) {
         // The languages are here: what comes next is a new answer, not the kept one's relaunch.
         if case .languageReady = ask { keepThroughRelaunch = false }
         countsNext = true
+        forgetUnanswered(&effects)
         effects.append(.askEngine(ask))
     }
 
     /// The one banner write: ends a running preparing delay, makes a failing banner's reader failing.
+    /// While a Retry is being shown (R-L) a failure is held, and anything else forgets a held one.
     private mutating func write(_ value: TranslationBanner, _ effects: inout [Effect]) {
         if preparingDelayToken != nil {
             preparingDelayToken = nil
             effects.append(.cancelPreparingDelay)
         }
         if value.isFailing { failing = true }
+        heldFailure = nil
+        if retryRunToken != nil {
+            switch value {
+            case .failed, .needsDownload:
+                heldFailure = value
+                return
+            case .none, .preparing, .translating: break
+            }
+        }
         banner = value
         effects.append(.banner(value))
     }
@@ -399,5 +582,12 @@ public struct TranslationBannerRule: Equatable, Sendable {
     public static func needsDownloadText(_ pair: Pair) -> String {
         "System translation needs the \(LanguageName.english(pair.source.code)) and "
             + "\(LanguageName.english(pair.target.code)) languages — tap Download"
+    }
+
+    /// The waiting card's text: true both when iOS still downloads and when the reader refused.
+    public static func waitingText(_ pair: Pair) -> String {
+        "The \(LanguageName.english(pair.source.code)) and \(LanguageName.english(pair.target.code)) languages "
+            + "aren't downloaded yet. If iOS is downloading them, translation starts by itself when they are "
+            + "ready; if not, tap Download."
     }
 }

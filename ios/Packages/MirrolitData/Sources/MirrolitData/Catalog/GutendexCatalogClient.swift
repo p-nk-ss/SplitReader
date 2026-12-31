@@ -5,7 +5,7 @@ import MirrolitCore
 /// metadata from Gutendex, files from the gutenberg.pglaf.org mirror. Same source and ids as
 /// `GutenbergCatalogClient`, so a book listed by either is the same book. Only the Gutenberg
 /// failover calls it.
-public struct GutendexCatalogClient: CatalogSourceClient {
+public struct GutendexCatalogClient: CatalogDownloadClient {
     public let source: CatalogSource = .gutenberg
     private let transport: any CatalogTransport
 

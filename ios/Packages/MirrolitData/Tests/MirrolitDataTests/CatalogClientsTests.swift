@@ -68,7 +68,7 @@ import Testing
     @Test("a Gutenberg download answered 503 says the catalog is temporarily unavailable")
     func gutenbergDownload503() async throws {
         let book = Self.book(.gutenberg, "9999501")
-        let client = GutenbergCatalogClient(transport: Self.answering(503, book.epubUrl))
+        let client = GutenbergCatalogClient(transport: Self.answering(503, book.epubUrl!))
 
         try await withTempDir { dir in
             let error = try #require(await Self.failure {
@@ -88,24 +88,10 @@ import Testing
         #expect(CatalogMessages.text(for: error, .search) == Self.catalogDown)
     }
 
-    @Test("a Standard Ebooks download answered 502 says the catalog is temporarily unavailable")
-    func standardEbooksDownload502() async throws {
-        let book = Self.book(.standardEbooks, "a/b502")
-        let client = StandardEbooksCatalogClient(transport: Self.answering(502, book.epubUrl))
-
-        try await withTempDir { dir in
-            let error = try #require(await Self.failure {
-                try await client.downloadEpub(book, to: dir.appendingPathComponent("b.epub"))
-            })
-            #expect(error as? CatalogUnavailableError == CatalogUnavailableError(source: .standardEbooks))
-            #expect(CatalogMessages.text(for: error, .download) == Self.catalogDown)
-        }
-    }
-
     @Test("a 404 is not reported as the source being unavailable")
     func a404IsNotUnavailable() async throws {
         let book = Self.book(.gutenberg, "9999404")
-        let client = GutenbergCatalogClient(transport: Self.answering(404, GutenbergFeed.searchURL(""), book.epubUrl))
+        let client = GutenbergCatalogClient(transport: Self.answering(404, GutenbergFeed.searchURL(""), book.epubUrl!))
 
         let search = try #require(await Self.failure { _ = try await client.search("", page: 1) })
         #expect(!(search is CatalogUnavailableError), "\(search)")
@@ -263,13 +249,13 @@ import Testing
         transport.script(GutendexAnswer.booksURL(search: "x", page: 1), .status(404))
         transport.script(StandardEbooksListing.searchURL("x"), .status(404))
         transport.script(GutendexAnswer.mirrorEpubURL(id: "5"), .status(404))
-        transport.script(Self.book(.gutenberg, "5").epubUrl, .status(404))
-        transport.script(Self.book(.standardEbooks, "a/b").epubUrl, .status(404))
+        transport.script(Self.book(.gutenberg, "5").epubUrl!, .status(404))
 
         for client in Self.clients(transport) {
             let search = try #require(await Self.failure { _ = try await client.search("x", page: 1) })
             #expect(search as? CatalogHTTPError == CatalogHTTPError(status: 404), "\(type(of: client))")
-            let book = Self.book(client.source, client.source == .gutenberg ? "5" : "a/b")
+            guard let client = client as? any CatalogDownloadClient else { continue }
+            let book = Self.book(client.source, "5")
             try await withTempDir { dir in
                 let download = try #require(await Self.failure {
                     try await client.downloadEpub(book, to: dir.appendingPathComponent("b.epub"))
@@ -286,13 +272,13 @@ import Testing
         transport.script(GutendexAnswer.booksURL(search: "x", page: 1), .failure(timeout))
         transport.script(StandardEbooksListing.searchURL("x"), .failure(timeout))
         transport.script(GutendexAnswer.mirrorEpubURL(id: "5"), .failure(timeout))
-        transport.script(Self.book(.gutenberg, "5").epubUrl, .failure(timeout))
-        transport.script(Self.book(.standardEbooks, "a/b").epubUrl, .failure(timeout))
+        transport.script(Self.book(.gutenberg, "5").epubUrl!, .failure(timeout))
 
         for client in Self.clients(transport) {
             let search = try #require(await Self.failure { _ = try await client.search("x", page: 1) })
             #expect((search as? URLError)?.code == .timedOut, "\(type(of: client))")
-            let book = Self.book(client.source, client.source == .gutenberg ? "5" : "a/b")
+            guard let client = client as? any CatalogDownloadClient else { continue }
+            let book = Self.book(client.source, "5")
             try await withTempDir { dir in
                 let download = try #require(await Self.failure {
                     try await client.downloadEpub(book, to: dir.appendingPathComponent("b.epub"))
@@ -335,22 +321,18 @@ import Testing
         let gutenberg = Self.book(.gutenberg, "1342").with(epubUrl: GutenbergFeed.epubURL(id: "1342"))
         // Gutendex always fetches the mirror, whatever address the book carries.
         let gutendex = Self.book(.gutenberg, "98").with(epubUrl: GutenbergFeed.epubURL(id: "98"))
-        let standard = Self.book(.standardEbooks, "a/b")
-        transport.script(gutenberg.epubUrl, .body(Data("gutenberg".utf8)))
+        transport.script(gutenberg.epubUrl!, .body(Data("gutenberg".utf8)))
         transport.script(GutendexAnswer.mirrorEpubURL(id: "98"), .body(Data("mirror".utf8)))
-        transport.script(gutendex.epubUrl, .body(Data("not the mirror".utf8)))
-        transport.script(standard.epubUrl, .body(Data("standard".utf8)))
+        transport.script(gutendex.epubUrl!, .body(Data("not the mirror".utf8)))
 
         try await withTempDir { dir in
-            let files = (1...3).map { dir.appendingPathComponent("\($0).epub") }
+            let files = (1...2).map { dir.appendingPathComponent("\($0).epub") }
             try await GutenbergCatalogClient(transport: transport).downloadEpub(gutenberg, to: files[0])
             try await GutendexCatalogClient(transport: transport).downloadEpub(gutendex, to: files[1])
-            try await StandardEbooksCatalogClient(transport: transport).downloadEpub(standard, to: files[2])
 
-            #expect(transport.requests == [gutenberg.epubUrl, GutendexAnswer.mirrorEpubURL(id: "98"), standard.epubUrl])
+            #expect(transport.requests == [GutenbergFeed.epubURL(id: "1342"), GutendexAnswer.mirrorEpubURL(id: "98")])
             #expect(try Data(contentsOf: files[0]) == Data("gutenberg".utf8))
             #expect(try Data(contentsOf: files[1]) == Data("mirror".utf8))
-            #expect(try Data(contentsOf: files[2]) == Data("standard".utf8))
         }
     }
 
@@ -365,12 +347,9 @@ import Testing
         transport.script(gutenbergSearch, .body(try Self.gutendex("gutendex-search-dickens.json")))
         transport.script(standardSearch, .body(try Self.captured("se-dickens.html")))
         let gutenbergBook = Self.book(.gutenberg, "1")
-        let standardBook = Self.book(.standardEbooks, "a/b")
         let mirror = GutendexAnswer.mirrorEpubURL(id: "1")
         transport.script(mirror, .body(Data("g".utf8)))
-        transport.script(gutenbergBook.epubUrl, .body(Data("wrong".utf8)))
-        transport.script(GutendexAnswer.mirrorEpubURL(id: standardBook.id), .body(Data("wrong".utf8)))
-        transport.script(standardBook.epubUrl, .body(Data("s".utf8)))
+        transport.script(gutenbergBook.epubUrl!, .body(Data("wrong".utf8)))
         let repository = CatalogRepositoryImpl(clients: [
             StandardEbooksCatalogClient(transport: transport),
             GutendexCatalogClient(transport: transport),
@@ -383,13 +362,32 @@ import Testing
 
         try await withTempDir { dir in
             let g = dir.appendingPathComponent("g.epub")
-            let s = dir.appendingPathComponent("s.epub")
-            try await repository.downloadEpub(standardBook, to: s)
             try await repository.downloadEpub(gutenbergBook, to: g)
             #expect(try Data(contentsOf: g) == Data("g".utf8))
-            #expect(try Data(contentsOf: s) == Data("s".utf8))
         }
-        #expect(transport.requests == [gutenbergSearch, standardSearch, standardBook.epubUrl, mirror])
+        #expect(transport.requests == [gutenbergSearch, standardSearch, mirror])
+    }
+
+    /// The site answers a download with a human check: no code path may ask it for a file, whatever
+    /// address the book carries.
+    @Test func aStandardEbooksBookIsNeverDownloaded() async throws {
+        let transport = ScriptedCatalogTransport()
+        let repository = CatalogRepositoryImpl(clients: [
+            StandardEbooksCatalogClient(transport: transport), GutendexCatalogClient(transport: transport),
+        ])
+        let listed = CatalogBook(
+            source: .standardEbooks, id: "a/b", title: "T", author: "A", languages: [], coverUrl: nil,
+            pageUrl: URL(string: "https://example.invalid/ebooks/a/b")!)
+
+        try await withTempDir { dir in
+            let file = dir.appendingPathComponent("b.epub")
+            for book in [listed, Self.book(.standardEbooks, "a/b")] {
+                let error = await Self.failure { try await repository.downloadEpub(book, to: file) }
+                #expect(error as? CatalogNoFileError == CatalogNoFileError(source: .standardEbooks))
+            }
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+        }
+        #expect(transport.requests.isEmpty)
     }
 
     @Test func aSourceWithoutAClientIsAnErrorNotACrash() async throws {

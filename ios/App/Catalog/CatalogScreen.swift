@@ -10,6 +10,8 @@ enum CatalogContent: Equatable {
     case list(label: String, books: [CatalogBook])
 
     static let noBooksFound = "No books found"
+    /// Above the list of a source whose books the app does not download (`CatalogSource.opensInBrowser`).
+    static let browserHint = "Download the EPUB in the browser, then open it in Mirrolit."
     static let searchToBegin = "Search by title or author to begin"
 
     @MainActor
@@ -23,10 +25,12 @@ enum CatalogContent: Equatable {
 }
 
 /// The Catalog (`CatalogScreen.kt`, its two sources; Google Drive is not ported): free public-domain
-/// books to search and read. The system's look ("Differs from Android" 5): a navigation title, the
-/// search field in the navigation bar and a segmented source picker; the copy and the states are
+/// books to search and read. The system's components ("Differs from Android" 5) in the tabs' look
+/// (`ChromeRole`): a navigation title, the search field in the navigation bar and a segmented source picker; the copy and the states are
 /// Android's. The first search (the popular list) runs when the screen first appears, never before
-/// the tab is opened. "Read" downloads the book into the library and opens the reader; when the
+/// the tab is opened. "Read" downloads the book into the library and opens the reader; a Standard Ebooks
+/// book the library does not hold opens its page in the browser instead ("Get in browser"), and a line
+/// under the source picker says how that goes; when the
 /// reader closes, `onReaderClosed` runs (the Library re-reads its cards).
 struct CatalogScreen: View {
     @Bindable var viewModel: CatalogViewModel
@@ -53,14 +57,15 @@ struct CatalogScreen: View {
                     .padding(.horizontal)
                 if let message = viewModel.errorMessage, !viewModel.books.isEmpty {
                     CatalogErrorBanner(
-                        message: message, palette: appearance.palette,
+                        message: message, palette: palette,
                         onRetry: viewModel.searchFailed ? { viewModel.retry() } : nil,
                         onDismiss: { viewModel.dismissError() })
                     .padding(.horizontal)
                 }
                 content
             }
-            .navigationTitle("Catalog")
+            .chromeScreen(palette)
+            .chromeTitle("Catalog", palette)
             // Always shown, as on the Words tab (the user's answer of 2026-12-19): on the iPad in
             // portrait the automatic placement collapsed it into a "Search" button.
             .searchable(
@@ -79,6 +84,8 @@ struct CatalogScreen: View {
         .task { viewModel.start() }
     }
 
+    private var palette: ReaderPalette { appearance.palette }
+
     /// The field's text; only a real change is a new search (the field may write its text back).
     private var query: Binding<String> {
         Binding(
@@ -89,8 +96,8 @@ struct CatalogScreen: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("FREE PUBLIC-DOMAIN BOOKS")
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
+                .chrome(.eyebrow, palette)
+                .fixedSize(horizontal: false, vertical: true)
             Picker("Source", selection: Binding(
                 get: { viewModel.selectedSource },
                 set: { viewModel.onSourceSelected($0) })
@@ -101,6 +108,12 @@ struct CatalogScreen: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("catalog_source_picker")
+            if viewModel.selectedSource.opensInBrowser {
+                Text(CatalogContent.browserHint)
+                    .chrome(.hint, palette)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("catalog_browser_hint")
+            }
         }
     }
 
@@ -108,21 +121,25 @@ struct CatalogScreen: View {
     private var content: some View {
         switch CatalogContent.of(viewModel) {
         case .message(let text, let retry):
-            VStack(spacing: 16) {
-                Text(text)
-                    .font(.title3.italic())
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+            Group {
                 if retry {
-                    Button("Retry") { viewModel.retry() }
-                        .prominentButton(appearance.palette)
+                    VStack(spacing: 16) {
+                        Text(text)
+                            .chrome(.errorText, palette)
+                            .multilineTextAlignment(.center)
+                        Button("Retry") { viewModel.retry() }
+                            .prominentButton(palette)
+                    }
+                    .padding()
+                } else {
+                    ChromeEmptyState(title: text, palette: palette)
                 }
             }
-            .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .loading:
             ProgressView()
                 .controlSize(.large)
+                .tint(Color(palette.accent))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .list(let label, let books):
             List {
@@ -130,15 +147,17 @@ struct CatalogScreen: View {
                     ForEach(books, id: \.listKey) { book in
                         CatalogRow(
                             book: book, isDownloading: viewModel.downloadingKey == book.listKey,
-                            enabled: viewModel.downloadingKey == nil, covers: covers,
-                            onRead: { viewModel.downloadAndOpen(book) })
+                            action: viewModel.action(for: book),
+                            enabled: viewModel.downloadingKey == nil, covers: covers, palette: palette,
+                            onTap: { viewModel.downloadAndOpen(book) })
+                        .chromeRow(palette)
+                        .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
                     }
                 } header: {
-                    Text(label)
-                        .font(.caption.monospaced().weight(.medium))
+                    ChromeSectionHeader(title: label, palette: palette)
                 }
             }
-            .listStyle(.plain)
+            .listStyle(.insetGrouped)
             .scrollDismissesKeyboard(.immediately)
         }
     }
@@ -169,22 +188,21 @@ private struct CatalogErrorBanner: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator)))
+        .chromeCard(palette)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("catalog_error_banner")
     }
 
     private var text: some View {
         Text(message)
-            .font(.subheadline.italic())
+            .chrome(.errorText, palette)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private var actions: some View {
         HStack(spacing: 8) {
             Button("Dismiss", action: onDismiss)
-                .buttonStyle(.borderless)
+                .quietButton(palette)
             if let onRetry {
                 Button("Retry", action: onRetry)
                     .prominentButton(palette)

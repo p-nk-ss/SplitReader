@@ -676,7 +676,7 @@ final class RecordingTransport: HTTPTransport {
 final class FakeSystemBackend: SystemTranslationBackend {
     let log: EventLog
     let downloads = DebugSystemDownloads()
-    private let state = Mutex((unsupported: false, statuses: [String]()))
+    private let state = Mutex((unsupported: false, silent: false, statuses: [String]()))
     private let held = Mutex<AsyncGate?>(nil)
     private let answered = Mutex(0)
 
@@ -695,6 +695,12 @@ final class FakeSystemBackend: SystemTranslationBackend {
         set { state.withLock { $0.unsupported = newValue } }
     }
 
+    /// Every `status` ends without an answer, as past the backend's own limit.
+    var silent: Bool {
+        get { state.withLock { $0.silent } }
+        set { state.withLock { $0.silent = newValue } }
+    }
+
     /// How many `status` calls have returned their answer (any pair).
     var statusAnswers: Int { answered.withLock { $0 } }
 
@@ -710,12 +716,13 @@ final class FakeSystemBackend: SystemTranslationBackend {
     }
 
     func status(_ source: Language, _ target: Language) async -> SystemPairStatus {
-        let unsupported = state.withLock { state in
+        let (unsupported, silent) = state.withLock { state in
             state.statuses.append("\(source.code)>\(target.code)")
-            return state.unsupported
+            return (state.unsupported, state.silent)
         }
         if let hold = statusHold { await hold.wait() }
         defer { answered.withLock { $0 += 1 } }
+        if silent { return .noAnswer }
         if unsupported { return .unsupported }
         return await DebugSystemBackend(downloads: downloads).status(source, target)
     }

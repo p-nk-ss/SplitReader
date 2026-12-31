@@ -55,6 +55,13 @@ public actor ImportBookUseCase {
         lock = addBook.lock
     }
 
+    /// A zipped FB2's name ends with this after a dot; the import unwraps it.
+    private static let zippedFb2 = "fb2.zip"
+
+    /// The extensions of the files an import takes, without the dot: every parser's, and `fb2.zip`.
+    /// The file picker offers these. A file under another name is still judged by its content.
+    public nonisolated var fileExtensions: [String] { parse.supportedExtensions + [Self.zippedFb2] }
+
     /// Imports `source`, named `displayName` (the name the reader sees; it picks the parser and the
     /// stored extension). Throws only `CancellationError`, after cleaning up.
     public func callAsFunction(_ source: URL, displayName: String) async throws -> Outcome {
@@ -88,14 +95,14 @@ public actor ImportBookUseCase {
         // with the message its parse would give. A `.fb2.zip` is judged after it is unwrapped. A
         // file whose header cannot be read is not judged: the copy fails with the real error,
         // before it creates anything.
-        if !displayName.kotlinHasSuffixIgnoringCase(".fb2.zip"),
+        if !displayName.kotlinHasSuffixIgnoringCase(".\(Self.zippedFb2)"),
            parse.selection(file: source, fileName: displayName) == .unsupported {
             return .failed(message: parse.unsupportedFormatMessage(displayName))
         }
         var name = displayName
         var file = try await files.copyIncoming(source)
         cleanup.temps = [file]
-        if name.kotlinHasSuffixIgnoringCase(".fb2.zip") {
+        if name.kotlinHasSuffixIgnoringCase(".\(Self.zippedFb2)") {
             let unwrapped = files.newTemp()
             cleanup.temps.append(unwrapped)
             try unwrapFb2Zip(file, to: unwrapped, maxBytes: maxUnwrappedBytes)

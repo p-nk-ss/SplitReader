@@ -30,8 +30,8 @@ struct AlmanacScreen: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 20)
             }
-            .background(Color(palette.bg))
-            .navigationTitle("Almanac")
+            .chromeScreen(palette)
+            .chromeTitle("Almanac", palette)
         }
         .task { await viewModel.follow() }
     }

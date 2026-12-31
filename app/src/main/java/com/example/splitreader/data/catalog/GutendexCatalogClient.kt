@@ -4,7 +4,7 @@ import android.net.Uri
 import com.example.splitreader.data.catalog.gutendex.GutendexApi
 import com.example.splitreader.data.catalog.gutendex.GutendexBook
 import com.example.splitreader.di.GutenbergClient
-import com.example.splitreader.domain.catalog.CatalogSourceClient
+import com.example.splitreader.domain.catalog.CatalogDownloadClient
 import com.example.splitreader.domain.model.CatalogBook
 import com.example.splitreader.domain.model.CatalogPage
 import com.example.splitreader.domain.model.CatalogSource
@@ -38,7 +38,7 @@ class GutendexCatalogClient @Inject constructor(
     private val api: GutendexApi,
     @GutenbergClient private val httpClient: OkHttpClient,
     private val downloader: EpubDownloader,
-) : CatalogSourceClient {
+) : CatalogDownloadClient {
 
     override val source: CatalogSource = CatalogSource.GUTENBERG
 

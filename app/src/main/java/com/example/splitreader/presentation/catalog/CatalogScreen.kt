@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import com.example.splitreader.R
@@ -69,6 +71,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,6 +93,12 @@ import java.net.URL
 
 /** The error banner above the list (a failed download, or a failed search with a list showing). */
 internal const val CATALOG_ERROR_BANNER_TAG = "catalog_error_banner"
+
+/** Above the list of a source whose books the app does not download ([CatalogSource.opensInBrowser]). */
+internal const val CATALOG_BROWSER_HINT = "Download the EPUB in the browser, then add it with Open book."
+
+/** The widest line of a row button's text ("Get in" / "browser"). */
+private val BUTTON_TEXT_WIDTH = 72.sp
 
 // ── Entry point ─────────────────────────────────────────────────────────
 
@@ -115,6 +124,9 @@ internal fun CatalogRoute(
 
     LaunchedEffect(Unit) {
         viewModel.navigationEvent.collect { path -> onNavigateToReader(path) }
+    }
+    LaunchedEffect(Unit) {
+        viewModel.browserEvent.collect { page -> if (!openInBrowser(activity, page)) viewModel.onNoBrowser() }
     }
     LaunchedEffect(Unit) {
         driveViewModel.navigationEvent.collect { path -> onNavigateToReader(path) }
@@ -219,6 +231,17 @@ internal fun CatalogScreen(
             SearchField(query = uiState.query, onQueryChange = onQueryChange)
             Spacer(Modifier.height(sp.md))
 
+            if (uiState.selectedSource.opensInBrowser) {
+                Text(
+                    text = CATALOG_BROWSER_HINT,
+                    fontFamily = Newsreader,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 14.sp,
+                    color = palette.ink2,
+                )
+                Spacer(Modifier.height(sp.md))
+            }
+
             // With no list the error is the centred message below (with Retry). With a list on
             // screen (every download starts from a row; a failed search keeps the shown list) it
             // is a banner above the list — otherwise it would never be seen.
@@ -271,6 +294,7 @@ internal fun CatalogScreen(
                         Box(Modifier.animateItem()) {
                             CatalogRow(
                                 book = book,
+                                actionLabel = if (uiState.opensInBrowser(book)) "Get in browser" else "Read",
                                 isDownloading = uiState.downloadingId == book.id,
                                 downloadEnabled = uiState.downloadingId == null,
                                 onDownload = { onDownload(book) },
@@ -519,6 +543,7 @@ private fun DriveSection(
 @Composable
 private fun CatalogRow(
     book: CatalogBook,
+    actionLabel: String,
     isDownloading: Boolean,
     downloadEnabled: Boolean,
     onDownload: () -> Unit,
@@ -536,6 +561,7 @@ private fun CatalogRow(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
                 enabled = downloadEnabled,
+                onClickLabel = actionLabel,
                 onClick = onDownload,
             )
             .padding(sp.sm),
@@ -575,12 +601,17 @@ private fun CatalogRow(
             }
         }
         Spacer(Modifier.width(sp.sm))
-        DownloadButton(isDownloading = isDownloading, enabled = downloadEnabled, onClick = onDownload)
+        DownloadButton(
+            label = actionLabel,
+            isDownloading = isDownloading,
+            enabled = downloadEnabled,
+            onClick = onDownload,
+        )
     }
 }
 
 @Composable
-private fun DownloadButton(isDownloading: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun DownloadButton(label: String, isDownloading: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val sp = LocalSpacing.current
     val palette = LocalReaderPalette.current
     val interaction = remember { MutableInteractionSource() }
@@ -597,12 +628,13 @@ private fun DownloadButton(isDownloading: Boolean, enabled: Boolean, onClick: ()
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled && !isDownloading,
+                onClickLabel = label,
                 onClick = onClick,
             )
             .padding(horizontal = sp.md, vertical = sp.xs),
         contentAlignment = Alignment.Center,
     ) {
-        // Crossfade so the Read ↔ spinner swap is continuous, not a hard cut.
+        // Crossfade so the label ↔ spinner swap is continuous, not a hard cut.
         Crossfade(
             targetState = isDownloading,
             animationSpec = tween(MotionTokens.Fast, easing = MotionTokens.EaseStandard),
@@ -616,12 +648,16 @@ private fun DownloadButton(isDownloading: Boolean, enabled: Boolean, onClick: ()
                 )
             } else {
                 Text(
-                    text = "Read",
+                    text = label,
                     fontFamily = JetBrainsMono,
                     fontWeight = FontWeight.Medium,
                     fontSize = 12.sp,
                     letterSpacing = 0.5.sp,
                     color = palette.bg,
+                    textAlign = TextAlign.Center,
+                    // "Get in browser" takes two lines, so on a phone the title keeps its room.
+                    // In sp: the width grows with the font size.
+                    modifier = Modifier.widthIn(max = with(LocalDensity.current) { BUTTON_TEXT_WIDTH.toDp() }),
                 )
             }
         }

@@ -2,6 +2,21 @@ import Foundation
 import MirrolitCore
 import Observation
 
+/// What a row's button does with its book (`CatalogViewModel.action(for:)`); `title` is its text.
+enum CatalogAction: Equatable {
+    /// Opens the book, after a download when it is not in the library yet.
+    case read
+    /// Opens the book's page in the browser: its source gives the app no file.
+    case getInBrowser
+
+    var title: String {
+        switch self {
+        case .read: "Read"
+        case .getInBrowser: "Get in browser"
+        }
+    }
+}
+
 /// The Catalog screen's state and actions. A port of `CatalogViewModel.kt`, with these differences:
 /// nothing is fetched in `init` (`start()` runs the first search when the tab first appears); a
 /// search's error is a fixed text (`CatalogMessages`); a download waits for the app start's sweep,
@@ -18,6 +33,11 @@ import Observation
 /// and enabled, with no message. A failure or the caller's cancel never starts it again; any Read
 /// tap drops it (so it never runs beside the tapped download). The view model hears `appActivity`
 /// for its whole life (one for the app's life, made by `AppContainer`).
+///
+/// A Standard Ebooks book (`CatalogBook.pageUrl`) is never downloaded: one the library holds (downloaded
+/// by an earlier version) opens, any other opens its page in the browser (`openInBrowser`). Which of the
+/// two a row offers follows the library list, heard for the view model's life, so a book removed
+/// meanwhile is right when the reader comes back.
 ///
 /// One search at a time: a newer one (typing, Retry, another source) cancels the one running, and
 /// a superseded search writes nothing — neither its list nor its error (Kotlin's `ensureActive()`)
@@ -81,6 +101,11 @@ final class CatalogViewModel {
         case opening
     }
 
+    /// The books the library holds now (their uris), Removed ones not.
+    private var libraryUris: Set<String> = []
+    /// A tap on a book that is not downloaded is being carried out: a second tap does nothing.
+    @ObservationIgnored private var openingBrowserBook = false
+
     /// Test seam: told each step of a download, on the main actor, in the same turn as the step
     /// (a no-op in the app).
     @ObservationIgnored var onDownloadStep: (DownloadStep) -> Void = { _ in }
@@ -89,15 +114,22 @@ final class CatalogViewModel {
     @ObservationIgnored private let openBook: OpenCatalogBookUseCase
     @ObservationIgnored private let startupSweep: Task<Void, Never>
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private let downloads: any CatalogDownloads
+    @ObservationIgnored private let openInBrowser: @MainActor (URL) async -> Bool
     @ObservationIgnored private let tabs: SelectedTab
     @ObservationIgnored private let notice: TransientNotice
 
     /// `startupSweep`: the app start's orphan sweep; every download waits for it. `appActivity`: the
     /// container's one (heard until the view model is released). `tabs`: which tab is selected.
+    /// `library` and `downloads`: which listed books the library holds. `openInBrowser`: opens a page in
+    /// the system's browser, false when nothing could (no default: a test must never open one).
     /// `notice`: the app's own, over every tab. `sleep`: the debounce's wait.
     init(
         catalog: any CatalogRepository,
         openBook: OpenCatalogBookUseCase,
+        library: any BookLibraryRepository,
+        downloads: any CatalogDownloads,
+        openInBrowser: @escaping @MainActor (URL) async -> Bool,
         startupSweep: Task<Void, Never>,
         appActivity: any AppActivity,
         tabs: SelectedTab,
@@ -106,6 +138,8 @@ final class CatalogViewModel {
     ) {
         self.catalog = catalog
         self.openBook = openBook
+        self.downloads = downloads
+        self.openInBrowser = openInBrowser
         self.startupSweep = startupSweep
         self.appActivity = appActivity
         self.tabs = tabs
@@ -118,6 +152,21 @@ final class CatalogViewModel {
             guard let self, event == .becameActive else { return }
             carryOut(cutRule.handle(.returned))
         }
+        Task { [weak self, library] in
+            for await list in library.getAllBooks() {
+                guard let self else { return }
+                self.libraryUris = Set(list.map(\.uri))
+            }
+        }
+    }
+
+    /// What `book`'s button does now.
+    func action(for book: CatalogBook) -> CatalogAction {
+        guard book.pageUrl != nil else { return .read }
+        // Read first, whatever is remembered: a row that never reads it would not hear the library change.
+        let uris = libraryUris
+        guard let key = downloads.libraryKey(of: book), uris.contains(key) else { return .getInBrowser }
+        return .read
     }
 
     /// The first search, the popular list (Kotlin's `init`); a second call does nothing.
@@ -199,14 +248,30 @@ final class CatalogViewModel {
     /// Fetches `book` into the library and opens it, after the app start's sweep; with another tab
     /// selected when the book is ready the app's notice says it is in the library instead, and it does
     /// not open on the return either. Returns nil, and
-    /// does nothing, while another download runs. A tap drops a cut download still waiting for the
+    /// does nothing, while another download runs. A Read tap drops a cut download still waiting for the
     /// app's return (the reader has chosen again) and starts `book`'s count afresh.
+    ///
+    /// A book its source gives only in the browser opens from the library or in the browser, with no
+    /// downloading state and no wait for the sweep (nothing is imported).
     @discardableResult
     func downloadAndOpen(_ book: CatalogBook) -> Task<Void, Never>? {
         guard downloadingKey == nil else { return nil }
-        cutRule.handle(.forgottenAll)
+        // "Get in browser" is no new choice of a book to read here: what waits goes on waiting.
+        if action(for: book) == .read { cutRule.handle(.forgottenAll) }
+        guard book.pageUrl == nil else { return openWithoutDownload(book) }
         cutRule.handle(.tapped(book))
         return download(book)
+    }
+
+    private func openWithoutDownload(_ book: CatalogBook) -> Task<Void, Never>? {
+        guard !openingBrowserBook else { return nil }
+        openingBrowserBook = true
+        dismissError()
+        return Task { [openBook] in
+            // The use case throws only a cancellation: nothing to show.
+            if let outcome = try? await openBook(book) { await finish(book, outcome) }
+            openingBrowserBook = false
+        }
     }
 
     /// Carries out `cutRule`'s decision. Started again, the row shows the downloading state; waiting
@@ -236,27 +301,38 @@ final class CatalogViewModel {
                 return
             }
             downloadingKey = nil
-            switch outcome {
-            case .opened(let uri):
-                // Asked now, when the book is ready: the reader may have left the tab, or come back.
-                if tabs.isSelected(.catalog) {
-                    openedBook = uri
-                } else {
-                    notice.showInLibrary(book.title)
-                }
-            case .limitReached:
-                limitReached = true
-            case .failed(let message):
-                errorMessage = message
-                searchFailed = false
-            case .cut:
-                // As a cancel: the row enabled again, no message. `cutRule` decides whether and
-                // when it starts again; "away" is the app's phase now.
-                carryOut(cutRule.handle(.cut(book, away: appActivity.phase == .background)))
-            }
+            await finish(book, outcome)
         }
         downloadTask = task
         return task
+    }
+
+    private func finish(_ book: CatalogBook, _ outcome: OpenCatalogBookUseCase.Outcome) async {
+        switch outcome {
+        case .opened(let uri):
+            // Asked now, when the book is ready: the reader may have left the tab, or come back.
+            if tabs.isSelected(.catalog) {
+                openedBook = uri
+            } else {
+                notice.showInLibrary(book.title)
+            }
+        case .getInBrowser(let page):
+            if await !openInBrowser(page) { showDownloadError(CatalogMessages.noBrowser) }
+        case .limitReached:
+            limitReached = true
+        case .failed(let message):
+            showDownloadError(message)
+        case .cut:
+            // As a cancel: the row enabled again, no message. `cutRule` decides whether and
+            // when it starts again; "away" is the app's phase now.
+            carryOut(cutRule.handle(.cut(book, away: appActivity.phase == .background)))
+        }
+    }
+
+    /// The banner without Retry (that re-runs a search).
+    private func showDownloadError(_ message: String) {
+        errorMessage = message
+        searchFailed = false
     }
 
     func dismissError() {

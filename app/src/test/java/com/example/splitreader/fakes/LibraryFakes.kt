@@ -142,6 +142,13 @@ internal class FakeBookFiles(
         failSweep?.let { throw it }
         sweeps += libraryUris.toList()
     }
+
+    /** Files a web-page sweep looks at; [pagesSwept] gets those no stored book has. */
+    var savedPages: List<String> = emptyList()
+    val pagesSwept = mutableListOf<String>()
+    override suspend fun sweepSavedWebPages(isStored: suspend (uri: String) -> Boolean) {
+        savedPages.filterTo(pagesSwept) { !isStored(it) }
+    }
 }
 
 /** Nobody is signed in; every sign-in call is an error. */

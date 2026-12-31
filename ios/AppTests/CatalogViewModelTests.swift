@@ -113,6 +113,100 @@ struct CatalogViewModelTests {
         #expect(!h.viewModel.searchFailed, "a download error has no search Retry")
     }
 
+    // A web page (a login, a donation or human-check page) sent as the book.
+    @Test("a web page instead of the book shows its message, no Retry, and is not reported")
+    func webPageInsteadOfTheBook() async throws {
+        let h = try CatalogHarness()
+        defer { h.close() }
+        h.catalog.downloadedBytes = Data("<!DOCTYPE html><html></html>".utf8)
+
+        await h.viewModel.downloadAndOpen(catalogBook())?.value
+
+        #expect(h.viewModel.errorMessage == "The catalog sent a web page instead of the book. Try again later.")
+        #expect(!h.viewModel.searchFailed)
+        #expect(h.viewModel.openedBook == nil)
+        #expect(h.library.books.isEmpty)
+        #expect(h.crashReporter.calls.isEmpty)
+    }
+
+    // ── Standard Ebooks through the browser ─────────────────────────────────
+
+    @Test("a Standard Ebooks book not in the library opens its page in the browser, also with the library full: nothing is fetched, no spinner, no limit",
+          arguments: [0, AddBookToLibraryUseCase.FREE_BOOK_LIMIT])
+    func browserBookOpensItsPage(othersInTheLibrary: Int) async throws {
+        let h = try CatalogHarness()
+        defer { h.close() }
+        try await h.fill(to: othersInTheLibrary)
+        #expect(h.viewModel.action(for: browserBook()) == .getInBrowser)
+
+        let tap = try #require(h.viewModel.downloadAndOpen(browserBook()))
+        #expect(h.viewModel.downloadingKey == nil, "nothing downloads")
+        #expect(h.viewModel.downloadAndOpen(browserBook()) == nil, "a second tap at once opens it once")
+        await tap.value
+
+        #expect(h.browser.pages == [browserBook().pageUrl])
+        #expect(h.catalog.downloads.isEmpty)
+        #expect(!h.viewModel.showLimitReached)
+        #expect(h.viewModel.errorMessage == nil)
+        #expect(h.viewModel.openedBook == nil)
+
+        await h.viewModel.downloadAndOpen(browserBook())?.value
+        #expect(h.browser.pages.count == 2, "a later tap opens it again")
+    }
+
+    @Test("no browser is a message without Retry; the next tap clears it")
+    func noBrowser() async throws {
+        let h = try CatalogHarness()
+        defer { h.close() }
+        h.browser.available = false
+
+        await h.viewModel.downloadAndOpen(browserBook())?.value
+        #expect(h.viewModel.errorMessage == "No browser is available to open this page.")
+        #expect(!h.viewModel.searchFailed)
+
+        h.browser.available = true
+        await h.viewModel.downloadAndOpen(browserBook())?.value
+        #expect(h.viewModel.errorMessage == nil)
+    }
+
+    @Test("a Standard Ebooks book the library holds is Read and opens with no browser and no catalog call; removed or deleted it is Get in browser, saved again Read",
+          .timeLimit(.minutes(1)))
+    func ownedBrowserBook() async throws {
+        let h = try CatalogHarness()
+        defer { h.close() }
+        let book = browserBook()
+        h.library.put("key-of-emma")
+        h.downloads.remember("key-of-emma", for: book)
+        await eventually { h.viewModel.action(for: book) == .read }
+        #expect(h.viewModel.action(for: browserBook("jane-austen/persuasion")) == .getInBrowser, "another book")
+
+        await h.viewModel.downloadAndOpen(book)?.value
+        #expect(h.viewModel.openedBook == "key-of-emma")
+        #expect(h.browser.pages.isEmpty)
+        #expect(h.catalog.downloads.isEmpty)
+        #expect(h.catalog.searches.isEmpty)
+
+        // The reader comes back and removes it in the Library.
+        h.viewModel.openedBook = nil
+        try await h.library.removeBook("key-of-emma")
+        await eventually { h.viewModel.action(for: book) == .getInBrowser }
+        await h.viewModel.downloadAndOpen(book)?.value
+        #expect(h.viewModel.openedBook == nil)
+        #expect(h.browser.pages == [book.pageUrl])
+
+        h.library.put("key-of-emma")
+        await eventually { h.viewModel.action(for: book) == .read }
+        try await h.library.deleteBook("key-of-emma")
+        await eventually { h.viewModel.action(for: book) == .getInBrowser }
+    }
+
+    @Test("a book the app downloads is always Read")
+    func downloadedBookIsRead() throws {
+        let h = try CatalogHarness()
+        defer { h.close() }
+        #expect(h.viewModel.action(for: catalogBook()) == .read)
+    }
+
     // ── Searches (Kotlin) ───────────────────────────────────────────────────
 
     @Test("a search cancelled by a newer one shows no error and keeps loading", .timeLimit(.minutes(1)))

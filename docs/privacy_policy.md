@@ -48,7 +48,8 @@ These are **off by default** and only operate when you turn them on:
   sends nothing.
 - **Free book catalog** (Project Gutenberg, Standard Ebooks): when you browse or download
   public-domain books, the app contacts those services over HTTPS to fetch listings and
-  files.
+  covers, and Project Gutenberg's book files. A Standard Ebooks book is downloaded in your
+  browser: the app only opens its page there.
 - **Google Drive import**: if you choose to import a book from Google Drive, the app uses
   read-only access to the file you select. We do not browse or store your wider Drive.
 - **Offline HQ language packs**: if you select the Offline HQ translator, the app downloads

@@ -1,6 +1,7 @@
 import Foundation
 import MirrolitCore
 import Observation
+import UniformTypeIdentifiers
 
 /// The Library screen's state and actions. A port of `HomeViewModel.kt` without the header's
 /// stats (streak, minutes, words: later phases); its import is `ImportBookUseCase` (iOS owns a copy
@@ -292,6 +293,10 @@ final class LibraryViewModel {
             }
         }
     }
+
+    /// What the file picker offers. Asked each time it opens: another app installed or removed meanwhile
+    /// changes the types the system knows for an extension.
+    func pickerTypes() -> [UTType] { BookFileTypes.types(for: importer.fileExtensions) }
 
     /// The file picker could not hand over a file.
     func pickerFailed(_ error: any Error) {

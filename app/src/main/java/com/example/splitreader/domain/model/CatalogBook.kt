@@ -1,8 +1,10 @@
 package com.example.splitreader.domain.model
 
 /**
- * A free public-domain book discoverable in the catalog. Only books that expose a DRM-free EPUB
- * ([epubUrl]) are surfaced — they flow through the existing EpubParser once downloaded.
+ * A free public-domain book discoverable in the catalog. Only books with a DRM-free EPUB are
+ * surfaced. A book has exactly one of: [epubUrl], the file the app downloads (it flows through the
+ * existing EpubParser), or [pageUrl], the book's own page the reader opens in the browser to get the
+ * file there (Standard Ebooks answers an app's download with a human check).
  *
  * [id] is the source-local stable identifier: a numeric ebook id for Project Gutenberg (e.g. "1661")
  * or an author/title slug for Standard Ebooks (e.g. "charles-dickens/a-christmas-carol"). It is
@@ -15,8 +17,13 @@ data class CatalogBook(
     val author: String,
     val languages: List<String>,
     val coverUrl: String?,
-    val epubUrl: String,
-)
+    val epubUrl: String? = null,
+    val pageUrl: String? = null,
+) {
+    init {
+        require((epubUrl == null) != (pageUrl == null)) { "A catalog book has either a file or a page" }
+    }
+}
 
 /** One page of catalog results, with a flag for whether further pages exist. */
 data class CatalogPage(

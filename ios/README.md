@@ -13,7 +13,7 @@ ios/
 │   ├── Navigation/          # the tabs (RootTabs) and the owner of which one is selected (SelectedTab)
 │   ├── Reader/              # the reader screen, its view model and translation model, bars, footer, banners, sheets
 │   │   └── List/            # the row list (UIKit): controller, jump and hold, layout, cells, TextKit paragraphs
-│   ├── Theme/               # reader palettes, reading and chrome fonts, LiveAppearance
+│   ├── Theme/               # reader palettes, reading and chrome fonts, the tabs' look (ChromeRole, ChromeTitle), LiveAppearance
 │   ├── Settings/            # Settings, with the shared appearance controls
 │   ├── Words/               # the Words tab: list, detail, note sheet, WordsViewModel
 │   ├── Translation/         # TranslationComposition (Offline HQ for the app), background work for downloads
@@ -390,6 +390,28 @@ reopens closes it.
 into `ios/`. They are under the SIL Open Font License 1.1: `App/Resources/OFL.txt`, and the "Fonts"
 section of `THIRD_PARTY_LICENSES.md` (repository root) names each font and its copyright.
 
+**The tabs' look.** Library, Catalog, Almanac, Words and Settings take their text, grounds and buttons
+from one place, `App/Theme/ChromeRole.swift`: a role (screen title, heading, section eyebrow, row title,
+row subtitle, hint, empty title, error text, badge, buttons …) has one face, size, weight and colour on every
+tab, in the chosen reading palette, and names the grounds it may stand on (`ChromeRoleTests`: at least
+4.5:1 on each, 3:1 for a symbol, in all four palettes). Page, card, row, chip and button put the ground they
+paint into the environment (`chromeGround`), and `ChromeCheck` looks at every role drawn. On a ground it does
+not declare, or on none, a test stops, so any test that shows a screen finds a pair nobody measured: the unit
+tests' host by itself, the app of a UI test because `SmokeTestCase.launch` gives it `-debugChromeStops`. Any
+other debug build logs the pair once (category `chrome`) and goes on; a release build does not look. A Swift Charts
+annotation gets no custom environment value: it names its ground itself. `chromeScreen` is the page (`bg`),
+`chromeCard` and `chromeRow` the cards and list rows (`bg2`), `chromeTitle` the large title in Newsreader
+(the bar's `.largeTitle` placement), `quietButton` and `prominentButton` the buttons. A row of a
+`List(selection:)` is a `chromeSelectableRow`: it paints its ground (`accentSoft` while selected) as its
+content, because under a `listRowBackground` the system marks keyboard focus with a square ring. A quiet button
+that cannot be pressed is an empty outline with an `ink3` label, still 4.5:1. Newsreader has no Cyrillic: the
+roles fall back to Literata at the same weight (upright in italic roles too: Literata's italic is not bundled);
+the reader's sheets keep the system's fallback. The accent is a
+ground or a symbol, never text (3.9:1 on Paper). The small title the bar shows after a scroll, the
+search field, the segmented pickers, the tab bar, swipe actions and alerts stay the system's. The
+reader and its sheets have their own look; `AppearanceControls`, shared with the Display sheet, uses the
+roles' sizes only in Settings.
+
 **`reader_position`.** Debug builds put a 1×1 accessibility element with this identifier at the
 list's top-left corner; its value is the reported place as `chapter:paragraph:offset` (offset in
 points). The smoke tests read the place from it. It is compiled out of Release builds (`#if DEBUG`
@@ -414,18 +436,36 @@ reader's `ReaderTranslationEngine` for the paragraphs around the screen, and pub
 draws (`TranslationSnapshot`: translations, shimmering placeholders while awaited, notes such as
 "FR · French, not translated" with a "Download and translate" button) and the banners — the
 progress pill ("Preparing translation… N%", "Translating… N%"), the failure (a card with Retry while
-the bars show, a one-line pill while they are hidden) and "NOT TRANSLATED" for a book in a language
+the bars show, a one-line pill while they are hidden; a System failure's pill says the reason) and "NOT TRANSLATED" for a book in a language
 with no pack. The banner rule is one value, `TranslationBannerRule` (`MirrolitCore`): it holds the
 banner and every flag it depends on (the background, the 300 ms delay before "Preparing
 translation…", a persistent banner kept through a Retry's relaunch, System's live check and its one
-retry, a reset, the failing / recovered state for the word lookup's re-ask, a close), takes one event
-at a time and returns effects. It starts no task and reads no clock: the model runs the timer (on its
-injected clock), the System check and the engine calls, and reports their ends as events. A close
+retry, the wait for System's languages, a Retry's shortest time, a reset, the failing / recovered
+state for the word lookup's re-ask, a close), takes one event at a time and returns effects. It starts
+no task and reads no clock: the model runs the timers (on its injected clock), the System check, the
+wait's questions to the system and the engine calls, and reports their ends as events. A close
 writes an empty banner and the rule ignores everything until the model opens again. It is tested as
 a value (`TranslationBannerRuleTests`); the model's tests keep only the wiring. The top bar's language chip opens the picker (FROM: the book's language or
 "Automatic"; TO: the language to translate into); the footer reads "EN → DE". The Display sheet's
 "Show translation" hides the column, and the divider between the columns sets the split (drag its
 grip, or "Split position").
+
+**System's languages and failures.** iOS downloads System (Apple) languages from its own sheet, which
+the app asks for only on a tap, and tells the app nothing about the download afterwards. When the sheet
+has closed and the pair is still missing, the banner says the languages aren't downloaded yet (words
+true both for a download that goes on and for a refusal) and offers Download again; the app asks for
+the pair's status every 5 s, only while the reader is shown, the app is active and no sheet is open,
+and the translation starts once the pair is installed. A look at another tab stops the questions; on
+the return, with the same languages and translator, they go on at once. A paragraph in another language says the same on
+its own button. A Retry shows "Translating…" for at least 0.8 s, so a failure that comes back at once
+is seen as a new answer. System's failures name their reason: languages not downloaded, a pair the
+device does not support, no answer in time, or a short code. A question about the pair's status that gets no
+answer in time is that failure too ("took too long", with Retry), never "doesn't support"; the pair is asked
+about again every 5 s under the same conditions, and a late answer shows itself without a tap. Each failure also writes one line to the
+unified log (subsystem `io.mirrolit.app`, category `system-translation`): Apple's error (type, case,
+domain and code), the pair, its status at that moment and the time since the paragraph was asked for (the
+wait for the paragraphs before it included; `case=timedOut` is the app's own limit), never book text. To
+read it from a device: Console.app, choose the device, Start streaming, filter by the subsystem.
 
 **The text does not move.** A translation that arrives makes its row taller, but the paragraph at the
 top of the screen stays where it is: the list changes a row only through
@@ -739,8 +779,8 @@ note (a tap edits it). The note sheet "Edit note" (`word_note_field`, `word_note
 `word_note_cancel`) stores the text as typed. Delete asks in the alert "Delete word" — "\"<word>\"
 will be removed from your dictionary." — and says "Word deleted". A selected word that leaves the
 list by any path closes the detail (on compact width back to the list); one only hidden by the
-search or a language filter stays selected. The detail and the note sheet use the reader palette's
-neutrals, as the list.
+search or a language filter stays selected. The list, the detail and the note sheet are
+drawn in the tabs' roles ("The tabs' look").
 
 **Differs from Android.**
 1. One feedback for all five Toasts: the 2 s `TransientNotice` plus a VoiceOver announcement (the no-voice notice of Read aloud stays 4 s).
@@ -752,13 +792,13 @@ neutrals, as the list.
 7. Words saved at the same time are ordered by id, newest first.
 8. A note change writes only the note.
 9. A failed write is reported as a non-fatal and shows nothing (Android would crash).
-10. The system look: a split view, `.navigationTitle("Words")`, `.searchable`, swipe-to-delete for the row's trash icon, a sheet for the note, an alert for the delete; Android's copy and states.
+10. The system's components in the tabs' look: a split view, a large title, `.searchable`, swipe-to-delete for the row's trash icon, a sheet for the note, an alert for the delete; Android's copy and states.
 11. Language badges are `Language.badge` ("UA", Android "UK").
 12. The Save chip is at least 44 pt tall; a SENTENCE has no Save.
 13. The tabs read Library, Catalog, Almanac, Words, Settings (Android's order since Plan 4D).
 14. A search that matches none of the saved words shows "No words match" without the hint, and the count line reads every saved word (Android: "No saved words yet", the hint and "0 saved words"). The user's answer of 2026-12-19. (A language filter cannot hide every word: its pill comes from every word, and it goes back to All when its last word goes.)
 15. The search field is always shown in Words, Catalog and Library (`.navigationBarDrawer(displayMode: .always)`; the user's answer of 2026-12-19): a row under the large title, which moves the content below it down (the Library's filter tabs and grid, the Catalog's eyebrow, source tabs, banner and list); on the iPad it replaces the toolbar's magnifier button. On the iPad, Catalog and Library keep the title and the tab bar while the field is focused (`.searchPresentationToolbarBehavior`, `.avoidHidingContent` on the iPad idiom only, `SearchLook`): without it a first tap on the Catalog's source tabs only ended the search, and a first tap on the Library's shelf tabs did not select the tab. The iPhone keeps the system's look, and Words does not need it (a first tap on a pill or a row worked on the iPad without it).
-16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons, and since 2026-12-23 the label of every system prominent button — Library's "Open book" and "Continue reading", Catalog's "Retry"s — through `prominentButton(_:)`) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper; the system's white label read 2.6:1 on Night). The user's answers of 2026-12-19 and 2026-12-23.
+16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons, and since 2026-12-23 the label of every system prominent button — Library's "Open book" and "Continue reading", Catalog's "Retry"s — through `prominentButton(_:)`) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper; the system's white label read 2.6:1 on Night). The user's answers of 2026-12-19 and 2026-12-23. The accent is no text colour in the tabs: only the prominent buttons are filled, every other action, Catalog's "Read" and "Get in browser" among them, is `ink` on `bg3` (the user's decision of 2026-12-31).
 17. No stored-data stream ends by itself (Android's flow would stay ended after a failed read): the Words tab's observations, and since 2026-12-25 every one — the library list, the bookmarks, the reading sessions, every saved-word stream and the cache count — is observed again in `MirrolitData` after a failed read: 2 s, doubled after each restart that delivered nothing, at most 60 s, back to 2 s after any read that succeeds (also one whose list equals the last and is not delivered); one report per outage; a list equal to the last one is not delivered. A stream that has not answered yet is "still loading", never "empty". The user's answers of 2026-12-19 and 2026-12-25. Accepted with it (2026-12-25): the Library list, the bookmarks and Settings' cache count heal after a failed read (they went stale until a relaunch, the reader's return or the tab's next appearance); the Almanac and the Library summary show loading, not the empty card, when a read fails before the first list, restart after 2–60 s (was a constant 2 s) and report once per outage (was once every 2 s); Words keeps the same policy, now made in Data, and its observations still do not run while the tab is hidden; a database that never reads keeps the screens loading.
 
 **Smoke test.** `SavedWordsSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
@@ -872,7 +912,7 @@ did-enter-background, the write's task waited about 256 ms for the main actor af
 8. A book's bar with every book at 0 minutes is empty (Android divides by 0).
 9. Language badges use `Language.badge` ("UA" for Ukrainian; Android "UK"); otherwise Android's `languageBadge`.
 10. The figures follow the clock: every window and "today" is recomputed on each list, range change, appearance and activation.
-11. The system look: a navigation title and a segmented range picker in place of Android's header, Android's cards and fonts, a Swift Charts week chart without axes, a `Canvas` heatmap as one accessibility element, the `chart.bar` icon; the Library's summary as the first rows of its scroll.
+11. The system's components: a navigation title and a segmented range picker in place of Android's header, Android's cards and fonts, a Swift Charts week chart without axes, a `Canvas` heatmap as one accessibility element, the `chart.bar` icon; the Library's summary as the first rows of its scroll.
 12. No greeting or date eyebrow above the Library.
 13. The tab order is Library, Catalog, Almanac, Words, Settings (Android's).
 14. Every window counts calendar days (today since local midnight, a week = today and the six days before; Android: rolling 24-hour periods; the user's answer of 2026-12-23).
@@ -1017,14 +1057,32 @@ control at the top:
   is the feed's `…/ebooks/<id>.epub.images` EPUB (gutenberg.org answers it with a 302, which the
   catalog's transport follows).
 - **Standard Ebooks**: the public listing page `standardebooks.org/ebooks[?query=…]` (its OPDS feed
-  is for patrons only); every book is English.
+  is for patrons only); every book is English. The app takes listings and covers from it, never a
+  book file: the site answers a download with a human check, which is not worked around.
 
 Only page 1 is asked for. The first listing is fetched when the tab is first shown, never before;
-a book is fetched only by a tap on its row. Every catalog request goes through one transport
+a Classics book is fetched only by a tap on its row. Every catalog request goes through one transport
 (`URLSessionCatalogTransport`: ephemeral, no cookies, no cache) with the User-Agent
 `Mirrolit/1.0` and a fixed `Accept-Language: en`; an
 answer over 8 MB (a listing, a cover) or 200 MB (a book) is refused. Request URLs are never logged,
 and no message shown names a URL or a source.
+
+**Standard Ebooks books come through the browser.** A book not in the library has "Get in browser":
+its page, `https://standardebooks.org/ebooks/<slug>`, opens in the system's browser
+(`SystemBrowser`), and a line under the picker says how it goes on ("Download the EPUB in the
+browser, then open it in Mirrolit."). No browser is a message. The free tier's limit is not asked
+then; the import of the file asks. A listed book has either a file (`CatalogBook.epubUrl`) or a page
+(`pageUrl`), and only a source with files has a `CatalogDownloadClient`, so neither Read, nor the
+cut rule below, nor Retry can ask the site for a file. The slug comes from a web page:
+`StandardEbooksListing.pageURL` takes plain segments only, and a listing item with any other slug is
+left out. A book an earlier version downloaded keeps "Read" while the library holds it (its key is
+remembered, see 2 below) and opens without the network; the row follows the library, so after a
+removal it is "Get in browser". A file imported from the browser is not tied to its row.
+
+**An answer that is no book.** A download that does not start with a ZIP's `PK` (a login, donation
+or human-check page sent with a 2xx) never reaches the import: "The catalog sent a web page instead
+of the book. Try again later.", nothing kept, nothing reported (`CatalogNotABookError`). It is not an
+outage, so the fallback below is not asked.
 
 **Fallback and breaker.** When gutenberg.org fails as unavailable (HTTP 5xx), offline (no route,
 no DNS) or unreachable (a timeout, a reset, TLS), the Classics tab asks Gutendex
@@ -1068,7 +1126,7 @@ opens without a download.
 3. The limit is checked before the download: at the limit, a book that is not remembered and in
    the library shows "Library is full" and nothing is fetched.
 4. Error texts are fixed English, never the platform's error text.
-5. The system look: a navigation title, the search field in the navigation bar, a segmented
+5. The system's components in the tabs' look: a navigation title, the search field in the navigation bar, a segmented
    picker; the copy and the states are Android's. No Google Drive source.
 6. Redirects are followed (the translators' transport refuses them).
 7. The User-Agent is `Mirrolit/1.0`, with no link (the user's answer of 2026-12-19; Android sends
@@ -1082,7 +1140,7 @@ opens without a download.
 
 **Without the network:** `-debugCatalog <folder>` (below) answers every catalog request from a
 manifest; the smoke test `CatalogSmokeUITests` runs the whole journey on it (popular list,
-search, Standard Ebooks, a download that opens the reader, offline, the fallback, the limit). The
+search, Standard Ebooks with a tap on "Get in browser", a download that opens the reader, offline, the fallback, the limit). The
 real servers are not reached by any test.
 
 ## A reader only in the selected tab
@@ -1100,6 +1158,27 @@ book" and "Can't delete this book", asked for under another tab, show nothing th
 tab is selected again, once; two waiting come one after the other. "Open in" never takes away an alert
 that is up (SwiftUI does not present an alert that replaces another): it stays until the reader closes it,
 the Catalog's "Library is full" as the Library's, and the next one follows.
+
+## Open book
+
+The file picker offers book files; Files shows the rest dimmed. The list follows the import's
+extensions (`ImportBookUseCase.fileExtensions`: every parser's, and `fb2.zip`), so a new parser's files
+are offered without another change. Files matches by content type, never by name, and an extension's
+type is whichever an installed app or the system declared for it. So `BookFileTypes` asks the system,
+each time the picker opens, for every type it knows for each extension, not only the app's own: a book
+whose extension another app has claimed stays selectable, and so does one whose extension nobody has
+declared (the system makes a type up from the name). Of a compound extension only the last part has a
+type: `.fb2.zip` offers every zip and `.fb2.xml` every XML file (SVG pictures too). The type only dims; the
+import still judges the name and the content, with the same messages as before: a file named `*.fb2.zip`
+that holds no FB2, or several, says "This archive doesn't contain a single FB2 book."; any other zip that is
+no book says "Unsupported format: photos.zip" and lists the formats.
+
+`BookFileTypesTests` writes a file of each name and compares the type the system gives it. Not
+covered by a test: the picker itself, and a second app that claims an extension.
+
+**Differs from Android.** Android's picker offers every file (`*/*`). Here a book under a name that says
+nothing (no extension, or another format's) is dimmed, though its content would open: rename it. A step
+back from the builds before this list, whose picker offered every file.
 
 ## Open in Mirrolit
 
@@ -1120,10 +1199,11 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 | `-debugFreshData` | Deletes `Application Support/Mirrolit`, `Caches/Mirrolit` and every `UserDefaults` suite the app opens (`DebugLaunch.erasedSuites`) before the library opens; erasing the `translator_keys_check` suite makes that launch remove the translator keys, as a fresh install's first launch does (from the Keychain; with `-debugTranslators`, from the in-memory store, the Keychain untouched): a run that depends on nothing left by an earlier one. A relaunch without it keeps the data. **It erases the app's whole library on whatever simulator (or device) the build runs on**; the smoke test passes it on every launch that starts a test. |
 | `-debugImport <path>[,<path>…]` | Imports those files at start through the Library's own import, in order, without opening any of them (the Library stays on screen). The simulator reads the host's paths, e.g. the fixtures in `e2e/books`. |
 | `-debugPacks <folder>` | Offline HQ downloads come from that host folder instead of the network (`DebugPackFetcher`): `<folder>/<src><tgt>/` with `model.bin`, `vocab.spm` (`vocab.trg.spm`) and `lex.s2t.bin` — the layout of `ios/tools/bergamot/packs` (`fetch-pack.sh en de`). A pair without a folder fails as a download without network does. The folder must be an absolute host path; a missing value, a relative path (the network is used then) or a folder that does not exist is logged at launch (subsystem `io.mirrolit.app`, category `debug`). |
+| `-debugChromeStops` | The app stops at a text on a ground its role does not declare ("The tabs' look"); without, the pair is only logged. `SmokeTestCase.launch` always passes it. |
 | `-debugPackDelay <seconds>` | With `-debugPacks`, the local fetcher waits that long before it serves a pack's model file (once per fetch of it), so a pack's download — "Preparing translation…" — lasts long enough to be seen; `testTranslators` passes 5, the launch of `testTranslation` that drags over awaited rows 12 (its other launches pass 0). Absent, empty, not a number, 0 or negative: no delay (the other smoke tests pass none). |
 | `-debugTarget <language code>` | Stores that target language at launch (`de`, `fr`, …); an unknown code is ignored. |
 | `-debugTranslators` | No translator reaches the network or Apple's Translation framework (`App/Debug/DebugTranslators.swift`). The online engines' transport is `DebugTranslationTransport`: it answers Quick Translate, Google Cloud, DeepL and Azure each in that service's own response format (so the engines' real parsing runs) with the translation `[<PROVIDER>] <original text>` (`[DEEPL] Hello.`), and answers 401 to the key `bad`; it logs nothing. System (Apple) is `DebugSystemBackend`: English, German and Russian; every pair of them is "supported, not installed" until `DebugSystemDownloads.install(source:target:)` marks both languages downloaded (where iOS's sheet would), then it translates as `[SYSTEM] <text>`; before that a translate throws "not downloaded"; any other pair is unsupported. The keys go through the app's one key store as in production, but its items are `DebugKeychainItems`, kept in the process's memory: nothing is written to the Keychain, and the keys are gone when the app ends. Without the flag the Keychain is the real one (`SecItemKeychain`). |
-| `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
+| `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). "Get in browser" opens nothing either: the app says that no browser is available. The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
 | `-debugSpeech` | Nothing is heard (`App/Debug/DebugSpeech.swift`): the app's real `SystemSpeechSynthesizer` (the trim, the voice choice, the rate mapping, the stops) runs over `DebugSpeechOutput`, which has a voice `debug.<code>` for every language and records each utterance without sound, and over an audio session that does nothing. A Debug-only 1 × 1 element `debug_speech` over the tabs (label "Last speech") reads the last utterance: `<voice>\|<rate>\|<pitch>\|<text>\|speaking`, or `…\|stopped` once it was cut (rate and pitch with two decimals; empty before the first). |
 | `-debugSpeechNoVoice <code>[,<code>…]` | With `-debugSpeech`, those language codes have no voice (`testReadAloud` passes `de`: Test voice and a German word say "No German voice on this device — …"). |
 | `-debugSessionHeadStart <seconds>` | Every reading session starts that long before it really began (the readers' session clock reads early; the end's is the wall clock), so a session lasts that much more than the time really spent and the smoke test can count minutes without waiting. Absent, empty, not a number, not finite or negative: none. |

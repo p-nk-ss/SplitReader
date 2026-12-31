@@ -23,4 +23,13 @@ interface BookFiles {
      * has not written its library row yet. Best-effort: never throws for a file that cannot be removed.
      */
     suspend fun sweepOrphans(libraryUris: Collection<String>)
+
+    /**
+     * Deletes the web pages versionCode 32 saved as Standard Ebooks books (the site had begun to answer
+     * a download with a page): a file in that source's download folder goes only when it is over an hour
+     * old, does not begin as a zip, and [isStored] knows no book of its uri. [isStored] must also know
+     * Removed books. A file that cannot be read, or that [isStored] fails for, stays. Best-effort:
+     * never throws for a file that cannot be removed.
+     */
+    suspend fun sweepSavedWebPages(isStored: suspend (uri: String) -> Boolean)
 }

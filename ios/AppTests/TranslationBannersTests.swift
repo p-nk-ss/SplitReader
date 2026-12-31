@@ -62,11 +62,13 @@ struct TranslationBannersTests {
             let card = try #require(shown.errorCard)
             #expect(card.card.message == "No internet connection.")
             #expect(shown.errorPill == nil)
+            // Taken before the card's Retry: a Retry shows "Translating…" first.
+            let hidden = Self.banners(model, bars: false)
             var before = model.engineRetries
             card.onAction(.retry)
             #expect(model.engineRetries == before + 1)
+            #expect(model.banner == .translating(0))
 
-            let hidden = Self.banners(model, bars: false)
             #expect(hidden.errorCard == nil)
             let pill = try #require(hidden.errorPill)
             #expect(pill.pill.label == "TRANSLATION FAILED")
@@ -153,6 +155,55 @@ struct TranslationBannersTests {
         // The retry identifier stays on the control that retries.
         #expect(TranslationErrorPill.control(.retry) == ("Retry", "translation_retry"))
         #expect(TranslationErrorPill.control(.showBars) == ("Show controls", "translation_show_bars"))
+    }
+
+    private static let waiting = Banner.needsDownload(
+        message: TranslationBannerRule.waitingText(.init(.english, .ukrainian)), waiting: true)
+    private static let systemFailure = Banner.failed(
+        message: "System translation failed (internalError). Retry, or tap Switch translator.",
+        short: "System translation failed (internalError)", persistent: false)
+
+    @Test("without the bars: a failure with a short reason shows it beside Retry; languages waited for say so beside Download")
+    func pillsThatSayWhy() throws {
+        typealias Text = TranslationBannerText
+        #expect(Text.compactPill(Self.systemFailure)
+            == .init(label: "System translation failed (internalError)", chip: "Retry", chevron: false, action: .retry,
+                     accessibilityValue: "Translation failed. System translation failed (internalError). Retry, or tap Switch translator.",
+                     keepsLabel: true))
+        let message = TranslationBannerRule.waitingText(.init(.english, .ukrainian))
+        #expect(Text.compactPill(Self.waiting)
+            == .init(label: "LANGUAGES NOT DOWNLOADED YET", chip: "Download", chevron: false, action: .download,
+                     accessibilityValue: message, keepsLabel: true))
+        #expect(Text.card(Self.waiting)
+            == .init(eyebrow: "SYSTEM TRANSLATION", message: message, actions: [.download, .switchTranslator]))
+        #expect(Text.announcement(from: Self.needsDownload, to: Self.waiting) == message)
+        #expect(TranslationErrorPill.control(.download) == ("Download", "translation_system_download"))
+        let taps = Taps()
+        try #require(Self.banners(Self.waiting, bars: false, taps: taps).errorPill).onTap()
+        #expect(taps.all == [0, 0, 1, 0])
+    }
+
+    /// "TRANSLATION FAILED" may give way to its chip; a reason may not.
+    @Test("a pill that says why keeps its text beside the chip at every width and size, on one line",
+          arguments: [DynamicTypeSize.large, .xxxLarge, .accessibility1, .accessibility5])
+    func reasonPillKeepsItsText(size: DynamicTypeSize) {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+        let font = ChromeFonts.monoUIFont(TranslationBannerMetrics.labelSize, weight: .regular, traits: traits)
+        for width in [CGFloat(320), 402, 820] {
+            for banner in [Self.systemFailure, Self.waiting] {
+                let pill = TranslationBannerText.compactPill(banner)!
+                let measured = Hosted.size(
+                    TranslationErrorPill(pill: pill, palette: Self.palette, onTap: {}), width: width, dynamicType: size)
+                let label = Hosted.textWidth(pill.label, font, kern: TranslationBannerMetrics.labelKern)
+                let chip = Hosted.textWidth(pill.chip!, font, kern: 0) + 2 * TranslationErrorPill.chipHorizontal
+                let whole = label + 8 + chip + 2 * TranslationBannerMetrics.pillHorizontal
+                let place = "\(pill.label) at \(width) pt, \(size): \(measured)"
+                #expect(measured.width <= width, "\(place)")
+                let truncation = Hosted.textWidth("MM", font, kern: TranslationBannerMetrics.labelKern)
+                #expect(measured.width >= (whole <= width ? whole - 4 : width - truncation), "\(place)")
+                #expect(measured.height < 2 * TranslationBannerMetrics.pillVertical + 2 * font.lineHeight, "\(place)")
+            }
+        }
     }
 
     /// The user's answer of 2026-12-19: text on the accent is white on a light palette. Pixels drawn

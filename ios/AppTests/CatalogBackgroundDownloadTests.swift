@@ -467,6 +467,32 @@ struct CatalogBackgroundDownloadTests {
         #expect(h.catalog.downloads == [book, other])
     }
 
+    /// Its page opens in the browser: another app comes to the front, and the return is this trip's.
+    @Test("Get in browser after the cut: the page opens, and the return still starts the cut download again; a Read of an owned browser book drops it",
+          arguments: [false, true])
+    func browserTapKeepsTheRestart(owned: Bool) async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook(), page = browserBook()
+        if owned {
+            h.library.put("key-of-emma")
+            h.downloads.remember("key-of-emma", for: page)
+            await eventually { h.viewModel.action(for: page) == .read }
+        }
+        try #require(h.viewModel.action(for: page) == (owned ? .read : .getInBrowser))
+        try await readCutInBackground(h, host, book)
+
+        h.catalog.downloadGate = nil
+        await h.viewModel.downloadAndOpen(page)?.value
+        #expect(h.browser.pages == (owned ? [] : [page.pageUrl]))
+        let restart = becameActive(h)
+        await restart?.value
+
+        #expect((restart == nil) == owned)
+        #expect(h.catalog.downloads == (owned ? [book] : [book, book]))
+    }
+
     @Test("Read on the same book after the cut: one download, no duplicate on the return")
     func sameReadNoDuplicate() async throws {
         let host = FakeHost()
@@ -507,13 +533,31 @@ struct CatalogBackgroundDownloadTests {
         weak var released: CatalogViewModel?
         do {
             let viewModel = CatalogViewModel(
-                catalog: h.catalog, openBook: h.openBook, startupSweep: Task {}, appActivity: activity,
+                catalog: h.catalog, openBook: h.openBook, library: h.library, downloads: h.downloads,
+                openInBrowser: { _ in false }, startupSweep: Task {}, appActivity: activity,
                 tabs: h.tabs, notice: h.notice)
             released = viewModel
             #expect(activity.observerCount == 1)
         }
         #expect(released == nil)
         #expect(activity.observerCount == 0, "its observation ends with it")
+    }
+
+    /// Nothing of a browser book is a download: no background work, nothing the cut rule could start again.
+    @Test("a Standard Ebooks book begins no background work, and a trip to the browser and back starts nothing")
+    func browserBookIsNoDownload() async throws {
+        let log = EventLog()
+        let h = try recorded(log)
+        defer { h.close() }
+
+        await h.viewModel.downloadAndOpen(browserBook())?.value
+        h.appActivity.send(.enteredBackground)
+        h.appActivity.send(.becameActive)
+
+        #expect(h.browser.pages == [browserBook().pageUrl])
+        #expect(log.all.isEmpty, "\(log.all)")
+        #expect(h.viewModel.downloadTask == nil)
+        #expect(h.viewModel.downloadingKey == nil)
     }
 
     @Test("a search begins no background work")

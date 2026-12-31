@@ -493,6 +493,17 @@ private struct Harness {
         }
     }
 
+    /// The file picker offers what the import takes: a new parser's extension is offered by itself.
+    @Test("the extensions an import takes are the parsers' and .fb2.zip")
+    func fileExtensions() async throws {
+        try await withTempDir { dir in
+            let standard = try Harness(dir, parsers: ParseBookUseCase.standardParsers(crashReporter: .none))
+            #expect(standard.useCase.fileExtensions == ["epub", "fb2", "fb2.xml", "mobi", "prc", "azw", "fb2.zip"])
+            let one = try Harness(dir)
+            #expect(one.useCase.fileExtensions == ["epub", "fb2.zip"])
+        }
+    }
+
     // ── Refused before the copy ─────────────────────────────────────────────
 
     private static let standardSupported = "Supported: .epub, .fb2, .fb2.xml, .mobi, .prc, .azw"

@@ -28,7 +28,7 @@ class SmokeTestCase: XCTestCase {
     func launch(_ arguments: [String], packs: String = SmokeTestCase.noPacks) -> XCUIApplication {
         let app = XCUIApplication()
         app.terminate()
-        app.launchArguments = arguments + ["-debugPacks", packs]
+        app.launchArguments = arguments + ["-debugPacks", packs, "-debugChromeStops"]
         app.launch()
         return app
     }

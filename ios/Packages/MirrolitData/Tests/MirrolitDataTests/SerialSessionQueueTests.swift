@@ -32,6 +32,7 @@ final class FakeSessionWorld: Sendable {
         var priorities: [TaskPriority] = []
         var behaviours: [String: Behaviour] = [:]
         var held: [String: CheckedContinuation<String, any Error>] = [:]
+        var cancelled: [String] = []
     }
 
     private let state = Mutex(State())
@@ -43,6 +44,8 @@ final class FakeSessionWorld: Sendable {
     var calls: [String] { state.withLock { $0.calls } }
     var running: Int { state.withLock { $0.running } }
     var maxRunning: Int { state.withLock { $0.maxRunning } }
+    /// Held calls whose task was cancelled (they stay held: a call that does not listen).
+    var cancelled: [String] { state.withLock { $0.cancelled } }
     var priorities: [TaskPriority] { state.withLock { $0.priorities } }
 
     func script(_ text: String, _ behaviour: Behaviour) { state.withLock { $0.behaviours[text] = behaviour } }
@@ -73,9 +76,13 @@ final class FakeSessionWorld: Sendable {
             began.continuation.yield(text)
             throw Boom()
         case .hold:
-            return try await withCheckedThrowingContinuation { continuation in
-                state.withLock { $0.held[text] = continuation }
-                began.continuation.yield(text)
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    state.withLock { $0.held[text] = continuation }
+                    began.continuation.yield(text)
+                }
+            } onCancel: {
+                state.withLock { $0.cancelled.append(text) }
             }
         }
     }
@@ -183,22 +190,70 @@ struct SerialSessionQueueTests {
         #expect(world.calls == ["a@K1#1", "c@K1#1"])
     }
 
-    @Test("a caller cancelled while its job runs is released at once; the late answer is dropped")
-    func cancelledWhileRunning() async {
+    /// "a" (K1) runs held, "b" waits behind it, and "a"'s caller is cancelled: released at once, "a"
+    /// still running, "b" not started, the second for "a" to return begun.
+    private func cancelRunning(_ queue: SerialSessionQueue<String, FakeSession>, nextKey: String) async -> Task<String, any Error> {
         world.script("a", .hold)
-        let queue = makeQueue()
         var started = world.started.makeAsyncIterator()
-
         let a = start(queue, "a", "K1")
         #expect(await started.next() == "a")
+        await waitUntil { sleeper.pendingCount == 1 }
+        let b = start(queue, "b", nextKey)
+        await waitUntil { queue.queuedCount == 1 }
         a.cancel()
-
         #expect(await settled(a).error() is CancellationError)
-        #expect(world.running == 1)  // released before the session's call ended
+        await waitUntil { sleeper.pendingCount == 2 }
+        #expect(sleeper.durations == [.seconds(60), .seconds(1)])
+        #expect(world.running == 1)
+        #expect(world.calls == ["a@K1#1"], "the next job did not wait for the call to return")
+        return b
+    }
+
+    /// Review N-1, 2026-12-31: a series of word taps made a new session for every translation after it.
+    @Test("a cancelled call that returns within a second: its answer reaches nobody, and the next job goes on with the same session")
+    func cancelledReturnsInTime() async {
+        let queue = makeQueue()
+        let b = await cancelRunning(queue, nextKey: "K1")
 
         world.release("a", with: .success("late"))
-        #expect(await ask(queue, "b", "K1").value() == "b→K1#1")
-        #expect(world.calls == ["a@K1#1", "b@K1#1"])
+        #expect(await settled(b).value() == "b→K1#1")
+        #expect(world.made == ["K1#1"])
+        #expect(world.cancelled.isEmpty)
+        await waitUntil { sleeper.pendingCount == 0 }
+        #expect(sleeper.pendingCount == 0, "a limit of a call that has returned goes on")
+    }
+
+    @Test("a cancelled call that fails within the second still loses its session")
+    func cancelledFailsInTime() async {
+        let queue = makeQueue()
+        let b = await cancelRunning(queue, nextKey: "K1")
+
+        world.release("a", with: .failure(FakeSessionWorld.Boom()))
+        #expect(await settled(b).value() == "b→K1#2")
+        #expect(world.cancelled.isEmpty)
+    }
+
+    /// Review I-2, 2026-12-31: a new pair waited up to 60 s behind the old pair's call.
+    @Test("a cancelled call still busy after the second, or at its own 60 s limit, is abandoned: the next job starts on a fresh session; the late answer reaches nobody",
+          arguments: [Duration.seconds(1), .seconds(60)])
+    func cancelledAbandoned(limit: Duration) async {
+        let queue = makeQueue()
+        let b = await cancelRunning(queue, nextKey: "K2")
+
+        sleeper.fire(limit)
+        #expect(await settled(b).value() == "b→K2#2")
+        #expect(world.running == 1)  // all of it while "a" is still stuck
+        #expect(world.cancelled == ["a"], "the abandoned call was not told to stop")
+        await waitUntil { sleeper.pendingCount == 0 }
+        #expect(sleeper.pendingCount == 0, "a limit of the abandoned call goes on")
+        #expect(await ask(queue, "c", "K1").value() == "c→K1#3", "the abandoned session was used again")
+
+        world.release("a", with: .success("late"))
+        await waitUntil { world.running == 0 }
+        // No signal for the abandoned task's end (as in `deadline`).
+        await settle(.milliseconds(50))
+        #expect(await ask(queue, "d", "K1").value() == "d→K1#3")
+        #expect(world.calls == ["a@K1#1", "b@K2#2", "c@K1#3", "d@K1#3"])
     }
 
     @Test("past the deadline the caller gets unavailable; the stuck task is abandoned, a fresh one serves on")
@@ -218,7 +273,7 @@ struct SerialSessionQueueTests {
 
         sleeper.fireAll()
 
-        #expect(await settled(a).error() is SystemTranslationUnavailableError)
+        #expect(await settled(a).error() as? SystemTranslationUnavailableError == .init(.timedOut))
         #expect(await settled(b).value() == "b→K1#2")  // a fresh task, a fresh session
         #expect(world.running == 1)  // "a" is still stuck
 

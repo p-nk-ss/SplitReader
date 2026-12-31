@@ -61,6 +61,8 @@ struct AppearanceControls: View {
             }
         }
         .tint(Color(palette.accent))
+        // The Display sheet's page; in Settings the row's card.
+        .transformEnvironment(\.chromeGround) { if place == .display { $0 = .screen } }
     }
 
     /// Where the controls are shown.
@@ -136,12 +138,16 @@ struct AppearanceControls: View {
 
     // MARK: Pieces
 
-    /// `SectionEyebrow`: uppercased JetBrains Mono 11, tracking 0.5, ink3.
+    /// Settings draws its rows in the tabs' roles; the reader's Display sheet keeps its own sizes in the
+    /// roles' colours.
+    private func row(_ text: String, _ role: ChromeRole, display: Font) -> some View {
+        Text(text).chrome(role, palette, font: place == .settings ? nil : display)
+    }
+
+    /// `SectionEyebrow`: uppercased, the tabs' eyebrow on both places.
     private func eyebrow(_ text: String) -> some View {
         Text(text.uppercased())
-            .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-            .tracking(0.5)
-            .foregroundStyle(Color(palette.ink3))
+            .chrome(.eyebrow, palette)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -154,16 +160,15 @@ struct AppearanceControls: View {
                 Button { onChange { var a = $0; a.theme = key; return a } } label: {
                     VStack(spacing: 0) {
                         Text("Aa")
-                            .font(ChromeFonts.serif(16, weight: .medium, dynamicType: dynamicType))
-                            .foregroundStyle(Color(p.ink))
+                            .chrome(.rowTitle, p, font: ChromeFonts.serif(16, weight: .medium, dynamicType: dynamicType))
                         Text(p.displayName.uppercased())
-                            .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                            .foregroundStyle(Color(p.ink2))
+                            .chrome(.rowSubtitle, p, font: ChromeFonts.mono(11, dynamicType: dynamicType))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
+                    .environment(\.chromeGround, .screen)
                     .background(Color(p.bg), in: RoundedRectangle(cornerRadius: 10))
                     .overlay {
                         RoundedRectangle(cornerRadius: 10)
@@ -244,14 +249,12 @@ struct AppearanceControls: View {
     ) -> some View {
         VStack(spacing: 2) {
             HStack {
-                Text(label)
-                    .font(ChromeFonts.serif(14, dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink))
+                row(label, .rowTitle, display: ChromeFonts.serif(14, dynamicType: dynamicType))
                 Spacer()
                 Text(value)
-                    .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                    .tracking(0.3)
-                    .foregroundStyle(Color(palette.ink3))
+                    // The Display sheet's own, a hair tighter.
+                    .tracking(place == .settings ? ChromeRole.eyebrow.tracking : 0.3)
+                    .chrome(.eyebrow, palette)
             }
             Slider(value: binding, in: range, onEditingChanged: onEditingChanged) {
                 Text(label)
@@ -273,12 +276,8 @@ struct AppearanceControls: View {
     private func toggleRow(_ label: String, _ sub: String, _ isOn: Binding<Bool>, id: String) -> some View {
         Toggle(isOn: isOn) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(label)
-                    .font(ChromeFonts.serif(14, weight: .medium, dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink))
-                Text(sub)
-                    .font(ChromeFonts.serif(12, italic: true, dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink3))
+                row(label, .rowTitle, display: ChromeFonts.serif(14, weight: .medium, dynamicType: dynamicType))
+                row(sub, .hint, display: ChromeFonts.serif(12, italic: true, dynamicType: dynamicType))
             }
         }
         .accessibilityIdentifier(id)

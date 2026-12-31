@@ -77,11 +77,14 @@ func firstWithin<T: Sendable>(
 /// `translate` is nonisolated: an actor could not call it on a session it stores).
 ///
 /// - One session per key, made on first use, reused, dropped after any error.
-/// - A caller cancelled is released at once with `CancellationError`; a job whose caller is gone is
-///   skipped.
-/// - A job still running `deadline` after it started releases its caller with
-///   `SystemTranslationUnavailableError`; that serving task (and its sessions) is abandoned and a
-///   fresh one serves the jobs after it.
+/// - A caller cancelled is released at once with `CancellationError`; its job is skipped when it had
+///   not started.
+/// - A running job whose caller is cancelled has `cancelledCallGrace` to return: then its answer reaches
+///   nobody, the sessions stay (after an error its own goes, as ever) and the next job goes on with them.
+/// - A job still running after that, or `deadline` after it started (its caller gets
+///   `SystemTranslationUnavailableError`), is abandoned: its serving task is cancelled and dropped with
+///   every session it owns, a late answer reaches nobody, and a fresh task serves the jobs after it at
+///   once. A `run` that does not listen to the cancellation may still be busy beside the next job.
 final class SerialSessionQueue<Key: Hashable & Sendable, Session>: Sendable {
     private let core: SessionQueueCore<Key, Session>
 
@@ -100,7 +103,7 @@ final class SerialSessionQueue<Key: Hashable & Sendable, Session>: Sendable {
     }
 
     /// The session's answer, or its error unchanged; `CancellationError` when the caller is
-    /// cancelled; `SystemTranslationUnavailableError` past the deadline or after `finish`.
+    /// cancelled; `SystemTranslationUnavailableError` past the deadline (`.timedOut`) or after `finish`.
     func perform(_ text: String, key: Key) async throws -> String {
         try await core.perform(text, key: key)
     }
@@ -114,11 +117,16 @@ final class SerialSessionQueue<Key: Hashable & Sendable, Session>: Sendable {
     var queuedCount: Int { core.queuedCount }
 }
 
+/// How long a running call may go on after its caller was cancelled before it is abandoned with every
+/// session: a series of cancelled calls (word taps) must not make each next one start a new session.
+let cancelledCallGrace: Duration = .seconds(1)
+
 private final class SessionQueueCore<Key: Hashable & Sendable, Session>: Sendable {
     private struct Job: Sendable {
         let text: String
         let key: Key
         let reply: OnceReply<String>
+        let claim: Claim
     }
 
     private struct State {
@@ -126,17 +134,50 @@ private final class SessionQueueCore<Key: Hashable & Sendable, Session>: Sendabl
         /// The serving task waiting for a job.
         var waiter: CheckedContinuation<Job?, Never>?
         var finished = false
+        /// The task serving now: the only one that can own a running job.
+        var serving: Task<Void, Never>?
     }
 
-    /// Who ends a running job: the serving task with its answer, or the deadline.
+    /// A job's life. One of three ends a running job: the serving task with its answer, the deadline,
+    /// or the grace after its caller's cancellation; the last two abandon the serving task.
     private final class Claim: Sendable {
-        private let taken = Mutex(false)
+        private enum Stage { case waiting, running, over }
 
-        func take() -> Bool {
-            taken.withLock { taken in
-                defer { taken = true }
-                return !taken
+        private struct Life {
+            var stage = Stage.waiting
+            var grace: Task<Void, Never>?
+        }
+
+        private let life = Mutex(Life())
+
+        /// False when the caller has gone before.
+        func begin() -> Bool {
+            life.withLock { life in
+                guard life.stage == .waiting else { return false }
+                life.stage = .running
+                return true
             }
+        }
+
+        /// The caller is cancelled: a job not started never will be; a running one gets `grace`.
+        func callerGone(grace: () -> Task<Void, Never>) {
+            life.withLock { life in
+                switch life.stage {
+                case .waiting: life.stage = .over
+                case .running: life.grace = grace()
+                case .over: break
+                }
+            }
+        }
+
+        /// The job is over; true when this call ended it while it ran.
+        func end() -> Bool {
+            let (ran, grace) = life.withLock { life in
+                defer { life = Life(stage: .over) }
+                return (life.stage == .running, life.grace)
+            }
+            grace?.cancel()
+            return ran
         }
     }
 
@@ -160,18 +201,32 @@ private final class SessionQueueCore<Key: Hashable & Sendable, Session>: Sendabl
     var queuedCount: Int { state.withLock { $0.queue.count } }
 
     func startServing() {
-        Task(priority: .userInitiated) { await self.serve() }
+        state.withLock { $0.serving = Task(priority: .userInitiated) { await self.serve() } }
+    }
+
+    /// The serving task's job was ended without it, so it stays inside `run`: it is told to stop, and a
+    /// fresh one serves the queue from here.
+    private func abandonServing() {
+        let abandoned = state.withLock { $0.serving }
+        startServing()
+        abandoned?.cancel()
     }
 
     func perform(_ text: String, key: Key) async throws -> String {
-        let reply = OnceReply<String>()
+        let reply = OnceReply<String>(), claim = Claim()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 reply.attach(continuation)
-                if !reply.isSettled { enqueue(Job(text: text, key: key, reply: reply)) }
+                if !reply.isSettled { enqueue(Job(text: text, key: key, reply: reply, claim: claim)) }
             }
         } onCancel: {
             reply.resume(with: .failure(CancellationError()))
+            claim.callerGone {
+                Task(priority: .userInitiated) {
+                    guard (try? await self.sleep(cancelledCallGrace)) != nil, claim.end() else { return }
+                    self.abandonServing()
+                }
+            }
         }
     }
 
@@ -214,25 +269,27 @@ private final class SessionQueueCore<Key: Hashable & Sendable, Session>: Sendabl
     private func serve() async {
         var sessions: [Key: Session] = [:]
         while let job = await next() {
-            if job.reply.isSettled { continue }  // its caller is gone
+            guard job.claim.begin() else { continue }  // its caller is gone
             let session = sessions[job.key] ?? make(job.key)
             sessions[job.key] = session
-            let claim = Claim()
             let timer = Task(priority: .userInitiated) {
-                guard (try? await sleep(deadline)) != nil, claim.take() else { return }
-                job.reply.resume(with: .failure(SystemTranslationUnavailableError()))
-                // This task stays inside `run`: a fresh one serves the queue from here.
-                startServing()
+                guard (try? await sleep(deadline)) != nil, job.claim.end() else { return }
+                job.reply.resume(with: .failure(SystemTranslationUnavailableError(.timedOut)))
+                abandonServing()
             }
             let result: Result<String, any Error>
             do {
-                result = .success(try await run(session, job.text))
+                result = .success(try await withTaskCancellationHandler {
+                    try await run(session, job.text)
+                } onCancel: {
+                    timer.cancel()
+                })
             } catch {
                 result = .failure(error)
             }
             timer.cancel()
-            // Past the deadline this task was replaced: its answer and its sessions are dropped.
-            guard claim.take() else { return }
+            // Abandoned meanwhile: this task was replaced, its answer and its sessions are dropped.
+            guard job.claim.end() else { return }
             if case .failure = result { sessions[job.key] = nil }
             job.reply.resume(with: result)
         }

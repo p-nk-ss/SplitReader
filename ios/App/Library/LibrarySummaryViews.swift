@@ -3,12 +3,10 @@ import SwiftUI
 
 /// The Library's summary rows (HomeSections.kt): GreetingBlock's line, "N minutes of reading this week
 /// · M words saved." (`library_stats_line`, only when the summary has one), then the streak ribbon
-/// (`library_streak`). Colours from the reading palette, Android's fonts through `ChromeFonts`.
+/// (`library_streak`). Drawn in the tabs' roles (`ChromeRole`).
 struct LibrarySummaryRows: View {
     let summary: LibrarySummary
     let palette: ReaderPalette
-
-    @Environment(\.dynamicTypeSize) private var dynamicType
 
     init(summary: LibrarySummary, palette: ReaderPalette) {
         self.summary = summary
@@ -19,8 +17,7 @@ struct LibrarySummaryRows: View {
         VStack(alignment: .leading, spacing: 12) {
             if let line = summary.statsLine {
                 Text(verbatim: line)
-                    .font(ChromeFonts.serif(14, italic: true, dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink2))
+                    .chrome(.rowSubtitle, palette, italic: true)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("library_stats_line")
             }
@@ -29,7 +26,7 @@ struct LibrarySummaryRows: View {
     }
 }
 
-/// StreakRibbon: a bg2 card with an edge border, radius 10 — the flame, the label, seven bars and the
+/// StreakRibbon: the tabs' card — the flame, the label, seven bars and the
 /// ratio. Compact width: two rows (flame and label; bars and ratio), as Android's narrow branch;
 /// regular: one row. One accessibility element: the label (and its suffix), valued with the ratio.
 struct StreakRibbon: View {
@@ -39,7 +36,6 @@ struct StreakRibbon: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicType
 
-    static let radius: CGFloat = 10
     static let spacing: CGFloat = 12
 
     var body: some View {
@@ -67,8 +63,7 @@ struct StreakRibbon: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(palette.bg2), in: RoundedRectangle(cornerRadius: Self.radius))
-        .overlay(RoundedRectangle(cornerRadius: Self.radius).strokeBorder(Color(palette.edge), lineWidth: 1))
+        .chromeCard(palette)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: summary.streakLabel + (summary.streakSuffix ?? "")))
         .accessibilityValue(Text(verbatim: summary.ratio))
@@ -81,20 +76,20 @@ struct StreakRibbon: View {
             .frame(width: 30, height: 30)
             .overlay {
                 Image(systemName: "flame")
-                    .font(.system(size: 18))
-                    .foregroundStyle(Color(palette.accent))
+                    .chrome(.accentSymbol, palette, font: .system(size: 18))
+                    .environment(\.chromeGround, .selectedRow)
             }
     }
 
     private var label: some View {
         let streak = Text(verbatim: summary.streakLabel)
-            .font(ChromeFonts.serif(15, weight: .medium, dynamicType: dynamicType))
-            .foregroundStyle(Color(palette.ink))
+            .font(Font(ChromeRole.rowTitle.uiFont(dynamicType)))
         let suffix = Text(verbatim: summary.streakSuffix ?? "")
-            .font(ChromeFonts.serif(12, italic: true, dynamicType: dynamicType))
-            .foregroundStyle(Color(palette.ink3))
+            .font(Font(ChromeRole.hint.uiFont(dynamicType)))
+            .foregroundStyle(Color(ChromeRole.hint.color(palette)))
         // One Text, so the suffix wraps after the label as text (Android's Row would squeeze it).
         return Text("\(streak)\(suffix)")
+            .chrome(.rowTitle, palette, also: .hint)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -118,8 +113,7 @@ struct StreakRibbon: View {
 
     private var ratio: some View {
         Text(verbatim: summary.ratio)
-            .font(ChromeFonts.mono(11, weight: .medium, dynamicType: dynamicType))
-            .foregroundStyle(Color(palette.ink3))
+            .chrome(.eyebrow, palette)
             .fixedSize()
     }
 }

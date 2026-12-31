@@ -1,18 +1,17 @@
 appId: ${APP_ID}
-name: R-04 Release - catalog search, download and open
+name: R-04 Release - Standard Ebooks search, books through the browser
 tags: [release, tablet, network, R-04]
-# No `# books:` header: the book comes from the live catalog.
+# No `# books:` header: the flow only reads the live catalog's list.
 ---
 # Covers, on the release build: CAT-005.
-# R-04 — Release smoke: the catalog searches, downloads an EPUB, adds it to the library and opens
-# it — in the signed, R8-minified build (OkHttp/Jsoup catalog clients, the EPUB download, parse,
-# AddBookToLibraryUseCase).
-# Source: Standard Ebooks, not the default "Open Library" pill (the Gutenberg OPDS feed): this
-# machine has had HTTP 503 from gutenberg.org since 2026-11-19, and a step that can fail only on
-# an outside 503 would prove nothing about the build. The "Open Library" list the Catalog opens on
-# is therefore not asserted. Search "Walden": Standard Ebooks ranks "Poetry" (Ring Lardner) above
-# it, so the row is tapped by its unique author text, which is part of the row's clickable Read
-# area (J-LIB-02 step 6, Take 7/8).
+# R-04 — Release smoke: the Standard Ebooks search works in the signed, R8-minified build (OkHttp +
+# the Jsoup listing parser), and its books are offered through the browser: the line above the list
+# and "Get in browser". The app never downloads a Standard Ebooks file, and the button is not tapped:
+# the browser is another app, on a live site that answers with a human check (by hand:
+# docs/e2e/manual_checklist.md M-02 step 7). The EPUB download, the parse and
+# AddBookToLibraryUseCase in this build are R-07's.
+# Search "Walden": Standard Ebooks ranks "Poetry" (Ring Lardner) above it, so the row is found by
+# its unique author text (J-LIB-02 step 6).
 # A FAIL caused by standardebooks.org being unreachable is void, not a build failure. Step 0 asks
 # the site from the host first; if it does not answer 200 the flow fails THERE, with the failing
 # step "… VOID - standardebooks.org did not answer 200 …" in summary/junit, before the app is
@@ -47,31 +46,11 @@ tags: [release, tablet, network, R-04]
     visible: ".*Henry David Thoreau.*"
     timeout: 60000
 - assertVisible: "Walden"
+- assertVisible: "Get in browser"
+- assertNotVisible: "Read"
+- assertVisible: "Download the EPUB in the browser, then add it with Open book."
 - takeScreenshot: R-04-step1-results
 
-# 2. Read -> the book downloads, opens in the reader (the Catalog is gone), titled "Walden".
-- runFlow: ../../subflows/dismiss_stylus_popup.yaml
-- tapOn:
-    text: ".*Henry David Thoreau.*"
-- extendedWaitUntil:
-    notVisible: "Standard Ebooks"
-    timeout: 150000
-- runFlow: ../../subflows/dismiss_portrait_hint.yaml
-- retry:
-    maxRetries: 2
-    commands:
-      - runFlow: ../../subflows/show_bars.yaml
-      - assertVisible: ".*Walden.*"
-- extendedWaitUntil:
-    visible:
-      id: "original_\\d+_\\d+"
-    timeout: 30000
-- takeScreenshot: R-04-step2-reader
-
-# 3. Back -> Library -> Walden is the one book.
-- runFlow: ../../subflows/leave_reader_from_catalog.yaml
-- assertVisible: "Walden"
-- scrollUntilVisible:
-    element: "· 1 VOLUME"
-    direction: DOWN
-    timeout: 10000
+# 2. Library -> still empty: nothing was downloaded.
+- tapOn: "Library"
+- assertVisible: "Your library is empty"

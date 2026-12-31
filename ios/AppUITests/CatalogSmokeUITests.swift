@@ -67,11 +67,24 @@ final class CatalogSmokeUITests: SmokeTestCase {
         let droodRow = row(app, titled: drood)
         XCTAssertTrue(droodRow.isThere(within: 30), "3: Edwin Drood is listed")
         XCTAssertEqual(droodRow.value as? String, "EN", "3: its languages line")
+        // Its books come through the browser. Under -debugCatalog no browser opens, so the tap ends in the
+        // message (nothing is asked of the site); the manifest has no such file either.
+        XCTAssertEqual(app.staticTexts["catalog_browser_hint"].label,
+                       "Download the EPUB in the browser, then open it in Mirrolit.", "3: how to get a book")
+        screenshot(app, "catalog-standard-ebooks")
+        droodRow.tap()
+        let noBrowser = app.descendants(matching: .any)["catalog_error_banner"]
+        XCTAssertTrue(noBrowser.isThere(within: 10), "3: the banner")
+        XCTAssertTrue(noBrowser.staticTexts["No browser is available to open this page."].exists, "3: no browser")
+        XCTAssertFalse(noBrowser.buttons["Retry"].exists, "3: no Retry")
+        noBrowser.buttons["Dismiss"].tap()
+        XCTAssertTrue(waitForAbsence(noBrowser, timeout: 5), "3: Dismiss removes the banner")
         clearSearch(app, "dickens")
         XCTAssertTrue(app.staticTexts["POPULAR"].isThere(within: 30), "3: the field is empty again")
 
         // 4. Back on Classics, "Read" downloads the book (tiny.epub) and opens it at its first text.
         pickSource(app, "Classics")
+        XCTAssertTrue(waitForAbsence(app.staticTexts["catalog_browser_hint"], timeout: 5), "4: no line about the browser")
         let prideButton = app.buttons[prideRow]
         XCTAssertTrue(prideButton.isThere(within: 30), "4: Pride and Prejudice is listed")
         prideButton.tap()

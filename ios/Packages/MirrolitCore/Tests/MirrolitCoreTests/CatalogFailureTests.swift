@@ -47,6 +47,12 @@ import Testing
             == "Couldn't reach the catalog. Check your connection and try again.")
     }
 
+    @Test func aWebPageInsteadOfTheBookHasItsOwnTextAndNoKind() {
+        #expect(CatalogMessages.text(for: CatalogNotABookError(), .download)
+            == "The catalog sent a web page instead of the book. Try again later.")
+        #expect(CatalogFailureKind.of(CatalogNotABookError()) == nil, "not an outage: no fallback")
+    }
+
     @Test func anHTTPStatusIsNamedWithTheAction() {
         #expect(CatalogMessages.text(for: CatalogHTTPError(status: 404), .search) == "Search failed: HTTP 404")
         #expect(CatalogMessages.text(for: CatalogHTTPError(status: 404), .download) == "Download failed: HTTP 404")

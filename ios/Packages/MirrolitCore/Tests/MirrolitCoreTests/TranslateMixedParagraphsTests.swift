@@ -80,6 +80,16 @@ import Testing
         #expect(repo.calls.isEmpty)
     }
 
+    @Test("a paragraph whose pair System turns out not to translate is shown as it is; the book goes on")
+    func systemPairUnsupportedKept() async {
+        let repo = ScriptedTranslationRepository(
+            failOn: [para("de")], error: { _ in SystemTranslationUnavailableError(.pairUnsupported(.german, .russian)) })
+        let out = await partials(repo, .system, ["en", "de", "en"])
+
+        #expect(out.map(\.note) == [nil, .original("de"), nil])
+        #expect(out.map(\.text)[1] == para("de"))
+    }
+
     @Test("an online engine translates another language without asking about models")
     func onlineOtherLanguage() async {
         let repo = ScriptedTranslationRepository(ready: { _ in false })

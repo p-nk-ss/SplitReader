@@ -100,65 +100,75 @@ struct SettingsScreen: View {
         let content = SettingsContent(viewModel)
         NavigationStack {
             Form {
-                Section("Reading") {
+                section("Reading") {
                     AppearanceControls(appearance: appearance.value, place: .settings) { transform in
                         appearance.update(transform)
                     }
                     .padding(.vertical, 8)
                 }
-                Section(SettingsContent.targetSection) {
+                section(SettingsContent.targetSection) {
                     SettingsActionRow(
                         label: content.targetName, action: SettingsContent.change, rowID: "settings_target_row",
-                        actionID: "settings_target_change"
+                        actionID: "settings_target_change", palette: palette
                     ) { showLanguageGrid = true }
                 }
                 Section {
                     SettingsActionRow(
                         label: content.translatorName, action: SettingsContent.change, rowID: "settings_translator_row",
-                        actionID: "settings_translator_change", enabled: viewModel.config != nil
+                        actionID: "settings_translator_change", enabled: viewModel.config != nil,
+                        palette: palette
                     ) { showTranslatorPicker = true }
                 } header: {
-                    Text(SettingsContent.translationSection)
+                    ChromeSectionHeader(title: SettingsContent.translationSection, palette: palette)
                 } footer: {
-                    Text(SettingsContent.translationCaption)
+                    Text(SettingsContent.translationCaption).chrome(.hint, palette)
                 }
+                .chromeRow(palette)
                 packsSection(content)
                 Section {
                     SettingsActionRow(
                         label: content.cacheLabel, action: SettingsContent.clear, labelID: "settings_cache_count",
-                        actionID: "settings_cache_clear"
+                        actionID: "settings_cache_clear", palette: palette
                     ) { showClearCache = true }
                 } header: {
-                    Text(SettingsContent.storageSection)
+                    ChromeSectionHeader(title: SettingsContent.storageSection, palette: palette)
                 } footer: {
-                    Text(SettingsContent.storageCaption)
+                    Text(SettingsContent.storageCaption).chrome(.hint, palette)
                 }
-                ReadAloudSection(viewModel: viewModel)
-                Section(SettingsContent.aboutSection) {
-                    LabeledContent(SettingsContent.aboutTranslationLabel, value: SettingsContent.aboutTranslation)
+                .chromeRow(palette)
+                ReadAloudSection(viewModel: viewModel, palette: palette)
+                section(SettingsContent.aboutSection) {
+                    LabeledContent {
+                        Text(SettingsContent.aboutTranslation).chrome(.rowSubtitle, palette)
+                    } label: {
+                        Text(SettingsContent.aboutTranslationLabel).chrome(.rowTitle, palette)
+                    }
                 }
-                Section("Premium") {
+                section("Premium") {
                     Text(isPremium
                         ? "Premium active · unlimited library"
                         : "Free tier · up to \(AddBookToLibraryUseCase.FREE_BOOK_LIMIT) books")
-                        .foregroundStyle(.secondary)
+                        .chrome(.rowSubtitle, palette)
                 }
                 #if DEBUG
-                Section("Debug") {
+                section("Debug") {
                     Toggle(isOn: Binding(get: { isPremium }, set: { entitlement.setPremium($0) })) {
-                        Text("Premium (debug)")
-                        Text("Unlock unlimited library for testing. Debug builds only.")
+                        Text("Premium (debug)").chrome(.rowTitle, palette)
+                        Text("Unlock unlimited library for testing. Debug builds only.").chrome(.hint, palette)
                     }
                     .accessibilityIdentifier("settings_debug_premium_switch")
-                    NavigationLink("Bergamot probe") { BergamotProbeView(palette: appearance.palette) }
+                    NavigationLink { BergamotProbeView(palette: palette) } label: {
+                        Text("Bergamot probe").chrome(.rowTitle, palette)
+                    }
                 }
                 #endif
             }
-            .navigationTitle("Settings")
+            .chromeScreen(palette)
+            .chromeTitle("Settings", palette)
         }
         .overlay(alignment: .bottom) {
             if let text = viewModel.notice.text {
-                TransientNoticeView(text: text, palette: appearance.palette)
+                TransientNoticeView(text: text, palette: palette)
                     .padding(.bottom, 16)
             }
         }
@@ -167,10 +177,10 @@ struct SettingsScreen: View {
         }
         .task { await viewModel.appeared() }
         .sheet(isPresented: $showLanguageGrid) {
-            LanguageGridSheet(current: viewModel.target, palette: appearance.palette) { viewModel.setTarget($0) }
+            LanguageGridSheet(current: viewModel.target, palette: palette) { viewModel.setTarget($0) }
         }
         .sheet(isPresented: $showTranslatorPicker) {
-            SettingsTranslatorPicker(viewModel: viewModel, palette: appearance.palette)
+            SettingsTranslatorPicker(viewModel: viewModel, palette: palette)
         }
         .alert(SettingsContent.clearTitle, isPresented: $showClearCache) {
             Button(SettingsContent.clear, role: .destructive) {
@@ -182,29 +192,41 @@ struct SettingsScreen: View {
         }
     }
 
+    private var palette: ReaderPalette { appearance.palette }
+
+    private func section(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
+        Section {
+            rows()
+        } header: {
+            ChromeSectionHeader(title: title, palette: palette)
+        }
+        .chromeRow(palette)
+    }
+
     private func packsSection(_ content: SettingsContent) -> some View {
         Section {
             if content.packRows.isEmpty {
                 Text(SettingsContent.noPacks)
-                    .foregroundStyle(.secondary)
+                    .chrome(.hint, palette)
                     .accessibilityIdentifier("settings_packs_empty")
             } else {
                 ForEach(content.packRows) { row in
                     SettingsActionRow(
                         label: row.label, action: row.action, rowID: row.id, actionID: row.deleteID,
-                        enabled: !row.deleting
+                        enabled: !row.deleting, palette: palette
                     ) {
                         Task { await viewModel.deletePack(row.pair) }
                     }
                 }
             }
         } header: {
-            Text(SettingsContent.packsSection)
+            ChromeSectionHeader(title: SettingsContent.packsSection, palette: palette)
         } footer: {
             if let footer = content.packsFooter {
-                Text(footer).accessibilityIdentifier("settings_packs_footer")
+                Text(footer).chrome(.hint, palette).accessibilityIdentifier("settings_packs_footer")
             }
         }
+        .chromeRow(palette)
     }
 }
 
@@ -214,25 +236,30 @@ struct SettingsScreen: View {
 /// above the slider are hidden from it, the slider is labelled ("Speech rate") and valued ("×1.00").
 struct ReadAloudSection: View {
     let viewModel: SettingsViewModel
+    let palette: ReaderPalette
 
-    init(viewModel: SettingsViewModel) {
+    init(viewModel: SettingsViewModel, palette: ReaderPalette) {
         self.viewModel = viewModel
+        self.palette = palette
     }
 
     var body: some View {
-        Section(SettingsContent.readAloudSection) {
+        Section {
             SliderRow(
                 label: SettingsContent.speechRate, value: viewModel.ttsRate, range: ReadingDefaults.TTS_RATE_RANGE,
-                id: "settings_tts_rate"
+                id: "settings_tts_rate", palette: palette
             ) { viewModel.setTtsRate($0) }
             SliderRow(
                 label: SettingsContent.pitch, value: viewModel.ttsPitch, range: ReadingDefaults.TTS_PITCH_RANGE,
-                id: "settings_tts_pitch"
+                id: "settings_tts_pitch", palette: palette
             ) { viewModel.setTtsPitch($0) }
             Button(SettingsContent.testVoice) { viewModel.testVoice() }
-                .buttonStyle(.borderless)
+                .quietButton(palette)
                 .accessibilityIdentifier("settings_test_voice")
+        } header: {
+            ChromeSectionHeader(title: SettingsContent.readAloudSection, palette: palette)
         }
+        .chromeRow(palette)
     }
 
     private struct SliderRow: View {
@@ -240,6 +267,7 @@ struct ReadAloudSection: View {
         let value: Float
         let range: ClosedRange<Float>
         let id: String
+        let palette: ReaderPalette
         let onChange: (Float) -> Void
 
         var body: some View {
@@ -248,11 +276,9 @@ struct ReadAloudSection: View {
                 // Hidden from accessibility: the slider carries the label and the value, so VoiceOver
                 // reads the row once (the user's answer of 2026-12-23).
                 HStack {
-                    Text(label)
+                    Text(label).chrome(.rowTitle, palette)
                     Spacer()
-                    Text(valueText)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    Text(valueText).chrome(.eyebrow, palette)
                 }
                 .accessibilityHidden(true)
                 // The slider's label is its accessibility label (the visible one is the row's text).
@@ -276,6 +302,7 @@ struct SettingsActionRow: View {
     var labelID: String?
     let actionID: String
     var enabled = true
+    let palette: ReaderPalette
     let onTap: () -> Void
 
     var body: some View {
@@ -292,18 +319,21 @@ struct SettingsActionRow: View {
         }
         .accessibilityElement(children: .contain)
         .modifier(OptionalIdentifier(id: rowID))
+        // The button's 44 pt are most of the row's height.
+        .listRowInsets(.vertical, 4)
     }
 
     private var labelText: some View {
         Text(label)
+            .chrome(.rowTitle, palette)
             .fixedSize(horizontal: false, vertical: true)
             .modifier(OptionalIdentifier(id: labelID))
     }
 
     private var button: some View {
-        // Borderless: in a Form a default-style button would take taps on the whole row.
+        // A style of its own: in a Form a default-style button would take taps on the whole row.
         Button(action, action: onTap)
-            .buttonStyle(.borderless)
+            .quietButton(palette)
             .fixedSize(horizontal: false, vertical: true)
             .disabled(!enabled)
             .accessibilityIdentifier(actionID)

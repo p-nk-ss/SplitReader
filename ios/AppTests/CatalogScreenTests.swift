@@ -95,6 +95,7 @@ struct CatalogScreenTests {
 
     private static let prideRow = "catalog_read_GUTENBERG/1342"
     private static let carolRow = "catalog_read_GUTENBERG/46"
+    private static let emmaRow = "catalog_read_STANDARD_EBOOKS/jane-austen/emma"
     private static let banner = "catalog_error_banner"
 
     @Test("two books show both titles under POPULAR, and no banner")
@@ -114,6 +115,43 @@ struct CatalogScreenTests {
             #expect(tree.labels().contains("FREE PUBLIC-DOMAIN BOOKS"))
             #expect(tree.inside("catalog_source_picker").compactMap(\.label) == ["Classics", "Standard Ebooks"])
             #expect(tree.inside(Self.banner).isEmpty)
+        }
+    }
+
+    @Test("Standard Ebooks: the line above the list, and rows whose action is Get in browser, or Read for a book the library holds; Classics has neither")
+    func standardEbooks() async throws {
+        let harness = try CatalogHarness()
+        defer { harness.close() }
+        harness.catalog.listing = [Self.pride]
+        let hint = "Download the EPUB in the browser, then open it in Mirrolit."
+
+        try await withHostedScreen(harness) { tree in
+            await tree.settle { els in els.contains { $0.identifier == Self.prideRow } }
+            #expect(!tree.labels().contains(hint))
+            #expect(tree.element(Self.prideRow)?.node.accessibilityHint ?? "" == "")
+
+            harness.catalog.listing = [browserBook(), browserBook("jane-austen/persuasion", title: "Persuasion")]
+            harness.viewModel.onSourceSelected(.standardEbooks)
+            #expect(await tree.settle { els in els.contains { $0.identifier == Self.emmaRow } })
+            #expect(tree.element("catalog_browser_hint")?.label == hint)
+            #expect(tree.element(Self.emmaRow)?.label == "Emma, Jane Austen")
+            #expect(tree.element(Self.emmaRow)?.actions == ["Get in browser"])
+            #expect(tree.element(Self.emmaRow)?.node.accessibilityHint == "Get in browser")
+
+            harness.library.put("key-of-emma")
+            harness.downloads.remember("key-of-emma", for: browserBook())
+            #expect(await tree.settle { _ in tree.element(Self.emmaRow)?.actions == ["Read"] })
+            #expect(tree.element(Self.emmaRow)?.node.accessibilityHint ?? "" == "")
+            #expect(tree.element("catalog_read_STANDARD_EBOOKS/jane-austen/persuasion")?.actions == ["Get in browser"])
+
+            // The row itself opens the page.
+            let row = try #require(tree.element("catalog_read_STANDARD_EBOOKS/jane-austen/persuasion"))
+            _ = row.node.accessibilityActivate()
+            #expect(await tree.settle { _ in !harness.browser.pages.isEmpty })
+            #expect(harness.browser.pages == [browserBook("jane-austen/persuasion").pageUrl])
+
+            harness.viewModel.onSourceSelected(.gutenberg)
+            #expect(await tree.settle { _ in tree.element("catalog_browser_hint") == nil })
         }
     }
 

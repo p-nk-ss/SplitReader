@@ -113,7 +113,7 @@ struct ProminentButtonTests {
     }
 
     /// Every pixel of `view` rendered (`image`), as sRGB bytes, row by row; and the width.
-    private static func render<V: View>(_ view: V, dark: Bool) async throws -> ([Pixel], Int) {
+    static func render<V: View>(_ view: V, dark: Bool) async throws -> ([Pixel], Int) {
         let image = try await HostedImage.image(view, dark: dark)
         let cg = try #require(image.cgImage)
         let (w, h) = (cg.width, cg.height)

@@ -23,7 +23,7 @@ tags: [release, tablet, R-01]
 - assertVisible: "Tap “Open book” to add an EPUB, FB2 or MOBI."
 
 # 2. Every tab opens: Almanac, Words, Catalog (its source pills; the Gutenberg list itself needs
-#    the network and is R-04's business), Settings.
+#    the network and is R-07's business), Settings.
 - tapOn: "Almanac"
 - extendedWaitUntil:
     visible: "Open a book to start tracking your reading."

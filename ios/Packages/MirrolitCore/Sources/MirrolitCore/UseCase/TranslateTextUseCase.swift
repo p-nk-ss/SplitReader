@@ -181,6 +181,10 @@ public struct TranslateTextUseCase: Sendable {
                 if Task.isCancelled { return }
                 emit(.needsDownload(source: e.source, target: e.target, provider: served))
                 return
+            } catch let e as SystemTranslationUnavailableError where Self.endsSegment(e, sourceLanguage) {
+                if Task.isCancelled { return }
+                emit(Self.friendlyError(e, served))
+                return
             } catch {
                 if Self.isCancellation(error) { return }
                 if firstError == nil { firstError = error }
@@ -191,6 +195,16 @@ public struct TranslateTextUseCase: Sendable {
         // A segment cancelled during its last paragraph reports nothing.
         if Task.isCancelled { return }
         if let firstError { emit(Self.friendlyError(firstError, served)) }
+    }
+
+    /// The next paragraph would only wait as long, or be refused, again: the reader is told now. (A pair
+    /// of a paragraph in another language says nothing about the book's.)
+    private static func endsSegment(_ error: SystemTranslationUnavailableError, _ bookSource: Language) -> Bool {
+        switch error.reason {
+        case .timedOut: true
+        case let .pairUnsupported(source, _): source == bookSource
+        case .unavailable, .failed: false
+        }
     }
 
     /// The indices to translate: `start…end` (clamped) when `endIndex >= 0`, else `start` to the
@@ -233,11 +247,16 @@ public struct TranslateTextUseCase: Sendable {
             if !served.requiresNetwork, await !repository.isReady(language, target, served) {
                 return .partial(index: index, text: paragraph, note: .needsModel(language, served))
             }
-            return .partial(
-                index: index,
-                text: try await translateRepairing(paragraph, language, target, served, &repair, emit),
-                note: .translatedFrom(language)
-            )
+            do {
+                return .partial(
+                    index: index,
+                    text: try await translateRepairing(paragraph, language, target, served, &repair, emit),
+                    note: .translatedFrom(language)
+                )
+            } catch let e as SystemTranslationUnavailableError where e.isPersistent {
+                // Listed, but not a pair this device translates: shown as it is, like an unlisted one.
+                return .partial(index: index, text: paragraph, note: .original(language.code))
+            }
         }
     }
 
@@ -370,7 +389,7 @@ public struct TranslateTextUseCase: Sendable {
         case is OfflineEngineUnavailableError:
             text = "Offline HQ isn't available on this device."
         case let e as SystemTranslationUnavailableError:
-            text = e.description
+            return .error(message: e.description, persistent: e.isPersistent, short: e.short)
         case let e as TranslationHTTPError:
             if e.status == 429 {
                 // Quick Translate has no quota to exhaust: its 429 is the free endpoint asking for a

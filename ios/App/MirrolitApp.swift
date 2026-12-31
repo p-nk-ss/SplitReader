@@ -59,7 +59,7 @@ struct MirrolitApp: App {
             }
             : nil
         let container = try AppContainer.live(fetcher: launch.packFetcher(), translators: launch.translatorBackends(),
-            catalogTransport: launch.catalogTransport(), speech: speech,
+            catalogTransport: launch.catalogTransport(), openInBrowser: launch.openInBrowser(), speech: speech,
             sessionHeadStart: launch.sessionHeadStart ?? .zero)
         launch.applyTarget(to: container.preferences)
         launch.startImports(into: container.libraryViewModel)

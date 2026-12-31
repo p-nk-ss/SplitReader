@@ -266,7 +266,14 @@ final class ReaderViewModel {
         // Shown while the app is in the background (a first show, a show after `load()` opened the
         // closed translation, or a return that reopens it): the translation hears it now, as the
         // session tracker does below (spec D6, 2026-12-25), and the return at the next became-active.
-        if appActivity.phase == .background, let translation, !translation.isClosed { translation.backgrounded() }
+        // Inactive (Control Centre over the reader) likewise: System's languages are not asked about.
+        if let translation, !translation.isClosed {
+            switch appActivity.phase {
+            case .background: translation.backgrounded()
+            case .inactive: translation.resignedActive()
+            case .active: break
+            }
+        }
         // The tracker keeps these closures until `hidden`, so they hold the view model weakly.
         sessions?.bookShown(
             content.book, appActive: appActivity.phase != .background,
@@ -355,14 +362,16 @@ final class ReaderViewModel {
         await bookmarks?.follow()
     }
 
-    /// The app's activity. While shown: will-resign-active and did-enter-background flush; the
-    /// background also tells the translation, then ends the session; active tells the translation,
+    /// The app's activity. While shown: will-resign-active and did-enter-background flush and tell the
+    /// translation; the background then ends the session; active tells the translation,
     /// then starts the session.
     /// The background and termination reach the sessions whether shown or not.
     private func activityChanged(_ event: AppActivityEvent) {
         switch event {
         case .resignedActive:
-            if isShown { flushPlace() }
+            guard isShown else { return }
+            flushPlace()
+            translation?.resignedActive()
         case .enteredBackground:
             if isShown {
                 flushPlace()

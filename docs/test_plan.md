@@ -124,6 +124,39 @@ Mac. Открыть самую большую иллюстрированную �
 
 ---
 
+## Первый проход на устройстве: исправления
+
+### Автоматические проверки
+
+| Что | Где |
+|-----|-----|
+| «Open book» на iOS предлагает только книги: файлы с каждым расширением, в верхнем регистре, `.fb2.zip`; PDF, картинки, текст и музыка недоступны | `BookFileTypesTests` (схема Mirrolit), `ImportBookUseCaseTests` (MirrolitCore) |
+| Ожидание языков System (Apple), причина ошибки, видимый Retry | `TranslationBannerRuleTests` (MirrolitCore), `ReaderTranslationModelTests`, `TranslationBannersTests` (схема Mirrolit), `AppleTranslationBackendTests`, `SerialSessionQueueTests` (MirrolitData) |
+| Android: двойное нажатие «Get in browser» открывает одну страницу; веб-страницы, сохранённые версией 32 как книги, удаляются при запуске | `CatalogViewModelTest`, `CatalogBrowserBooksTest`, `AppPrivateBookFilesTest`, `SweepOrphanBookFilesUseCaseTest` |
+| Standard Ebooks через браузер; веб-страница вместо книги | iOS: `OpenCatalogBookUseCaseTests`, `CatalogParsingTests` (MirrolitCore), `CatalogViewModelTests`, `CatalogScreenTests`, `CatalogSmokeUITests`; Android: `./gradlew :app:testDebugUnitTest`, журнал `J-LIB-02` |
+
+Команды запуска iOS: `ios/README.md` («Commands»). К standardebooks.org тесты не обращаются.
+
+### Ручные проверки (реальные устройства)
+
+**1. «Open book» (iOS).** Положить в Files (на устройство, в iCloud Drive и, если есть, в стороннее хранилище:
+Google Drive, Dropbox) EPUB, FB2, MOBI, PRC, AZW, `.fb2.zip`, а также PDF, фото и текстовый файл. Ожидается: книги
+выбираются и открываются, остальное показано серым. Повторить с установленным другим приложением, которое
+открывает те же форматы (Kindle, читалка FB2): книги по-прежнему выбираются. Любой ZIP тоже выбирается:
+обычный (`photos.zip`) даёт «Unsupported format: photos.zip» и список форматов, а файл с именем `….fb2.zip`, в котором
+нет книги FB2 (или их несколько), «This archive doesn't contain a single FB2 book.».
+
+**2. System (Apple), ещё не загруженная пара языков (iOS).** В симуляторе не проверить. Выбрать System и новый язык,
+в листе iOS начать загрузку и закрыть лист. Ожидается: читалка говорит, что языки ещё не загружены, предлагает
+Download, а после загрузки перевод начинается сам. Отказ от загрузки даёт те же слова. При ошибке причина видна
+и в короткой плашке; подробности в Console.app: subsystem `io.mirrolit.app`, category `system-translation`.
+
+**3. Standard Ebooks (обе платформы).** «Get in browser» открывает страницу книги в браузере; скачанный EPUB
+добавляется в библиотеку (iOS: «Open in Mirrolit» или «Open book»; Android: «Open book»). Книга из этого источника,
+скачанная прежней версией, открывается кнопкой «Read», в том числе без сети.
+
+---
+
 ## E2E (Maestro)
 
 Чёрный ящик на эмуляторах: 458 кейсов каталога, 55 журналов, 29 автоматизированы (Maestro) плюс ручной

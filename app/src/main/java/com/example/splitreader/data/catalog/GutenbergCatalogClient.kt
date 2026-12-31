@@ -2,7 +2,7 @@ package com.example.splitreader.data.catalog
 
 import android.net.Uri
 import com.example.splitreader.di.GutenbergClient
-import com.example.splitreader.domain.catalog.CatalogSourceClient
+import com.example.splitreader.domain.catalog.CatalogDownloadClient
 import com.example.splitreader.domain.model.CatalogBook
 import com.example.splitreader.domain.model.CatalogPage
 import com.example.splitreader.domain.model.CatalogSource
@@ -27,7 +27,7 @@ class GutenbergCatalogClient @Inject constructor(
     private val api: GutenbergOpdsApi,
     @GutenbergClient private val httpClient: OkHttpClient,
     private val downloader: EpubDownloader,
-) : CatalogSourceClient {
+) : CatalogDownloadClient {
 
     override val source: CatalogSource = CatalogSource.GUTENBERG
 
@@ -69,7 +69,7 @@ class GutenbergCatalogClient @Inject constructor(
     }
 
     override suspend fun downloadEpub(book: CatalogBook): Uri =
-        downloader.download(book.epubUrl, httpClient, source, book.id)
+        downloader.download(requireNotNull(book.epubUrl), httpClient, source, book.id)
 
     override fun localUriFor(book: CatalogBook): Uri = downloader.localUri(source, book.id)
 }

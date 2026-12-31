@@ -423,6 +423,31 @@ struct AppContainerTests {
         }
     }
 
+    @Test("the container's Catalog opens a Standard Ebooks book in the injected browser, or from the library when its download is remembered there; the transport is asked for nothing", .timeLimit(.minutes(1)))
+    func catalogBrowserBookWired() async throws {
+        let transport = FakeCatalogTransport()
+        let browser = FakeBrowser()
+        let suites = SuiteStores()
+        try await withContainer(
+            plant: { _ in () }, suites: suites, catalogTransport: transport, browser: browser
+        ) { container, _ in
+            container.selectedTab.select(.catalog)
+            let viewModel = container.catalogViewModel
+            await viewModel.downloadAndOpen(browserBook())?.value
+            #expect(browser.pages == [browserBook().pageUrl])
+            #expect(viewModel.openedBook == nil)
+
+            // As an earlier version left it: the row, the file and the remembered key.
+            let key = try await imported("tiny.epub", container)
+            CatalogDownloadsStore(store: suites.store(CatalogDownloadsStore.suiteName)).remember(key, for: browserBook())
+            await eventually { viewModel.action(for: browserBook()) == .read }
+            await viewModel.downloadAndOpen(browserBook())?.value
+            #expect(viewModel.openedBook == key)
+            #expect(browser.pages.count == 1)
+            #expect(transport.requested.isEmpty, "\(transport.requested)")
+        }
+    }
+
     @Test("the catalog's covers go through the injected transport, one cache for the app's life", .timeLimit(.minutes(1)))
     func catalogCoversShareTheTransport() async throws {
         let transport = FakeCatalogTransport()
@@ -859,6 +884,7 @@ struct AppContainerTests {
         plant: (AppPaths) throws -> P, now: @escaping @Sendable () -> Date = { Date() },
         suites: SuiteStores = SuiteStores(), translators: TranslatorBackends = AppContainerTests.fakeTranslators(),
         fetcher: (any PackFetcher)? = nil, catalogTransport: any CatalogTransport = FakeCatalogTransport(),
+        browser: FakeBrowser = FakeBrowser(),
         background: any BackgroundWork = ApplicationBackgroundWork(),
         speech: any SpeechSynthesizer = FakeSpeechSynthesizer(),
         makeSpeech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil, sessionHeadStart: Duration = .zero,
@@ -877,7 +903,7 @@ struct AppContainerTests {
         let container = try AppContainer(
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
             stores: { suites.store($0) }, translators: translators, now: now, fetcher: fetcher,
-            catalogTransport: catalogTransport, background: background, speech: makeSpeech ?? { _ in speech }, sessionHeadStart: sessionHeadStart,
+            catalogTransport: catalogTransport, openInBrowser: { await browser.open($0) }, background: background, speech: makeSpeech ?? { _ in speech }, sessionHeadStart: sessionHeadStart,
             appActivity: appActivity)
         try await body(container, planted)
     }

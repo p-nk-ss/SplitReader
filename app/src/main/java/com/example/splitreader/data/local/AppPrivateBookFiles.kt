@@ -3,10 +3,12 @@ package com.example.splitreader.data.local
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.example.splitreader.domain.model.CatalogSource
 import com.example.splitreader.domain.parser.util.StagedFiles
 import com.example.splitreader.domain.parser.util.stableId
 import com.example.splitreader.domain.repository.BookFiles
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -69,6 +71,26 @@ class AppPrivateBookFiles @Inject constructor(
             } catch (_: Exception) { /* best-effort */ }
         }
     }
+
+    override suspend fun sweepSavedWebPages(isStored: suspend (uri: String) -> Boolean): Unit =
+        withContext(Dispatchers.IO) {
+            val folder = File(context.filesDir, "catalog/${CatalogSource.STANDARD_EBOOKS.name.lowercase()}")
+            val children = try { folder.listFiles() } catch (_: Exception) { null } ?: return@withContext
+            for (f in children) {
+                try {
+                    if (!f.name.endsWith(".epub") || Files.isSymbolicLink(f.toPath()) || !f.isFile) continue
+                    val modified = f.lastModified()
+                    // 0: the time cannot be read, which is not "old".
+                    if (modified == 0L || System.currentTimeMillis() - modified <= StagedFiles.STALE_TEMP_MILLIS) continue
+                    if (f.startsLikeZip()) continue // throws when unreadable: the file stays
+                    // The downloader's own uri of the file, as the library stored it.
+                    if (isStored(Uri.fromFile(f).toString())) continue
+                    f.delete()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) { /* best-effort */ }
+            }
+        }
 
     /** The stableId a cover (`<id>.<ext>`) or picture (`<id>_<name>`) file name starts with, or null. */
     private fun bookIdOf(name: String, separator: Char): String? {

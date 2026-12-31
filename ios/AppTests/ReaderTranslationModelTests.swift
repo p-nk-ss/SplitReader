@@ -764,7 +764,7 @@ struct ReaderTranslationModelTests {
     }
 
     /// A reopen that waits at the book's language detection (`detector.hold`) until `gate` opens.
-    private static func heldReopen(
+    fileprivate static func heldReopen(
         _ model: ReaderTranslationModel, _ book: Book, detector: HeldDetector, gate: AsyncGate
     ) async -> Task<Void, Never> {
         detector.hold = gate
@@ -1828,26 +1828,308 @@ struct ReaderTranslatorTests {
         }
     }
 
-    @Test("the sheet done with the languages still missing: the banner stays and nothing is asked again")
-    func systemDownloadRefused() async throws {
+    private static let enDeWaiting = Banner.needsDownload(
+        message: "The English and German languages aren't downloaded yet. If iOS is downloading them, "
+            + "translation starts by itself when they are ready; if not, tap Download.", waiting: true)
+
+    /// System chosen, its en→de card shown, iOS's sheet closed with the languages still missing.
+    private static func waiting(_ rig: TranslationRig, _ clock: TestClock) async -> ReaderTranslationModel {
+        await rig.composition.settings.select(.system)
+        let model = await rig.opened(TranslationBooks.numbered(5), clock: clock)
+        model.visibleRange(at(0, 0), at(0, 4))
+        await eventually { model.banner == enDeNeedsDownload }
+        model.downloadSystemLanguages()
+        await model.systemDownloadFinished(.english, .german)
+        return model
+    }
+
+    @Test("the sheet done with the languages still missing: the banner says so, the system is asked every 5 s, and the book translates once they are here")
+    func systemDownloadGoesOn() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let clock = TestClock()
+            let model = await Self.waiting(rig, clock)
+            #expect(model.systemDownloadRequest == nil)
+            #expect(model.banner == Self.enDeWaiting)
+            let retries = model.engineRetries
+
+            for _ in 0..<3 {
+                await eventually { clock.sleeperCount == 1 }
+                let statuses = rig.system.statusCalls(.english, .german)
+                clock.advance(by: .milliseconds(4999))
+                #expect(clock.sleeperCount == 1, "asked before 5 s")
+                clock.advance(by: .milliseconds(1))
+                await eventually { rig.system.statusCalls(.english, .german) == statuses + 1 }
+            }
+            #expect(model.banner == Self.enDeWaiting)
+            #expect(model.engineRetries == retries, "the engine asked while the languages are missing")
+            #expect(model.systemDownloadRequest == nil, "a download without a tap")
+
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+            await eventually { clock.sleeperCount == 1 }
+            clock.advance(by: .seconds(5))
+            await eventually { Self.screen(model, "[SYSTEM] ") }
+            await eventually { model.banner == .none }
+            #expect(clock.sleeperCount == 0, "the wait outlived its pair")
+        }
+    }
+
+    @Test("no wait survives the close, a change of language or of translator", arguments: ["close", "target", "provider"])
+    func systemWaitEnds(change: String) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let clock = TestClock()
+            let model = await Self.waiting(rig, clock)
+            await eventually { clock.sleeperCount == 1 }
+            #expect(clock.sleeperCount == 1, "precondition: a wait")
+            let statuses = rig.system.statusCalls(.english, .german)
+
+            switch change {
+            case "close": model.close()
+            case "target": model.setTargetLanguage(.russian)
+            default:
+                await model.selectProvider(.quickTranslate)
+                await eventually { model.provider == .quickTranslate }
+            }
+
+            await eventually { clock.sleeperCount == 0 }
+            #expect(clock.sleeperCount == 0, "the wait goes on after: \(change)")
+            clock.advance(by: .seconds(60))
+            #expect(rig.system.statusCalls(.english, .german) == statuses)
+        }
+    }
+
+    @Test("the wait stops while the app is not active; the return asks at once")
+    func systemWaitPauses() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let clock = TestClock()
+            let model = await Self.waiting(rig, clock)
+            await eventually { clock.sleeperCount == 1 }
+            #expect(clock.sleeperCount == 1, "precondition: a wait")
+            let statuses = rig.system.statusCalls(.english, .german)
+
+            model.resignedActive()
+            await eventually { clock.sleeperCount == 0 }
+            #expect(clock.sleeperCount == 0)
+
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+            model.foregrounded()
+            await eventually { rig.system.statusCalls(.english, .german) > statuses }
+            await eventually { Self.screen(model, "[SYSTEM] ") }
+            #expect(Self.screen(model, "[SYSTEM] "), "the return waited for the interval")
+        }
+    }
+
+    @Test("Download again while waiting: nothing is asked under iOS's sheet; its close starts the wait again")
+    func systemWaitHoldsUnderTheSheet() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let clock = TestClock()
+            let model = await Self.waiting(rig, clock)
+            await eventually { clock.sleeperCount == 1 }
+            let statuses = rig.system.statusCalls(.english, .german)
+
+            model.downloadSystemLanguages()
+            #expect(model.systemDownloadRequest == SystemDownloadRequest(source: .english, target: .german))
+            await eventually { clock.sleeperCount == 0 }
+            #expect(clock.sleeperCount == 0, "a wait goes on under the sheet")
+            #expect(rig.system.statusCalls(.english, .german) == statuses)
+
+            await model.systemDownloadFinished(.english, .german)
+            await eventually { clock.sleeperCount == 1 }
+            #expect(clock.sleeperCount == 1)
+            #expect(model.banner == Self.enDeWaiting)
+        }
+    }
+
+    @Test("a sheet for a language left meanwhile starts no wait")
+    func systemSheetOfAnotherTarget() async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let clock = TestClock()
             await rig.composition.settings.select(.system)
-            let model = await rig.opened(TranslationBooks.numbered(5))
+            let model = await rig.opened(TranslationBooks.numbered(5), clock: clock)
             model.visibleRange(Self.at(0, 0), Self.at(0, 4))
             await eventually { model.banner == Self.enDeNeedsDownload }
             model.downloadSystemLanguages()
-            await settle(.milliseconds(100))
-            let retries = model.engineRetries
+            model.setTargetLanguage(.russian)
+
+            await model.systemDownloadFinished(.english, .german)
             let statuses = rig.system.statusCalls(.english, .german)
 
-            // Decided in the call: the status is asked inside it and the rule's answer is carried out
-            // before it returns; asking again goes through the engine, counted in `engineRetries`.
-            await model.systemDownloadFinished(.english, .german)
+            // The marker: a wait for the new pair asks about every pair waited for, in the order they came.
+            await model.systemDownloadFinished(.english, .russian)
+            await eventually { clock.sleeperCount == 1 }
+            let marker = rig.system.statusCalls(.english, .russian)
+            clock.advance(by: .seconds(5))
+            await eventually { rig.system.statusCalls(.english, .russian) > marker }
+            #expect(rig.system.statusCalls(.english, .russian) > marker)
+            #expect(rig.system.statusCalls(.english, .german) == statuses, "the pair left is waited for")
+        }
+    }
 
-            #expect(model.systemDownloadRequest == nil)
-            #expect(model.banner == Self.enDeNeedsDownload)
-            #expect(model.engineRetries == retries)
-            #expect(rig.system.statusCalls(.english, .german) == statuses + 1, "a loop of status checks")
+    /// Review I-1, 2026-12-31: a download approved before a look at the Library never started the
+    /// translation by itself.
+    @Test("closed while waiting (a tab switch), then opened again: nothing is asked in between; the banner still says waiting, and the book translates by itself")
+    func systemWaitOverATabSwitch() async throws {
+        let detector = HeldDetector()
+        try await withTranslationRig(detector: detector, preferences: Self.preferences()) { rig in
+            let clock = TestClock()
+            let book = TranslationBooks.numbered(5)
+            let model = await Self.waiting(rig, clock)
+            await eventually { clock.sleeperCount == 1 }
+            model.close()
+            await eventually { clock.sleeperCount == 0 }
+            #expect(clock.sleeperCount == 0)
+            let statuses = rig.system.statusCalls(.english, .german)
+            clock.advance(by: .seconds(60))
+
+            // A return left again before the book opened changes nothing.
+            let gate = AsyncGate()
+            defer { gate.open() }
+            let aborted = await ReaderTranslationModelTests.heldReopen(model, book, detector: detector, gate: gate)
+            model.close()
+            gate.open()
+            await aborted.value
+            detector.hold = nil
+            #expect(rig.system.statusCalls(.english, .german) == statuses, "asked while the reader is hidden")
+
+            await model.bookLoaded(book, at: .START)
+            await eventually { model.banner == Self.enDeWaiting }
+            #expect(model.banner == Self.enDeWaiting)
+            await eventually { clock.sleeperCount == 1 }
+            #expect(clock.sleeperCount == 1, "the wait did not go on")
+            #expect(model.systemDownloadRequest == nil, "a download without a tap")
+
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+            clock.advance(by: .seconds(5))
+            await eventually { Self.screen(model, "[SYSTEM] ") }
+            #expect(Self.screen(model, "[SYSTEM] "))
+        }
+    }
+
+    @Test("opened again with another target or translator: the pairs waited for are forgotten", arguments: ["target", "provider"])
+    func systemWaitForgottenByAChangeWhileClosed(change: String) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let clock = TestClock()
+            let model = await Self.waiting(rig, clock)
+            await eventually { clock.sleeperCount == 1 }
+            model.close()
+            let statuses = rig.system.statusCalls(.english, .german)
+            if change == "target" {
+                rig.preferences.setTargetLanguage(.russian)
+            } else {
+                await rig.composition.settings.select(.quickTranslate)
+            }
+
+            await model.bookLoaded(TranslationBooks.numbered(5), at: .START)
+            if change == "target" {
+                // The marker: a wait for the new pair asks about every pair waited for.
+                await model.systemDownloadFinished(.english, .russian)
+                await eventually { clock.sleeperCount == 1 }
+                let marker = rig.system.statusCalls(.english, .russian)
+                clock.advance(by: .seconds(5))
+                await eventually { rig.system.statusCalls(.english, .russian) > marker }
+                #expect(rig.system.statusCalls(.english, .russian) > marker)
+            } else {
+                // The marker: the book translated (a pair handed back is asked about at the open, before it).
+                await eventually { Self.screen(model, "[QUICK_TRANSLATE] ") }
+                #expect(Self.screen(model, "[QUICK_TRANSLATE] "))
+                #expect(clock.sleeperCount == 0)
+            }
+            #expect(rig.system.statusCalls(.english, .german) == statuses, "\(change)")
+        }
+    }
+
+    @Test("a sheet for a paragraph's language, asked for and closed while the model reopens: its wait goes on after the open")
+    func systemSheetWhileReopening() async throws {
+        let detector = HeldDetector(book: "en")
+        let tail = " — long enough to be told apart from a short reply or a name, by some margin."
+        let book = Book(
+            title: "T", author: "A",
+            chapters: [Chapter(index: 0, title: "C", paragraphs: ["An English paragraph" + tail, "ger_ Ein Brief" + tail])],
+            filePath: "book")
+        try await withTranslationRig(detector: detector, preferences: Self.preferences(.russian)) { rig in
+            let clock = TestClock()
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .russian)
+            let model = await rig.opened(book, clock: clock)
+            model.visibleRange(.START, Self.at(0, 1))
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+            model.close()
+            let gate = AsyncGate()
+            defer { gate.open() }
+            let reopen = await ReaderTranslationModelTests.heldReopen(model, book, detector: detector, gate: gate)
+            model.download(.german)
+            await model.systemDownloadFinished(.german, .russian)
+            #expect(model.snapshot.downloads[.german] == .waiting)
+            gate.open()
+            await reopen.value
+
+            await eventually { clock.sleeperCount == 1 }
+            #expect(clock.sleeperCount == 1, "nothing asks for the button that says it waits")
+            #expect(model.snapshot.downloads[.german] == .waiting)
+        }
+    }
+
+    @Test("iOS's sheet asked for while the model reopens: the pairs handed back are not asked about under it")
+    func systemSheetOpenAtTheReopen() async throws {
+        let detector = HeldDetector(book: "en")
+        let tail = " — long enough to be told apart from a short reply or a name, by some margin."
+        let book = Book(
+            title: "T", author: "A",
+            chapters: [Chapter(index: 0, title: "C", paragraphs: ["An English paragraph" + tail, "ger_ Ein Brief" + tail])],
+            filePath: "book")
+        try await withTranslationRig(detector: detector, preferences: Self.preferences(.russian)) { rig in
+            let clock = TestClock()
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .russian)
+            let model = await rig.opened(book, clock: clock)
+            model.visibleRange(.START, Self.at(0, 1))
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+            model.download(.german)
+            await model.systemDownloadFinished(.german, .russian)
+            model.close()
+            let gate = AsyncGate()
+            defer { gate.open() }
+            let reopen = await ReaderTranslationModelTests.heldReopen(model, book, detector: detector, gate: gate)
+            model.download(.german)
+            let statuses = rig.system.statusCalls(.german, .russian)
+            gate.open()
+            await reopen.value
+            #expect(model.snapshot.downloads[.german] == .waiting)
+            await eventually { model.snapshot.text(0, 0).hasPrefix("[SYSTEM] ") }
+            #expect(clock.sleeperCount == 0)
+            #expect(rig.system.statusCalls(.german, .russian) == statuses, "asked under the sheet")
+
+            await model.systemDownloadFinished(.german, .russian)
+            await eventually { clock.sleeperCount == 1 }
+            #expect(clock.sleeperCount == 1)
+        }
+    }
+
+    /// The user's device, 2026-12-31: Retry failed again within a few milliseconds and nothing moved.
+    @Test("a Retry that fails at once is seen: Translating… for 0.8 s, then the answer")
+    func retryIsSeen() async throws {
+        try await withTranslationRig { rig in
+            let clock = TestClock()
+            let model = rig.model(clock: clock)
+            let failure = TranslationState.error(message: "M", persistent: false, short: "S")
+            let shown = Banner.failed(message: "M", short: "S", persistent: false)
+            model.receive(TranslationUpdate(state: failure))
+            #expect(model.banner == shown)
+
+            model.retry()
+            model.receive(TranslationUpdate(state: failure))
+            #expect(model.banner == .translating(0))
+            await eventually { clock.sleeperCount == 1 }
+            clock.advance(by: .milliseconds(799))
+            #expect(clock.sleeperCount == 1)
+            clock.advance(by: .milliseconds(1))
+            await eventually { model.banner == shown }
+            #expect(model.banner == shown)
+
+            model.retry()
+            await eventually { clock.sleeperCount == 1 }
+            model.close()
+            await eventually { clock.sleeperCount == 0 }
+            #expect(clock.sleeperCount == 0, "the retry's timer outlived the close")
         }
     }
 
@@ -1870,11 +2152,50 @@ struct ReaderTranslatorTests {
             var writes: [Banner] = []
             model.onBannerChange = { _, new in writes.append(new) }
             model.retry()
-            // The relaunch ends in the System check's answer, written once (the engine then waits for
-            // a Retry again); anything else the retry showed would be written before it.
-            await eventually { !writes.isEmpty }
-            #expect(writes == [unsupported], "\(writes)")
+            // Seen to run ("Translating…", written once more by the relaunch when the model catches it),
+            // then the System check's answer.
+            await eventually { model.banner == unsupported }
+            #expect(writes.first == .translating(0) && writes.last == unsupported, "\(writes)")
+            #expect(writes.count { $0 == unsupported } == 1, "\(writes)")
             #expect(model.banner == unsupported)
+        }
+    }
+
+    /// The languages are here, but the system is silent (its first use after a start).
+    @Test("a system that does not answer took too long: no \"doesn't support\", no download; a Retry or its late answer translates the open book",
+          arguments: [true, false])
+    func systemSilent(retry: Bool) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let clock = TestClock()
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+            rig.system.silent = true
+            let model = await rig.opened(TranslationBooks.numbered(5), clock: clock)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            let tookTooLong = Banner.failed(
+                message: "System translation took too long to answer. Retry, or tap Switch translator.",
+                short: "System translation took too long", persistent: false)
+            await eventually { model.banner == tookTooLong }
+            model.downloadSystemLanguages()
+            #expect(model.systemDownloadRequest == nil, "a download offered for languages that are here")
+
+            // Still silent: asked again after 5 s, with nothing new to say.
+            await eventually { clock.sleeperCount == 1 }
+            let statuses = rig.system.statusCalls(.english, .german)
+            clock.advance(by: .seconds(5))
+            await eventually { rig.system.statusCalls(.english, .german) == statuses + 1 }
+            await eventually { clock.sleeperCount == 1 }
+            #expect(model.banner == tookTooLong)
+
+            rig.system.silent = false
+            if retry {
+                model.retry()
+                #expect(model.banner == .translating(0), "the Retry is not seen")
+            } else {
+                clock.advance(by: .seconds(5))
+            }
+            await eventually { Self.screen(model, "[SYSTEM] ") }
+            await eventually { model.banner == .none }
         }
     }
 
@@ -1940,7 +2261,8 @@ struct ReaderTranslatorTests {
             var writes: [(old: Banner, new: Banner)] = []
             model.onBannerChange = { writes.append(($0, $1)) }
 
-            model.retry()
+            model.fillChapter()  // no engine open: nothing
+            model.setTargetLanguage(.french)  // a reset: the next state counts though equal
             model.receive(TranslationUpdate(state: failure))  // the same answer again
             #expect(writes.map(\.new) == [shown] && writes.map(\.old) == [shown], "\(writes)")
 

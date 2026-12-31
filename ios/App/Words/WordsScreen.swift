@@ -1,8 +1,8 @@
 import MirrolitCore
 import SwiftUI
 
-/// The Words tab (WordsScreen.kt, WordsMasterPane.kt) in the system's look (the plan's "Differs from
-/// Android" 10): a split view, the list beside the word on regular width; on compact width the word
+/// The Words tab (WordsScreen.kt, WordsMasterPane.kt) with the system's components (the plan's "Differs
+/// from Android" 10) in the tabs' look (`ChromeRole`): a split view, the list beside the word on regular width; on compact width the word
 /// pushes over the list. The list column is Android's master pane: the count line, the language
 /// pills, the words by date, the search in the navigation bar. A row's trash icon is the swipe
 /// action "Delete" (also a VoiceOver action), which opens the same confirmation as the detail's.
@@ -36,7 +36,7 @@ struct WordsScreen: View {
         NavigationSplitView {
             list
                 .navigationSplitViewColumnWidth(ideal: 380)
-                .navigationTitle("Words")
+                .chromeTitle("Words", palette)
                 // Always shown, as Android's master pane: in a split view's compact column the
                 // automatic placement hides the field until the list is pulled down (iPhone
                 // simulator: no search field at rest, one under the title after a swipe down).
@@ -46,6 +46,9 @@ struct WordsScreen: View {
         } detail: {
             WordsDetailColumn(viewModel: viewModel, palette: palette) { noteWord = $0 }
         }
+        // Behind both columns: on the iPad the strip under the status bar belongs to neither.
+        .containerBackground(Color(palette.bg), for: .navigationSplitView)
+        .background(Color(palette.bg).ignoresSafeArea())
         .overlay(alignment: .bottom) {
             if let text = viewModel.notice.text {
                 TransientNoticeView(text: text, palette: palette)
@@ -77,11 +80,14 @@ struct WordsScreen: View {
 
     private var list: some View {
         List(selection: $viewModel.selectedID) {
-            Text(viewModel.countText)
-                .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink3))
-                .accessibilityIdentifier("words_count")
-            pills
+            VStack(alignment: .leading, spacing: 10) {
+                Text(viewModel.countText)
+                    .chrome(.eyebrow, palette)
+                    .accessibilityIdentifier("words_count")
+                pills
+            }
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 0))
+            .modifier(OnScreen())
             switch viewModel.content {
             case .noWords:
                 empty
@@ -95,14 +101,28 @@ struct WordsScreen: View {
                     Section {
                         ForEach(group.words, id: \.id) { word in
                             row(word)
+                                .chromeSelectableRow(
+                                    palette, selected: viewModel.selectedID == word.id,
+                                    isLast: word.id == group.words.last?.id)
                         }
                     } header: {
-                        Text(group.label.uppercased())
-                            .font(ChromeFonts.mono(11, weight: .medium, dynamicType: dynamicType))
+                        ChromeSectionHeader(title: group.label.uppercased(), palette: palette)
                             .accessibilityIdentifier("words_group_\(index)")
                     }
                 }
             }
+        }
+        // The same cards beside the word as over it: a sidebar's own style leaves them square.
+        .listStyle(.insetGrouped)
+        .chromeScreen(palette)
+    }
+
+    /// A row that is no card: it stands on the page.
+    private struct OnScreen: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
         }
     }
 
@@ -128,12 +148,7 @@ struct WordsScreen: View {
         _ label: String, identifier: String, selected: Bool, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Text(label)
-                .font(ChromeFonts.mono(11, weight: .medium, dynamicType: dynamicType))
-                .foregroundStyle(Color(selected ? palette.onAccent : palette.ink2))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(Color(selected ? palette.accent : palette.bg3), in: Capsule())
+            ChromeBadge(text: label, selected: selected, shape: .pill, palette: palette)
         }
         // Plain: a list row with several buttons would otherwise fire them all on a tap.
         .buttonStyle(.plain)
@@ -142,55 +157,31 @@ struct WordsScreen: View {
     }
 
     private var empty: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "note.text")
-                .font(.system(size: 40))
-                .foregroundStyle(Color(palette.ink4))
-                .accessibilityHidden(true)
-            Text(Self.emptyText)
-                .font(ChromeFonts.serif(16, italic: true, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink3))
-                .accessibilityIdentifier("words_empty")
-            Text(Self.emptyHint)
-                .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                // ink3, not Android's ink4: ink4 is never readable text (ReaderPalette).
-                .foregroundStyle(Color(palette.ink3))
-                .multilineTextAlignment(.center)
-                .accessibilityIdentifier("words_empty_hint")
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 32)
-        .listRowSeparator(.hidden)
+        ChromeEmptyState(
+            title: Self.emptyText, symbol: "note.text", hint: Self.emptyHint, titleID: "words_empty",
+            hintID: "words_empty_hint", palette: palette)
+        .modifier(OnScreen())
     }
 
     /// The empty state's text without its icon and hint: there are words, none of them shown.
     private var noMatch: some View {
-        Text(Self.noMatchText)
-            .font(ChromeFonts.serif(16, italic: true, dynamicType: dynamicType))
-            .foregroundStyle(Color(palette.ink3))
-            .accessibilityIdentifier("words_no_match")
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 32)
-            .listRowSeparator(.hidden)
+        ChromeEmptyState(title: Self.noMatchText, titleID: "words_no_match", palette: palette)
+            .modifier(OnScreen())
     }
 
     private func row(_ word: SavedWord) -> some View {
         let badge = SavedWordList.badge(word.sourceLang)
+        // One line each, whole at the accessibility sizes, where a line holds a word or two.
+        let lines = dynamicType.isAccessibilitySize ? nil : 1
         return VStack(alignment: .leading, spacing: 2) {
             Text(word.word)
-                .font(ChromeFonts.serif(16, weight: .medium, italic: true, dynamicType: dynamicType))
-                .lineLimit(1)
+                .chrome(.rowTitle, palette, italic: true)
+                .lineLimit(lines)
             HStack(spacing: 6) {
                 Text(word.translation)
-                    .font(ChromeFonts.serif(12, dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink2))
-                    .lineLimit(1)
-                Text(badge)
-                    .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink3))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color(palette.bg3), in: RoundedRectangle(cornerRadius: 4))
+                    .chrome(.rowSubtitle, palette)
+                    .lineLimit(lines)
+                ChromeBadge(text: badge, palette: palette)
             }
         }
         .tag(word.id)
@@ -224,16 +215,10 @@ struct WordsDetailColumn: View {
                 onPronounce: { viewModel.pronounce(word) },
                 onDelete: { viewModel.requestDelete(word) })
         } else {
-            VStack(spacing: 12) {
-                Image(systemName: "bookmark")
-                    .font(.system(size: 40))
-                    .foregroundStyle(Color(palette.ink4))
-                    .accessibilityHidden(true)
-                Text("Select a word")
-                    .font(.title3.italic())
-                    .foregroundStyle(Color(palette.ink3))
-                    .accessibilityIdentifier("words_select_prompt")
-            }
+            ChromeEmptyState(
+                title: "Select a word", symbol: "bookmark", titleID: "words_select_prompt", palette: palette)
+            .frame(maxHeight: .infinity)
+            .chromeScreen(palette)
         }
     }
 }

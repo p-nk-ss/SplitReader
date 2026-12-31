@@ -125,6 +125,7 @@ class DeleteBookUseCaseTest {
         val cancelOnForget = object : com.example.splitreader.domain.repository.BookFiles {
             override suspend fun deleteFor(bookUri: String) { log += "files $bookUri" }
             override suspend fun sweepOrphans(libraryUris: Collection<String>) = Unit
+            override suspend fun sweepSavedWebPages(isStored: suspend (uri: String) -> Boolean) = Unit
         }
         val prefs = FakeReadingPreferences()
         val useCase = DeleteBookUseCase(

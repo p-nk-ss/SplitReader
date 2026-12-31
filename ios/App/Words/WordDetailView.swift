@@ -3,11 +3,10 @@ import SwiftUI
 
 /// The saved word in the Words tab's detail column (WordsDetailPane.kt `WordDetail`), top to bottom:
 /// the source language chip, the word, the translation under its language, the context, the book,
-/// the actions and the note. In the system's look (the plan's "Differs from Android" 10) with the
-/// reader palette's neutrals, as the list column and Android's pane: ink / ink2 / ink3 text on `bg3`
-/// cards, the language chip `ReaderPalette.onAccent` on `accent` (`chipColors`: white on Paper and
-/// Sepia, `bg` on Night and AMOLED). The faces and the copy are Android's. `partOfSpeech` is never shown (no writer sets
-/// it).
+/// the actions and the note. With the system's components (the plan's "Differs from Android" 10), in the
+/// tabs' roles and card (`ChromeRole`), the language chip as a selected badge (white on Paper and
+/// Sepia, `bg` on Night and AMOLED). The copy is Android's. `partOfSpeech` is never shown (no writer
+/// sets it).
 struct WordDetailView: View {
     let word: SavedWord
     let palette: ReaderPalette
@@ -28,12 +27,6 @@ struct WordDetailView: View {
         self.onDelete = onDelete
     }
 
-    /// The language chip's text and fill: `onAccent` on the palette's `accent` (Android's `WordDetail`
-    /// puts `bg` there; white on the light palettes is the user's answer of 2026-12-19).
-    static func chipColors(_ palette: ReaderPalette) -> (text: UIColor, fill: UIColor) {
-        (palette.onAccent, palette.accent)
-    }
-
     /// "<bookTitle> · ch. <chapterIndex + 1>"
     static func bookLine(_ word: SavedWord) -> String {
         "\(word.bookTitle) · \(chapterText(word))"
@@ -41,11 +34,6 @@ struct WordDetailView: View {
 
     private static func chapterText(_ word: SavedWord) -> String {
         "ch. \(word.chapterIndex + 1)"
-    }
-
-    /// The context's font: its line height bounds the card (4 lines).
-    static func contextFont(dynamicType: DynamicTypeSize = .large) -> Font {
-        ChromeFonts.serif(14, italic: true, dynamicType: dynamicType)
     }
 
     static let contextLineLimit = 4
@@ -68,39 +56,33 @@ struct WordDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(24)
         }
+        .chromeScreen(palette)
     }
 
     private var hero: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(SavedWordList.badge(word.sourceLang))
-                .font(ChromeFonts.mono(11, weight: .medium, dynamicType: dynamicType))
-                .foregroundStyle(Color(Self.chipColors(palette).text))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color(Self.chipColors(palette).fill), in: RoundedRectangle(cornerRadius: 4))
+            ChromeBadge(text: SavedWordList.badge(word.sourceLang), selected: true, palette: palette)
                 .accessibilityIdentifier("word_detail_language")
             Spacer().frame(height: 8)
             Text(word.word)
-                .font(ChromeFonts.serif(64, weight: .semibold, italic: true, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink))
+                .chrome(
+                    .figure, palette,
+                    font: Font(ChromeRole.serifUIFont(64, weight: .semibold, italic: true, dynamicType: dynamicType)))
                 .lineLimit(3)
                 .minimumScaleFactor(0.5)
                 .accessibilityIdentifier("word_detail_word")
             Spacer().frame(height: 16)
             VStack(alignment: .leading, spacing: 4) {
                 Text(SavedWordList.badge(word.targetLang))
-                    .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                    .tracking(1)
-                    .foregroundStyle(Color(palette.ink3))
+                    .chrome(.eyebrow, palette)
                     .accessibilityIdentifier("word_detail_target_language")
                 Text(word.translation)
-                    .font(ChromeFonts.serif(20, weight: .medium, dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink))
+                    .chrome(.heading, palette)
                     .accessibilityIdentifier("word_detail_translation")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .background(Color(palette.bg3), in: RoundedRectangle(cornerRadius: 10))
+            .chromeCard(palette)
         }
     }
 
@@ -113,8 +95,7 @@ struct WordDetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 label("context")
                 Text("\"\(word.contextSnippet)\"")
-                    .font(Self.contextFont(dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink2))
+                    .chrome(.rowSubtitle, palette, italic: true)
                     .lineLimit(Self.contextLineLimit)
                     .accessibilityIdentifier("word_detail_context")
             }
@@ -122,8 +103,8 @@ struct WordDetailView: View {
             .padding(16)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .background(Color(palette.bg3))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(ChromeCard.shape)
+        .chromeCard(palette)
     }
 
     /// The book the word was saved from; no tap action (a book removed or deleted since keeps its
@@ -131,17 +112,14 @@ struct WordDetailView: View {
     private var book: some View {
         HStack(spacing: 8) {
             Image(systemName: "book")
-                .font(.system(size: 14))
-                .foregroundStyle(Color(palette.ink3))
+                .chrome(.symbol, palette, font: .system(size: 14))
             Text(word.bookTitle)
-                .foregroundStyle(Color(palette.ink3))
                 .lineLimit(1)
             // ink3, not Android's ink4: ink4 is never readable text here (ReaderPalette).
             Text("· \(Self.chapterText(word))")
-                .foregroundStyle(Color(palette.ink3))
                 .fixedSize()
         }
-        .font(ChromeFonts.mono(11, dynamicType: dynamicType))
+        .chrome(.eyebrow, palette)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.bookLine(word))
         .accessibilityIdentifier("word_detail_book")
@@ -165,13 +143,13 @@ struct WordDetailView: View {
                 Image(systemName: systemImage)
                     .font(.system(size: 18))
                 Text(title)
-                    .font(ChromeFonts.mono(11, dynamicType: dynamicType))
             }
-            .foregroundStyle(destructive ? Color.red : Color(palette.ink2))
+            .chrome(destructive ? .destructiveBadge : .badge, palette)
+            .environment(\.chromeGround, .chip)
             .frame(maxWidth: .infinity, minHeight: 44)
             .padding(.vertical, 12)
-            .background(Color(palette.bg3), in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .background(Color(palette.bg3), in: ChromeCard.shape)
+            .contentShape(ChromeCard.shape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -184,14 +162,13 @@ struct WordDetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 label("note")
                 Text(note)
-                    .font(ChromeFonts.serif(14, dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink))
+                    .chrome(.rowSubtitle, palette)
                     .multilineTextAlignment(.leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(palette.edge), lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .chromeCard(palette)
+            .contentShape(ChromeCard.shape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(note)
@@ -200,8 +177,6 @@ struct WordDetailView: View {
 
     private func label(_ text: String) -> some View {
         Text(text)
-            .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-            .tracking(1)
-            .foregroundStyle(Color(palette.ink3))
+            .chrome(.eyebrow, palette)
     }
 }

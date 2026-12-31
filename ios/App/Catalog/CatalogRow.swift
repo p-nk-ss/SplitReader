@@ -2,71 +2,76 @@ import MirrolitCore
 import SwiftUI
 
 /// One catalog book (`CatalogScreen.kt`'s `CatalogRow`): the cover, the title (two lines), the
-/// author (italic, one line), the languages and "Read" — a spinner while this book downloads. The
-/// whole row is the button; every row is disabled while any download runs.
+/// author (italic, one line), the languages and `action`'s button ("Read", or "Get in browser" for a
+/// book the app does not download) — a spinner while this book downloads. The whole row is the button; every row is disabled while any download runs.
 ///
-/// VoiceOver reads the row as one element, "<title>, <author>", whose action is "Read"; the
-/// languages line is its value, and "Downloading" is added while this book downloads (Android's
+/// VoiceOver reads the row as one element, "<title>, <author>", whose action is named as the
+/// button; "Get in browser" is its hint too, as it leaves the app. The languages line is its value, and "Downloading" is added while this book downloads (Android's
 /// spinner says nothing). The row is a container (`catalog_row_<listKey>`) around that one element
 /// (`catalog_read_<listKey>`): the identifier of a view inside a single element would not reach
 /// the accessibility tree.
 struct CatalogRow: View {
     let book: CatalogBook
     let isDownloading: Bool
+    let action: CatalogAction
     /// No download runs.
     let enabled: Bool
     let covers: CatalogCovers
-    let onRead: () -> Void
+    let palette: ReaderPalette
+    let onTap: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     var body: some View {
-        Button(action: onRead) {
-            HStack(spacing: 12) {
-                CatalogCoverThumb(url: book.coverUrl, covers: covers)
+        Button(action: onTap) {
+            // One under another at the accessibility sizes: side by side the title had a few letters a line.
+            let layout = dynamicType.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                CatalogCoverThumb(url: book.coverUrl, covers: covers, palette: palette)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(book.title)
-                        .font(.headline)
-                        .lineLimit(2)
+                        .chrome(.rowTitle, palette)
+                        .lineLimit(dynamicType.isAccessibilitySize ? nil : 3)
                     Text(book.author)
-                        .font(.subheadline.italic())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .chrome(.rowSubtitle, palette, italic: true)
+                        .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
                     if let languages = Self.languagesLine(book.languages) {
                         Text(languages)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                            .chrome(.eyebrow, palette)
                             .padding(.top, 2)
                     }
                 }
-                Spacer(minLength: 8)
-                readControl
+                .frame(maxWidth: .infinity, alignment: .leading)
+                control
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChromeRowButtonStyle())
         .disabled(!enabled)
         .accessibilityLabel("\(book.title), \(book.author)")
         .accessibilityValue(Self.accessibilityValue(languages: book.languages, isDownloading: isDownloading))
-        .accessibilityAction(named: "Read", onRead)
+        .accessibilityHint(action == .getInBrowser ? action.title : "")
+        .accessibilityAction(named: action.title, onTap)
         .accessibilityIdentifier("catalog_read_\(book.listKey)")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("catalog_row_\(book.listKey)")
     }
 
-    @ViewBuilder
-    private var readControl: some View {
-        ZStack {
-            // "Read" keeps its width under the spinner, so the row does not move.
-            Text("Read")
-                .font(.footnote.weight(.semibold))
-                .opacity(isDownloading ? 0 : 1)
-            if isDownloading {
-                ProgressView().controlSize(.small)
+    /// A quiet capsule, on one line (the title gives way) but for the accessibility sizes.
+    private var control: some View {
+        // The text keeps its width under the spinner, so the row does not move.
+        Text(action.title)
+            .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: !dynamicType.isAccessibilitySize, vertical: true)
+            .opacity(isDownloading ? 0 : 1)
+            .modifier(QuietCapsule(role: .quietButton, isActive: enabled || isDownloading, palette: palette))
+            .overlay {
+                if isDownloading {
+                    ProgressView().controlSize(.small).tint(Color(palette.ink))
+                }
             }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .foregroundStyle(enabled ? Color.accentColor : Color.secondary)
-        .background(Capsule().fill(Color.accentColor.opacity(enabled || isDownloading ? 0.15 : 0.06)))
     }
 
     /// The languages upper-cased and joined with " · " (Kotlin `joinToString(" · ") { it.uppercase() }`);
@@ -85,20 +90,21 @@ struct CatalogRow: View {
 private struct CatalogCoverThumb: View {
     let url: URL?
     let covers: CatalogCovers
+    let palette: ReaderPalette
 
     @State private var image: UIImage?
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 4).fill(Color(.tertiarySystemFill))
+            RoundedRectangle(cornerRadius: 4).fill(Color(palette.bg3))
             if let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
             } else {
                 Image(systemName: "book.closed")
-                    .font(.system(size: 18))
-                    .foregroundStyle(.secondary)
+                    .chrome(.symbol, palette, font: .system(size: 18))
+                    .environment(\.chromeGround, .chip)
             }
         }
         .frame(width: 44, height: 64)

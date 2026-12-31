@@ -3,7 +3,7 @@ import SwiftUI
 /// The note editor (WordsDetailPane.kt `NoteDialog`) as a sheet (the plan's "Differs from Android"
 /// 10): "Edit note", the note pre-filled, a placeholder while empty. Save hands the text as typed
 /// (no trim, no length limit) and dismisses; Cancel only dismisses. The reader palette's neutrals as
-/// Android's dialog: the text `ink` on a `bg3` field, the placeholder `ink3`, the cursor `accent`.
+/// Android's dialog: the text `ink` on a card, the placeholder `ink3`, the cursor `accent`.
 struct WordNoteSheet: View {
     let palette: ReaderPalette
     let onSave: (String) -> Void
@@ -24,16 +24,17 @@ struct WordNoteSheet: View {
         NavigationStack {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $text)
-                    .foregroundStyle(Color(palette.ink))
+                    .chrome(.input, palette)
                     .tint(Color(palette.accent))
                     .scrollContentBackground(.hidden)
-                    .background(Color(palette.bg3), in: RoundedRectangle(cornerRadius: 8))
+                    .chromeCard(palette)
                     .frame(minHeight: 120)
                     .accessibilityIdentifier("word_note_field")
                 if text.isEmpty {
                     // TextEditor's own text inset: 5 pt across, 8 pt down.
                     Text(Self.placeholder)
-                        .foregroundStyle(Color(palette.ink3))
+                        .chrome(.hint, palette)
+                        .environment(\.chromeGround, .card)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 8)
                         .allowsHitTesting(false)
@@ -41,21 +42,24 @@ struct WordNoteSheet: View {
                 }
             }
             .padding()
-            .navigationTitle(Self.title)
-            .navigationBarTitleDisplayMode(.inline)
+            .chromeScreen(palette)
+            .chromeSheetTitle(Self.title, palette)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button { dismiss() } label: { Text("Cancel").chromeToolbarLabel(palette) }
                         .accessibilityIdentifier("word_note_cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button {
                         onSave(text)
                         dismiss()
+                    } label: {
+                        Text("Save").chromeToolbarLabel(palette)
                     }
                     .accessibilityIdentifier("word_note_save")
                 }
             }
         }
+        .presentationBackground(Color(palette.bg))
     }
 }

@@ -13,13 +13,14 @@ interface CatalogRepository {
 
     /**
      * Downloads [book]'s EPUB into app-private storage and returns a `file://` [Uri] ready to
-     * hand to the parser. Idempotent: returns the existing file if already downloaded.
+     * hand to the parser. Idempotent: returns the existing file if already downloaded. Only for a
+     * book with an `epubUrl`: a book of a source without downloads is an error.
      */
     suspend fun downloadEpub(book: CatalogBook): Uri
 
     /**
-     * The `file://` [Uri] [downloadEpub] will use for [book] — computed from its deterministic id,
-     * without touching the network or the filesystem.
+     * The `file://` [Uri] a download of [book] uses, or an earlier version's used — computed from its
+     * deterministic id, without touching the network or the filesystem.
      */
     fun localUriFor(book: CatalogBook): Uri
 }

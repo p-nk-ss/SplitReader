@@ -107,12 +107,50 @@ public struct SystemLanguagesNotInstalledError: Error, Equatable, Sendable, Cust
     public var description: String { "System languages \(source.code)-\(target.code) are not downloaded" }
 }
 
-/// System translation cannot run here (any failure of Apple's translation other than languages not
-/// downloaded).
+/// A failure of Apple's translation other than languages not downloaded, with what the reader is told
+/// about it. Apple's own error goes to the log (`SystemTranslationLog`), not here.
 public struct SystemTranslationUnavailableError: Error, Equatable, Sendable, CustomStringConvertible {
-    public init() {}
+    public enum Reason: Equatable, Sendable {
+        /// This system has no translation for apps.
+        case unavailable
+        case pairUnsupported(Language, Language)
+        case timedOut
+        /// Anything else, with a short code the reader can report ("internalError", "Translation 16").
+        case failed(code: String)
+    }
 
-    public var description: String { "System translation isn't available on this device." }
+    public let reason: Reason
+
+    public init(_ reason: Reason = .unavailable) { self.reason = reason }
+
+    /// The card's text; it may name the card's buttons.
+    public var description: String {
+        switch reason {
+        case .unavailable: "\(short) on this device."
+        case .pairUnsupported: "\(short) on this device — tap Switch translator"
+        case .timedOut: "\(short) to answer. Retry, or tap Switch translator."
+        case .failed: "\(short). Retry, or tap Switch translator."
+        }
+    }
+
+    /// One line without the names of any button (the compact pill, the word bubble).
+    public var short: String {
+        switch reason {
+        case .unavailable:
+            "System translation isn't available"
+        case let .pairUnsupported(source, target):
+            "\(TranslationProvider.system.displayName) doesn't support \(source.code.uppercased())→\(target.code.uppercased())"
+        case .timedOut:
+            "System translation took too long"
+        case .failed(let code):
+            "System translation failed (\(code))"
+        }
+    }
+
+    /// The same request would only be refused again.
+    public var isPersistent: Bool {
+        if case .pairUnsupported = reason { true } else { false }
+    }
 }
 
 /// A non-2xx answer from an online engine: its status code and reason phrase (Android:

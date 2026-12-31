@@ -147,7 +147,7 @@ struct DebugSystemBackend: SystemTranslationBackend {
         switch await status(source, target) {
         case .installed: return DebugTranslationTransport.translated(.system, text)
         case .supported: throw SystemLanguagesNotInstalledError(source: source, target: target)
-        case .unsupported: throw SystemTranslationUnavailableError()
+        case .unsupported, .noAnswer: throw SystemTranslationUnavailableError()
         }
     }
 }

@@ -102,7 +102,7 @@ A failure on 1, 4 or 5 on the Play build but not on a debug build = R8 stripped 
 
 ### M-02. Gutenberg catalog on the release build (P0, L)
 
-Why: release smoke R-04 uses Standard Ebooks; the Gutenberg OPDS Retrofit/Jsoup path was void on the test machine
+Why: release smoke R-04 only lists Standard Ebooks (its books come through the browser); the Gutenberg OPDS Retrofit/Jsoup path was void on the test machine
 (HTTP 503). Build: Play or release build, real network (try both Wi-Fi and mobile data once). Device: phone.
 Cases: CAT-001..CAT-006, J-LIB-13 step 9.
 
@@ -114,7 +114,8 @@ Cases: CAT-001..CAT-006, J-LIB-13 step 9.
 | 4 | Back to Library | one new card; counts toward the free-tier limit (3 books, free) | ☐ | ☐ | |
 | 5 | Search for something with no result ("zzzzqqq") | friendly empty state, no crash | ☐ | ☐ | |
 | 6 | Aeroplane mode, search | clear "No connection" style message, no crash | ☐ | ☐ | |
-| 7 | Standard Ebooks tab, open any book | downloads and opens (control: R-04 equivalent by hand) | ☐ | ☐ | |
+| 7 | Standard Ebooks tab, "Get in browser" on any book; download the EPUB there; Library → Open book | the browser opens the book's page; the downloaded file opens in the reader and is in the Library (CAT-005) | ☐ | ☐ | |
+| 8 | Updated from version 32 or earlier with a Standard Ebooks book in the library: its row in the Catalog, aeroplane mode on after the search; then delete the book and come back | "Read", and it opens; after the delete "Get in browser" | ☐ | ☐ | |
 
 ### M-03. ML Kit model download on a real device (P1, C)
 

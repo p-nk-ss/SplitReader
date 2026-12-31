@@ -2,7 +2,7 @@ package com.example.splitreader.data.catalog
 
 import android.net.Uri
 import android.os.SystemClock
-import com.example.splitreader.domain.catalog.CatalogSourceClient
+import com.example.splitreader.domain.catalog.CatalogDownloadClient
 import com.example.splitreader.domain.catalog.CatalogUnavailableException
 import com.example.splitreader.domain.model.CatalogBook
 import com.example.splitreader.domain.model.CatalogPage
@@ -46,7 +46,7 @@ class GutenbergBreaker(private val now: () -> Long) {
 }
 
 /**
- * The Gutenberg tab's [CatalogSourceClient] (bound in `di/CatalogModule`): gutenberg.org
+ * The Gutenberg tab's [CatalogDownloadClient] (bound in `di/CatalogModule`): gutenberg.org
  * ([primary], OPDS) first; Gutendex + the gutenberg.pglaf.org mirror ([fallback]) when it is down.
  *
  * Failures come in three kinds ([Failure]); anything else (a 4xx, a mirror 404, a feed or JSON that
@@ -67,7 +67,7 @@ class FailoverGutenbergClient @Inject constructor(
     private val primary: GutenbergCatalogClient,
     private val fallback: GutendexCatalogClient,
     private val breaker: GutenbergBreaker,
-) : CatalogSourceClient {
+) : CatalogDownloadClient {
 
     override val source: CatalogSource = CatalogSource.GUTENBERG
 

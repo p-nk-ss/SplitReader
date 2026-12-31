@@ -4,7 +4,8 @@ import SwiftSoup
 /// Standard Ebooks' public listing HTML (`/ebooks?query=…`; its OPDS feed is for patrons only),
 /// as Kotlin `StandardEbooksCatalogClient.parseListing`, except that an item is matched by one
 /// `typeof` token (see `bookItems`). Each `<li typeof="schema:Book">` gives an
-/// `author/title` slug; the EPUB and the default cover are built from it.
+/// `author/title` slug; the book's page and the default cover are built from it. The app never asks
+/// for the EPUB: the site answers a download with a human check, so the reader gets it in the browser.
 public enum StandardEbooksListing {
     private static let host = "https://standardebooks.org"
 
@@ -24,7 +25,23 @@ public enum StandardEbooksListing {
             : catalogURL("\(host)/ebooks", [URLQueryItem(name: "query", value: query)])
     }
 
-    /// The listing's books in page order; an item without a slug or a title is skipped. Throws
+    /// The book's own page, `https://standardebooks.org/ebooks/<slug>`. The slug comes from a web page, so
+    /// it is taken only as two or more plain segments (ASCII letters, digits, "-", "_", as every real
+    /// one); anything else (another host, "..", a query, an escape) is nil.
+    public static func pageURL(slug: String) -> URL? {
+        let segments = slug.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.count >= 2, segments.allSatisfy({ !$0.isEmpty && $0.allSatisfy(isPlain) }) else { return nil }
+        return URL(string: "\(host)/ebooks/\(slug)")
+    }
+
+    private static func isPlain(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar {
+        case "a"..."z", "A"..."Z", "0"..."9", "-", "_": true
+        default: false
+        }
+    }
+
+    /// The listing's books in page order; an item without a usable slug or a title is skipped. Throws
     /// `CatalogAnswerError` when the text has no `<html` root at all, and when a page has no book
     /// items and no results markup (`typeof="schema:SearchResultsPage"`, which a real search with
     /// no results carries): a Wi-Fi portal's login page or a redesigned site is a failed search,
@@ -49,22 +66,18 @@ public enum StandardEbooksListing {
             ? ((try? li.select("p a[property=schema:url]").first()?.attr("href")) ?? "")
             : about
         let slug = raw.removingScalarPrefix(host).removingScalarPrefix("/ebooks/").kotlinTrim(["/"])
-        guard !slug.kotlinIsBlank, slug.unicodeScalars.contains("/") else { return nil }
+        guard let page = pageURL(slug: slug) else { return nil }
         // The first schema:name in the item is the title; the author's sits in p.author.
         guard let title = try? li.select("[property=schema:name]").first()?.text(), !title.kotlinIsBlank
         else { return nil }
         let authorText = (try? li.select("p.author [property=schema:name]").first()?.text()) ?? ""
         let author = authorText.kotlinIsBlank ? "Unknown author" : authorText
         let thumbnail = (try? li.select("img[property=schema:image]").first()?.absUrl("src")) ?? ""
-        let fileName = String(String.UnicodeScalarView(slug.unicodeScalars.map { $0 == "/" ? "_" : $0 }))
-        // Without ?source=download the URL serves a "Your Download Has Started!" HTML page.
-        guard let epub = URL(string: "\(host)/ebooks/\(slug)/downloads/\(fileName).epub?source=download")
-        else { return nil }
         let cover = (thumbnail.kotlinIsBlank ? nil : URL(string: thumbnail))
             ?? URL(string: "\(host)/ebooks/\(slug)/downloads/cover.jpg")
         return CatalogBook(
             source: .standardEbooks, id: slug, title: title, author: author,
-            languages: ["en"], coverUrl: cover, epubUrl: epub
+            languages: ["en"], coverUrl: cover, pageUrl: page
         )
     }
 }

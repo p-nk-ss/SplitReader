@@ -82,6 +82,7 @@ struct BookCover: View {
 /// read twice.
 struct BookCoverCard: View {
     let book: BookItem
+    let palette: ReaderPalette
 
     /// What VoiceOver reads for the card: the title, the author, the progress when it is shown, and
     /// the finished badge.
@@ -100,34 +101,32 @@ struct BookCoverCard: View {
                 .accessibilityHidden(true)
                 .overlay(alignment: .bottom) {
                     if book.progress > 0 && !book.isFinished {
-                        ProgressRule(progress: book.progress)
+                        ProgressRule(progress: book.progress, palette: palette)
                             .frame(height: 3)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
                     if book.isFinished {
                         Text("✓")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white)
+                            // A mark in a fixed circle on the cover: its size does not follow the text's.
+                            .chrome(.selectedBadge, palette, font: .system(size: 11, weight: .semibold))
+                            .environment(\.chromeGround, .finished)
                             .frame(width: 22, height: 22)
-                            .background(Circle().fill(Color.green))
+                            .background(Circle().fill(Color(ChromeRole.Ground.finished.color(palette))))
                             .padding(4)
                             .accessibilityLabel("Finished")
                     }
                 }
                 .padding(.bottom, 4)
             Text(book.title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
+                .chrome(.rowTitle, palette)
                 .lineLimit(2)
             Text("by \(book.author)")
-                .font(.caption.italic())
-                .foregroundStyle(.secondary)
+                .chrome(.rowSubtitle, palette, italic: true)
                 .lineLimit(1)
             if book.progress > 0 {
                 Text("\(percent(book.progress))% · CH \(book.lastChapterIndex + 1)/\(book.chapterCount)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
+                    .chrome(.eyebrow, palette)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -140,12 +139,13 @@ struct BookCoverCard: View {
 /// A thin progress bar: the filled share on a muted track.
 struct ProgressRule: View {
     let progress: Float
+    let palette: ReaderPalette
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Rectangle().fill(Color(.systemBackground).opacity(0.7))
-                Rectangle().fill(Color.accentColor)
+                Rectangle().fill(Color(palette.bg).opacity(0.7))
+                Rectangle().fill(Color(palette.accent))
                     .frame(width: geo.size.width * CGFloat(min(max(progress, 0), 1)))
             }
         }
