@@ -433,12 +433,14 @@ the app asks for only on a tap, and tells the app nothing about the download aft
 has closed and the pair is still missing, the banner says the languages aren't downloaded yet (words
 true both for a download that goes on and for a refusal) and offers Download again; the app asks for
 the pair's status every 5 s, only while the reader is shown, the app is active and no sheet is open,
-and the translation starts once the pair is installed. A paragraph in another language says the same on
+and the translation starts once the pair is installed. A look at another tab stops the questions; on
+the return, with the same languages and translator, they go on at once. A paragraph in another language says the same on
 its own button. A Retry shows "Translating…" for at least 0.8 s, so a failure that comes back at once
 is seen as a new answer. System's failures name their reason: languages not downloaded, a pair the
 device does not support, no answer in time, or a short code. Each failure also writes one line to the
 unified log (subsystem `io.mirrolit.app`, category `system-translation`): Apple's error (type, case,
-domain and code), the pair, its status at that moment and how long the call took, never book text. To
+domain and code), the pair, its status at that moment and the time since the paragraph was asked for (the
+wait for the paragraphs before it included; `case=timedOut` is the app's own limit), never book text. To
 read it from a device: Console.app, choose the device, Start streaming, filter by the subsystem.
 
 **The text does not move.** A translation that arrives makes its row taller, but the paragraph at the
