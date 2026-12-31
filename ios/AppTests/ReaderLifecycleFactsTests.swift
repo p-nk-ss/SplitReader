@@ -6,12 +6,12 @@ import UIKit
 @testable import Mirrolit
 
 #if DEBUG
-/// Facts about how the open reader is left, pinned before its lifecycle moves into
-/// `ReaderViewModel` (Task 0 of the reader-module plan): the reader in a tab's navigation stack,
-/// the tab switched under it with nothing else done. The app itself closes the reader for good when its
-/// tab is left (`SelectedTab`, since 2026-12-29), so its tab change is not this one: these are SwiftUI's
-/// facts and the module's answer to them. F4 (another
-/// item reuses the pushed `ReaderScreen`) is pinned by `ReaderScreenTests.uriChangeOpensOtherBook`.
+/// A reader is shown once: what SwiftUI does to a pushed reader, and the screen's answer when it shows
+/// one again. The reader stands in a tab's navigation stack and the tab is switched under it with
+/// nothing else done. The app never does that (`SelectedTab` closes the reader and pops it), and no other
+/// path is known that shows a pushed reader again; should one exist, the screen makes a new reader and
+/// loads the book, never shows the ended one. Another item in the pushed `ReaderScreen` is pinned by
+/// `ReaderScreenTests.uriChangeOpensOtherBook`.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ReaderLifecycleFactsTests {
@@ -45,8 +45,9 @@ struct ReaderLifecycleFactsTests {
         }
     }
 
+    /// The view models the screen made, in order.
     final class Made {
-        var viewModel: ReaderViewModel?
+        var all: [ReaderViewModel] = []
     }
 
     private static func controller(in view: UIViewController) -> ReaderListController? {
@@ -61,200 +62,169 @@ struct ReaderLifecycleFactsTests {
         return nil
     }
 
-    private static let paragraphs = 150
-    private static let far = 120
+    /// About three screens and more below the start.
+    private static let scroll: CGFloat = 4_000
 
     private static func book() -> Book {
         Book(
             title: "book-a", author: "A",
-            chapters: [Chapter(index: 0, title: "One", paragraphs: (0..<paragraphs).map { "p\($0) run fast now" })],
+            chapters: [Chapter(index: 0, title: "One", paragraphs: (0..<150).map { "p\($0) run fast now" })],
             filePath: "book-a")
     }
 
-    /// The reader for `book()` (DeepL through the rig's transport) in `TabsHost` while `body` runs.
+    /// A reader for `book()` (DeepL through a rig's transport) in `TabsHost`, pushed, while `body` runs.
+    /// Every parse gives the next of `results`, after `gate` when there is one.
     private static func hosted(
-        rig: TranslationRig, files: ReaderTestFiles, synthesizer: FakeSpeechSynthesizer, made: Made, tabs: Tabs,
-        _ body: (UIViewController, HostedTree) async throws -> Void
+        results: [Result<Book, FakeFailure>] = [.success(book())], gate: Gate? = nil,
+        _ body: @MainActor (UIViewController, HostedTree, Tabs, Made, FakeReadingPreferences) async throws -> Void
     ) async throws {
-        let books = files.root.appendingPathComponent("books", isDirectory: true)
-        try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
-        try Data("a book".utf8).write(to: books.appendingPathComponent("book-a.epub"))
-        let parse = ParseBookUseCase(
-            parsers: [ScriptedBookParser([.success(book())])],
-            environment: ParserEnvironment(
-                filesDir: files.root.appendingPathComponent("files", isDirectory: true),
-                cacheDir: files.root.appendingPathComponent("cache", isDirectory: true)),
-            crashReporter: .none)
-        let bookFiles = FakeBookFiles(root: files.root)
-        let preferences = rig.preferences
-        let live = rig.live
-        let host = UIHostingController(rootView: TabsHost(tabs: tabs, live: live) { [weak rig] uri in
-            let model = ReaderViewModel(
-                uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
-                pictureSizes: PictureSizes(), makeTranslation: rig.map { rig in { rig.model($0, activity: $1) } },
-                makeSpeech: { ReaderSpeech(synthesizer: synthesizer, notice: TransientNotice(clock: TestClock(), announce: { _ in })) },
-                appActivity: FakeAppActivity())
-            made.viewModel = model
-            return model
-        })
-        try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in try await body(host, tree) }
-        made.viewModel = nil
-    }
-
-    /// F1, and its control: the tab switched away from the reader and back, then a scroll to a
-    /// paragraph never translated before. `switchTabs: false` is the same scroll without the switch.
-    private func leaveByTabAndReturn(switchTabs: Bool) async throws -> Outcome {
         let preferences = FakeReadingPreferences()
         preferences.setTargetLanguage(.german)
-        var outcome = Outcome()
         try await withTranslationRig(preferences: preferences) { rig in
             await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
             let files = try ReaderTestFiles()
             defer { files.close() }
-            let synthesizer = FakeSpeechSynthesizer()
-            let made = Made()
+            let books = files.root.appendingPathComponent("books", isDirectory: true)
+            try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+            try Data("a book".utf8).write(to: books.appendingPathComponent("book-a.epub"))
+            let parse = ParseBookUseCase(
+                parsers: [ScriptedBookParser(results, gate: gate)],
+                environment: ParserEnvironment(
+                    filesDir: files.root.appendingPathComponent("files", isDirectory: true),
+                    cacheDir: files.root.appendingPathComponent("cache", isDirectory: true)),
+                crashReporter: .none)
+            let bookFiles = FakeBookFiles(root: files.root)
+            let live = rig.live
             let tabs = Tabs()
-            try await Self.hosted(rig: rig, files: files, synthesizer: synthesizer, made: made, tabs: tabs) { host, tree in
+            let made = Made()
+            let host = UIHostingController(rootView: TabsHost(tabs: tabs, live: live) { [weak rig] uri in
+                let model = ReaderViewModel(
+                    uri: uri, files: bookFiles, parse: parse, preferences: preferences, appearance: live,
+                    pictureSizes: PictureSizes(), makeTranslation: rig.map { rig in { rig.model($0, activity: $1) } },
+                    appActivity: FakeAppActivity())
+                made.all.append(model)
+                return model
+            })
+            try await HostedTree.host(host, size: ReaderListHarness.phone) { tree in
                 tabs.opened = "book-a"
-                await tree.settle { _ in Self.controller(in: host) != nil && made.viewModel?.translation?.snapshot.text(0, 0) != "" }
-                let viewModel = try #require(made.viewModel)
-                let translation = try #require(viewModel.translation)
-                let list = try #require(Self.controller(in: host))
-                try #require(translation.snapshot.text(0, 0) != "", "precondition: the first paragraph is translated")
-                try #require(translation.snapshot.text(0, Self.far) == "", "precondition: the far paragraph is not")
-                try #require(!translation.isClosed && !viewModel.hasLeft && synthesizer.calls.isEmpty)
-
-                if switchTabs {
-                    tabs.selection = .library
-                    // The switch is done when the Catalog's stack (and the list in it) left the window;
-                    // the tab bar's own index changes at once, the disappearance a few frames later.
-                    // Both onDisappears have run once the list left the window, the screen has left
-                    // (ReaderReady's) and the speech was stopped (ReaderScreen's): their order is not given.
-                    let gone = await tree.settle { _ in
-                        list.viewIfLoaded?.window == nil && viewModel.hasLeft && !synthesizer.calls.isEmpty
-                    }
-                    try #require(gone, "precondition: the Catalog tab went off screen and both onDisappears ran")
-                    try #require(Self.tabBar(host)?.selectedIndex == 0, "precondition: the Library tab is selected")
-                    outcome.awayClosed = translation.isClosed
-                    outcome.awayHasLeft = viewModel.hasLeft
-                    outcome.awaySpeech = synthesizer.calls
-                    outcome.awayLeft = tabs.left
-
-                    tabs.selection = .catalog
-                    let back = await tree.settle { _ in
-                        Self.controller(in: host)?.viewIfLoaded?.window != nil && translation.opens == 2
-                    }
-                    try #require(back, "precondition: the reader is on screen again, its translation reopened")
-                }
-                outcome.sameList = Self.controller(in: host) === list
-                outcome.sameViewModel = made.viewModel === viewModel
-
-                // A scroll to paragraphs never translated: the engine asks for them unless closed.
-                let current = try #require(viewModel.translation)
-                outcome.reopened = current === translation && translation.opens == 2
-                let sent = rig.transport.deeplRequests.count
-                let shown = try #require(Self.controller(in: host))
-                shown.scrollViewWillBeginDragging(shown.collectionView)
-                shown.collectionView.contentOffset.y = shown.collectionView.contentSize.height * CGFloat(Self.far) / CGFloat(Self.paragraphs)
-                shown.scrollViewDidEndDragging(shown.collectionView, willDecelerate: false)
-                await tree.settle(until: { _ in current.snapshot.text(0, Self.far) != "" }, passes: 600)
-                outcome.farTranslated = current.snapshot.text(0, Self.far) != ""
-                outcome.requestsAfterReturn = rig.transport.deeplRequests.count - sent
-                outcome.returnClosed = current.isClosed
+                try await body(host, tree, tabs, made, preferences)
             }
+            made.all = []
         }
-        return outcome
     }
 
-    struct Outcome {
-        var awayClosed = false
-        var awayHasLeft = false
-        var awaySpeech: [FakeSpeechSynthesizer.Call] = []
-        var awayLeft = 0
-        var sameList = false
-        var sameViewModel = false
-        /// The reader's translation after the return is the same one, opened a second time.
-        var reopened = false
-        var farTranslated = false
-        var requestsAfterReturn = 0
-        var returnClosed = false
+    /// The list on screen now.
+    private static func shownList(_ host: UIViewController) -> ReaderListController? {
+        controller(in: host).flatMap { $0.viewIfLoaded?.window == nil ? nil : $0 }
     }
 
-    /// F1 (seen in the app: "Open in" while a Catalog book is open) closed the translation for good
-    /// until the fix: a tab switch runs both onDisappears, and `ReaderViewModel.shown` on the return
-    /// opens the same translation again. `awayClosed` stays true on purpose: a hidden reader keeps no
-    /// engine (the fix's choice); `returnClosed`, `farTranslated` and `requestsAfterReturn` flipped.
-    @Test("F1: switching the tab under an open reader runs both onDisappears and closes its translation; the list is kept; on return the translation opens again and translates")
-    func tabSwitchReopensTranslationOnReturn() async throws {
-        let away = try await leaveByTabAndReturn(switchTabs: true)
-        // ReaderReady.onDisappear (hidden) and ReaderScreen.onDisappear (the speech stop) both ran.
-        #expect(away.awayHasLeft, "ReaderReady.onDisappear did not run (hidden)")
-        // At least once: hidden() calls it, and again for a save that lands after it.
-        #expect(away.awayLeft >= 1, "onLeave ran \(away.awayLeft) times")
-        #expect(away.awaySpeech == [.stop], "ReaderScreen.onDisappear did not run (speech stop): \(away.awaySpeech)")
-        #expect(away.awayClosed, "the translation is still open while the reader's tab is away")
-        // The list is kept, not dismantled: the same controller on return.
-        #expect(away.sameList, "the list was rebuilt on return")
-        #expect(away.sameViewModel)
-        // On return the same translation opens again and translates what was never translated.
-        #expect(away.reopened, "the translation did not open again")
-        #expect(!away.returnClosed)
-        #expect(away.farTranslated, "no paragraph was translated after the return")
-        #expect(away.requestsAfterReturn > 0)
+    private static func isReady(_ viewModel: ReaderViewModel?) -> Bool {
+        if case .ready = viewModel?.state { true } else { false }
     }
 
-    @Test("F1's control: the same scroll without the tab switch translates the far paragraph")
-    func scrollWithoutTabSwitchTranslates() async throws {
-        let stayed = try await leaveByTabAndReturn(switchTabs: false)
-        #expect(!stayed.returnClosed)
-        #expect(stayed.farTranslated, "the scroll reached no untranslated paragraph: F1's test proves nothing")
-        #expect(stayed.requestsAfterReturn > 0)
+    /// The paragraph on top of the list on screen, once it is translated.
+    private static func translatedTop(_ host: UIViewController, _ viewModel: ReaderViewModel?) -> Int? {
+        guard let paragraph = shownList(host)?.currentPosition().paragraph,
+              viewModel?.translation?.snapshot.text(0, paragraph) == "[DEEPL] p\(paragraph) run fast now" else { return nil }
+        return paragraph
     }
 
-    /// V1, an observed fact, not a guarantee: the tab flipped away and straight back, the return
-    /// started the moment an `onDisappear` has been seen (polled between frames, so SwiftUI has most
-    /// likely run both by then; the run prints which it saw). In the runs seen the shown reader ends
-    /// with an open translation. The module has no defence against a `hidden()` landing after the
-    /// return's `shown()`; this test does not reach that order.
-    @Test("V1: a fast tab flip (back at the first onDisappear) ends with the reader shown and its translation open")
+    @Test("a screen that appears again after its reader ended shows a new reader: the book at the place it was left, translated")
+    func shownAgainMakesANewReader() async throws {
+        try await Self.hosted { host, tree, tabs, made, preferences in
+            await tree.settle { _ in Self.translatedTop(host, made.all.last) == 0 }
+            let first = try #require(made.all.first)
+            let list = try #require(Self.shownList(host))
+            try #require(Self.translatedTop(host, first) == 0, "precondition: the book is shown and translated")
+            list.scrollViewWillBeginDragging(list.collectionView)
+            list.collectionView.contentOffset.y += Self.scroll
+            list.scrollViewDidEndDragging(list.collectionView, willDecelerate: false)
+            tree.window.layoutIfNeeded()
+            let place = list.currentPosition()
+            try #require(place.paragraph > 20, "precondition: scrolled far")
+
+            tabs.selection = .library
+            let gone = await tree.settle { _ in list.viewIfLoaded?.window == nil && first.translation?.isClosed == true && tabs.left > 0 }
+            try #require(gone, "precondition: the reader went off screen, both onDisappears ran")
+            #expect(preferences.getReadingPosition("book-a") == place)
+
+            tabs.selection = .catalog
+            await tree.settle(until: { _ in made.all.count > 1 && Self.translatedTop(host, made.all.last) != nil }, passes: 1_000)
+            try #require(Self.shownList(host) != nil, "precondition: a reader is on screen again")
+            #expect(made.all.count == 2, "\(made.all.count) readers made")
+            #expect(first.translation?.isClosed == true, "the ended reader works again")
+            #expect(made.all.last?.position == place)
+            #expect(Self.translatedTop(host, made.all.last) == place.paragraph, "not at the place it was left, or not translated")
+        }
+    }
+
+    enum Before: CaseIterable { case loading, failed }
+
+    @Test("the same when the reader ended while its book was loading, or after it failed", arguments: Before.allCases)
+    func shownAgainWithoutABook(_ before: Before) async throws {
+        let gate = before == .loading ? Gate() : nil
+        let results: [Result<Book, FakeFailure>] =
+            before == .loading ? [.success(Self.book())] : [.failure(FakeFailure("Broken book")), .success(Self.book())]
+        try await Self.hosted(results: results, gate: gate) { host, tree, tabs, made, _ in
+            @MainActor func isStarted() -> Bool {
+                if case .failed = made.all.first?.state { true } else { gate?.reached ?? false }
+            }
+            await tree.settle { _ in isStarted() }
+            try #require(isStarted(), "precondition: \(before)")
+            let first = try #require(made.all.first)
+
+            tabs.selection = .library
+            let gone = await tree.settle { _ in first.translation?.isClosed == true }
+            try #require(gone, "precondition: the reader closed")
+            tabs.selection = .catalog
+            await tree.settle { _ in made.all.count > 1 }
+            gate?.open()
+            await tree.settle(until: { _ in Self.translatedTop(host, made.all.last) == 0 }, passes: 1_000)
+
+            #expect(made.all.count == 2, "\(made.all.count) readers made")
+            #expect(!Self.isReady(first), "the ended reader loaded the book")
+            #expect(Self.translatedTop(host, made.all.last) == 0, "the book is not shown, or not translated")
+        }
+    }
+
+    /// An observed fact, not a guarantee: the return starts the moment an `onDisappear` has been seen
+    /// (polled between frames, so SwiftUI has most likely run both by then). The screen has no defence
+    /// against a `hidden()` landing after the return's `onAppear`; this test does not reach that order.
+    @Test("a fast tab flip (back at the first onDisappear) ends with a live reader on screen")
     func fastTabFlipEndsOpen() async throws {
-        let preferences = FakeReadingPreferences()
-        preferences.setTargetLanguage(.german)
-        try await withTranslationRig(preferences: preferences) { rig in
-            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let synthesizer = FakeSpeechSynthesizer()
-            let made = Made()
-            let tabs = Tabs()
-            try await Self.hosted(rig: rig, files: files, synthesizer: synthesizer, made: made, tabs: tabs) { host, tree in
-                tabs.opened = "book-a"
-                await tree.settle { _ in Self.controller(in: host) != nil && made.viewModel?.translation?.snapshot.text(0, 0) != "" }
-                let viewModel = try #require(made.viewModel)
-                let first = try #require(viewModel.translation)
-                let list = try #require(Self.controller(in: host))
+        try await Self.hosted { host, tree, tabs, made, _ in
+            await tree.settle { _ in Self.translatedTop(host, made.all.last) == 0 }
+            let first = try #require(made.all.first)
+            tabs.selection = .library
+            let left = await tree.settle { _ in first.translation?.isClosed == true }
+            try #require(left, "precondition: an onDisappear ran")
+            tabs.selection = .catalog
+            await tree.settle(until: { _ in made.all.count > 1 && Self.translatedTop(host, made.all.last) == 0 }, passes: 1_000)
 
-                tabs.selection = .library
-                let left = await tree.settle { _ in viewModel.hasLeft || !synthesizer.calls.isEmpty }
-                try #require(left, "precondition: an onDisappear ran")
-                // Which interleaving this run saw at the flip (SwiftUI guarantees none): both
-                // onDisappears already, or only ReaderReady's (hidden) or only ReaderScreen's (close).
-                let seen = switch (viewModel.hasLeft, !synthesizer.calls.isEmpty) {
-                case (true, true): "both onDisappears before the return"
-                case (true, false): "only hidden() before the return"
-                default: "only close() before the return"
-                }
-                print("V1 observed: \(seen)")
-                tabs.selection = .catalog
-                await tree.settle { _ in
-                    list.viewIfLoaded?.window != nil && first.opens == 2 && !first.isClosed
-                }
-                await first.untilOpened()
-                _ = await tree.settle(passes: 40)
+            #expect(Self.shownList(host) != nil && made.all.last?.translation?.isClosed == false)
+            #expect(Self.translatedTop(host, made.all.last) == 0)
+        }
+    }
 
-                try #require(list.viewIfLoaded?.window != nil, "precondition: the reader is on screen again")
-                let current = try #require(viewModel.translation)
-                #expect(!current.isClosed, "the shown reader's translation is closed after a fast tab flip (\(seen))")
+    /// The premise of "shown once": an iPad window made narrow or wide again changes the size class and
+    /// the tab bar's form under the open reader, and ends nothing.
+    @Test("another width and size class keep the reader, its list and its translation")
+    func anotherSizeClassKeepsTheReader() async throws {
+        try await Self.hosted { host, tree, tabs, made, _ in
+            await tree.settle { _ in Self.translatedTop(host, made.all.last) == 0 }
+            let viewModel = try #require(made.all.first)
+            for (size, sizeClass) in [
+                (CGSize(width: 1_194, height: 834), UIUserInterfaceSizeClass.regular), (CGSize(width: 375, height: 834), .compact),
+                (CGSize(width: 1_194, height: 834), .regular),
+            ] {
+                tree.window.frame.size = size
+                host.traitOverrides.horizontalSizeClass = sizeClass
+                let turned = await tree.settle { _ in Self.shownList(host)?.view.bounds.width == size.width }
+                try #require(turned, "precondition: the list has the new width")
+                try #require(Self.shownList(host)?.traitCollection.horizontalSizeClass == sizeClass)
+                await tree.pump(passes: 60)
+                #expect(made.all.count == 1 && Self.shownList(host) != nil)
+                #expect(viewModel.translation?.isClosed == false && tabs.left == 0, "the reader ended at \(size)")
             }
         }
     }

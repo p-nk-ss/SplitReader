@@ -297,7 +297,7 @@ struct ReaderViewModelTests {
         #expect(h.content != nil)
     }
 
-    @Test("a cancelled parse changes nothing, and a later open loads the book")
+    @Test("a cancelled parse changes nothing and ends the reader")
     func cancelledParse() async throws {
         let files = try ReaderTestFiles()
         defer { files.close() }
@@ -320,10 +320,9 @@ struct ReaderViewModelTests {
         #expect(h.viewModel.pendingJump == nil)
         #expect(!h.viewModel.startsAtTop)
 
+        #expect(h.viewModel.hasEnded)
         await h.viewModel.load()
-        #expect(h.content != nil)
-        #expect(h.parser.calls == 2)
-        #expect(h.viewModel.pendingJump == ReaderJump(position: saved))
+        #expect(h.parser.calls == 1, "an ended reader loaded again")
     }
 
     // ── Leaving ─────────────────────────────────────────────────────────────

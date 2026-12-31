@@ -9,15 +9,16 @@ import SwiftUI
 /// every save that arrives later (`ReaderViewModel.hidden`): the Library re-reads its cards whatever
 /// the order.
 /// Another `uri` makes another view model; the old book's list goes, reporting its place to the old
-/// book.
+/// book. A reader is shown once: should SwiftUI show this screen again after its reader ended (no such
+/// path is known in the app), it makes a new one and loads the book.
 struct ReaderScreen: View {
     let uri: String
     let makeViewModel: (String) -> ReaderViewModel
     let appearance: LiveAppearance
     var onLeave: () -> Void = {}
 
-    /// Made when the screen first appears and again for another `uri` (the destination's builder
-    /// runs on every update of the Library, so not in `init`).
+    /// Made when the screen appears and again for another `uri` (the destination's builder runs on
+    /// every update of the Library, so not in `init`).
     @State private var viewModel: ReaderViewModel?
     @Environment(\.dismiss) private var dismiss
 
@@ -51,6 +52,9 @@ struct ReaderScreen: View {
         // Leaving from any state (a book, its loading, its failure) closes the reader; `close` is
         // idempotent, so the shown book's own `hidden` may come first.
         .onDisappear { viewModel?.close() }
+        // Before the first frame of a return, so the ended reader never shows; the task below, which runs
+        // again on every appearance, then makes a new one.
+        .onAppear { if viewModel?.hasEnded == true { viewModel = nil } }
         .task(id: uri) {
             if viewModel?.uri != uri {
                 // Another book: nothing of the old one runs on once the new one is made.
@@ -412,13 +416,6 @@ final class ReaderBars {
     func start() {
         guard !started else { return }
         started = true
-        restartTimer()
-    }
-
-    /// The book is on screen again after it was hidden (a tab switch under the reader): shown, with
-    /// the full delay, as at the first show.
-    func reshow() {
-        visible = true
         restartTimer()
     }
 
