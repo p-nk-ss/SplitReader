@@ -21,6 +21,10 @@ import Testing
         message: "System (Apple) doesn't support EN→DE on this device — tap Switch translator",
         short: "System (Apple) doesn't support EN→DE", persistent: true)
 
+    private static let shownTimedOut = TranslationBanner.failed(
+        message: "System translation took too long to answer. Retry, or tap Switch translator.",
+        short: "System translation took too long", persistent: false)
+
     private static func state(_ s: TranslationState, more: Bool = false, reset: Bool = false) -> Rule.Event {
         .engineState(s, moreTranslations: more, awaitingReset: reset)
     }
@@ -717,18 +721,115 @@ import Testing
                         .waitForSystemPairs([Self.enDe], token: try #require(Self.waitToken(one)), after: .seconds(5))])
     }
 
-    @Test("no answer to the check: the failure at first, but a pair waited for goes on waiting")
+    /// The check left without an answer. Returns the token of the next question.
+    private static func showTimedOut(_ rule: inout Rule) throws -> Int {
+        let check = try #require(checkToken(rule.handle(state(needsEnDe))))
+        let effects = rule.handle(.systemPairChecked(token: check, .noAnswer))
+        let token = try #require(waitToken(effects), "\(effects)")
+        #expect(effects == [.banner(shownTimedOut), .waitForSystemPairs([enDe], token: token, after: .seconds(5))])
+        return token
+    }
+
+    @Test("no answer to the check: it took too long, never unsupported or a download offer; a pair waited for goes on waiting")
     func checkWithoutAnswer() throws {
         var rule = Rule()
-        let first = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
-        #expect(rule.handle(.systemPairChecked(token: first, .noAnswer)) == [.banner(Self.enDeUnsupported)])
+        try Self.showNeedsDownload(&rule)
+        rule.handle(.retry)
+        let check = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
+        rule.handle(.systemPairChecked(token: check, .noAnswer))
+        #expect(rule.banner == Self.shownTimedOut)
+        #expect(rule.needsDownloadPair == nil, "a Download for a card that is gone")
 
         var waiting = Rule()
         _ = try Self.startWaiting(&waiting)
         waiting.handle(.backgrounded)
         waiting.handle(.foregrounded)
-        let check = try #require(Self.checkToken(waiting.handle(Self.state(Self.needsEnDe))))
-        #expect(waiting.handle(.systemPairChecked(token: check, .noAnswer)) == [.banner(Self.enDeWaiting)])
+        let again = try #require(Self.checkToken(waiting.handle(Self.state(Self.needsEnDe))))
+        #expect(waiting.handle(.systemPairChecked(token: again, .noAnswer)) == [.banner(Self.enDeWaiting)])
+    }
+
+    @Test("after no answer the system is asked again; its late answer decides",
+          arguments: [Rule.SystemAnswer.installed, .supported, .unsupported])
+    func lateAnswer(answer: TranslationBannerRule.SystemAnswer) throws {
+        var rule = Rule()
+        let first = try Self.showTimedOut(&rule)
+        #expect(rule.waitingPairs.isEmpty, "a pair whose sheet never closed is not waited for")
+        let again = rule.handle(.systemPairsAnswered(token: first, [Self.enDe: .noAnswer]))
+        let second = try #require(Self.waitToken(again))
+        #expect(again == [.waitForSystemPairs([Self.enDe], token: second, after: .seconds(5))], "the failure written again")
+
+        let expected: Rule.Effect = switch answer {
+        case .installed: .askEngine(.languageReady(.english))
+        case .supported: .banner(Self.enDeNeedsDownload)
+        case .unsupported, .noAnswer: .banner(Self.enDeUnsupported)
+        }
+        #expect(rule.handle(.systemPairsAnswered(token: second, [Self.enDe: answer])) == [expected])
+        #expect(rule.needsDownloadPair == (answer == .supported ? Self.enDe : nil))
+        rule.handle(.resignedActive)
+        #expect(rule.handle(.foregrounded) == [], "asked again after its answer")
+    }
+
+    @Test("Retry after no answer is seen to run and asks afresh; the second failure is held for its time")
+    func retryAfterNoAnswer() throws {
+        var rule = Rule()
+        let token = try Self.showTimedOut(&rule)
+        let retried = rule.handle(.retry)
+        let run = try #require(Self.runToken(retried))
+        #expect(retried == [.banner(.translating(0)), .startRetryRun(token: run), .cancelSystemWait, .askEngine(.retry)])
+        #expect(rule.handle(.systemPairsAnswered(token: token, [Self.enDe: .supported])) == [], "an answer to the old question")
+
+        // The newest-only stream may skip the relaunch: the same state still counts.
+        let check = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
+        let held = rule.handle(.systemPairChecked(token: check, .noAnswer))
+        #expect(held.count == 1 && Self.waitToken(held) != nil, "\(held)")
+        #expect(rule.handle(.retryRunElapsed(token: run)) == [.banner(Self.shownTimedOut)])
+        rule.handle(.retry)
+        #expect(rule.handle(Self.state(.translating(20), more: true)) == [.banner(.translating(20)), .recovered])
+    }
+
+    @Test("the question after no answer ends with the engine moving on, a reset or the close; it holds while not active",
+          arguments: [Rule.Event.engineState(.translating(0), moreTranslations: false, awaitingReset: false), .reset, .closed])
+    func unansweredForgotten(event: TranslationBannerRule.Event) throws {
+        var rule = Rule()
+        _ = try Self.showTimedOut(&rule)
+        #expect(rule.handle(.resignedActive) == [.cancelSystemWait])
+        let back = rule.handle(.foregrounded)
+        let token = try #require(Self.waitToken(back))
+        #expect(back == [.waitForSystemPairs([Self.enDe], token: token, after: .zero)])
+
+        #expect(rule.handle(event).contains(.cancelSystemWait))
+        rule.handle(.opened)
+        #expect(rule.handle(.systemPairsAnswered(token: token, [Self.enDe: .supported])) == [])
+        rule.handle(.resignedActive)
+        #expect(rule.handle(.foregrounded) == [])
+    }
+
+    @Test("an unanswered pair is asked about beside a paragraph's waited for, whose wait outlives it")
+    func unansweredBesideAWait() throws {
+        var rule = Rule()
+        rule.handle(.systemDownloadFinished(Self.ruDe, .supported))
+        let check = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
+        let effects = rule.handle(.systemPairChecked(token: check, .noAnswer))
+        let token = try #require(Self.waitToken(effects))
+        #expect(effects == [.banner(Self.shownTimedOut), .cancelSystemWait,
+                            .waitForSystemPairs([Self.ruDe, Self.enDe], token: token, after: .seconds(5))])
+        #expect(rule.handle(Self.state(.translating(0))) == [.banner(.translating(0))], "the paragraph's wait ended")
+        let next = rule.handle(.systemPairsAnswered(token: token, [Self.ruDe: .supported, Self.enDe: .supported]))
+        #expect(next == [.waitForSystemPairs([Self.ruDe], token: try #require(Self.waitToken(next)), after: .seconds(5))])
+    }
+
+    /// R-B: a system that was silent while the app was away is no failure to show.
+    @Test("no answer while the app is away is not shown; the first after the return is asked again, the next is shown")
+    func noAnswerAway() throws {
+        var rule = Rule()
+        rule.handle(.backgrounded)
+        let away = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
+        #expect(rule.handle(.systemPairChecked(token: away, .noAnswer)) == [.banner(.none)])
+        #expect(rule.failing)
+        #expect(rule.handle(.foregrounded) == [.askEngine(.retry)])
+        let back = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
+        #expect(rule.handle(.systemPairChecked(token: back, .noAnswer)) == [.banner(.none), .askEngine(.retry)])
+        _ = try Self.showTimedOut(&rule)
     }
 
     @Test("a second Download that finds the pair installed ends its wait")

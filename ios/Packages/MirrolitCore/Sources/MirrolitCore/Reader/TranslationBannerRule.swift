@@ -61,11 +61,13 @@ public enum TranslationBanner: Equatable, Sendable {
 ///   it alone.
 /// - R-C a Retry or chapter fill while a persistent banner shows keeps it through the relaunch's
 ///   `.translating(0)`.
-/// - R-D a `.needsDownload` is checked against the system: unsupported is a persistent failure (no
-///   answer too, unless the pair is waited for), supported the needs-download card (its pair kept for Download), installed since the engine asked
+/// - R-D a `.needsDownload` is checked against the system: unsupported is a persistent failure,
+///   supported the needs-download card (its pair kept for Download), installed since the engine asked
 ///   is tried again once — spent until a translation arrives, a reset, a Retry, or iOS's sheet found
 ///   the pair installed. A check answered after the rule's state moved on, or after a newer check, is
-///   dropped.
+///   dropped. No answer in time says nothing about the pair: unless it is waited for (R-K) it is the
+///   transient failure "took too long" (R-B and R-L hold for it), and the system is asked again as in
+///   R-K until it answers, the engine moves on or is asked again; the late answer decides as here.
 /// - R-F a reset (language, provider, key) forgets the keep, the System retry, the pair and the
 ///   running check, and makes the next state count; the banner stays until that state. The
 ///   background flag and a running preparing delay are left as they are.
@@ -211,6 +213,8 @@ public struct TranslationBannerRule: Equatable, Sendable {
     /// R-K: the pairs waited for, in the order asked; the running wait's token; what holds the wait.
     public private(set) var waitingPairs: [Pair] = []
     private var waitToken: Int?
+    /// R-D: the pair of the shown "took too long", asked about again beside the pairs waited for.
+    private var unansweredPair: Pair?
     private var sheetOpen = false
     private var inactive = false
     /// R-L: the running retry's token, and the failure held until its time is over.
@@ -284,6 +288,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
                 effects.append(.cancelSystemCheck)
             }
             waitingPairs = []
+            unansweredPair = nil
             sheetOpen = false
             pauseWait(&effects)
             heldFailure = nil
@@ -319,6 +324,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
             for pair in waitingPairs {
                 if let answer = answers[pair] { answered(pair, answer, &effects) }
             }
+            if let pair = unansweredPair, let answer = answers[pair] { answeredLate(pair, answer, &effects) }
             resumeWait(after: Self.systemWaitInterval, &effects)
         case let .retryRunElapsed(token):
             guard token == retryRunToken else { break }
@@ -373,6 +379,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
     private mutating func stateChanged(_ state: TranslationState, _ effects: inout [Effect]) {
         // A relaunch asked for while a persistent banner showed: the same answer is on its way.
         if keepThroughRelaunch, state == .translating(0) { return }
+        forgetUnanswered(&effects)
         keepThroughRelaunch = false
         switch state {
         case .idle:
@@ -390,18 +397,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
                 effects.append(.startPreparingDelay(token: token))
             }
         case let .error(message, persistent, short):
-            if cutByBackground, !persistent {
-                // Most likely the system's own cut of a download in the background: not shown.
-                write(.none, &effects)
-                failing = true
-                if returnedSinceCut {
-                    // Back already: asked again once, then the flag is spent.
-                    cutByBackground = false
-                    ask(.retry, &effects)
-                }
-                // Still away: the return asks again.
-                return
-            }
+            if !persistent, hiddenByBackground(&effects) { return }
             cutByBackground = false
             write(.failed(message: message, short: short, persistent: persistent), &effects)
         case let .needsDownload(source, target, _):
@@ -414,6 +410,21 @@ public struct TranslationBannerRule: Equatable, Sendable {
         case .partial, .fallbackNotice:
             break
         }
+    }
+
+    /// R-B: whether a transient failure is hidden, and what follows it.
+    private mutating func hiddenByBackground(_ effects: inout [Effect]) -> Bool {
+        guard cutByBackground else { return false }
+        // Most likely the system's own cut of a download in the background: not shown.
+        write(.none, &effects)
+        failing = true
+        if returnedSinceCut {
+            // Back already: asked again once, then the flag is spent.
+            cutByBackground = false
+            ask(.retry, &effects)
+        }
+        // Still away: the return asks again.
+        return true
     }
 
     private mutating func preparingDelayElapsed(_ token: Int, _ engineNow: TranslationState?, _ effects: inout [Effect]) {
@@ -440,7 +451,9 @@ public struct TranslationBannerRule: Equatable, Sendable {
         switch answer {
         case .noAnswer where waitingPairs.contains(check.pair):
             showNeedsDownload(check.pair, &effects)
-        case .unsupported, .noAnswer:
+        case .noAnswer:
+            showTimedOut(check.pair, &effects)
+        case .unsupported:
             showSystemUnsupported(check.pair, &effects)
         case .supported:
             showNeedsDownload(check.pair, &effects)
@@ -475,12 +488,44 @@ public struct TranslationBannerRule: Equatable, Sendable {
         }
     }
 
-    /// Asks about the pairs waited for after `delay`, unless there are none or the wait is held.
+    /// The system was silent about the pair: neither "doesn't support" nor a download to offer.
+    private mutating func showTimedOut(_ pair: Pair, _ effects: inout [Effect]) {
+        needsDownloadPair = nil
+        if hiddenByBackground(&effects) { return }
+        let error = SystemTranslationUnavailableError(.timedOut)
+        write(.failed(message: error.description, short: error.short, persistent: error.isPersistent), &effects)
+        unansweredPair = pair
+        pauseWait(&effects)
+        resumeWait(after: Self.systemWaitInterval, &effects)
+    }
+
+    /// The system's answer about `unansweredPair`.
+    private mutating func answeredLate(_ pair: Pair, _ answer: SystemAnswer, _ effects: inout [Effect]) {
+        switch answer {
+        case .noAnswer: return
+        case .installed: ask(.languageReady(pair.source), &effects)
+        case .supported: showNeedsDownload(pair, &effects)
+        case .unsupported: showSystemUnsupported(pair, &effects)
+        }
+        unansweredPair = nil
+    }
+
+    /// The failure is no longer what the engine says: nothing more is asked for it.
+    private mutating func forgetUnanswered(_ effects: inout [Effect]) {
+        guard unansweredPair != nil else { return }
+        unansweredPair = nil
+        if waitingPairs.isEmpty { pauseWait(&effects) }
+    }
+
+    /// Asks about the pairs waited for (and the unanswered one) after `delay`, unless there are none or
+    /// the wait is held.
     private mutating func resumeWait(after delay: Duration, _ effects: inout [Effect]) {
-        guard waitToken == nil, !waitingPairs.isEmpty, !sheetOpen, !inactive else { return }
+        var pairs = waitingPairs
+        if let pair = unansweredPair, !pairs.contains(pair) { pairs.append(pair) }
+        guard waitToken == nil, !pairs.isEmpty, !sheetOpen, !inactive else { return }
         let token = takeToken()
         waitToken = token
-        effects.append(.waitForSystemPairs(waitingPairs, token: token, after: delay))
+        effects.append(.waitForSystemPairs(pairs, token: token, after: delay))
     }
 
     private mutating func pauseWait(_ effects: inout [Effect]) {
@@ -502,6 +547,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
         // The languages are here: what comes next is a new answer, not the kept one's relaunch.
         if case .languageReady = ask { keepThroughRelaunch = false }
         countsNext = true
+        forgetUnanswered(&effects)
         effects.append(.askEngine(ask))
     }
 

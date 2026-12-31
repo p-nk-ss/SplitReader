@@ -459,7 +459,9 @@ and the translation starts once the pair is installed. A look at another tab sto
 the return, with the same languages and translator, they go on at once. A paragraph in another language says the same on
 its own button. A Retry shows "Translating…" for at least 0.8 s, so a failure that comes back at once
 is seen as a new answer. System's failures name their reason: languages not downloaded, a pair the
-device does not support, no answer in time, or a short code. Each failure also writes one line to the
+device does not support, no answer in time, or a short code. A question about the pair's status that gets no
+answer in time is that failure too ("took too long", with Retry), never "doesn't support"; the pair is asked
+about again every 5 s under the same conditions, and a late answer shows itself without a tap. Each failure also writes one line to the
 unified log (subsystem `io.mirrolit.app`, category `system-translation`): Apple's error (type, case,
 domain and code), the pair, its status at that moment and the time since the paragraph was asked for (the
 wait for the paragraphs before it included; `case=timedOut` is the app's own limit), never book text. To

@@ -2161,6 +2161,44 @@ struct ReaderTranslatorTests {
         }
     }
 
+    /// The languages are here, but the system is silent (its first use after a start).
+    @Test("a system that does not answer took too long: no \"doesn't support\", no download; a Retry or its late answer translates the open book",
+          arguments: [true, false])
+    func systemSilent(retry: Bool) async throws {
+        try await withTranslationRig(preferences: Self.preferences()) { rig in
+            let clock = TestClock()
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .german)
+            rig.system.silent = true
+            let model = await rig.opened(TranslationBooks.numbered(5), clock: clock)
+            model.visibleRange(Self.at(0, 0), Self.at(0, 4))
+            let tookTooLong = Banner.failed(
+                message: "System translation took too long to answer. Retry, or tap Switch translator.",
+                short: "System translation took too long", persistent: false)
+            await eventually { model.banner == tookTooLong }
+            model.downloadSystemLanguages()
+            #expect(model.systemDownloadRequest == nil, "a download offered for languages that are here")
+
+            // Still silent: asked again after 5 s, with nothing new to say.
+            await eventually { clock.sleeperCount == 1 }
+            let statuses = rig.system.statusCalls(.english, .german)
+            clock.advance(by: .seconds(5))
+            await eventually { rig.system.statusCalls(.english, .german) == statuses + 1 }
+            await eventually { clock.sleeperCount == 1 }
+            #expect(model.banner == tookTooLong)
+
+            rig.system.silent = false
+            if retry {
+                model.retry()
+                #expect(model.banner == .translating(0), "the Retry is not seen")
+            } else {
+                clock.advance(by: .seconds(5))
+            }
+            await eventually { Self.screen(model, "[SYSTEM] ") }
+            await eventually { model.banner == .none }
+        }
+    }
+
     /// R-C through both of the model's doors: the engine answers a relaunch with `.translating(0)`
     /// before the same persistent failure; the banner never shows it.
     @Test("Retry or a chapter fill on a persistent banner: the relaunch's .translating(0) never reaches the banner", arguments: [false, true])
