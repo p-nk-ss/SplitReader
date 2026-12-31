@@ -13,7 +13,7 @@ ios/
 │   ├── Navigation/          # the tabs (RootTabs) and the owner of which one is selected (SelectedTab)
 │   ├── Reader/              # the reader screen, its view model and translation model, bars, footer, banners, sheets
 │   │   └── List/            # the row list (UIKit): controller, jump and hold, layout, cells, TextKit paragraphs
-│   ├── Theme/               # reader palettes, reading and chrome fonts, LiveAppearance
+│   ├── Theme/               # reader palettes, reading and chrome fonts, the tabs' look (ChromeRole, ChromeTitle), LiveAppearance
 │   ├── Settings/            # Settings, with the shared appearance controls
 │   ├── Words/               # the Words tab: list, detail, note sheet, WordsViewModel
 │   ├── Translation/         # TranslationComposition (Offline HQ for the app), background work for downloads
@@ -390,6 +390,18 @@ reopens closes it.
 into `ios/`. They are under the SIL Open Font License 1.1: `App/Resources/OFL.txt`, and the "Fonts"
 section of `THIRD_PARTY_LICENSES.md` (repository root) names each font and its copyright.
 
+**The tabs' look.** Library, Catalog, Almanac, Words and Settings take their text, grounds and buttons
+from one place, `App/Theme/ChromeRole.swift`: a role (screen title, heading, section eyebrow, row title,
+row subtitle, hint, empty title, error text, badge, buttons) has one face, size, weight and colour on every
+tab, in the chosen reading palette, and names the grounds it may stand on (`ChromeRoleTests`: at least
+4.5:1 on each, in all four palettes). `chromeScreen` is the page (`bg`), `chromeCard` and `chromeRow` the
+cards and list rows (`bg2`, `accentSoft` for the selected row), `chromeTitle` the large title in Newsreader
+(the bar's `.largeTitle` placement), `quietButton` and `prominentButton` the buttons. The accent is a
+ground or a symbol, never text (3.9:1 on Paper). The small title the bar shows after a scroll, the
+search field, the segmented pickers, the tab bar, swipe actions and alerts stay the system's. The
+reader and its sheets have their own look; `AppearanceControls`, shared with the Display sheet, uses the
+roles' sizes only in Settings.
+
 **`reader_position`.** Debug builds put a 1×1 accessibility element with this identifier at the
 list's top-left corner; its value is the reported place as `chapter:paragraph:offset` (offset in
 points). The smoke tests read the place from it. It is compiled out of Release builds (`#if DEBUG`
@@ -755,8 +767,8 @@ note (a tap edits it). The note sheet "Edit note" (`word_note_field`, `word_note
 `word_note_cancel`) stores the text as typed. Delete asks in the alert "Delete word" — "\"<word>\"
 will be removed from your dictionary." — and says "Word deleted". A selected word that leaves the
 list by any path closes the detail (on compact width back to the list); one only hidden by the
-search or a language filter stays selected. The detail and the note sheet use the reader palette's
-neutrals, as the list.
+search or a language filter stays selected. The list, the detail and the note sheet are
+drawn in the tabs' roles ("The tabs' look").
 
 **Differs from Android.**
 1. One feedback for all five Toasts: the 2 s `TransientNotice` plus a VoiceOver announcement (the no-voice notice of Read aloud stays 4 s).
@@ -768,13 +780,13 @@ neutrals, as the list.
 7. Words saved at the same time are ordered by id, newest first.
 8. A note change writes only the note.
 9. A failed write is reported as a non-fatal and shows nothing (Android would crash).
-10. The system look: a split view, `.navigationTitle("Words")`, `.searchable`, swipe-to-delete for the row's trash icon, a sheet for the note, an alert for the delete; Android's copy and states.
+10. The system's components in the tabs' look: a split view, a large title, `.searchable`, swipe-to-delete for the row's trash icon, a sheet for the note, an alert for the delete; Android's copy and states.
 11. Language badges are `Language.badge` ("UA", Android "UK").
 12. The Save chip is at least 44 pt tall; a SENTENCE has no Save.
 13. The tabs read Library, Catalog, Almanac, Words, Settings (Android's order since Plan 4D).
 14. A search that matches none of the saved words shows "No words match" without the hint, and the count line reads every saved word (Android: "No saved words yet", the hint and "0 saved words"). The user's answer of 2026-12-19. (A language filter cannot hide every word: its pill comes from every word, and it goes back to All when its last word goes.)
 15. The search field is always shown in Words, Catalog and Library (`.navigationBarDrawer(displayMode: .always)`; the user's answer of 2026-12-19): a row under the large title, which moves the content below it down (the Library's filter tabs and grid, the Catalog's eyebrow, source tabs, banner and list); on the iPad it replaces the toolbar's magnifier button. On the iPad, Catalog and Library keep the title and the tab bar while the field is focused (`.searchPresentationToolbarBehavior`, `.avoidHidingContent` on the iPad idiom only, `SearchLook`): without it a first tap on the Catalog's source tabs only ended the search, and a first tap on the Library's shelf tabs did not select the tab. The iPhone keeps the system's look, and Words does not need it (a first tap on a pill or a row worked on the iPad without it).
-16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons, and since 2026-12-23 the label of every system prominent button — Library's "Open book" and "Continue reading", Catalog's "Retry"s — through `prominentButton(_:)`) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper; the system's white label read 2.6:1 on Night). The user's answers of 2026-12-19 and 2026-12-23.
+16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons, and since 2026-12-23 the label of every system prominent button — Library's "Open book" and "Continue reading", Catalog's "Retry"s — through `prominentButton(_:)`) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper; the system's white label read 2.6:1 on Night). The user's answers of 2026-12-19 and 2026-12-23. The accent is no text colour in the tabs: Catalog's "Read" and "Get in browser" are filled capsules, the other actions `ink` on `bg3`.
 17. No stored-data stream ends by itself (Android's flow would stay ended after a failed read): the Words tab's observations, and since 2026-12-25 every one — the library list, the bookmarks, the reading sessions, every saved-word stream and the cache count — is observed again in `MirrolitData` after a failed read: 2 s, doubled after each restart that delivered nothing, at most 60 s, back to 2 s after any read that succeeds (also one whose list equals the last and is not delivered); one report per outage; a list equal to the last one is not delivered. A stream that has not answered yet is "still loading", never "empty". The user's answers of 2026-12-19 and 2026-12-25. Accepted with it (2026-12-25): the Library list, the bookmarks and Settings' cache count heal after a failed read (they went stale until a relaunch, the reader's return or the tab's next appearance); the Almanac and the Library summary show loading, not the empty card, when a read fails before the first list, restart after 2–60 s (was a constant 2 s) and report once per outage (was once every 2 s); Words keeps the same policy, now made in Data, and its observations still do not run while the tab is hidden; a database that never reads keeps the screens loading.
 
 **Smoke test.** `SavedWordsSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
@@ -888,7 +900,7 @@ did-enter-background, the write's task waited about 256 ms for the main actor af
 8. A book's bar with every book at 0 minutes is empty (Android divides by 0).
 9. Language badges use `Language.badge` ("UA" for Ukrainian; Android "UK"); otherwise Android's `languageBadge`.
 10. The figures follow the clock: every window and "today" is recomputed on each list, range change, appearance and activation.
-11. The system look: a navigation title and a segmented range picker in place of Android's header, Android's cards and fonts, a Swift Charts week chart without axes, a `Canvas` heatmap as one accessibility element, the `chart.bar` icon; the Library's summary as the first rows of its scroll.
+11. The system's components: a navigation title and a segmented range picker in place of Android's header, Android's cards and fonts, a Swift Charts week chart without axes, a `Canvas` heatmap as one accessibility element, the `chart.bar` icon; the Library's summary as the first rows of its scroll.
 12. No greeting or date eyebrow above the Library.
 13. The tab order is Library, Catalog, Almanac, Words, Settings (Android's).
 14. Every window counts calendar days (today since local midnight, a week = today and the six days before; Android: rolling 24-hour periods; the user's answer of 2026-12-23).
@@ -1102,7 +1114,7 @@ opens without a download.
 3. The limit is checked before the download: at the limit, a book that is not remembered and in
    the library shows "Library is full" and nothing is fetched.
 4. Error texts are fixed English, never the platform's error text.
-5. The system look: a navigation title, the search field in the navigation bar, a segmented
+5. The system's components in the tabs' look: a navigation title, the search field in the navigation bar, a segmented
    picker; the copy and the states are Android's. No Google Drive source.
 6. Redirects are followed (the translators' transport refuses them).
 7. The User-Agent is `Mirrolit/1.0`, with no link (the user's answer of 2026-12-19; Android sends
