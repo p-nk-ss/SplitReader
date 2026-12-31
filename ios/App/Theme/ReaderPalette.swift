@@ -17,6 +17,10 @@ struct ReaderPalette: Sendable {
     /// `bg` on every palette. The one place this pairing is decided.
     var onAccent: UIColor { isDark ? bg : .white }
 
+    /// Text and symbols of a button that deletes, on `bg`, `bg2` and `bg3`. Android's `ErrorTone` (#9E3B2A) is
+    /// one colour for every palette and reads 2.5:1 on the dark ones; the system's red reads 3.1:1 on Paper.
+    var danger: UIColor { isDark ? Self.rgb(0xF28B7C) : Self.rgb(0x8F2F22) }
+
     static func of(_ key: ReaderThemeKey) -> ReaderPalette {
         switch key {
         case .PAPER: paper

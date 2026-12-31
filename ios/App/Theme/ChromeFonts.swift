@@ -23,11 +23,13 @@ enum ChromeFonts {
 
     /// Newsreader as a scaled `UIFont`. Italic comes from the italic file; it has no Light, so a
     /// Light italic is drawn at 400 (Android declares italic 400 and 500 only, and falls back the same way).
-    static func serifUIFont(_ size: CGFloat, weight: Weight, italic: Bool, traits: UITraitCollection) -> UIFont {
+    static func serifUIFont(
+        _ size: CGFloat, weight: Weight, italic: Bool, traits: UITraitCollection, metrics: UIFontMetrics = .default
+    ) -> UIFont {
         let font = italic
             ? BundledFont.font(postScriptName: "Newsreader16pt-Italic", size: size, weight: max(weight.rawValue, 400))
             : BundledFont.font(postScriptName: "Newsreader16pt-Regular", size: size, weight: weight.rawValue)
-        return UIFontMetrics.default.scaledFont(for: font, compatibleWith: traits)
+        return metrics.scaledFont(for: font, compatibleWith: traits)
     }
 
     /// JetBrains Mono as a scaled `UIFont` (no Light: it is drawn at 400).
