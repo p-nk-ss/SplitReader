@@ -435,9 +435,42 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         struct Transport: TranslationNetworkFailure, LocalizedError {
             var errorDescription: String? { "The connection went away" }
         }
-        #expect(TranslateTextUseCase.friendlyError(SystemTranslationUnavailableError(), .system)
-            == .transientError("System translation isn't available on this device."))
+        func shown(_ reason: SystemTranslationUnavailableError.Reason) -> TranslationState {
+            TranslateTextUseCase.friendlyError(SystemTranslationUnavailableError(reason), .system)
+        }
+        #expect(shown(.unavailable) == .error(
+            message: "System translation isn't available on this device.", persistent: false,
+            short: "System translation isn't available"))
+        #expect(shown(.timedOut) == .error(
+            message: "System translation took too long to answer. Retry, or tap Switch translator.", persistent: false,
+            short: "System translation took too long"))
+        #expect(shown(.failed(code: "internalError")) == .error(
+            message: "System translation failed (internalError). Retry, or tap Switch translator.", persistent: false,
+            short: "System translation failed (internalError)"))
+        #expect(shown(.pairUnsupported(.english, .ukrainian)) == .error(
+            message: "System (Apple) doesn't support EN→UK on this device — tap Switch translator", persistent: true,
+            short: "System (Apple) doesn't support EN→UK"))
         #expect(TranslateTextUseCase.friendlyError(Transport(), .system) == .transientError("The connection went away"))
+    }
+
+    @Test("a System translation that timed out, or a pair it lacks, ends the segment: the next paragraph would only wait again",
+          arguments: [SystemTranslationUnavailableError.Reason.timedOut, .pairUnsupported(.english, .russian)])
+    func systemStopsTheSegment(reason: SystemTranslationUnavailableError.Reason) async {
+        let error = SystemTranslationUnavailableError(reason)
+        let repo = ScriptedTranslationRepository(failOn: ["b"], error: { _ in error })
+        let states = await run(repo, ["a", "b", "c"], .system, 0, 2)
+
+        #expect(states == [.partial(index: 0, text: "t:a", note: nil), TranslateTextUseCase.friendlyError(error, .system)])
+        #expect(repo.calls == ["a", "b"])
+    }
+
+    @Test("another System failure skips its paragraph, as any engine's does")
+    func systemFailureSkipsItsParagraph() async {
+        let error = SystemTranslationUnavailableError(.failed(code: "internalError"))
+        let repo = ScriptedTranslationRepository(failOn: ["b"], error: { _ in error })
+        let states = await run(repo, ["a", "b", "c"], .system, 0, 2)
+        #expect(repo.calls == ["a", "b", "c"])
+        #expect(states.last == TranslateTextUseCase.friendlyError(error, .system))
     }
 
     // ── A damaged Offline HQ pack is downloaded again and the paragraph asked once more ──────────

@@ -17,6 +17,8 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
     static let translateDeadline: Duration = .seconds(60)
     /// How long the system's language list may take before the caller goes on without it.
     static let listDeadline: Duration = .seconds(10)
+    /// How long a failed translation waits for the status it is explained with.
+    static let failureStatusDeadline: Duration = .seconds(2)
 
     private let cache = SystemListCache()
     /// Every `TranslationSession` lives in this queue's serving task (nil before iOS 26 / macOS 26).
@@ -48,30 +50,39 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
     public func status(_ source: Language, _ target: Language) async -> SystemPairStatus {
         guard #available(iOS 26.0, macOS 26.0, *) else { return .unsupported }
         let list = await knownList()
-        let from = Self.locale(for: source, in: list), to = Self.locale(for: target, in: list)
-        return await Self.boundedStatus { Self.pairStatus(await LanguageAvailability().status(from: from, to: to)) }
+        return await Self.liveStatus(SessionKey(source: Self.locale(for: source, in: list), target: Self.locale(for: target, in: list)))
     }
 
-    /// `query`'s answer, or `.unsupported` when it has not answered within `listDeadline` (the
-    /// persistent "doesn't support" banner, never a segment left "Translating…" for ever).
+    private static func liveStatus(_ key: SessionKey, within limit: Duration = listDeadline) async -> SystemPairStatus {
+        await boundedStatus(within: limit) {
+            pairStatus(await LanguageAvailability().status(from: key.source, to: key.target))
+        }
+    }
+
+    /// `query`'s answer, or `.noAnswer` when it has not come within `limit` (never a segment left
+    /// "Translating…" for ever; the banner rule decides what the reader is told).
     static func boundedStatus(
-        sleep: @escaping DeadlineSleep = taskSleep, _ query: @escaping @Sendable () async -> SystemPairStatus
+        within limit: Duration = listDeadline, sleep: @escaping DeadlineSleep = taskSleep, _ query: @escaping @Sendable () async -> SystemPairStatus
     ) async -> SystemPairStatus {
-        await firstWithin(listDeadline, sleep: sleep, query) ?? .unsupported
+        await firstWithin(limit, sleep: sleep, query) ?? .noAnswer
     }
 
     public func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {
         guard #available(iOS 26.0, macOS 26.0, *), let queue else { throw SystemTranslationUnavailableError() }
+        let began = ContinuousClock.now
+        let list = await knownList()
+        let key = SessionKey(source: Self.locale(for: source, in: list), target: Self.locale(for: target, in: list))
         do {
             try Task.checkCancellation()
-            let list = await knownList()
-            let key = SessionKey(source: Self.locale(for: source, in: list), target: Self.locale(for: target, in: list))
             let translated = try await queue.perform(text, key: key)
             try Task.checkCancellation()
             return translated
         } catch {
             if let unchanged = Self.unchanged(text, after: error, cancelled: Task.isCancelled) { return unchanged }
-            throw Self.mapped(error, source, target, cancelled: Task.isCancelled)
+            throw await Self.explained(
+                error, source, target, locales: "\(key.source.maximalIdentifier)>\(key.target.maximalIdentifier)",
+                after: ContinuousClock.now - began, cancelled: { Task.isCancelled },
+                status: { await Self.liveStatus(key, within: Self.failureStatusDeadline) }, log: SystemTranslationLog.failure)
         }
     }
 
@@ -132,16 +143,38 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
         return nil
     }
 
-    /// The only errors that leave this backend: `CancellationError` for a cancelled task,
-    /// `SystemLanguagesNotInstalledError` for `TranslationError.notInstalled`, and
-    /// `SystemTranslationUnavailableError` for anything else (`translate` asks `unchanged` first, so
-    /// `nothingToTranslate` is no error).
-    static func mapped(_ error: any Error, _ source: Language, _ target: Language, cancelled: Bool) -> any Error {
-        if cancelled || error is CancellationError { return CancellationError() }
-        if #available(iOS 26.0, macOS 26.0, *), TranslationError.notInstalled ~= error {
+    /// What `translate` throws for `error`: the system is asked for the pair's status at that moment, and
+    /// Apple's own error goes to `log` with it. A cancelled task's error is only its cancellation: no
+    /// question, no line.
+    static func explained(
+        _ error: any Error, _ source: Language, _ target: Language, locales: String, after: Duration,
+        cancelled: () -> Bool, status: () async -> SystemPairStatus, log: (String) -> Void
+    ) async -> any Error {
+        if cancelled() { return CancellationError() }
+        let now = await status()
+        log(SystemTranslationLog.failureLine(error, source, target, locales: locales, status: now, after: after))
+        return mapped(error, source, target, status: now, cancelled: cancelled())
+    }
+
+    /// The only errors that leave this backend: `CancellationError` for a cancelled task;
+    /// `SystemLanguagesNotInstalledError` for `TranslationError.notInstalled`, and for any failure while
+    /// the system says the languages are not downloaded; else `SystemTranslationUnavailableError` with
+    /// its reason: the pair unsupported (by Apple's error or by `status`), timed out, or Apple's error by
+    /// its short code (`translate` asks `unchanged` first, so `nothingToTranslate` is no error).
+    /// `status`: what the system said about the pair right after the failure.
+    static func mapped(
+        _ error: any Error, _ source: Language, _ target: Language, status: SystemPairStatus, cancelled: Bool
+    ) -> any Error {
+        if cancelled { return CancellationError() }
+        let name = SystemTranslationLog.translationCase(error)
+        if name == "notInstalled" || status == .supported {
             return SystemLanguagesNotInstalledError(source: source, target: target)
         }
-        return SystemTranslationUnavailableError()
+        if status == .unsupported || name?.hasPrefix("unsupported") == true {
+            return SystemTranslationUnavailableError(.pairUnsupported(source, target))
+        }
+        if let own = error as? SystemTranslationUnavailableError { return own }
+        return SystemTranslationUnavailableError(.failed(code: SystemTranslationLog.code(error)))
     }
 }
 

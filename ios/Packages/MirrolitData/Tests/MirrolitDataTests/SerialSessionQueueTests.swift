@@ -218,7 +218,7 @@ struct SerialSessionQueueTests {
 
         sleeper.fireAll()
 
-        #expect(await settled(a).error() is SystemTranslationUnavailableError)
+        #expect(await settled(a).error() as? SystemTranslationUnavailableError == .init(.timedOut))
         #expect(await settled(b).value() == "b→K1#2")  // a fresh task, a fresh session
         #expect(world.running == 1)  // "a" is still stuck
 

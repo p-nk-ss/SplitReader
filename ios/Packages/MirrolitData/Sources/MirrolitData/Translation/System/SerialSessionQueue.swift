@@ -100,7 +100,7 @@ final class SerialSessionQueue<Key: Hashable & Sendable, Session>: Sendable {
     }
 
     /// The session's answer, or its error unchanged; `CancellationError` when the caller is
-    /// cancelled; `SystemTranslationUnavailableError` past the deadline or after `finish`.
+    /// cancelled; `SystemTranslationUnavailableError` past the deadline (`.timedOut`) or after `finish`.
     func perform(_ text: String, key: Key) async throws -> String {
         try await core.perform(text, key: key)
     }
@@ -220,7 +220,7 @@ private final class SessionQueueCore<Key: Hashable & Sendable, Session>: Sendabl
             let claim = Claim()
             let timer = Task(priority: .userInitiated) {
                 guard (try? await sleep(deadline)) != nil, claim.take() else { return }
-                job.reply.resume(with: .failure(SystemTranslationUnavailableError()))
+                job.reply.resume(with: .failure(SystemTranslationUnavailableError(.timedOut)))
                 // This task stays inside `run`: a fresh one serves the queue from here.
                 startServing()
             }

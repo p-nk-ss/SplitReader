@@ -9,6 +9,8 @@ public enum SystemPairStatus: Sendable {
     /// Supported, but its languages are not downloaded (only iOS's own sheet downloads them).
     case supported
     case unsupported
+    /// The system did not answer in time.
+    case noAnswer
 }
 
 /// Apple's translation, behind a seam so the provider can be tested without it (the engine does not

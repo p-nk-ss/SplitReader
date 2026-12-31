@@ -82,17 +82,23 @@ struct AppleTranslationBackendMappingTests {
     @available(iOS 26.0, macOS 26.0, *)
     @Test("TranslationError.notInstalled becomes SystemLanguagesNotInstalledError for the pair asked")
     func notInstalled() {
-        let mapped = AppleTranslationBackend.mapped(TranslationError.notInstalled, .english, .japanese, cancelled: false)
+        let mapped = AppleTranslationBackend.mapped(
+            TranslationError.notInstalled, .english, .japanese, status: .installed, cancelled: false)
         #expect(mapped as? SystemLanguagesNotInstalledError == SystemLanguagesNotInstalledError(source: .english, target: .japanese))
     }
 
     @available(iOS 26.0, macOS 26.0, *)
-    @Test("every other TranslationError becomes SystemTranslationUnavailableError",
-          arguments: [TranslationError.unsupportedSourceLanguage, .unsupportedTargetLanguage, .unsupportedLanguagePairing,
-                      .unableToIdentifyLanguage, .alreadyCancelled, .internalError])
-    func otherTranslationErrors(_ error: TranslationError) {
-        let mapped = AppleTranslationBackend.mapped(error, .english, .japanese, cancelled: false)
-        #expect(mapped is SystemTranslationUnavailableError)
+    @Test("every other TranslationError keeps its name for the reader; the unsupported ones say the pair is not supported",
+          arguments: [
+              (TranslationError.unsupportedSourceLanguage, SystemTranslationUnavailableError.Reason.pairUnsupported(.english, .japanese)),
+              (.unsupportedTargetLanguage, .pairUnsupported(.english, .japanese)),
+              (.unsupportedLanguagePairing, .pairUnsupported(.english, .japanese)),
+              (.unableToIdentifyLanguage, .failed(code: "unableToIdentifyLanguage")),
+              (.alreadyCancelled, .failed(code: "alreadyCancelled")), (.internalError, .failed(code: "internalError")),
+          ])
+    func otherTranslationErrors(_ error: TranslationError, _ reason: SystemTranslationUnavailableError.Reason) {
+        let mapped = AppleTranslationBackend.mapped(error, .english, .japanese, status: .installed, cancelled: false)
+        #expect(mapped as? SystemTranslationUnavailableError == SystemTranslationUnavailableError(reason))
         #expect(AppleTranslationBackend.unchanged("* * *", after: error, cancelled: false) == nil)
     }
 
@@ -108,15 +114,16 @@ struct AppleTranslationBackendMappingTests {
     }
 
     /// Final review M1: every System segment starts with a status query; one that never answers
-    /// must not leave "Translating…" for ever. Past the list's deadline it reads as unsupported.
-    @Test("a status query that does not answer within the list deadline reads as unsupported")
+    /// must not leave "Translating…" for ever. Past the list's deadline it is `.noAnswer`: a system busy
+    /// installing languages has not said that it lacks the pair (2026-12-31).
+    @Test("a status query that does not answer within the list deadline is no answer, never \"unsupported\"")
     func statusTimeLimit() async {
         let never = ReachGate()
         let asked = Mutex<[Duration]>([])
         let late = await AppleTranslationBackend.boundedStatus(
             sleep: { limit in asked.withLock { $0.append(limit) } },  // the limit passes at once
             { await never.reach(); return .installed })
-        #expect(late == .unsupported)
+        #expect(late == .noAnswer)
         #expect(asked.withLock { $0 } == [AppleTranslationBackend.listDeadline])
         never.open()
 
@@ -126,25 +133,98 @@ struct AppleTranslationBackendMappingTests {
         #expect(prompt == .installed)
     }
 
-    @Test("any other error (transport-like, Cocoa, a raw domain error) becomes SystemTranslationUnavailableError",
-          arguments: [URLError(.notConnectedToInternet) as any Error,
-                      CocoaError(.userCancelled),
-                      NSError(domain: "TranslationErrorDomain", code: 16),
-                      TranslationHTTPError(status: 500, reason: "Internal Server Error"),
-                      SystemLanguagesNotInstalledError(source: .german, target: .french)])
-    func otherErrors(_ error: any Error) {
-        let mapped = AppleTranslationBackend.mapped(error, .english, .japanese, cancelled: false)
-        #expect(mapped is SystemTranslationUnavailableError)
+    /// Errors with the short code each gives the reader.
+    private static let otherCodes: [(any Error, String)] = [
+        (URLError(.notConnectedToInternet), "NSURL -1009"),
+        (CocoaError(.userCancelled), "NSCocoa 3072"),
+        (NSError(domain: "TranslationErrorDomain", code: 16), "Translation 16"),
+        (NSError(domain: "com.example.engine", code: 4), "engine 4"),
+        (CancellationError(), "cancelled"),  // Apple's own, the reader's task still running
+    ]
+
+    @Test("any other error (transport-like, Cocoa, a raw domain error) keeps a short code, whatever the status says")
+    func otherErrors() {
+        for (error, code) in Self.otherCodes {
+            for status in [SystemPairStatus.installed, .noAnswer] {
+                let mapped = AppleTranslationBackend.mapped(error, .english, .japanese, status: status, cancelled: false)
+                #expect(mapped as? SystemTranslationUnavailableError == .init(.failed(code: code)))
+            }
+        }
     }
 
-    @Test("a CancellationError stays one")
-    func cancellation() {
-        #expect(AppleTranslationBackend.mapped(CancellationError(), .english, .german, cancelled: false) is CancellationError)
+    @Test("a failure while the system says the languages are missing, or the pair unsupported, says that")
+    func statusDecides() {
+        let engine = NSError(domain: "TranslationErrorDomain", code: 16)
+        for error in [engine, SystemTranslationUnavailableError(.timedOut)] as [any Error] {
+            #expect(AppleTranslationBackend.mapped(error, .english, .japanese, status: .supported, cancelled: false)
+                as? SystemLanguagesNotInstalledError == .init(source: .english, target: .japanese))
+        }
+        #expect(AppleTranslationBackend.mapped(engine, .english, .japanese, status: .unsupported, cancelled: false)
+            as? SystemTranslationUnavailableError == .init(.pairUnsupported(.english, .japanese)))
+    }
+
+    @Test("the deadline's error stays a time-out")
+    func timedOut() {
+        let mapped = AppleTranslationBackend.mapped(
+            SystemTranslationUnavailableError(.timedOut), .english, .japanese, status: .installed, cancelled: false)
+        #expect(mapped as? SystemTranslationUnavailableError == .init(.timedOut))
     }
 
     @Test("any error of a cancelled task becomes CancellationError")
     func cancelledTask() {
-        #expect(AppleTranslationBackend.mapped(URLError(.timedOut), .english, .german, cancelled: true) is CancellationError)
+        for error in [URLError(.timedOut), CancellationError()] as [any Error] {
+            #expect(AppleTranslationBackend.mapped(error, .english, .german, status: .supported, cancelled: true)
+                is CancellationError)
+        }
+    }
+
+    @Test("a failure asks the status then, and writes one line; a cancelled one asks and writes nothing")
+    func explained() async {
+        let lines = Mutex<[String]>([])
+        let asked = Mutex(0)
+        @Sendable func explain(cancelled: Bool) async -> any Error {
+            await AppleTranslationBackend.explained(
+                NSError(domain: "TranslationErrorDomain", code: 16), .english, .ukrainian, locales: "en>uk",
+                after: .milliseconds(420), cancelled: { cancelled },
+                status: { asked.withLock { $0 += 1 }; return .installed }, log: { line in lines.withLock { $0.append(line) } })
+        }
+        #expect(await explain(cancelled: true) is CancellationError)
+        #expect(asked.withLock { $0 } == 0)
+        #expect(lines.withLock { $0 } == [])
+
+        #expect(await explain(cancelled: false) as? SystemTranslationUnavailableError == .init(.failed(code: "Translation 16")))
+        #expect(lines.withLock { $0 } == [
+            "translate failed pair=en-uk locales=en>uk status=installed after=0.42s type=NSError error=TranslationErrorDomain#16",
+        ])
+    }
+
+    @available(iOS 26.0, macOS 26.0, *)
+    @Test("the log names the error's type, case, domain and code down to its causes, and never its text")
+    func logLines() {
+        let secret = "It was a bright cold day"
+        let cause = NSError(domain: "EngineDomain", code: 7, userInfo: [NSLocalizedDescriptionKey: secret])
+        let error = NSError(domain: "TranslationErrorDomain", code: 16, userInfo: [
+            NSLocalizedDescriptionKey: secret, NSLocalizedFailureReasonErrorKey: secret, "sourceText": secret,
+            NSUnderlyingErrorKey: cause,
+        ])
+        let line = SystemTranslationLog.failureLine(
+            error, .english, .ukrainian, locales: "en>uk", status: .noAnswer, after: .seconds(61))
+        #expect(line == "translate failed pair=en-uk locales=en>uk status=noAnswer after=61.00s type=NSError "
+            + "error=TranslationErrorDomain#16 cause=EngineDomain#7")
+        #expect(!line.contains("bright"))
+
+        #expect(SystemTranslationLog.failureLine(
+            TranslationError.internalError, .english, .ukrainian, locales: "en>uk", status: .installed, after: .zero)
+            == "translate failed pair=en-uk locales=en>uk status=installed after=0.00s type=TranslationError "
+            + "case=internalError error=Translation.TranslationError#1")
+        #expect(SystemTranslationLog.failureLine(
+            SystemTranslationUnavailableError(.timedOut), .english, .ukrainian, locales: "en>uk", status: .installed, after: .seconds(60))
+            .hasPrefix("translate failed pair=en-uk locales=en>uk status=installed after=60.00s type=SystemTranslationUnavailableError case=timedOut"))
+        #expect(SystemTranslationLog.sheetLine(.english, .ukrainian, error: nil) == "download sheet ended pair=en-uk")
+        #expect(SystemTranslationLog.sheetLine(.english, .ukrainian, error: CocoaError(.userCancelled))
+            == "download sheet ended pair=en-uk type=NSError error=NSCocoaErrorDomain#3072")
+        #expect(SystemTranslationLog.statusLine(.supported, .english, .ukrainian, asked: "after the sheet")
+            == "status=supported pair=en-uk asked after the sheet")
     }
 }
 
@@ -179,7 +259,8 @@ struct AppleTranslationBackendSmokeTests {
                 return error
             }
         }
-        #expect(failure is SystemTranslationUnavailableError, "\(String(describing: failure))")
+        #expect(failure as? SystemTranslationUnavailableError == .init(.pairUnsupported(.english, .english)),
+                "\(String(describing: failure))")
     }
 }
 #endif
