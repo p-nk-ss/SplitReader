@@ -414,18 +414,32 @@ reader's `ReaderTranslationEngine` for the paragraphs around the screen, and pub
 draws (`TranslationSnapshot`: translations, shimmering placeholders while awaited, notes such as
 "FR · French, not translated" with a "Download and translate" button) and the banners — the
 progress pill ("Preparing translation… N%", "Translating… N%"), the failure (a card with Retry while
-the bars show, a one-line pill while they are hidden) and "NOT TRANSLATED" for a book in a language
+the bars show, a one-line pill while they are hidden; a System failure's pill says the reason) and "NOT TRANSLATED" for a book in a language
 with no pack. The banner rule is one value, `TranslationBannerRule` (`MirrolitCore`): it holds the
 banner and every flag it depends on (the background, the 300 ms delay before "Preparing
 translation…", a persistent banner kept through a Retry's relaunch, System's live check and its one
-retry, a reset, the failing / recovered state for the word lookup's re-ask, a close), takes one event
-at a time and returns effects. It starts no task and reads no clock: the model runs the timer (on its
-injected clock), the System check and the engine calls, and reports their ends as events. A close
+retry, the wait for System's languages, a Retry's shortest time, a reset, the failing / recovered
+state for the word lookup's re-ask, a close), takes one event at a time and returns effects. It starts
+no task and reads no clock: the model runs the timers (on its injected clock), the System check, the
+wait's questions to the system and the engine calls, and reports their ends as events. A close
 writes an empty banner and the rule ignores everything until the model opens again. It is tested as
 a value (`TranslationBannerRuleTests`); the model's tests keep only the wiring. The top bar's language chip opens the picker (FROM: the book's language or
 "Automatic"; TO: the language to translate into); the footer reads "EN → DE". The Display sheet's
 "Show translation" hides the column, and the divider between the columns sets the split (drag its
 grip, or "Split position").
+
+**System's languages and failures.** iOS downloads System (Apple) languages from its own sheet, which
+the app asks for only on a tap, and tells the app nothing about the download afterwards. When the sheet
+has closed and the pair is still missing, the banner says the languages aren't downloaded yet (words
+true both for a download that goes on and for a refusal) and offers Download again; the app asks for
+the pair's status every 5 s, only while the reader is shown, the app is active and no sheet is open,
+and the translation starts once the pair is installed. A paragraph in another language says the same on
+its own button. A Retry shows "Translating…" for at least 0.8 s, so a failure that comes back at once
+is seen as a new answer. System's failures name their reason: languages not downloaded, a pair the
+device does not support, no answer in time, or a short code. Each failure also writes one line to the
+unified log (subsystem `io.mirrolit.app`, category `system-translation`): Apple's error (type, case,
+domain and code), the pair, its status at that moment and how long the call took, never book text. To
+read it from a device: Console.app, choose the device, Start streaming, filter by the subsystem.
 
 **The text does not move.** A translation that arrives makes its row taller, but the paragraph at the
 top of the screen stays where it is: the list changes a row only through
