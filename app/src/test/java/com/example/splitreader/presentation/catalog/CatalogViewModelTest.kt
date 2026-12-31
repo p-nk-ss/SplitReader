@@ -337,6 +337,37 @@ class CatalogViewModelTest {
     }
 
     @Test
+    fun `a double tap on Get in browser opens one page, another book's tap and a later one their own`() = runTest(main.dispatcher) {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val repo = FakeCatalogRepository(File(context.cacheDir, "catalog-test-18").apply { mkdirs() })
+        val emma = pageBook()
+        val persuasion = pageBook("jane-austen/persuasion")
+        repo.listing = listOf(emma, persuasion)
+        val vm = viewModel(repo, FakeLibrary(count = 0))
+        val pages = mutableListOf<String?>()
+        val collector = backgroundScope.launch { vm.browserEvent.collect { pages += it } }
+        runCurrent()
+
+        vm.downloadAndOpen(emma)
+        runCurrent()
+        testScheduler.advanceTimeBy(300)
+        vm.downloadAndOpen(emma)
+        runCurrent()
+        assertEquals("a double tap", listOf(emma.pageUrl), pages)
+
+        vm.downloadAndOpen(persuasion)
+        runCurrent()
+        assertEquals("another book", listOf(emma.pageUrl, persuasion.pageUrl), pages)
+
+        testScheduler.advanceTimeBy(1_001)
+        runCurrent()
+        vm.downloadAndOpen(persuasion)
+        runCurrent()
+        assertEquals("a tap after the reader is back", listOf(emma.pageUrl, persuasion.pageUrl, persuasion.pageUrl), pages)
+        collector.cancel()
+    }
+
+    @Test
     fun `an owned Standard Ebooks book opens from its own file at the limit, with no download and no browser`() = runTest(main.dispatcher) {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val repo = FakeCatalogRepository(File(context.cacheDir, "catalog-test-17").apply { mkdirs() })

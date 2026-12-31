@@ -95,13 +95,18 @@ class CatalogBrowserBooksTest {
         assertEquals(setOf(Intent.CATEGORY_BROWSABLE), intent.categories)
     }
 
-    @Test
-    fun `a device without a browser is told, not crashed`() {
+    private fun assertToldWhenStartingThrows(failure: RuntimeException) {
         var asked = 0
         val context = object : ContextWrapper(composeRule.activity) {
-            override fun startActivity(intent: Intent?) { asked++; throw ActivityNotFoundException() }
+            override fun startActivity(intent: Intent?) { asked++; throw failure }
         }
         assertFalse(openInBrowser(context as Context, "https://standardebooks.org/ebooks/jane-austen/emma"))
         assertEquals(1, asked)
     }
+
+    @Test
+    fun `a device without a browser is told, not crashed`() = assertToldWhenStartingThrows(ActivityNotFoundException())
+
+    @Test
+    fun `an app that does not let itself be started is no browser`() = assertToldWhenStartingThrows(SecurityException())
 }

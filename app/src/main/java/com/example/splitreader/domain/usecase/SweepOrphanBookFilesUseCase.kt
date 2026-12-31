@@ -15,6 +15,8 @@ import javax.inject.Inject
  * A removed book (deleted, reading data kept) is not in the library: its files went when it was
  * removed, so whatever carries its id now is an orphan too.
  *
+ * Then the web pages an earlier version saved as books ([BookFiles.sweepSavedWebPages]).
+ *
  * Run once per app start, off the main thread. A parse may already be running (a restored reader,
  * a picker result): it is safe because a book the library shows is never touched and a book being
  * imported has fresh files. The
@@ -29,6 +31,8 @@ class SweepOrphanBookFilesUseCase @Inject constructor(
     suspend operator fun invoke() {
         try {
             files.sweepOrphans(library.getAllBooks().first().map { it.uri })
+            // Not the list above: it leaves out Removed books, whose rows count here.
+            files.sweepSavedWebPages { uri -> library.stored(uri) != null }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

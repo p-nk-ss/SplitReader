@@ -32,13 +32,23 @@ class SweepOrphanBookFilesUseCaseTest {
         sweep()
     }
 
+    @Test
+    fun `a saved web page is swept only when no book has it, a removed one included`() = runTest {
+        library.removeBook("content://books/x")
+        files.savedPages = listOf("content://books/x", "content://books/y", "content://books/none")
+        sweep()
+        assertEquals(listOf("content://books/none"), files.pagesSwept)
+    }
+
     /** No list, no sweep: with an empty list every book's files would count as orphans. */
     @Test
     fun `a library that can not be read sweeps nothing`() = runTest {
         val unreadable = object : com.example.splitreader.domain.repository.BookLibraryRepository by library {
             override fun getAllBooks() = kotlinx.coroutines.flow.flow<List<com.example.splitreader.domain.model.LibraryBook>> { error("db") }
         }
+        files.savedPages = listOf("file:///page.epub")
         SweepOrphanBookFilesUseCase(unreadable, files)()
         assertEquals(emptyList<List<String>>(), files.sweeps)
+        assertEquals("no saved web page either", emptyList<String>(), files.pagesSwept)
     }
 }

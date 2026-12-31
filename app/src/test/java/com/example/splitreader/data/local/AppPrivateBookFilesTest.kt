@@ -221,4 +221,91 @@ class AppPrivateBookFilesTest {
         assertEquals(listOf("${stableId("content://books/gone")}_dir", "0123456789abcdef.png").sorted(), names("images"))
         assertEquals(1, names("catalog").size)
     }
+
+    // ── Web pages saved as Standard Ebooks books by versionCode 32 ────────────
+
+    private val nothingStored: suspend (String) -> Boolean = { false }
+
+    /** A page as versionCode 32 saved it, two hours ago: every condition of the sweep holds. */
+    private fun savedPage(name: String = "jane-austen_emma.epub", dir: String = "catalog/standard_ebooks"): File =
+        file(dir, name).apply { writeText("<!DOCTYPE html><html></html>"); setLastModified(longAgo) }
+
+    @Test
+    fun `an old web page saved as a book, of no book in the database, is swept`() = runTest {
+        val page = savedPage()
+        val asked = mutableListOf<String>()
+
+        files.sweepSavedWebPages { asked += it; false }
+
+        assertFalse(page.exists())
+        assertEquals("asked by the uri the library stores", listOf(Uri.fromFile(page).toString()), asked)
+    }
+
+    @Test
+    fun `a saved page not older than an hour stays`() = runTest {
+        val page = savedPage().apply { setLastModified(System.currentTimeMillis() - 59 * 60 * 1000L) }
+        files.sweepSavedWebPages(nothingStored)
+        assertTrue(page.exists())
+    }
+
+    @Test
+    fun `a file whose time is not known stays`() = runTest {
+        val page = savedPage().apply { setLastModified(0) }
+        assertEquals(0L, page.lastModified())
+        files.sweepSavedWebPages(nothingStored)
+        assertTrue(page.exists())
+    }
+
+    @Test
+    fun `a zip in the folder stays, whoever has it`() = runTest {
+        val book = savedPage().apply { writeBytes(byteArrayOf(0x50, 0x4B, 3, 4)); setLastModified(longAgo) }
+        files.sweepSavedWebPages(nothingStored)
+        assertTrue(book.exists())
+    }
+
+    @Test
+    fun `a page some book of the database has stays, and the others go`() = runTest {
+        val kept = savedPage("kept.epub")
+        val gone = savedPage("gone.epub")
+        files.sweepSavedWebPages { it == Uri.fromFile(kept).toString() }
+        assertTrue(kept.exists())
+        assertFalse(gone.exists())
+    }
+
+    @Test
+    fun `a file that cannot be read stays`() = runTest {
+        val page = savedPage()
+        assertTrue(page.setReadable(false))
+        try {
+            assertFalse("the test needs a file it cannot read", page.canRead())
+            files.sweepSavedWebPages(nothingStored)
+            assertTrue(page.exists())
+        } finally {
+            page.setReadable(true)
+        }
+    }
+
+    @Test
+    fun `a page the database cannot answer for stays, and the sweep goes on`() = runTest {
+        val unknown = savedPage("unknown.epub")
+        val gone = savedPage("gone.epub")
+        files.sweepSavedWebPages { if ("unknown" in it) error("db") else false }
+        assertTrue(unknown.exists())
+        assertFalse(gone.exists())
+    }
+
+    @Test
+    fun `nothing but an epub of that one folder is looked at`() = runTest {
+        val others = listOf(
+            savedPage("84.epub", "catalog/gutenberg"), savedPage("1AbC.epub", "drive"), savedPage("loose.epub", "catalog"),
+            savedPage("notes.txt"), savedPage("deep.epub", "catalog/standard_ebooks/folder.epub"),
+        )
+        files.sweepSavedWebPages(nothingStored)
+        others.forEach { assertTrue("${it.path} was deleted", it.exists()) }
+    }
+
+    @Test
+    fun `without the folder there is nothing to sweep`() = runTest {
+        files.sweepSavedWebPages { error("nothing to ask for") }
+    }
 }

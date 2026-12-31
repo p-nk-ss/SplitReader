@@ -12,4 +12,7 @@ internal fun openInBrowser(context: Context, url: String): Boolean =
         true
     } catch (e: ActivityNotFoundException) {
         false
+    } catch (e: SecurityException) {
+        // The app that takes the address does not let others start it.
+        false
     }

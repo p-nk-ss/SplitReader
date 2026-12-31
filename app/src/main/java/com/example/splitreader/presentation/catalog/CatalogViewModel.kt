@@ -28,6 +28,9 @@ import javax.inject.Inject
 
 private const val SEARCH_DEBOUNCE_MS = 350L
 
+/** So long after a page was sent to the browser, another tap on its book is the same double tap. */
+private const val PAGE_TAP_WINDOW_MS = 1_000L
+
 data class CatalogUiState(
     val query: String = "",
     val selectedSource: CatalogSource = CatalogSource.GUTENBERG,
@@ -73,6 +76,10 @@ class CatalogViewModel @Inject constructor(
 
     private var searchJob: Job? = null
     private var downloadJob: Job? = null
+
+    /** The page just sent to the browser, for [PAGE_TAP_WINDOW_MS]: the app is still on screen then. */
+    private var pageJustOpened: String? = null
+    private var pageJob: Job? = null
 
     /** The books the library holds now, removed ones not. */
     private var libraryUris: Set<String> = emptySet()
@@ -155,6 +162,7 @@ class CatalogViewModel @Inject constructor(
      */
     fun downloadAndOpen(book: CatalogBook) {
         if (_uiState.value.downloadingId != null) return
+        if (book.pageUrl != null && book.pageUrl == pageJustOpened) return
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch {
             // The catalog book's uri is deterministic from its source+id, so we know it before
@@ -163,7 +171,7 @@ class CatalogViewModel @Inject constructor(
             val uri = catalogRepository.localUriFor(book)
             if (book.pageUrl != null && !library.exists(uri.toString())) {
                 dismissError()
-                _browserEvent.trySend(book.pageUrl)
+                openPage(book.pageUrl)
                 return@launch
             }
             // Gate before downloading so a free-tier user at the limit never pulls the file.
@@ -205,6 +213,17 @@ class CatalogViewModel @Inject constructor(
                     it.copy(downloadingId = null, errorMessage = e.message ?: "Download failed", searchFailed = false)
                 }
             }
+        }
+    }
+
+    /** One tap, one page: a double tap reaches the row twice before the browser covers it. */
+    private fun openPage(page: String) {
+        pageJustOpened = page
+        _browserEvent.trySend(page)
+        pageJob?.cancel()
+        pageJob = viewModelScope.launch {
+            delay(PAGE_TAP_WINDOW_MS)
+            pageJustOpened = null
         }
     }
 

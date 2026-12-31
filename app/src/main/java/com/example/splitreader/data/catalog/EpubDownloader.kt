@@ -2,6 +2,7 @@ package com.example.splitreader.data.catalog
 
 import android.content.Context
 import android.net.Uri
+import com.example.splitreader.data.local.startsLikeZip
 import com.example.splitreader.domain.catalog.CatalogNotABookException
 import com.example.splitreader.domain.model.CatalogSource
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -76,7 +77,5 @@ class EpubDownloader @Inject constructor(
 
     /** True if [file] starts with the ZIP local-file-header magic "PK" — i.e. looks like an EPUB. */
     private fun looksLikeZip(file: File): Boolean =
-        runCatching {
-            file.inputStream().use { it.read() == 'P'.code && it.read() == 'K'.code }
-        }.getOrDefault(false)
+        runCatching { file.startsLikeZip() }.getOrDefault(false)
 }
