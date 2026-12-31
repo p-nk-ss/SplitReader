@@ -564,7 +564,7 @@ import Testing
 
     // MARK: - Close
 
-    @Test("the close writes the empty banner, cancels the delay and the check, forgets every flag, and ignores events until opened again")
+    @Test("the close writes the empty banner, cancels the delay and the check, forgets every flag, and every later event is ignored")
     func close() throws {
         var rule = Rule()
         try Self.showNeedsDownload(&rule)
@@ -587,36 +587,12 @@ import Testing
         ]
         for event in ignored { #expect(rule.handle(event) == [], "\(event)") }
         #expect(rule.banner == .none)
-
-        // Opened again: a fresh rule (no background flag, no keep).
-        #expect(rule.handle(.opened) == [])
-        #expect(rule.handle(Self.state(Self.transient)) == [.banner(Self.shownTransient)])
-        rule.handle(Self.state(Self.missingKey))
-        rule.handle(.retry)
-        rule.handle(.closed)
-        rule.handle(.opened)
-        #expect(rule.handle(Self.state(.translating(0))) == [.banner(.translating(0))])
     }
 
     @Test("the close writes the empty banner even when none shows")
     func closeWritesEvenNone() {
         var rule = Rule()
         #expect(rule.handle(.closed) == [.banner(.none)])
-        var opened = Rule()
-        #expect(opened.handle(.opened) == [], "opening an open rule")
-        #expect(opened.handle(Self.state(.translating(3))) == [.banner(.translating(3))])
-    }
-
-    @Test("a delay or check from before the close never matches one started after the next open")
-    func tokensOutliveTheClose() throws {
-        var rule = Rule()
-        let delay = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
-        rule.handle(.closed)
-        rule.handle(.opened)
-        let check = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
-        let next = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
-        #expect(rule.handle(.preparingDelayElapsed(token: delay, engineNow: .downloadingModel(nil))) == [])
-        #expect(check != delay && next != delay)
     }
 
     // MARK: - R-K Waiting for System's languages
@@ -798,7 +774,6 @@ import Testing
         #expect(back == [.waitForSystemPairs([Self.enDe], token: token, after: .zero)])
 
         #expect(rule.handle(event).contains(.cancelSystemWait))
-        rule.handle(.opened)
         #expect(rule.handle(.systemPairsAnswered(token: token, [Self.enDe: .supported])) == [])
         rule.handle(.resignedActive)
         #expect(rule.handle(.foregrounded) == [])
@@ -847,47 +822,13 @@ import Testing
         var rule = Rule()
         let token = try Self.startWaiting(&rule)
         #expect(rule.handle(event).contains(.cancelSystemWait))
-        rule.handle(.opened)
         #expect(rule.handle(.systemPairsAnswered(token: token, [Self.enDe: .installed])) == [])
         rule.handle(.resignedActive)
         #expect(rule.handle(.foregrounded) == [])
+        if case .closed = event { return }
         // The same pair asked again is the plain card, not the waiting one.
         rule.handle(Self.state(.idle))
         try Self.showNeedsDownload(&rule)
-    }
-
-    @Test("the pairs waited for at a close, handed back after the next open: asked at once, the card says waiting, and the wait goes on")
-    func waitHandedBack() throws {
-        var rule = Rule()
-        _ = try Self.startWaiting(&rule)
-        #expect(rule.waitingPairs == [Self.enDe])
-        rule.handle(.closed)
-        #expect(rule.waitingPairs.isEmpty)
-        #expect(rule.handle(.systemPairsKept([Self.enDe])) == [], "asked while closed")
-        rule.handle(.opened)
-        #expect(rule.handle(.systemPairsKept([])) == [])
-
-        let back = rule.handle(.systemPairsKept([Self.enDe, Self.ruDe, Self.enDe]))
-        let token = try #require(Self.waitToken(back))
-        #expect(back == [.waitForSystemPairs([Self.enDe, Self.ruDe], token: token, after: .zero)])
-        let check = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
-        #expect(rule.handle(.systemPairChecked(token: check, .supported)) == [.banner(Self.enDeWaiting)])
-        let next = rule.handle(.systemPairsAnswered(token: token, [Self.enDe: .supported, Self.ruDe: .installed]))
-        #expect(next == [.askEngine(.languageReady(.russian)),
-                         .waitForSystemPairs([Self.enDe], token: try #require(Self.waitToken(next)), after: .seconds(5))])
-    }
-
-    @Test("pairs handed back while the app is not active or a sheet is open are asked about after it")
-    func waitHandedBackAway() throws {
-        var away = Rule()
-        away.handle(.resignedActive)
-        #expect(away.handle(.systemPairsKept([Self.enDe])) == [])
-        #expect(Self.waitToken(away.handle(.foregrounded)) != nil)
-
-        var sheet = Rule()
-        sheet.handle(.systemSheet(open: true))
-        #expect(sheet.handle(.systemPairsKept([Self.enDe])) == [])
-        #expect(Self.waitToken(sheet.handle(.systemSheet(open: false))) != nil)
     }
 
     // MARK: - R-L A Retry is seen to run
@@ -952,7 +893,7 @@ import Testing
         rule.handle(Self.state(Self.transient))
         #expect(rule.handle(event).contains(.cancelRetryRun))
         #expect(rule.handle(.retryRunElapsed(token: token)) == [])
-        rule.handle(.opened)
+        if case .closed = event { return }
         #expect(rule.handle(Self.state(Self.transient)) == [.banner(Self.shownTransient)])
     }
 

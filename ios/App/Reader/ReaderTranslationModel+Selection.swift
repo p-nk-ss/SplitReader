@@ -18,7 +18,7 @@ import MirrolitCore
 ///
 /// The selection is dropped (and its request cancelled) on: a target change, a source change, a
 /// provider change, a key saved for a provider or cleared from the current one, "Show translation"
-/// turned off, a new book, `close()`, and a published snapshot that changes the selected
+/// turned off, `close()`, and a published snapshot that changes the selected
 /// paragraph's lookup language or reason (`closeStaleSelection`). A translation arriving for
 /// another paragraph, a banner, a fill or a scroll leave it alone. A selection never asks the
 /// engine for anything: it moves no text and no reading position.

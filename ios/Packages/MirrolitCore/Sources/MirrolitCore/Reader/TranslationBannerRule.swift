@@ -78,16 +78,15 @@ public enum TranslationBanner: Equatable, Sendable {
 ///   still not installed. The card says so (`waiting`) and the system is asked about the pair every
 ///   `systemWaitInterval`, only while the app is active and no sheet is open (a return asks at once);
 ///   installed, the engine takes the languages. A paragraph's pair is waited for the same way without
-///   touching the banner. The wait ends with the pair installed or unsupported, a reset, the close;
-///   the model keeps `waitingPairs` over a close and hands them back once the reader is open again for
-///   the same languages and translator (`systemPairsKept`: asked at once). Nothing here downloads.
+///   touching the banner. The wait ends with the pair installed or unsupported, a reset, the close.
+///   Nothing here downloads.
 /// - R-L a Retry is seen to run (2026-12-31): on a transient failure, or on System's unsupported pair,
 ///   it shows "Translating…" at once, and a failure answered within `retryRun` is held until that time
 ///   is over (System's needs-download card is held the same way). Work and the empty banner take its
 ///   place at once. A persistent failure of another kind keeps
 ///   itself (R-C).
-/// - `closed`: the banner is written empty (always), every flag is forgotten, and every event is
-///   ignored until `opened`.
+/// - `closed`: the banner is written empty (always), every flag is forgotten, and every later event is
+///   ignored: a reader's translation opens once.
 ///
 /// Every banner write is an effect (`.banner`), equal ones included: the reader's listener hears
 /// each write.
@@ -143,17 +142,12 @@ public struct TranslationBannerRule: Equatable, Sendable {
         case systemSheet(open: Bool)
         /// iOS's download sheet for a pair closed, and the system's answer for it then.
         case systemDownloadFinished(Pair, SystemAnswer)
-        /// The pairs waited for when the reader's translation closed: it is open again, for the same
-        /// languages and translator.
-        case systemPairsKept([Pair])
         /// The answers to `.waitForSystemPairs(_, token, _)`.
         case systemPairsAnswered(token: Int, [Pair: SystemAnswer])
         /// The time of `.startRetryRun(token)` is over.
         case retryRunElapsed(token: Int)
-        /// The reader closed its translation.
+        /// The reader closed its translation, for good.
         case closed
-        /// The translation is opened again after a close.
-        case opened
     }
 
     public enum Effect: Equatable, Sendable {
@@ -211,7 +205,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
     /// R-D: the running check, and the state it was asked for.
     private var systemCheck: SystemCheck?
     /// R-K: the pairs waited for, in the order asked; the running wait's token; what holds the wait.
-    public private(set) var waitingPairs: [Pair] = []
+    private(set) var waitingPairs: [Pair] = []
     private var waitToken: Int?
     /// R-D: the pair of the shown "took too long", asked about again beside the pairs waited for.
     private var unansweredPair: Pair?
@@ -236,10 +230,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
     /// One event: the rule's new state, and what the model must do, in order.
     @discardableResult
     public mutating func handle(_ event: Event) -> [Effect] {
-        if closed {
-            if case .opened = event { closed = false }
-            return []
-        }
+        guard !closed else { return [] }
         var effects: [Effect] = []
         switch event {
         case let .engineState(state, more, awaitingReset):
@@ -314,10 +305,6 @@ public struct TranslationBannerRule: Equatable, Sendable {
             pauseWait(&effects)
             answered(pair, answer, &effects)
             resumeWait(after: Self.systemWaitInterval, &effects)
-        case let .systemPairsKept(pairs):
-            for pair in pairs where !waitingPairs.contains(pair) { waitingPairs.append(pair) }
-            pauseWait(&effects)
-            resumeWait(after: .zero, &effects)
         case let .systemPairsAnswered(token, answers):
             guard token == waitToken else { break }
             waitToken = nil
@@ -338,15 +325,9 @@ public struct TranslationBannerRule: Equatable, Sendable {
             if systemCheck != nil { effects.append(.cancelSystemCheck) }
             pauseWait(&effects)
             if retryRunToken != nil { effects.append(.cancelRetryRun) }
-            // Tokens go on counting: an end reported for a delay or check from before the close never
-            // matches one started after the next open.
-            let tokens = nextToken
             self = Self()
-            nextToken = tokens
             closed = true
             effects.append(.banner(.none))
-        case .opened:
-            break
         }
         return effects
     }
