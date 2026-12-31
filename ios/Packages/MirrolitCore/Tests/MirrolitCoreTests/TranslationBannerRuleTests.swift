@@ -228,7 +228,7 @@ import Testing
         #expect(rule.handle(Self.state(Self.transient)) == [.banner(.none), .askEngine(.retry)])
         #expect(rule.handle(Self.state(Self.transient)) == [.banner(Self.shownTransient)], "the same state again counts")
 
-        #expect(rule.handle(.retry) == [.askEngine(.retry)])
+        #expect(rule.handle(.retry).last == .askEngine(.retry))
         #expect(rule.handle(Self.state(.idle)) == [.banner(.none)])
     }
 
@@ -322,10 +322,11 @@ import Testing
         let shown = TranslationBanner.failed(message: "M", short: "S", persistent: persistent)
         rule.handle(Self.state(failure))
 
-        #expect(rule.handle(.retry) == [.askEngine(.retry)])
+        let asked = rule.handle(.retry)
         let relaunch = rule.handle(Self.state(.translating(0)))
 
         if persistent {
+            #expect(asked == [.askEngine(.retry)])
             #expect(relaunch == [])
             #expect(rule.banner == shown)
             #expect(rule.handle(Self.state(failure)) == [.banner(shown)], "the same answer is written again")
@@ -435,12 +436,10 @@ import Testing
         #expect(rule.needsDownloadPair == Rule.Pair(.english, .french))
     }
 
-    @Test("iOS's sheet done: installed asks the engine; still missing asks nothing; unsupported is the failure only for the card's pair")
+    @Test("iOS's sheet done: installed asks the engine; unsupported is the failure only for the card's pair")
     func systemDownloadFinished() throws {
         var rule = Rule()
         try Self.showNeedsDownload(&rule)
-        #expect(rule.handle(.systemDownloadFinished(Self.enDe, .supported)) == [])
-        #expect(rule.banner == Self.enDeNeedsDownload)
         #expect(rule.handle(.systemDownloadFinished(Rule.Pair(.german, .russian), .unsupported)) == [], "a paragraph's pair")
         #expect(rule.handle(.systemDownloadFinished(Self.enDe, .unsupported)) == [.banner(Self.enDeUnsupported)])
         #expect(rule.needsDownloadPair == nil)
@@ -578,6 +577,8 @@ import Testing
         let ignored: [Rule.Event] = [
             Self.state(Self.transient), .preparingDelayElapsed(token: delay, engineNow: .downloadingModel(nil)),
             .systemPairChecked(token: check, .supported), .retry, .fillChapter, .reset, .backgrounded, .foregrounded,
+            .resignedActive, .systemSheet(open: true), .systemPairsAnswered(token: check, [Self.enDe: .installed]),
+            .retryRunElapsed(token: check), .systemDownloadFinished(Self.enDe, .supported),
             .systemDownloadFinished(Self.enDe, .installed), .closed,
         ]
         for event in ignored { #expect(rule.handle(event) == [], "\(event)") }
@@ -612,6 +613,212 @@ import Testing
         let next = try #require(Self.delayToken(rule.handle(Self.state(.downloadingModel(nil)))))
         #expect(rule.handle(.preparingDelayElapsed(token: delay, engineNow: .downloadingModel(nil))) == [])
         #expect(check != delay && next != delay)
+    }
+
+    // MARK: - R-K Waiting for System's languages
+
+    private static let enDeWaiting = TranslationBanner.needsDownload(
+        message: "The English and German languages aren't downloaded yet. If iOS is downloading them, "
+            + "translation starts by itself when they are ready; if not, tap Download.", waiting: true)
+    private static let ruDe = Rule.Pair(.russian, .german)
+
+    private static func waitToken(_ effects: [Rule.Effect]) -> Int? {
+        for case let .waitForSystemPairs(_, token, _) in effects { return token }
+        return nil
+    }
+
+    /// The card, then iOS's sheet closed with the languages still missing. Returns the wait's token.
+    private static func startWaiting(_ rule: inout Rule, _ answer: Rule.SystemAnswer = .supported) throws -> Int {
+        try showNeedsDownload(&rule)
+        rule.handle(.systemSheet(open: true))
+        rule.handle(.systemSheet(open: false))
+        let effects = rule.handle(.systemDownloadFinished(enDe, answer))
+        let token = try #require(waitToken(effects), "\(effects)")
+        #expect(effects == [.banner(enDeWaiting), .waitForSystemPairs([enDe], token: token, after: .seconds(5))])
+        return token
+    }
+
+    @Test("the sheet closed with the languages still missing says so and asks the system again and again, until they are here",
+          arguments: [Rule.SystemAnswer.supported, .noAnswer])
+    func waitsForTheLanguages(answer: TranslationBannerRule.SystemAnswer) throws {
+        var rule = Rule()
+        let first = try Self.startWaiting(&rule, answer)
+        #expect(rule.banner == Self.enDeWaiting)
+        #expect(rule.banner.isPersistent && rule.banner.isFailing)
+        #expect(rule.needsDownloadPair == Self.enDe, "Download again")
+
+        let again = rule.handle(.systemPairsAnswered(token: first, [Self.enDe: answer]))
+        let second = try #require(Self.waitToken(again))
+        #expect(again == [.waitForSystemPairs([Self.enDe], token: second, after: .seconds(5))], "the banner written for nothing")
+        #expect(second != first)
+        #expect(rule.handle(.systemPairsAnswered(token: first, [Self.enDe: .installed])) == [], "an old answer")
+
+        #expect(rule.handle(.systemPairsAnswered(token: second, [Self.enDe: .installed])) == [.askEngine(.languageReady(.english))])
+        #expect(rule.handle(Self.state(.translating(0))) == [.banner(.translating(0))])
+        #expect(rule.handle(.foregrounded) == [], "still waiting")
+    }
+
+    @Test("while waiting, a pair the system turns out not to translate is the persistent failure, and the wait ends")
+    func waitEndsUnsupported() throws {
+        var rule = Rule()
+        let token = try Self.startWaiting(&rule)
+        #expect(rule.handle(.systemPairsAnswered(token: token, [Self.enDe: .unsupported])) == [.banner(Self.enDeUnsupported)])
+        rule.handle(.resignedActive)
+        #expect(rule.handle(.foregrounded) == [])
+    }
+
+    @Test("no question while the app is not active or a sheet is open; the return asks at once, a closed sheet after the interval")
+    func waitPauses() throws {
+        var rule = Rule()
+        let token = try Self.startWaiting(&rule)
+        #expect(rule.handle(.resignedActive) == [.cancelSystemWait])
+        #expect(rule.handle(.systemPairsAnswered(token: token, [Self.enDe: .installed])) == [], "an answer while not active")
+        let back = rule.handle(.foregrounded)
+        #expect(back == [.waitForSystemPairs([Self.enDe], token: try #require(Self.waitToken(back)), after: .zero)])
+
+        #expect(rule.handle(.systemSheet(open: true)) == [.cancelSystemWait])
+        rule.handle(.resignedActive)
+        #expect(Self.waitToken(rule.handle(.foregrounded)) == nil, "asked under the sheet")
+        let closed = rule.handle(.systemSheet(open: false))
+        #expect(closed == [.waitForSystemPairs([Self.enDe], token: try #require(Self.waitToken(closed)), after: .seconds(5))])
+    }
+
+    /// The sheet's end can be told while the app is not active: nothing is asked until it is.
+    @Test("a sheet that ends while the app is away starts its wait at the return; the card stays through the return's relaunch")
+    func sheetEndsAway() throws {
+        var rule = Rule()
+        try Self.showNeedsDownload(&rule)
+        rule.handle(.backgrounded)
+        #expect(rule.handle(.systemDownloadFinished(Self.enDe, .supported)) == [.banner(Self.enDeWaiting)])
+        let back = rule.handle(.foregrounded)
+        #expect(back.first == .askEngine(.retry))
+        #expect(Self.waitToken(back) != nil)
+        #expect(rule.handle(Self.state(.translating(0))) == [], "the waiting card blinks at every return")
+        let check = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
+        #expect(rule.handle(.systemPairChecked(token: check, .supported)) == [.banner(Self.enDeWaiting)])
+    }
+
+    @Test("a paragraph's pair is waited for without touching the banner, beside the card's own")
+    func paragraphPairWaits() throws {
+        var rule = Rule()
+        rule.handle(Self.state(.idle))
+        let effects = rule.handle(.systemDownloadFinished(Self.ruDe, .supported))
+        let token = try #require(Self.waitToken(effects))
+        #expect(effects == [.waitForSystemPairs([Self.ruDe], token: token, after: .seconds(5))])
+        #expect(rule.banner == .none)
+
+        try Self.showNeedsDownload(&rule)
+        let both = rule.handle(.systemDownloadFinished(Self.enDe, .supported))
+        let next = try #require(Self.waitToken(both))
+        #expect(both == [.banner(Self.enDeWaiting), .cancelSystemWait,
+                         .waitForSystemPairs([Self.ruDe, Self.enDe], token: next, after: .seconds(5))])
+        let one = rule.handle(.systemPairsAnswered(token: next, [Self.ruDe: .installed, Self.enDe: .supported]))
+        #expect(one == [.askEngine(.languageReady(.russian)),
+                        .waitForSystemPairs([Self.enDe], token: try #require(Self.waitToken(one)), after: .seconds(5))])
+    }
+
+    @Test("no answer to the check: the failure at first, but a pair waited for goes on waiting")
+    func checkWithoutAnswer() throws {
+        var rule = Rule()
+        let first = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
+        #expect(rule.handle(.systemPairChecked(token: first, .noAnswer)) == [.banner(Self.enDeUnsupported)])
+
+        var waiting = Rule()
+        _ = try Self.startWaiting(&waiting)
+        waiting.handle(.backgrounded)
+        waiting.handle(.foregrounded)
+        let check = try #require(Self.checkToken(waiting.handle(Self.state(Self.needsEnDe))))
+        #expect(waiting.handle(.systemPairChecked(token: check, .noAnswer)) == [.banner(Self.enDeWaiting)])
+    }
+
+    @Test("a second Download that finds the pair installed ends its wait")
+    func secondSheetInstalled() throws {
+        var rule = Rule()
+        _ = try Self.startWaiting(&rule)
+        rule.handle(.systemSheet(open: true))
+        rule.handle(.systemSheet(open: false))
+        #expect(rule.handle(.systemDownloadFinished(Self.enDe, .installed))
+            == [.cancelSystemWait, .askEngine(.languageReady(.english))])
+    }
+
+    @Test("no wait survives a language or translator change, or the close", arguments: [Rule.Event.reset, .closed])
+    func waitForgotten(event: TranslationBannerRule.Event) throws {
+        var rule = Rule()
+        let token = try Self.startWaiting(&rule)
+        #expect(rule.handle(event).contains(.cancelSystemWait))
+        rule.handle(.opened)
+        #expect(rule.handle(.systemPairsAnswered(token: token, [Self.enDe: .installed])) == [])
+        rule.handle(.resignedActive)
+        #expect(rule.handle(.foregrounded) == [])
+        // The same pair asked again is the plain card, not the waiting one.
+        rule.handle(Self.state(.idle))
+        try Self.showNeedsDownload(&rule)
+    }
+
+    // MARK: - R-L A Retry is seen to run
+
+    private static func runToken(_ effects: [Rule.Effect]) -> Int? {
+        for case let .startRetryRun(token) in effects { return token }
+        return nil
+    }
+
+    @Test("a Retry that fails at once shows work first, then the answer")
+    func retryIsSeen() throws {
+        var rule = Rule()
+        rule.handle(Self.state(Self.transient))
+        let effects = rule.handle(.retry)
+        let token = try #require(Self.runToken(effects))
+        #expect(effects == [.banner(.translating(0)), .startRetryRun(token: token), .askEngine(.retry)])
+        // The newest-only stream may skip the relaunch: the failure is the next state seen.
+        #expect(rule.handle(Self.state(Self.transient)) == [], "the answer hid the work")
+        #expect(rule.banner == .translating(0))
+        #expect(rule.handle(.retryRunElapsed(token: token)) == [.banner(Self.shownTransient)])
+        #expect(rule.handle(.retryRunElapsed(token: token)) == [])
+    }
+
+    @Test("a Retry that works shows its progress at once; a failure after the run's time shows at once")
+    func retryRunGivesWay() throws {
+        var rule = Rule()
+        rule.handle(Self.state(Self.transient))
+        let token = try #require(Self.runToken(rule.handle(.retry)))
+        rule.handle(Self.state(Self.transient))
+        #expect(rule.handle(Self.state(.translating(20), more: true)) == [.banner(.translating(20)), .recovered])
+        #expect(rule.handle(.retryRunElapsed(token: token)) == [], "a failure work has replaced")
+        #expect(rule.handle(Self.state(Self.transient)) == [.banner(Self.shownTransient)])
+    }
+
+    @Test("a held failure still counts as failing: a translation beside it is no recovery")
+    func heldFailureIsFailing() {
+        var rule = Rule()
+        rule.handle(Self.state(Self.transient))
+        rule.handle(.retry)
+        #expect(rule.handle(Self.state(Self.transient, more: true)) == [])
+        #expect(rule.failing)
+    }
+
+    @Test("Retry on System's unsupported pair is seen too; its answer comes through the check")
+    func retryUnsupportedPair() throws {
+        var rule = Rule()
+        let token = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
+        rule.handle(.systemPairChecked(token: token, .unsupported))
+        let run = try #require(Self.runToken(rule.handle(.retry)))
+        #expect(rule.banner == .translating(0))
+        let again = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
+        #expect(rule.handle(.systemPairChecked(token: again, .unsupported)) == [])
+        #expect(rule.handle(.retryRunElapsed(token: run)) == [.banner(Self.enDeUnsupported)])
+        #expect(Self.runToken(rule.handle(.retry)) != nil, "only the first Retry was seen")
+    }
+
+    @Test("no retry run survives a reset or the close; its held failure is forgotten", arguments: [Rule.Event.reset, .closed])
+    func retryRunForgotten(event: TranslationBannerRule.Event) throws {
+        var rule = Rule()
+        rule.handle(Self.state(Self.transient))
+        let token = try #require(Self.runToken(rule.handle(.retry)))
+        rule.handle(Self.state(Self.transient))
+        #expect(rule.handle(event).contains(.cancelRetryRun))
+        #expect(rule.handle(.retryRunElapsed(token: token)) == [])
+        rule.handle(.opened)
+        #expect(rule.handle(Self.state(Self.transient)) == [.banner(Self.shownTransient)])
     }
 
     @Test("the needs-download text names the languages in English")
