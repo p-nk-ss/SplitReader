@@ -5,6 +5,9 @@ import MirrolitCore
 enum LanguageDownload: Equatable, Sendable {
     case running(Float?)
     case failed
+    /// System's languages are still missing after iOS's sheet closed: the system is asked again until
+    /// they are here (iOS does not say whether it still downloads them).
+    case waiting
 
     /// The download button's text for `download` (Android `ParagraphNoteLine`). It alone decides how
     /// the button looks: filled only for "Download and translate", taps ignored while "Downloading…".
@@ -16,6 +19,7 @@ enum LanguageDownload: Equatable, Sendable {
             "Downloading… \(Int(min(max(progress, 0), 1) * 100))%"
         case .running: "Downloading…"
         case .failed: "Download failed — retry"
+        case .waiting: "Not downloaded yet — retry"
         }
     }
 }

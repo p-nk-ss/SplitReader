@@ -18,7 +18,8 @@ import Observation
 ///   ("Differs" 3), the trip to the background ("Differs" 5, ruling R7, final form), the relaunch
 ///   keep, System's check, the reset, the word lookup's recovery). The model feeds it the engine's
 ///   states and the reader's events and carries out its effects: the 300 ms timer (on the injected
-///   clock), System's live check, and asking the engine again (`askEngineAgain`). Every banner write
+///   clock), a Retry's shortest time on the same clock, System's live check, the wait for its languages
+///   (R-K: the system asked again every 5 s), and asking the engine again (`askEngineAgain`). Every banner write
 ///   is the rule's (`carryOut`), the close's included.
 /// - A "Download and translate" the system cut (`BackgroundWorkCutError`) is started again as Core's
 ///   `CutDownloadRule` decides (keyed by language): cut while the app is in the background — asked of
@@ -76,7 +77,9 @@ import Observation
 /// (`composition.systemStatus`, the model's one door to it); the rule decides what the answer shows.
 /// Its languages are never downloaded here: the banner's Download and a paragraph's "Download and
 /// translate" for a System note raise `systemDownloadRequest`, which the view turns into iOS's own
-/// sheet (`systemLanguageDownload`); `systemDownloadFinished` checks again.
+/// sheet (`systemLanguageDownload`); `systemDownloadFinished` checks again. Still missing then, the pair
+/// is waited for: the banner (or the paragraph's button, `.waiting`) says so, and the system is asked
+/// about it until it is installed, by the banner rule's R-K; nothing downloads without a tap.
 @MainActor
 @Observable
 final class ReaderTranslationModel {
@@ -160,7 +163,13 @@ final class ReaderTranslationModel {
     /// paragraph's "Download and translate" for a System note). The view's `systemLanguageDownload`
     /// shows the sheet and sets it back to nil when the sheet is done.
     var systemDownloadRequest: SystemDownloadRequest? {
-        didSet { onSystemDownloadRequestChange?(oldValue, systemDownloadRequest) }
+        didSet {
+            onSystemDownloadRequestChange?(oldValue, systemDownloadRequest)
+            // Nothing of the reader changes under iOS's sheet: the wait for languages holds meanwhile.
+            if (oldValue == nil) != (systemDownloadRequest == nil) {
+                carryOut(rule.handle(.systemSheet(open: systemDownloadRequest != nil)))
+            }
+        }
     }
     /// The reader's word selection and its translation, nil when there is none: the selection
     /// translator's state (`ReaderTranslationModel+Selection.swift`). Dropped at every clearing event
@@ -226,6 +235,9 @@ final class ReaderTranslationModel {
     /// The rule's preparing delay and System check, run here (the rule has no clock and no task).
     @ObservationIgnored private var preparingTimer: Task<Void, Never>?
     @ObservationIgnored private var systemCheck: Task<Void, Never>?
+    /// The rule's wait for System's languages and a Retry's shortest time, run here too.
+    @ObservationIgnored private var systemWait: Task<Void, Never>?
+    @ObservationIgnored private var retryRun: Task<Void, Never>?
 
     @ObservationIgnored private var book: Book?
     @ObservationIgnored private var engineOpen = false
@@ -603,22 +615,32 @@ final class ReaderTranslationModel {
     /// iOS's sheet for `source` → `target` closed — downloaded, refused, or its progress dismissed
     /// while the download goes on: the system is asked again. Installed: the engine takes the
     /// languages (the paragraphs or the segment that waited are translated, no second tap). Still
-    /// not installed: the banner stays and nothing is asked (the reader's next tap asks). A pair the
-    /// device cannot translate: the persistent failure.
+    /// not installed: the pair is waited for (R-K), unless the reader has left it meanwhile (another
+    /// target, translator or source). A pair the device cannot translate: the persistent failure.
     func systemDownloadFinished(_ source: Language, _ target: Language) async {
         guard !closed else { return }
         let finished = SystemDownloadRequest(source: source, target: target)
         if systemDownloadRequest == finished { systemDownloadRequest = nil }
         let status = await composition.systemStatus(source, target)
-        guard !closed, provider == .system else { return }
+        SystemTranslationLog.status(status, source, target, asked: "after the download sheet")
+        guard !closed, provider == .system, target == self.target else { return }
         let pair = TranslationBannerRule.Pair(source, target)
-        let bannersPair = rule.needsDownloadPair == pair
-        carryOut(rule.handle(.systemDownloadFinished(pair, Self.answer(status))))
-        if case .unsupported = status, !bannersPair, noteProvider(source) == .system {
-            // A paragraph's pair the device lists but cannot translate: its button says so.
-            downloads[source] = .failed
-            publish()
+        let isParagraphs = rule.needsDownloadPair != pair && noteProvider(source) == .system
+        guard isParagraphs || rule.needsDownloadPair == pair || source == self.source else { return }
+        let answer = Self.answer(status)
+        carryOut(rule.handle(.systemDownloadFinished(pair, answer)))
+        if isParagraphs { showParagraphDownload(source, answer) }
+    }
+
+    /// The button of `language`'s paragraphs after the system's answer about their pair.
+    private func showParagraphDownload(_ language: Language, _ answer: TranslationBannerRule.SystemAnswer) {
+        downloads[language] = switch answer {
+        case .installed: nil
+        case .supported, .noAnswer: .waiting
+        // Listed, but not a pair the device translates.
+        case .unsupported: .failed
         }
+        publish()
     }
 
     private static func answer(_ status: SystemPairStatus) -> TranslationBannerRule.SystemAnswer {
@@ -626,6 +648,7 @@ final class ReaderTranslationModel {
         case .installed: .installed
         case .supported: .supported
         case .unsupported: .unsupported
+        case .noAnswer: .noAnswer
         }
     }
 
@@ -750,10 +773,16 @@ final class ReaderTranslationModel {
         carryOut(rule.handle(.backgrounded))
     }
 
+    /// The app stopped being active (Control Centre, or on the way to the background): the wait for
+    /// System's languages holds until `foregrounded`.
+    func resignedActive() {
+        carryOut(rule.handle(.resignedActive))
+    }
+
     /// The app is active again. Back from the background (the flag is set): the engine retries a
     /// segment the system may have cut, and every "Download and translate" the system cut while away
-    /// starts again (its `.part` resumes). Back from `.inactive`: nothing (a shown failure waits for
-    /// Retry; no download waits).
+    /// starts again (its `.part` resumes). Back from `.inactive`: only a wait for
+    /// System's languages goes on, asking at once (a shown failure waits for Retry; no download waits).
     func foregrounded() {
         guard !closed else { return }
         carryOut(rule.handle(.foregrounded))
@@ -904,6 +933,16 @@ final class ReaderTranslationModel {
             case .cancelSystemCheck:
                 systemCheck?.cancel()
                 systemCheck = nil
+            case let .waitForSystemPairs(pairs, token, delay):
+                waitForSystemPairs(pairs, token, after: delay)
+            case .cancelSystemWait:
+                systemWait?.cancel()
+                systemWait = nil
+            case .startRetryRun(let token):
+                startRetryRun(token)
+            case .cancelRetryRun:
+                retryRun?.cancel()
+                retryRun = nil
             case .recovered:
                 // A failed word lookup of the reader's pair is asked once more.
                 if let source { selectionTranslator.readerRecovered(source: source, target: target) }
@@ -936,6 +975,39 @@ final class ReaderTranslationModel {
             let status = await composition.systemStatus(pair.source, pair.target)
             guard let self, !Task.isCancelled, !closed else { return }
             carryOut(rule.handle(.systemPairChecked(token: token, Self.answer(status))))
+        }
+    }
+
+    /// One round of the wait for System's languages (R-K): after `delay` on the injected clock the
+    /// system is asked about each pair (a silent query: it never downloads); the rule starts the next.
+    private func waitForSystemPairs(_ pairs: [TranslationBannerRule.Pair], _ token: Int, after delay: Duration) {
+        systemWait?.cancel()
+        systemWait = Task { [weak self, composition, clock] in
+            if delay > .zero { do { try await clock.sleep(for: delay) } catch { return } }
+            var answers: [TranslationBannerRule.Pair: TranslationBannerRule.SystemAnswer] = [:]
+            for pair in pairs {
+                if Task.isCancelled { return }
+                let status = await composition.systemStatus(pair.source, pair.target)
+                if status != .supported {
+                    SystemTranslationLog.status(status, pair.source, pair.target, asked: "while waiting")
+                }
+                answers[pair] = Self.answer(status)
+            }
+            guard let self, !Task.isCancelled, !closed else { return }
+            for pair in pairs where downloads[pair.source] == .waiting {
+                if let answer = answers[pair] { showParagraphDownload(pair.source, answer) }
+            }
+            carryOut(rule.handle(.systemPairsAnswered(token: token, answers)))
+        }
+    }
+
+    /// A Retry's shortest time on the injected clock (R-L).
+    private func startRetryRun(_ token: Int) {
+        retryRun?.cancel()
+        retryRun = Task { [weak self, clock] in
+            do { try await clock.sleep(for: TranslationBannerRule.retryRun) } catch { return }
+            guard let self, !Task.isCancelled, !closed else { return }
+            carryOut(rule.handle(.retryRunElapsed(token: token)))
         }
     }
 

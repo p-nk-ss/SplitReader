@@ -180,6 +180,28 @@ struct DownloadParagraphLanguageTests {
         }
     }
 
+    @Test("System's sheet closed with a paragraph's language still missing: its button says so and the paragraph is translated once the language is here")
+    func systemParagraphWaits() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .russian)
+            let model = await open(rig, Self.german)
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+
+            model.download(.german)
+            await model.systemDownloadFinished(.german, .russian)
+            #expect(model.snapshot.downloads[.german] == .waiting)
+            #expect(model.banner == .none)
+
+            rig.system.downloads.markInstalled(source: .german, target: .russian)
+            model.resignedActive()
+            model.foregrounded()  // the return asks at once
+            await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
+            #expect(model.snapshot.note(0, 1) == .translatedFrom(.german))
+            #expect(model.snapshot.downloads[.german] == nil)
+        }
+    }
+
     // MARK: - The sheet's host
 
     @MainActor @Observable

@@ -1,4 +1,5 @@
 import MirrolitCore
+import MirrolitData
 import SwiftUI
 // `TranslationSession` is not Sendable: the sheet's one call (`prepareTranslation`) is made from the
 // task SwiftUI gives it, as Apple's own samples do.
@@ -59,8 +60,16 @@ struct SystemLanguageDownload: ViewModifier {
             content.translationTask(asked.map(Self.configuration)) { session in
                 guard let asked else { return }
                 // Success, refusal and cancellation end alike: the reader's model asks the system
-                // what is installed now.
-                try? await session.prepareTranslation()
+                // what is installed now. Apple documents that dismissing the progress view throws
+                // `userCancelled` while the download goes on, but not what a refusal throws, and that
+                // the call returns at once, without a sheet, for languages already downloading: the
+                // end tells nothing certain, so it only goes to the log.
+                do {
+                    try await session.prepareTranslation()
+                    SystemTranslationLog.sheetEnded(asked.source, asked.target, error: nil)
+                } catch {
+                    SystemTranslationLog.sheetEnded(asked.source, asked.target, error: error)
+                }
                 finish(asked)
             }
         }

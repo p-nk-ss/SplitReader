@@ -19,6 +19,8 @@ enum TranslationBannerText {
     static let systemEyebrow = "SYSTEM TRANSLATION"
     static let download = "Download"
     static let notDownloadedPill = "LANGUAGES NOT DOWNLOADED"
+    /// The pill after iOS's sheet closed with the languages still missing, beside its Download.
+    static let waitingPill = "LANGUAGES NOT DOWNLOADED YET"
     /// What VoiceOver calls the needs-download pill's tap (it shows the bars, and with them the card).
     static let showControls = "Show controls"
 
@@ -47,6 +49,8 @@ enum TranslationBannerText {
         /// it) the card's Switch translator (the user's answer of 2026-12-23; until then the tap opened
         /// the picker), for System's languages not downloaded the card's Download.
         case showBars
+        /// Asks for iOS's sheet again (System's languages waited for).
+        case download
     }
 
     /// The one-line pill, shown while the bars are hidden: its label; its Retry chip (beside the
@@ -59,6 +63,8 @@ enum TranslationBannerText {
         let chevron: Bool
         let action: PillAction
         let accessibilityValue: String
+        /// The label says what the reader must know: it is truncated beside the chip, never left out.
+        var keepsLabel = false
     }
 
     /// The card for `banner`, or nil when it shows none: a failure has Retry and Switch translator;
@@ -67,7 +73,7 @@ enum TranslationBannerText {
         switch banner {
         case .failed(let message, _, _):
             Card(eyebrow: failedEyebrow, message: message, actions: [.retry, .switchTranslator])
-        case .needsDownload(let message):
+        case .needsDownload(let message, _):
             Card(eyebrow: systemEyebrow, message: message, actions: [.download, .switchTranslator])
         case .none, .preparing, .translating:
             nil
@@ -75,20 +81,25 @@ enum TranslationBannerText {
     }
 
     /// The compact pill for `banner`, or nil when it shows none: "TRANSLATION FAILED" + Retry for a
-    /// failure Retry may cure (R10a); the short text and a chevron for a persistent one, its tap the
+    /// failure Retry may cure (R10a), or its short text in place of the eyebrow when it has one of its
+    /// own (System's failures: the reason is read without the bars); the short text and a chevron for a persistent one, its tap the
     /// bars (and the card's Switch translator); "LANGUAGES NOT DOWNLOADED" for System's languages, its
-    /// tap the bars.
+    /// tap the bars; after iOS's sheet closed without them, "… YET" + Download, its tap the sheet again.
     static func compactPill(_ banner: ReaderTranslationModel.Banner) -> CompactPill? {
         switch banner {
-        case .failed(let message, _, false):
+        case .failed(let message, let short, false):
             CompactPill(
-                label: failedEyebrow, chip: retry, chevron: false, action: .retry,
-                accessibilityValue: failureValue(message))
+                label: short == message ? failedEyebrow : short, chip: retry, chevron: false, action: .retry,
+                accessibilityValue: failureValue(message), keepsLabel: short != message)
         case .failed(let message, let short, true):
             CompactPill(
                 label: short, chip: nil, chevron: true, action: .showBars,
                 accessibilityValue: failureValue(message))
-        case .needsDownload(let message):
+        case .needsDownload(let message, waiting: true):
+            CompactPill(
+                label: waitingPill, chip: download, chevron: false, action: .download, accessibilityValue: message,
+                keepsLabel: true)
+        case .needsDownload(let message, waiting: false):
             CompactPill(
                 label: notDownloadedPill, chip: nil, chevron: false, action: .showBars, accessibilityValue: message)
         case .none, .preparing, .translating:
@@ -134,7 +145,7 @@ enum TranslationBannerText {
         guard new != old else { return nil }
         switch new {
         case .failed(let message, _, _)?: return failureValue(message)
-        case .needsDownload(let message)?: return message
+        case .needsDownload(let message, _)?: return message
         case .none?, .preparing?, .translating?, nil: return nil
         }
     }
@@ -271,6 +282,7 @@ struct TranslationBanners: View {
         switch action {
         case .retry: onRetry()
         case .showBars: onShowBars()
+        case .download: onDownload()
         }
     }
 
@@ -365,7 +377,8 @@ struct TranslationPillView: View {
 /// paddings, so it is never taller than the room the first masthead leaves for that pill (its chip is
 /// a Mono 11 line plus 4 pt; the progress pill's track adds 8). The whole pill is one button with one
 /// action (`TranslationBannerText.compactPill`): "TRANSLATION FAILED" and a Retry chip, the chip
-/// alone when both do not fit (an accessibility size on a phone); a persistent failure's short text
+/// alone when both do not fit (an accessibility size on a phone); a reason or "LANGUAGES NOT DOWNLOADED
+/// YET" keeps its place beside the chip, truncated at its end (`keepsLabel`); a persistent failure's short text
 /// and a chevron that is always drawn (the text truncates at its end before it, never wraps), the
 /// same at every width, which shows the bars and the card's Switch translator; "LANGUAGES NOT
 /// DOWNLOADED", which shows the bars. VoiceOver reads the action
@@ -389,6 +402,7 @@ struct TranslationErrorPill: View {
         switch action {
         case .retry: (TranslationBannerText.retry, "translation_retry")
         case .showBars: (TranslationBannerText.showControls, "translation_show_bars")
+        case .download: (TranslationBannerText.download, "translation_system_download")
         }
     }
 
@@ -419,13 +433,21 @@ struct TranslationErrorPill: View {
     @ViewBuilder
     private var content: some View {
         if let chipText = pill.chip {
-            // Retry is what the pill is for: alone when the text does not fit beside it.
+            // Retry is what the pill is for: alone when "TRANSLATION FAILED" does not fit beside it. A
+            // reason is truncated instead.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     label.fixedSize()
                     chip(chipText)
                 }
-                chip(chipText)
+                if pill.keepsLabel {
+                    HStack(spacing: 8) {
+                        label
+                        chip(chipText).layoutPriority(1)
+                    }
+                } else {
+                    chip(chipText)
+                }
             }
         } else if pill.chevron {
             HStack(spacing: Self.chevronGap) {

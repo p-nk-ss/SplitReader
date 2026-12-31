@@ -355,14 +355,16 @@ final class ReaderViewModel {
         await bookmarks?.follow()
     }
 
-    /// The app's activity. While shown: will-resign-active and did-enter-background flush; the
-    /// background also tells the translation, then ends the session; active tells the translation,
+    /// The app's activity. While shown: will-resign-active and did-enter-background flush and tell the
+    /// translation; the background then ends the session; active tells the translation,
     /// then starts the session.
     /// The background and termination reach the sessions whether shown or not.
     private func activityChanged(_ event: AppActivityEvent) {
         switch event {
         case .resignedActive:
-            if isShown { flushPlace() }
+            guard isShown else { return }
+            flushPlace()
+            translation?.resignedActive()
         case .enteredBackground:
             if isShown {
                 flushPlace()
