@@ -136,6 +136,12 @@ struct AppearanceControls: View {
 
     // MARK: Pieces
 
+    /// Settings draws its rows in the tabs' roles; the reader's Display sheet keeps its own sizes. The
+    /// colours are the same on both.
+    private func rowFont(_ role: ChromeRole, display: Font) -> Font {
+        place == .settings ? Font(role.uiFont(dynamicType)) : display
+    }
+
     /// `SectionEyebrow`: uppercased JetBrains Mono 11, tracking 0.5, ink3.
     private func eyebrow(_ text: String) -> some View {
         Text(text.uppercased())
@@ -245,7 +251,7 @@ struct AppearanceControls: View {
         VStack(spacing: 2) {
             HStack {
                 Text(label)
-                    .font(ChromeFonts.serif(14, dynamicType: dynamicType))
+                    .font(rowFont(.rowTitle, display: ChromeFonts.serif(14, dynamicType: dynamicType)))
                     .foregroundStyle(Color(palette.ink))
                 Spacer()
                 Text(value)
@@ -274,10 +280,10 @@ struct AppearanceControls: View {
         Toggle(isOn: isOn) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(label)
-                    .font(ChromeFonts.serif(14, weight: .medium, dynamicType: dynamicType))
+                    .font(rowFont(.rowTitle, display: ChromeFonts.serif(14, weight: .medium, dynamicType: dynamicType)))
                     .foregroundStyle(Color(palette.ink))
                 Text(sub)
-                    .font(ChromeFonts.serif(12, italic: true, dynamicType: dynamicType))
+                    .font(rowFont(.hint, display: ChromeFonts.serif(12, italic: true, dynamicType: dynamicType)))
                     .foregroundStyle(Color(palette.ink3))
             }
         }

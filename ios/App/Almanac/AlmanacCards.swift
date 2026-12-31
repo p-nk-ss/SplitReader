@@ -54,8 +54,6 @@ struct WeightedRow: Layout {
 
 /// The Almanac's cards (AlmanacScreen.kt), drawn in the reading palette with Android's fonts.
 enum AlmanacCards {
-    static let radius: CGFloat = 14
-
     /// Full English weekday names, Sunday first (`ReadingDay.weekday` 1 … 7): the bars' VoiceOver labels.
     static let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
@@ -84,7 +82,7 @@ enum AlmanacCards {
     }
 }
 
-/// AlmanacCard: a bg2 fill, a 1 pt edge border, radius 14, padding 14 × 18.
+/// AlmanacCard: the tabs' card, padding 14 × 18.
 struct AlmanacCard<Content: View>: View {
     let palette: ReaderPalette
     @ViewBuilder let content: Content
@@ -94,12 +92,11 @@ struct AlmanacCard<Content: View>: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 18)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color(palette.bg2), in: RoundedRectangle(cornerRadius: AlmanacCards.radius))
-            .overlay(RoundedRectangle(cornerRadius: AlmanacCards.radius).strokeBorder(Color(palette.edge), lineWidth: 1))
+            .chromeCard(palette)
     }
 }
 
-/// The card title in mono 11 ink3 ("THIS WEEK", "TIME BY BOOK" …).
+/// The card title ("THIS WEEK", "TIME BY BOOK" …).
 private struct CardTitle: View {
     let text: String
     let palette: ReaderPalette
@@ -107,8 +104,8 @@ private struct CardTitle: View {
 
     var body: some View {
         Text(text)
-            .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-            .foregroundStyle(Color(palette.ink3))
+            .tracking(0.5)
+            .chrome(.eyebrow, palette)
     }
 }
 
@@ -123,23 +120,19 @@ struct AlmanacEmptyCard: View {
     var body: some View {
         VStack(spacing: 8) {
             Text("BEGIN")
-                .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink3))
+                .chrome(.eyebrow, palette)
             Text(Self.title)
-                .font(ChromeFonts.serif(17, weight: .medium, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink))
+                .chrome(.emptyTitle, palette)
                 .accessibilityIdentifier("almanac_empty_title")
             Text(Self.bodyText)
-                .font(ChromeFonts.serif(14, italic: true, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink3))
+                .chrome(.hint, palette)
                 .accessibilityIdentifier("almanac_empty_body")
         }
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
         .padding(32)
         .frame(maxWidth: .infinity)
-        .background(Color(palette.bg2), in: RoundedRectangle(cornerRadius: AlmanacCards.radius))
-        .overlay(RoundedRectangle(cornerRadius: AlmanacCards.radius).strokeBorder(Color(palette.edge), lineWidth: 1))
+        .chromeCard(palette)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("almanac_empty")
     }
@@ -172,13 +165,12 @@ struct AlmanacStreakCard: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)
                         Text("day streak")
-                            .font(ChromeFonts.serif(13, italic: true, dynamicType: dynamicType))
-                            .foregroundStyle(Color(palette.ink2))
+                            .chrome(.rowSubtitle, palette, italic: true)
                     }
                     (Text("Longest: ").foregroundStyle(Color(palette.ink3))
                         + Text(verbatim: figures.longestText).foregroundStyle(Color(palette.ink2))
                         + Text(Self.encourage).foregroundStyle(Color(palette.ink3)))
-                        .font(ChromeFonts.serif(12, italic: true, dynamicType: dynamicType))
+                        .chrome(.hint, palette)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -208,14 +200,12 @@ struct AlmanacStatBlock: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.3)
             Text(verbatim: unit)
-                .font(ChromeFonts.serif(15, italic: true, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink2))
+                .chrome(.rowSubtitle, palette, italic: true)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .padding(.top, 6)
             Text(verbatim: caption)
-                .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink3))
+                .chrome(.eyebrow, palette)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .ignore)
@@ -259,8 +249,7 @@ struct AlmanacWeekCard: View {
                         .annotation(position: .top, spacing: Self.captionSpacing) {
                             if Self.showsCaptions(dynamicType), let caption = bar.caption {
                                 Text(verbatim: caption)
-                                    .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                                    .foregroundStyle(Color(palette.ink3))
+                                    .chrome(.eyebrow, palette)
                             }
                         }
                         .accessibilityLabel(Text(verbatim: AlmanacCards.weekdays[bar.day.weekday - 1]))
@@ -278,8 +267,9 @@ struct AlmanacWeekCard: View {
             HStack(spacing: 4) {
                 ForEach(Array(week.bars.enumerated()), id: \.offset) { _, bar in
                     Text(verbatim: bar.label)
-                        .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                        .foregroundStyle(Color(bar.isToday ? palette.accent : palette.ink3))
+                        // Today stands out by weight and ink: the accent reads 3.7:1 on Paper's card.
+                        .font(ChromeFonts.mono(11, weight: bar.isToday ? .semibold : .regular, dynamicType: dynamicType))
+                        .foregroundStyle(Color(bar.isToday ? palette.ink : palette.ink3))
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -352,14 +342,13 @@ struct AlmanacHeatmapCard: View {
 
     private var summary: some View {
         Text(verbatim: heatmap.summary)
-            .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-            .foregroundStyle(Color(palette.ink3))
+            .chrome(.eyebrow, palette)
     }
 
     private func legendText(_ text: String) -> some View {
         Text(text)
-            .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-            .foregroundStyle(Color(palette.ink4))
+            .tracking(0.5)
+            .chrome(.eyebrow, palette)
     }
 }
 
@@ -380,14 +369,12 @@ struct AlmanacBooksCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text(verbatim: book.title)
-                            .font(ChromeFonts.serif(13, weight: .medium, dynamicType: dynamicType))
-                            .foregroundStyle(Color(palette.ink))
-                            .lineLimit(1)
+                            .chrome(.rowTitle, palette)
+                            .lineLimit(2)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(verbatim: "\(book.minutes)M")
-                            .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                            .foregroundStyle(Color(palette.ink3))
+                            .chrome(.eyebrow, palette)
                             .fixedSize()
                     }
                     Rectangle()
@@ -409,8 +396,7 @@ struct AlmanacBooksCard: View {
             }
             if books.isEmpty {
                 Text(Self.emptyText)
-                    .font(ChromeFonts.serif(14, italic: true, dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink3))
+                    .chrome(.hint, palette)
                     .accessibilityIdentifier("almanac_books_empty")
             }
         }
@@ -434,16 +420,10 @@ struct AlmanacLanguagesCard: View {
             ForEach(Array(languages.enumerated()), id: \.offset) { index, language in
                 let badge = languageBadge(language.lang)
                 HStack {
-                    Text(verbatim: badge)
-                        .font(ChromeFonts.mono(11, weight: .semibold, dynamicType: dynamicType))
-                        .foregroundStyle(Color(palette.ink))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 2)
-                        .background(Color(palette.bg3), in: RoundedRectangle(cornerRadius: 3))
+                    ChromeBadge(text: badge, palette: palette)
                     Spacer(minLength: 8)
                     Text(verbatim: "\(language.minutes) MIN")
-                        .font(ChromeFonts.mono(11, dynamicType: dynamicType))
-                        .foregroundStyle(Color(palette.ink3))
+                        .chrome(.eyebrow, palette)
                 }
                 .padding(.bottom, 6)
                 .accessibilityElement(children: .ignore)
@@ -453,8 +433,7 @@ struct AlmanacLanguagesCard: View {
             }
             if languages.isEmpty {
                 Text(Self.emptyText)
-                    .font(ChromeFonts.serif(14, italic: true, dynamicType: dynamicType))
-                    .foregroundStyle(Color(palette.ink3))
+                    .chrome(.hint, palette)
                     .accessibilityIdentifier("almanac_langs_empty")
             }
         }

@@ -94,8 +94,7 @@ struct SettingsContentTests {
           arguments: [CGFloat(320), 375])
     func rowsAtLargestSize(screen: CGFloat) throws {
         let width = screen - 2 * 16 - 2 * 20  // the inset-grouped form's margins and the cell's insets
-        let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
-        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        let body = ChromeRole.rowTitle.uiFont(.accessibility5)
         let labels: [(String, String)] = [
             (TranslationProvider.quickTranslate.displayName, SettingsContent.change),
             ("EN → DE · 31 MB", SettingsContent.deleting),
@@ -105,7 +104,7 @@ struct SettingsContentTests {
         try #require(Hosted.textHeight(labels[0].0, body, width: width) > 2 * body.lineHeight)
         for (label, action) in labels {
             let size = Hosted.size(
-                SettingsActionRow(label: label, action: action, actionID: "a", onTap: {}), width: width,
+                SettingsActionRow(label: label, action: action, actionID: "a", palette: .of(.PAPER), onTap: {}), width: width,
                 dynamicType: .accessibility5)
             let least = Hosted.textHeight(label, body, width: width)
             #expect(size.width <= width + 0.5, "\(label) at \(screen) pt")
@@ -131,7 +130,7 @@ struct SettingsContentTests {
         let vm = SettingsViewModel(
             translation: FakeSettingsTranslation(), preferences: prefs, synthesizer: speech,
             notice: TransientNotice(clock: TestClock(), announce: { _ in }))
-        let form = Form { ReadAloudSection(viewModel: vm) }
+        let form = Form { ReadAloudSection(viewModel: vm, palette: .of(.PAPER)) }
         try await HostedTree.host(UIHostingController(rootView: form), size: CGSize(width: 393, height: 852)) { tree in
             let ids: Set = ["settings_test_voice", "settings_tts_rate", "settings_tts_pitch"]
             await tree.settle { ids.isSubset(of: $0.compactMap(\.identifier)) }

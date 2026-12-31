@@ -17,28 +17,34 @@ struct CatalogRow: View {
     /// No download runs.
     let enabled: Bool
     let covers: CatalogCovers
+    let palette: ReaderPalette
     let onTap: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    /// "Get in browser" takes two lines, so the title keeps its room (Android's `BUTTON_TEXT_WIDTH`).
+    @ScaledMetric(relativeTo: .body) private var actionWidth = 72
 
     var body: some View {
         Button(action: onTap) {
-            HStack(spacing: 12) {
-                CatalogCoverThumb(url: book.coverUrl, covers: covers)
+            // One under another at the accessibility sizes: side by side the title had a few letters a line.
+            let layout = dynamicType.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                CatalogCoverThumb(url: book.coverUrl, covers: covers, palette: palette)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(book.title)
-                        .font(.headline)
-                        .lineLimit(2)
+                        .chrome(.rowTitle, palette)
+                        .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
                     Text(book.author)
-                        .font(.subheadline.italic())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .chrome(.rowSubtitle, palette, italic: true)
+                        .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
                     if let languages = Self.languagesLine(book.languages) {
                         Text(languages)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                            .chrome(.eyebrow, palette)
                             .padding(.top, 2)
                     }
                 }
-                Spacer(minLength: 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 control
             }
             .contentShape(Rectangle())
@@ -54,22 +60,28 @@ struct CatalogRow: View {
         .accessibilityIdentifier("catalog_row_\(book.listKey)")
     }
 
+    /// Dimmed while another book downloads.
+    private var filled: Bool { enabled || isDownloading }
+
     @ViewBuilder
     private var control: some View {
         ZStack {
             // The text keeps its width under the spinner, so the row does not move.
             Text(action.title)
-                .font(.footnote.weight(.semibold))
+                .chrome(filled ? .button : .quietButton, palette)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: dynamicType.isAccessibilitySize ? .infinity : actionWidth)
+                .fixedSize(horizontal: false, vertical: true)
                 .opacity(isDownloading ? 0 : 1)
             if isDownloading {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.small).tint(Color(palette.onAccent))
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .foregroundStyle(enabled ? Color.accentColor : Color.secondary)
-        .background(Capsule().fill(Color.accentColor.opacity(enabled || isDownloading ? 0.15 : 0.06)))
+        .background(
+            Color((filled ? ChromeRole.Ground.accent : .chip).color(palette)), in: RoundedRectangle(cornerRadius: 18))
+        .opacity(filled ? 1 : 0.5)
     }
 
     /// The languages upper-cased and joined with " · " (Kotlin `joinToString(" · ") { it.uppercase() }`);
@@ -88,12 +100,13 @@ struct CatalogRow: View {
 private struct CatalogCoverThumb: View {
     let url: URL?
     let covers: CatalogCovers
+    let palette: ReaderPalette
 
     @State private var image: UIImage?
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 4).fill(Color(.tertiarySystemFill))
+            RoundedRectangle(cornerRadius: 4).fill(Color(palette.bg3))
             if let image {
                 Image(uiImage: image)
                     .resizable()
@@ -101,7 +114,7 @@ private struct CatalogCoverThumb: View {
             } else {
                 Image(systemName: "book.closed")
                     .font(.system(size: 18))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color(palette.ink3))
             }
         }
         .frame(width: 44, height: 64)

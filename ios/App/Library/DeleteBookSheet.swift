@@ -52,24 +52,31 @@ struct DeleteBookSheet: View {
     @Binding var pending: DeleteBookSheetState.Pending
     let onDelete: () -> Void
     let onCancel: () -> Void
+    let palette: ReaderPalette
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     Text(pending.message)
-                        .foregroundStyle(.secondary)
-                    Toggle("Also delete my reading progress, bookmarks and notes", isOn: $pending.alsoReadingData)
+                        .chrome(.rowSubtitle, palette)
+                    Toggle(isOn: $pending.alsoReadingData) {
+                        Text("Also delete my reading progress, bookmarks and notes").chrome(.rowTitle, palette)
+                    }
                         .accessibilityIdentifier("delete_book_also_data_checkbox")
                 }
+                .chromeRow(palette)
                 Section {
-                    Button("Delete", role: .destructive, action: onDelete)
-                    Button("Cancel", role: .cancel, action: onCancel)
+                    Button(role: .destructive, action: onDelete) { Text("Delete").chrome(.destructiveButton, palette) }
+                    Button(role: .cancel, action: onCancel) { Text("Cancel").chrome(.quietButton, palette) }
                 }
+                .chromeRow(palette)
             }
-            .navigationTitle("Delete book")
-            .navigationBarTitleDisplayMode(.inline)
+            .chromeScreen(palette)
+            .chromeSheetTitle("Delete book", palette)
         }
-        .presentationDetents([.medium])
+        .tint(Color(palette.accent))
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Color(palette.bg))
     }
 }

@@ -21,10 +21,12 @@ struct LibraryScreen: View {
     var body: some View {
         NavigationStack {
             content
-                .navigationTitle("Library")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .chromeScreen(palette)
+                .chromeTitle("Library", palette)
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Open book", action: openPicker)
+                        Button(action: openPicker) { Text("Open book").chromeToolbarLabel(palette) }
                     }
                 }
                 // Always shown, as on the Words tab (the user's answer of 2026-12-19): the automatic
@@ -52,16 +54,17 @@ struct LibraryScreen: View {
         .overlay {
             if viewModel.isLoading {
                 ZStack {
-                    Rectangle().fill(.regularMaterial).ignoresSafeArea()
+                    Color(palette.bg).opacity(0.95).ignoresSafeArea()
                     VStack(spacing: 24) {
                         ProgressView()
                             .controlSize(.large)
+                            .tint(Color(palette.accent))
                             .accessibilityLabel("Opening book")
                             .accessibilityIdentifier("library_loading")
                         // A mis-picked large file need not hold the Library: every import running
                         // or waiting ends, keeping nothing.
                         Button(viewModel.isCancelling ? "Cancelling…" : "Cancel") { viewModel.cancelImports() }
-                            .buttonStyle(.bordered)
+                            .quietButton(palette)
                             .disabled(viewModel.isCancelling)
                             .accessibilityIdentifier("import_cancel_button")
                     }
@@ -76,10 +79,12 @@ struct LibraryScreen: View {
                         viewModel.deleteBook(deletion.uri, alsoReadingData: deletion.alsoReadingData)
                     }
                 },
-                onCancel: { deleteSheet.cancel() })
+                onCancel: { deleteSheet.cancel() }, palette: palette)
         }
         .task { await summary.follow() }
     }
+
+    private var palette: ReaderPalette { appearance.palette }
 
     private func openPicker() {
         pickerTypes = viewModel.pickerTypes()
@@ -91,7 +96,7 @@ struct LibraryScreen: View {
     @ViewBuilder
     private var summaryRows: some View {
         if summary.hasLoaded {
-            LibrarySummaryRows(summary: summary.summary, palette: appearance.palette)
+            LibrarySummaryRows(summary: summary.summary, palette: palette)
         }
     }
 
@@ -113,7 +118,7 @@ struct LibraryScreen: View {
                     if !searching, let book = viewModel.continueReading {
                         ContinueReadingCard(
                             book: book, todayLine: summary.hasLoaded ? summary.summary.todayLine : nil,
-                            palette: appearance.palette
+                            palette: palette
                         ) {
                             viewModel.openBookFromLibrary(book.uri)
                         }
@@ -133,13 +138,19 @@ struct LibraryScreen: View {
     }
 
     private var emptyLibrary: some View {
-        ContentUnavailableView {
-            Label("Your library is empty", systemImage: "books.vertical")
-        } description: {
-            Text("Tap “Open book” to add an EPUB, FB2 or MOBI.")
-        } actions: {
+        ViewThatFits(in: .vertical) {
+            emptyLibraryContent
+            ScrollView { emptyLibraryContent }
+        }
+    }
+
+    private var emptyLibraryContent: some View {
+        ChromeEmptyState(
+            title: "Your library is empty", symbol: "books.vertical",
+            hint: "Tap “Open book” to add an EPUB, FB2 or MOBI.", palette: palette
+        ) {
             Button("Open book", action: openPicker)
-                .prominentButton(appearance.palette)
+                .prominentButton(palette)
         }
     }
 
@@ -147,15 +158,15 @@ struct LibraryScreen: View {
     private var grid: some View {
         switch viewModel.shelfContent {
         case .emptyShelf:
-            ContentUnavailableView("Nothing on this shelf yet", systemImage: "books.vertical")
+            ChromeEmptyState(title: "Nothing on this shelf yet", symbol: "books.vertical", palette: palette)
         case .noMatch(let query):
-            ContentUnavailableView(
-                "No books match", systemImage: "magnifyingglass", description: Text("Nothing found for “\(query)”."))
+            ChromeEmptyState(
+                title: "No books match", symbol: "magnifyingglass", hint: "Nothing found for “\(query)”.", palette: palette)
         case .books(let books):
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 16, alignment: .top)], spacing: 20) {
                 ForEach(books) { book in
                     Button { viewModel.openBookFromLibrary(book.uri) } label: {
-                        BookCoverCard(book: book)
+                        BookCoverCard(book: book, palette: palette)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("book_card_\(book.title)")
@@ -176,43 +187,44 @@ struct LibraryScreen: View {
 struct ContinueReadingCard: View {
     let book: BookItem
     let todayLine: String?
-    /// For the button's label on the accent (`prominentButton`).
     let palette: ReaderPalette
     let onContinue: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
+        // The cover above the text at the accessibility sizes: beside it a line held one word.
+        let layout = dynamicType.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+        layout {
             BookCover(book: book)
                 .frame(width: 96)
                 .accessibilityHidden(true) // the title beside it is read
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(book.title)
-                    .font(.title3.weight(.semibold))
+                    .chrome(.heading, palette)
                     .lineLimit(2)
                 Text("by \(book.author)")
-                    .font(.subheadline.italic())
-                    .foregroundStyle(.secondary)
+                    .chrome(.rowSubtitle, palette, italic: true)
                     .lineLimit(1)
                 if let excerpt = book.excerpt ?? book.synopsis {
                     Text(excerpt)
-                        .font(.footnote.italic())
-                        .foregroundStyle(.secondary)
+                        .chrome(.rowSubtitle, palette, italic: true)
                         .lineLimit(3)
                 }
                 Spacer(minLength: 4)
                 ProgressView(value: Double(min(max(book.progress, 0), 1)))
+                    .tint(Color(palette.accent))
                 HStack {
                     Text("CH \(book.lastChapterIndex + 1) OF \(book.chapterCount)")
                     Spacer()
                     Text("\(percent(book.progress))%")
                 }
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
+                .chrome(.eyebrow, palette)
                 if let todayLine {
                     Text(verbatim: todayLine)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
+                        .chrome(.eyebrow, palette)
                         .accessibilityIdentifier("continue_minutes_today")
                 }
                 Button("Continue reading", action: onContinue)
@@ -221,8 +233,8 @@ struct ContinueReadingCard: View {
             }
         }
         .padding()
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))
-        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .chromeCard(palette)
+        .contentShape(ChromeCard.shape)
         .onTapGesture(perform: onContinue)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("continue_reading_card")

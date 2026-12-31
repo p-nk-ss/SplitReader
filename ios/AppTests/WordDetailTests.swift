@@ -73,9 +73,8 @@ struct WordDetailTests {
     func chipColors() {
         for key in ReaderThemeKey.allCases {
             let palette = ReaderPalette.of(key)
-            let colors = WordDetailView.chipColors(palette)
-            #expect(colors.text == palette.onAccent, "\(key)")
-            #expect(colors.fill == palette.accent, "\(key)")
+            #expect(ChromeRole.selectedBadge.color(palette) == palette.onAccent, "\(key)")
+            #expect(ChromeRole.Ground.accent.color(palette) == palette.accent, "\(key)")
         }
     }
 
@@ -243,9 +242,8 @@ struct WordDetailTests {
         let context = String(repeating: "word ", count: 60)
         try await Self.withDetail(Self.word(context: context)) { tree in
             let element = try #require(tree.element("word_detail_context"))
-            let font = ChromeFonts.serifUIFont(
-                14, weight: .regular, italic: true, traits: UITraitCollection(preferredContentSizeCategory: .large))
-            #expect(element.node.accessibilityFrame.height <= font.lineHeight * 4 + 1)
+            let font = ChromeRole.rowSubtitle.uiFont(.large, italic: true)
+            #expect(element.node.accessibilityFrame.height <= font.lineHeight * 4 + 3 * ChromeRole.rowSubtitle.lineSpacing + 1)
             #expect(element.node.accessibilityFrame.height > font.lineHeight * 3)
         }
     }
