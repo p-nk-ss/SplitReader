@@ -168,7 +168,7 @@ struct AlmanacStreakCard: View {
                             .chrome(.rowSubtitle, palette, italic: true)
                     }
                     let longest = Text(verbatim: figures.longestText)
-                        .foregroundStyle(Color(ChromeRole.rowSubtitle.color(palette))) // checked below
+                        .foregroundStyle(Color(ChromeRole.rowSubtitle.color(palette)))
                     Text("Longest: \(longest)\(Self.encourage)")
                         .chrome(.hint, palette, also: .rowSubtitle)
                         .fixedSize(horizontal: false, vertical: true)
@@ -243,7 +243,7 @@ struct AlmanacWeekCard: View {
                 ForEach(Array(week.bars.enumerated()), id: \.offset) { index, bar in
                     BarMark(x: .value("Day", "\(index)"), y: .value("Height", bar.height))
                         .cornerRadius(3)
-                        .foregroundStyle(AlmanacCards.barColor(bar.tone, palette)) // a bar
+                        .foregroundStyle(AlmanacCards.barColor(bar.tone, palette))
                         .annotation(position: .top, spacing: Self.captionSpacing) {
                             if Self.showsCaptions(dynamicType), let caption = bar.caption {
                                 Text(verbatim: caption)

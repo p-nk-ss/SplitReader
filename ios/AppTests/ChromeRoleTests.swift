@@ -46,18 +46,16 @@ struct ChromeRoleTests {
 
     // MARK: What the screens draw
 
-    /// Hosts `view` and returns what `ChromeCheck` was told meanwhile.
+    /// Hosts `view` with a check of its own and returns what that one was told.
     private static func reports(_ view: some View) async throws -> [String] {
         var told: [String] = []
-        let report = ChromeCheck.report
-        ChromeCheck.report = { told.append($0) }
-        defer { ChromeCheck.report = report }
-        _ = try await HostedImage.image(view, dark: false)
+        let check = ChromeCheck(stops: true, log: { _ in }, stop: { told.append($0) })
+        _ = try await HostedImage.image(view.environment(\.chromeCheck, check), dark: false)
         return told
     }
 
-    /// Outside this test a report stops a debug build, so every test and UI test that shows a tab proves its
-    /// pairs declared, and `contrast` measures them.
+    /// Everywhere else in the tests such a pair stops the app, so every test and UI test that shows a tab
+    /// proves its pairs declared, and `contrast` measures them.
     @Test("a role drawn where it does not declare to stand, or on no known ground, is reported; a declared one is not")
     func undeclaredPairs() async throws {
         let palette = ReaderPalette.of(.PAPER)
@@ -70,25 +68,56 @@ struct ChromeRoleTests {
         #expect(second.first == "badge drawn on card, which it does not declare", "\(second)")
     }
 
-    /// The colours `ChromeCheck` cannot see: a text coloured by hand.
-    @Test("the tabs colour nothing by hand but what says why, and take no serif but the tabs' own")
+    @Test("outside a test a pair is logged once and the app goes on; in a test it stops there", arguments: [false, true])
+    func logsOrStops(_ inTest: Bool) {
+        var logged: [String] = [], stopped: [String] = []
+        let check = ChromeCheck(stops: inTest, log: { logged.append($0) }, stop: { stopped.append($0) })
+        for _ in 0..<3 { check.draws([.hint], on: .chip) }
+        check.draws([.hint, .badge], on: nil)
+        #expect(logged == [
+            "hint drawn on chip, which it does not declare", "hint drawn on no known ground, which it does not declare",
+            "badge drawn on no known ground, which it does not declare",
+        ])
+        #expect(stopped.count == (inTest ? 5 : 0))
+    }
+
+    @Test("a test's process stops: this one, and an app launched with the UI tests' argument; no other")
+    func whoStops() {
+        let own = ProcessInfo.processInfo
+        #expect(ChromeCheck.stops(arguments: own.arguments, environment: own.environment))
+        #expect(ChromeCheck.stops(arguments: ["Mirrolit", "-debugChromeStops"], environment: [:]))
+        #expect(!ChromeCheck.stops(arguments: ["Mirrolit", "-debugFreshData"], environment: ["HOME": "/"]))
+    }
+
+    /// Every text colour set by hand in the tabs, which `ChromeCheck` cannot see. The first two are also
+    /// declared to `chrome(also:)`; a bar is no text; the typeface tiles are ink on the page, or the reverse.
+    private static let colouredByHand: Set = [
+        "LibrarySummaryViews.swift .foregroundStyle(Color(ChromeRole.hint.color(palette)))",
+        "AlmanacCards.swift .foregroundStyle(Color(ChromeRole.rowSubtitle.color(palette)))",
+        "AlmanacCards.swift .foregroundStyle(AlmanacCards.barColor(bar.tone, palette))",
+        "AppearanceControls.swift .foregroundStyle(Color(selected ? palette.bg : palette.ink))",
+    ]
+
+    /// Reads the source: `.foregroundStyle` and `.foregroundColor` only, and it knows the line, not where it
+    /// is drawn (the same line twice in one file passes).
+    @Test("the tabs colour no text by hand but the listed ones, and take no serif but the tabs' own")
     func nothingByHand() throws {
         let app = repoRoot.appendingPathComponent("ios/App")
-        var read = 0
+        var found: Set<String> = []
         for folder in ["Library", "Catalog", "Almanac", "Words", "Settings"] {
             let files = try FileManager.default.contentsOfDirectory(at: app.appendingPathComponent(folder), includingPropertiesForKeys: nil)
             for file in files where file.pathExtension == "swift" && file.lastPathComponent != "GeneratedCover.swift" {
-                read += 1
                 for (n, line) in try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n").enumerated() {
-                    let place = "\(folder)/\(file.lastPathComponent):\(n + 1)"
-                    #expect(!line.contains(".foregroundStyle(") || line.contains(" // "), "\(place) colours by hand")
+                    if line.contains(".foregroundStyle(") || line.contains(".foregroundColor(") {
+                        found.insert("\(file.lastPathComponent) \(line.trimmingCharacters(in: .whitespaces))")
+                    }
                     // The controls shared with the reader's Display sheet keep its faces there.
                     #expect(!line.contains("ChromeFonts.serif") || file.lastPathComponent == "AppearanceControls.swift",
-                            "\(place): Cyrillic falls to the system's face")
+                            "\(folder)/\(file.lastPathComponent):\(n + 1): Cyrillic falls to the system's face")
                 }
             }
         }
-        #expect(read > 15)
+        #expect(found == Self.colouredByHand)
     }
 
     // MARK: Buttons
@@ -134,6 +163,23 @@ struct ChromeRoleTests {
         func count(_ color: UIColor) -> Int { counted.filter { $0.key.near(Pixel(color), 3) }.values.reduce(0, +) }
         #expect(count(palette.ink) > 50, "\(key): the title is paled")
         #expect(count(ChromeRole.inactiveButton.color(palette)) > 50, "\(key): the label is paled")
+    }
+
+    @Test("beside \"Get in browser\" a title has up to three lines on the phone", arguments: [DynamicTypeSize.large, .xLarge])
+    func longTitle(_ size: DynamicTypeSize) {
+        func height(_ title: String) -> CGFloat {
+            Hosted.size(
+                CatalogRow(
+                    book: browserBook(title: title), isDownloading: false, action: .getInBrowser, enabled: true,
+                    covers: CatalogCovers(transport: FakeCatalogTransport()), palette: .of(.PAPER), onTap: {})
+                    .environment(\.chromeGround, .card),
+                width: 340, dynamicType: size).height
+        }
+        let line = ChromeRole.rowTitle.uiFont(size).lineHeight
+        let two = height("One\nTwo")
+        #expect(height("One\nTwo\nThree") >= two + line - 1)
+        #expect(height("An Enquiry Concerning the Principles of Morals") >= two + line - 1, "cut at two lines")
+        #expect(height("One\nTwo\nThree\nFour") == height("One\nTwo\nThree"))
     }
 
     @Test("a quiet button takes a finger: at least 44 × 44 pt, whatever its label")

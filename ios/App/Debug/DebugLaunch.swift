@@ -31,6 +31,8 @@ import MirrolitData
 /// - `-debugSessionHeadStart <seconds>` makes every reading session start that long before it really
 ///   began (the readers' session clock reads early; the end's is the wall clock), so the smoke test
 ///   counts minutes without waiting; absent, not a number, not finite or negative: none.
+/// - `-debugChromeStops` stops the app at a text on a ground its role does not declare (`ChromeCheck`,
+///   which reads it); without, such a pair is only logged. Every UI test gives it.
 struct DebugLaunch {
     let freshData: Bool
     let translators: Bool

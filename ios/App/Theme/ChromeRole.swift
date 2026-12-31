@@ -7,7 +7,7 @@ import UIKit
 /// `.large` text size; they scale with Dynamic Type (`ChromeFonts`). The reader and its sheets have their own look.
 ///
 /// Every text also knows the ground it stands on (`chromeGround`, set by the page, the card, the row and the
-/// button), and a debug build stops at a role on a ground it does not declare: a new pair is first added to
+/// button), and `ChromeCheck` stops a test at a role on a ground it does not declare: a new pair is first added to
 /// `grounds`, where `ChromeRoleTests` measures it.
 enum ChromeRole: CaseIterable, Sendable {
     /// The name of the tab (`chromeTitle`).
@@ -157,20 +157,47 @@ enum ChromeRole: CaseIterable, Sendable {
 extension EnvironmentValues {
     /// What the text here stands on.
     @Entry var chromeGround: ChromeRole.Ground?
+
+    /// Another check than the app's, for what a test hosts to listen.
+    @Entry var chromeCheck: ChromeCheck?
 }
 
-/// Told of every role drawn where it may not stand. A debug build stops there; `ChromeRoleTests` listens.
+/// Told of every role drawn where it may not stand. A test stops there; any other debug run logs the pair
+/// once and goes on, so a build on a device never dies of a colour.
 @MainActor
-enum ChromeCheck {
-    static var report: (String) -> Void = {
-        // A crash report leaves the message out; the log keeps it.
-        Logger(subsystem: "io.mirrolit.app", category: "chrome").fault("\($0, privacy: .public)")
-        assertionFailure($0)
+final class ChromeCheck {
+    /// Given by the UI tests to the app they launch: it runs in a process of its own and cannot tell.
+    static let stopsArgument = "-debugChromeStops"
+
+    static let app = ChromeCheck(
+        stops: stops(arguments: ProcessInfo.processInfo.arguments, environment: ProcessInfo.processInfo.environment),
+        log: { Logger(subsystem: "io.mirrolit.app", category: "chrome").fault("\($0, privacy: .public)") },
+        stop: { assertionFailure($0) })
+
+    private let stops: Bool
+    private let log: (String) -> Void
+    private let stop: (String) -> Void
+    private var logged: Set<String> = []
+
+    init(stops: Bool, log: @escaping (String) -> Void, stop: @escaping (String) -> Void) {
+        self.stops = stops
+        self.log = log
+        self.stop = stop
     }
 
-    static func draws(_ roles: [ChromeRole], on ground: ChromeRole.Ground?) {
+    /// Whether this process is a test's: the unit tests' host (XCTest sets the variable) or an app launched
+    /// by a UI test.
+    static func stops(arguments: [String], environment: [String: String]) -> Bool {
+        arguments.contains(stopsArgument) || environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    func draws(_ roles: [ChromeRole], on ground: ChromeRole.Ground?) {
         #if DEBUG
-        roles.compactMap { $0.problem(on: ground) }.forEach(report)
+        for problem in roles.compactMap({ $0.problem(on: ground) }) {
+            // A crash report leaves the message out; the log keeps it.
+            if logged.insert(problem).inserted { log(problem) }
+            if stops { stop(problem) }
+        }
         #endif
     }
 }
@@ -263,9 +290,10 @@ private struct ChromeRoleModifier: ViewModifier {
     let also: ChromeRole?
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.chromeGround) private var ground
+    @Environment(\.chromeCheck) private var check
 
     func body(content: Content) -> some View {
-        let _ = ChromeCheck.draws([role, also].compactMap { $0 }, on: ground)
+        let _ = (check ?? .app).draws([role, also].compactMap { $0 }, on: ground)
         content
             .font(font ?? Font(role.uiFont(dynamicType, italic: italic)))
             .lineSpacing(font == nil ? role.lineSpacing : 0)

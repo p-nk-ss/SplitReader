@@ -204,7 +204,7 @@ struct AppearanceControls: View {
                 .font(Font(font.uiFont(size: 13, weight: 500)))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .foregroundStyle(Color(selected ? palette.bg : palette.ink)) // the strongest pair, either way round
+                .foregroundStyle(Color(selected ? palette.bg : palette.ink))
                 // One height for every chip: the faces' own line heights differ by a few points.
                 .frame(maxWidth: .infinity, minHeight: 20)
                 .padding(.vertical, 12)

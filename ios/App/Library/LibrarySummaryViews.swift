@@ -86,7 +86,7 @@ struct StreakRibbon: View {
             .font(Font(ChromeRole.rowTitle.uiFont(dynamicType)))
         let suffix = Text(verbatim: summary.streakSuffix ?? "")
             .font(Font(ChromeRole.hint.uiFont(dynamicType)))
-            .foregroundStyle(Color(ChromeRole.hint.color(palette))) // checked below
+            .foregroundStyle(Color(ChromeRole.hint.color(palette)))
         // One Text, so the suffix wraps after the label as text (Android's Row would squeeze it).
         return Text("\(streak)\(suffix)")
             .chrome(.rowTitle, palette, also: .hint)

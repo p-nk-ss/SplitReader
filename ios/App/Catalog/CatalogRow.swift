@@ -32,7 +32,7 @@ struct CatalogRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(book.title)
                         .chrome(.rowTitle, palette)
-                        .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
+                        .lineLimit(dynamicType.isAccessibilitySize ? nil : 3)
                     Text(book.author)
                         .chrome(.rowSubtitle, palette, italic: true)
                         .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
