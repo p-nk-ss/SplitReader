@@ -392,11 +392,19 @@ section of `THIRD_PARTY_LICENSES.md` (repository root) names each font and its c
 
 **The tabs' look.** Library, Catalog, Almanac, Words and Settings take their text, grounds and buttons
 from one place, `App/Theme/ChromeRole.swift`: a role (screen title, heading, section eyebrow, row title,
-row subtitle, hint, empty title, error text, badge, buttons) has one face, size, weight and colour on every
+row subtitle, hint, empty title, error text, badge, buttons …) has one face, size, weight and colour on every
 tab, in the chosen reading palette, and names the grounds it may stand on (`ChromeRoleTests`: at least
-4.5:1 on each, in all four palettes). `chromeScreen` is the page (`bg`), `chromeCard` and `chromeRow` the
-cards and list rows (`bg2`, `accentSoft` for the selected row), `chromeTitle` the large title in Newsreader
-(the bar's `.largeTitle` placement), `quietButton` and `prominentButton` the buttons. The accent is a
+4.5:1 on each, 3:1 for a symbol, in all four palettes). Page, card, row, chip and button put the ground they
+paint into the environment (`chromeGround`), and `chrome(_:_:)` stops a debug build at a role on a ground it
+does not declare, or on none, so any test that shows a screen finds a pair nobody measured. A Swift Charts
+annotation gets no custom environment value: it names its ground itself. `chromeScreen` is the page (`bg`),
+`chromeCard` and `chromeRow` the cards and list rows (`bg2`), `chromeTitle` the large title in Newsreader
+(the bar's `.largeTitle` placement), `quietButton` and `prominentButton` the buttons. A row of a
+`List(selection:)` is a `chromeSelectableRow`: it paints its ground (`accentSoft` while selected) as its
+content, because under a `listRowBackground` the system marks keyboard focus with a square ring. A quiet button
+that cannot be pressed is an empty outline with an `ink3` label, still 4.5:1. Newsreader has no Cyrillic: the
+roles fall back to Literata at the same weight (upright in italic roles too: Literata's italic is not bundled);
+the reader's sheets keep the system's fallback. The accent is a
 ground or a symbol, never text (3.9:1 on Paper). The small title the bar shows after a scroll, the
 search field, the segmented pickers, the tab bar, swipe actions and alerts stay the system's. The
 reader and its sheets have their own look; `AppearanceControls`, shared with the Display sheet, uses the
@@ -786,7 +794,7 @@ drawn in the tabs' roles ("The tabs' look").
 13. The tabs read Library, Catalog, Almanac, Words, Settings (Android's order since Plan 4D).
 14. A search that matches none of the saved words shows "No words match" without the hint, and the count line reads every saved word (Android: "No saved words yet", the hint and "0 saved words"). The user's answer of 2026-12-19. (A language filter cannot hide every word: its pill comes from every word, and it goes back to All when its last word goes.)
 15. The search field is always shown in Words, Catalog and Library (`.navigationBarDrawer(displayMode: .always)`; the user's answer of 2026-12-19): a row under the large title, which moves the content below it down (the Library's filter tabs and grid, the Catalog's eyebrow, source tabs, banner and list); on the iPad it replaces the toolbar's magnifier button. On the iPad, Catalog and Library keep the title and the tab bar while the field is focused (`.searchPresentationToolbarBehavior`, `.avoidHidingContent` on the iPad idiom only, `SearchLook`): without it a first tap on the Catalog's source tabs only ended the search, and a first tap on the Library's shelf tabs did not select the tab. The iPhone keeps the system's look, and Words does not need it (a first tap on a pill or a row worked on the iPad without it).
-16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons, and since 2026-12-23 the label of every system prominent button — Library's "Open book" and "Continue reading", Catalog's "Retry"s — through `prominentButton(_:)`) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper; the system's white label read 2.6:1 on Night). The user's answers of 2026-12-19 and 2026-12-23. The accent is no text colour in the tabs: Catalog's "Read" and "Get in browser" are filled capsules, the other actions `ink` on `bg3`.
+16. Text on the accent colour (the selected language pill, the detail's language chip, the reader's Retry chip and filled banner buttons, and since 2026-12-23 the label of every system prominent button — Library's "Open book" and "Continue reading", Catalog's "Retry"s — through `prominentButton(_:)`) is `ReaderPalette.onAccent`: white on Paper and Sepia, the palette's `bg` on Night and AMOLED (Android: `bg` on every palette, 3.95:1 on Paper; the system's white label read 2.6:1 on Night). The user's answers of 2026-12-19 and 2026-12-23. The accent is no text colour in the tabs: only the prominent buttons are filled, every other action, Catalog's "Read" and "Get in browser" among them, is `ink` on `bg3` (the user's decision of 2026-12-31).
 17. No stored-data stream ends by itself (Android's flow would stay ended after a failed read): the Words tab's observations, and since 2026-12-25 every one — the library list, the bookmarks, the reading sessions, every saved-word stream and the cache count — is observed again in `MirrolitData` after a failed read: 2 s, doubled after each restart that delivered nothing, at most 60 s, back to 2 s after any read that succeeds (also one whose list equals the last and is not delivered); one report per outage; a list equal to the last one is not delivered. A stream that has not answered yet is "still loading", never "empty". The user's answers of 2026-12-19 and 2026-12-25. Accepted with it (2026-12-25): the Library list, the bookmarks and Settings' cache count heal after a failed read (they went stale until a relaunch, the reader's return or the tab's next appearance); the Almanac and the Library summary show loading, not the empty card, when a read fails before the first list, restart after 2–60 s (was a constant 2 s) and report once per outage (was once every 2 s); Words keeps the same policy, now made in Data, and its observations still do not run while the tab is hidden; a database that never reads keeps the screens loading.
 
 **Smoke test.** `SavedWordsSmokeUITests.testSavedWords` (on the iPhone and the iPad; the real en→de
