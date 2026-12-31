@@ -248,7 +248,7 @@ final class CatalogViewModel {
     /// Fetches `book` into the library and opens it, after the app start's sweep; with another tab
     /// selected when the book is ready the app's notice says it is in the library instead, and it does
     /// not open on the return either. Returns nil, and
-    /// does nothing, while another download runs. A tap drops a cut download still waiting for the
+    /// does nothing, while another download runs. A Read tap drops a cut download still waiting for the
     /// app's return (the reader has chosen again) and starts `book`'s count afresh.
     ///
     /// A book its source gives only in the browser opens from the library or in the browser, with no
@@ -256,7 +256,8 @@ final class CatalogViewModel {
     @discardableResult
     func downloadAndOpen(_ book: CatalogBook) -> Task<Void, Never>? {
         guard downloadingKey == nil else { return nil }
-        cutRule.handle(.forgottenAll)
+        // "Get in browser" is no new choice of a book to read here: what waits goes on waiting.
+        if action(for: book) == .read { cutRule.handle(.forgottenAll) }
         guard book.pageUrl == nil else { return openWithoutDownload(book) }
         cutRule.handle(.tapped(book))
         return download(book)

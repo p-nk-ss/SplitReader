@@ -467,6 +467,32 @@ struct CatalogBackgroundDownloadTests {
         #expect(h.catalog.downloads == [book, other])
     }
 
+    /// Its page opens in the browser: another app comes to the front, and the return is this trip's.
+    @Test("Get in browser after the cut: the page opens, and the return still starts the cut download again; a Read of an owned browser book drops it",
+          arguments: [false, true])
+    func browserTapKeepsTheRestart(owned: Bool) async throws {
+        let host = FakeHost()
+        let h = try expiring(host)
+        defer { h.close() }
+        let book = catalogBook(), page = browserBook()
+        if owned {
+            h.library.put("key-of-emma")
+            h.downloads.remember("key-of-emma", for: page)
+            await eventually { h.viewModel.action(for: page) == .read }
+        }
+        try #require(h.viewModel.action(for: page) == (owned ? .read : .getInBrowser))
+        try await readCutInBackground(h, host, book)
+
+        h.catalog.downloadGate = nil
+        await h.viewModel.downloadAndOpen(page)?.value
+        #expect(h.browser.pages == (owned ? [] : [page.pageUrl]))
+        let restart = becameActive(h)
+        await restart?.value
+
+        #expect((restart == nil) == owned)
+        #expect(h.catalog.downloads == (owned ? [book] : [book, book]))
+    }
+
     @Test("Read on the same book after the cut: one download, no duplicate on the return")
     func sameReadNoDuplicate() async throws {
         let host = FakeHost()
