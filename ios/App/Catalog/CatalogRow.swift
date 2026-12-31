@@ -21,8 +21,6 @@ struct CatalogRow: View {
     let onTap: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicType
-    /// "Get in browser" takes two lines, so the title keeps its room (Android's `BUTTON_TEXT_WIDTH`).
-    @ScaledMetric(relativeTo: .body) private var actionWidth = 72
 
     var body: some View {
         Button(action: onTap) {
@@ -49,7 +47,7 @@ struct CatalogRow: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChromeRowButtonStyle())
         .disabled(!enabled)
         .accessibilityLabel("\(book.title), \(book.author)")
         .accessibilityValue(Self.accessibilityValue(languages: book.languages, isDownloading: isDownloading))
@@ -60,28 +58,20 @@ struct CatalogRow: View {
         .accessibilityIdentifier("catalog_row_\(book.listKey)")
     }
 
-    /// Dimmed while another book downloads.
-    private var filled: Bool { enabled || isDownloading }
-
-    @ViewBuilder
+    /// A quiet capsule, on one line (the title gives way) but for the accessibility sizes.
     private var control: some View {
-        ZStack {
-            // The text keeps its width under the spinner, so the row does not move.
-            Text(action.title)
-                .chrome(filled ? .button : .quietButton, palette)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: dynamicType.isAccessibilitySize ? .infinity : actionWidth)
-                .fixedSize(horizontal: false, vertical: true)
-                .opacity(isDownloading ? 0 : 1)
-            if isDownloading {
-                ProgressView().controlSize(.small).tint(Color(palette.onAccent))
+        // The text keeps its width under the spinner, so the row does not move.
+        Text(action.title)
+            .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: !dynamicType.isAccessibilitySize, vertical: true)
+            .opacity(isDownloading ? 0 : 1)
+            .modifier(QuietCapsule(role: .quietButton, isActive: enabled || isDownloading, palette: palette))
+            .overlay {
+                if isDownloading {
+                    ProgressView().controlSize(.small).tint(Color(palette.ink))
+                }
             }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            Color((filled ? ChromeRole.Ground.accent : .chip).color(palette)), in: RoundedRectangle(cornerRadius: 18))
-        .opacity(filled ? 1 : 0.5)
     }
 
     /// The languages upper-cased and joined with " · " (Kotlin `joinToString(" · ") { it.uppercase() }`);
@@ -113,8 +103,8 @@ private struct CatalogCoverThumb: View {
                     .scaledToFill()
             } else {
                 Image(systemName: "book.closed")
-                    .font(.system(size: 18))
-                    .foregroundStyle(Color(palette.ink3))
+                    .chrome(.symbol, palette, font: .system(size: 18))
+                    .environment(\.chromeGround, .chip)
             }
         }
         .frame(width: 44, height: 64)

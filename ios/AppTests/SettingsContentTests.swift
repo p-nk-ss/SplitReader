@@ -104,7 +104,8 @@ struct SettingsContentTests {
         try #require(Hosted.textHeight(labels[0].0, body, width: width) > 2 * body.lineHeight)
         for (label, action) in labels {
             let size = Hosted.size(
-                SettingsActionRow(label: label, action: action, actionID: "a", palette: .of(.PAPER), onTap: {}), width: width,
+                SettingsActionRow(label: label, action: action, actionID: "a", palette: .of(.PAPER), onTap: {})
+                    .environment(\.chromeGround, .card), width: width,
                 dynamicType: .accessibility5)
             let least = Hosted.textHeight(label, body, width: width)
             #expect(size.width <= width + 0.5, "\(label) at \(screen) pt")

@@ -101,7 +101,9 @@ struct WordsScreen: View {
                     Section {
                         ForEach(group.words, id: \.id) { word in
                             row(word)
-                                .chromeRow(palette, selected: viewModel.selectedID == word.id)
+                                .chromeSelectableRow(
+                                    palette, selected: viewModel.selectedID == word.id,
+                                    isLast: word.id == group.words.last?.id)
                         }
                     } header: {
                         ChromeSectionHeader(title: group.label.uppercased(), palette: palette)

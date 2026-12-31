@@ -76,20 +76,20 @@ struct StreakRibbon: View {
             .frame(width: 30, height: 30)
             .overlay {
                 Image(systemName: "flame")
-                    .font(.system(size: 18))
-                    .foregroundStyle(Color(palette.accent))
+                    .chrome(.accentSymbol, palette, font: .system(size: 18))
+                    .environment(\.chromeGround, .selectedRow)
             }
     }
 
     private var label: some View {
         let streak = Text(verbatim: summary.streakLabel)
             .font(Font(ChromeRole.rowTitle.uiFont(dynamicType)))
-            .foregroundStyle(Color(ChromeRole.rowTitle.color(palette)))
         let suffix = Text(verbatim: summary.streakSuffix ?? "")
             .font(Font(ChromeRole.hint.uiFont(dynamicType)))
-            .foregroundStyle(Color(ChromeRole.hint.color(palette)))
+            .foregroundStyle(Color(ChromeRole.hint.color(palette))) // checked below
         // One Text, so the suffix wraps after the label as text (Android's Row would squeeze it).
         return Text("\(streak)\(suffix)")
+            .chrome(.rowTitle, palette, also: .hint)
             .fixedSize(horizontal: false, vertical: true)
     }
 

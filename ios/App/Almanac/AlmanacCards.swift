@@ -104,7 +104,6 @@ private struct CardTitle: View {
 
     var body: some View {
         Text(text)
-            .tracking(0.5)
             .chrome(.eyebrow, palette)
     }
 }
@@ -154,23 +153,24 @@ struct AlmanacStreakCard: View {
                     .frame(width: 64, height: 64)
                     .overlay {
                         Image(systemName: "flame")
-                            .font(.system(size: 30))
-                            .foregroundStyle(Color(palette.accent))
+                            .chrome(.accentSymbol, palette, font: .system(size: 30))
+                            .environment(\.chromeGround, .selectedRow)
                     }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .lastTextBaseline, spacing: 4) {
                         Text(verbatim: String(figures.streak.current))
-                            .font(ChromeFonts.serif(32, weight: .medium, dynamicType: dynamicType))
-                            .foregroundStyle(Color(palette.ink))
+                            .chrome(
+                                .figure, palette,
+                                font: Font(ChromeRole.serifUIFont(32, weight: .medium, dynamicType: dynamicType)))
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)
                         Text("day streak")
                             .chrome(.rowSubtitle, palette, italic: true)
                     }
-                    (Text("Longest: ").foregroundStyle(Color(palette.ink3))
-                        + Text(verbatim: figures.longestText).foregroundStyle(Color(palette.ink2))
-                        + Text(Self.encourage).foregroundStyle(Color(palette.ink3)))
-                        .chrome(.hint, palette)
+                    let longest = Text(verbatim: figures.longestText)
+                        .foregroundStyle(Color(ChromeRole.rowSubtitle.color(palette))) // checked below
+                    Text("Longest: \(longest)\(Self.encourage)")
+                        .chrome(.hint, palette, also: .rowSubtitle)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -194,8 +194,7 @@ struct AlmanacStatBlock: View {
     var body: some View {
         AlmanacCard(palette: palette) {
             Text(verbatim: String(value))
-                .font(ChromeFonts.serif(44, weight: .medium, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink))
+                .chrome(.figure, palette)
                 // Four digits in a third of a phone's width: smaller, never cut.
                 .lineLimit(1)
                 .minimumScaleFactor(0.3)
@@ -234,8 +233,7 @@ struct AlmanacWeekCard: View {
     /// spacing at `dynamicType`; none when the captions are not drawn.
     static func captionRoom(_ dynamicType: DynamicTypeSize) -> CGFloat {
         guard showsCaptions(dynamicType) else { return 0 }
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicType))
-        return ChromeFonts.monoUIFont(11, weight: .regular, traits: traits).lineHeight + captionSpacing
+        return ChromeRole.eyebrow.uiFont(dynamicType).lineHeight + captionSpacing
     }
 
     var body: some View {
@@ -245,11 +243,13 @@ struct AlmanacWeekCard: View {
                 ForEach(Array(week.bars.enumerated()), id: \.offset) { index, bar in
                     BarMark(x: .value("Day", "\(index)"), y: .value("Height", bar.height))
                         .cornerRadius(3)
-                        .foregroundStyle(AlmanacCards.barColor(bar.tone, palette))
+                        .foregroundStyle(AlmanacCards.barColor(bar.tone, palette)) // a bar
                         .annotation(position: .top, spacing: Self.captionSpacing) {
                             if Self.showsCaptions(dynamicType), let caption = bar.caption {
                                 Text(verbatim: caption)
                                     .chrome(.eyebrow, palette)
+                                    // A chart hands its annotations no environment of ours.
+                                    .environment(\.chromeGround, .card)
                             }
                         }
                         .accessibilityLabel(Text(verbatim: AlmanacCards.weekdays[bar.day.weekday - 1]))
@@ -268,8 +268,9 @@ struct AlmanacWeekCard: View {
                 ForEach(Array(week.bars.enumerated()), id: \.offset) { _, bar in
                     Text(verbatim: bar.label)
                         // Today stands out by weight and ink: the accent reads 3.7:1 on Paper's card.
-                        .font(ChromeFonts.mono(11, weight: bar.isToday ? .semibold : .regular, dynamicType: dynamicType))
-                        .foregroundStyle(Color(bar.isToday ? palette.ink : palette.ink3))
+                        .chrome(
+                            bar.isToday ? .figure : .eyebrow, palette,
+                            font: bar.isToday ? ChromeFonts.mono(11, weight: .semibold, dynamicType: dynamicType) : nil)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -347,7 +348,6 @@ struct AlmanacHeatmapCard: View {
 
     private func legendText(_ text: String) -> some View {
         Text(text)
-            .tracking(0.5)
             .chrome(.eyebrow, palette)
     }
 }

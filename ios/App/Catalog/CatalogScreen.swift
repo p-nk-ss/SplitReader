@@ -96,7 +96,6 @@ struct CatalogScreen: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("FREE PUBLIC-DOMAIN BOOKS")
-                .tracking(0.5)
                 .chrome(.eyebrow, palette)
                 .fixedSize(horizontal: false, vertical: true)
             Picker("Source", selection: Binding(

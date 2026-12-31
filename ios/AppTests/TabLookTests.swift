@@ -109,6 +109,18 @@ struct TabLookTests {
         }
     }
 
+    /// How many pixels of the letters below the title are in `ink` and in `other`. Settings' first card shows
+    /// every palette's own colours; there the rows under it are read.
+    private static func letters(_ tree: HostedTree, _ screen: Screen, in ink: UIColor, not other: UIColor) -> (Int, Int) {
+        let top: CGFloat = screen == .settings ? 500 : 100
+        let pixels = WordDetailTests.pixels(tree.window, in: CGRect(x: 0, y: top, width: 393, height: 752 - top))
+        func count(_ color: UIColor) -> Int {
+            let wanted = WordDetailTests.rgb(color)
+            return pixels.filter { WordDetailTests.distance($0, wanted) < 12 }.count
+        }
+        return (count(ink), count(other))
+    }
+
     /// What a screen has on cards; the empty and error states have none.
     private static func hasCards(_ screen: Screen) -> Bool {
         ![.emptyLibrary, .catalogError, .emptyWords].contains(screen)
@@ -133,6 +145,10 @@ struct TabLookTests {
             let look = Self.look(tree, .of(.NIGHT))
             #expect(look.page, "\(screen): the page did not change")
             #expect(!Self.hasCards(screen) || look.cards > 0.03, "\(screen): \(look.cards) of it is Night's bg2")
+            let (new, old) = Self.letters(tree, screen, in: ReaderPalette.of(.NIGHT).ink, not: ReaderPalette.of(.PAPER).ink)
+            #expect(new > 20, "\(screen): \(new) pixels of its letters are Night's ink")
+            // A cover without a picture is drawn in its own colours, one of them near Paper's ink.
+            #expect(old == 0 || screen == .library, "\(screen): \(old) pixels kept Paper's ink")
             #expect(!Self.hasLine(tree, ReaderPalette.of(.PAPER).edge), "\(screen): a line kept Paper's edge")
             if [.catalog, .words].contains(screen) {
                 #expect(Self.hasLine(tree, ReaderPalette.of(.NIGHT).edge), "\(screen): no line in Night's edge")

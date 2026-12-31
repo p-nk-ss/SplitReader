@@ -65,15 +65,15 @@ struct WordDetailView: View {
                 .accessibilityIdentifier("word_detail_language")
             Spacer().frame(height: 8)
             Text(word.word)
-                .font(ChromeFonts.serif(64, weight: .semibold, italic: true, dynamicType: dynamicType))
-                .foregroundStyle(Color(palette.ink))
+                .chrome(
+                    .figure, palette,
+                    font: Font(ChromeRole.serifUIFont(64, weight: .semibold, italic: true, dynamicType: dynamicType)))
                 .lineLimit(3)
                 .minimumScaleFactor(0.5)
                 .accessibilityIdentifier("word_detail_word")
             Spacer().frame(height: 16)
             VStack(alignment: .leading, spacing: 4) {
                 Text(SavedWordList.badge(word.targetLang))
-                    .tracking(0.5)
                     .chrome(.eyebrow, palette)
                     .accessibilityIdentifier("word_detail_target_language")
                 Text(word.translation)
@@ -112,8 +112,7 @@ struct WordDetailView: View {
     private var book: some View {
         HStack(spacing: 8) {
             Image(systemName: "book")
-                .font(.system(size: 14))
-                .foregroundStyle(Color(palette.ink3))
+                .chrome(.symbol, palette, font: .system(size: 14))
             Text(word.bookTitle)
                 .lineLimit(1)
             // ink3, not Android's ink4: ink4 is never readable text here (ReaderPalette).
@@ -145,8 +144,8 @@ struct WordDetailView: View {
                     .font(.system(size: 18))
                 Text(title)
             }
-            .foregroundStyle(Color((destructive ? ChromeRole.destructiveButton : .badge).color(palette)))
-            .chrome(.badge, palette)
+            .chrome(destructive ? .destructiveBadge : .badge, palette)
+            .environment(\.chromeGround, .chip)
             .frame(maxWidth: .infinity, minHeight: 44)
             .padding(.vertical, 12)
             .background(Color(palette.bg3), in: ChromeCard.shape)
@@ -178,7 +177,6 @@ struct WordDetailView: View {
 
     private func label(_ text: String) -> some View {
         Text(text)
-            .tracking(0.5)
             .chrome(.eyebrow, palette)
     }
 }

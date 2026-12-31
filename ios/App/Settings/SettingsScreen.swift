@@ -319,6 +319,8 @@ struct SettingsActionRow: View {
         }
         .accessibilityElement(children: .contain)
         .modifier(OptionalIdentifier(id: rowID))
+        // The button's 44 pt are most of the row's height.
+        .listRowInsets(.vertical, 4)
     }
 
     private var labelText: some View {

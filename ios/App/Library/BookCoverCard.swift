@@ -109,8 +109,8 @@ struct BookCoverCard: View {
                     if book.isFinished {
                         Text("✓")
                             // A mark in a fixed circle on the cover: its size does not follow the text's.
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color(ChromeRole.selectedBadge.color(palette)))
+                            .chrome(.selectedBadge, palette, font: .system(size: 11, weight: .semibold))
+                            .environment(\.chromeGround, .finished)
                             .frame(width: 22, height: 22)
                             .background(Circle().fill(Color(ChromeRole.Ground.finished.color(palette))))
                             .padding(4)

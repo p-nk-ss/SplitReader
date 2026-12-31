@@ -24,8 +24,7 @@ struct WordNoteSheet: View {
         NavigationStack {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $text)
-                    .foregroundStyle(Color(palette.ink))
-                    .chrome(.rowSubtitle, palette)
+                    .chrome(.input, palette)
                     .tint(Color(palette.accent))
                     .scrollContentBackground(.hidden)
                     .chromeCard(palette)
@@ -35,6 +34,7 @@ struct WordNoteSheet: View {
                     // TextEditor's own text inset: 5 pt across, 8 pt down.
                     Text(Self.placeholder)
                         .chrome(.hint, palette)
+                        .environment(\.chromeGround, .card)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 8)
                         .allowsHitTesting(false)

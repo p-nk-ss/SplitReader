@@ -68,6 +68,7 @@ struct LibraryScreen: View {
                             .disabled(viewModel.isCancelling)
                             .accessibilityIdentifier("import_cancel_button")
                     }
+                    .environment(\.chromeGround, .screen)
                 }
             }
         }

@@ -15,7 +15,8 @@ extension View {
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     Text(title)
-                        .chrome(.emptyTitle, palette)
+                        .chrome(.sheetTitle, palette)
+                        .environment(\.chromeGround, .bar)
                         .accessibilityAddTraits(.isHeader)
                 }
             }
@@ -24,6 +25,7 @@ extension View {
     /// The label of a button in the navigation bar, which holds no larger text (nor does the system's own).
     func chromeToolbarLabel(_ palette: ReaderPalette) -> some View {
         chrome(.quietButton, palette)
+            .environment(\.chromeGround, .bar)
             .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 }
@@ -43,8 +45,8 @@ private struct ChromeTitle: ViewModifier {
             .toolbar {
                 ToolbarItem(placement: .largeTitle) {
                     Text(title)
-                        .font(Font(font))
-                        .foregroundStyle(Color(ChromeRole.screenTitle.color(palette)))
+                        .chrome(.screenTitle, palette, font: Font(font))
+                        .environment(\.chromeGround, .bar)
                         .lineLimit(1)
                         .fixedSize()
                         // Room above the letters: the bar cuts its title's top off over a page that does
