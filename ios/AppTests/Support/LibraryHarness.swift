@@ -24,6 +24,7 @@ final class LibraryHarness {
     init(
         library: FakeBookLibraryRepository = FakeBookLibraryRepository(),
         parser: FakeBookParser = FakeBookParser(),
+        parsers: [any BookParser]? = nil,
         startupSweep: Task<Void, Never> = Task {},
         libraryWait: Duration = .seconds(3)
     ) throws {
@@ -36,7 +37,7 @@ final class LibraryHarness {
         let environment = ParserEnvironment(
             filesDir: root.appendingPathComponent("files", isDirectory: true),
             cacheDir: root.appendingPathComponent("cache", isDirectory: true))
-        let parse = ParseBookUseCase(parsers: [parser], environment: environment, crashReporter: .none)
+        let parse = ParseBookUseCase(parsers: parsers ?? [parser], environment: environment, crashReporter: .none)
         let lock = LibraryLock() // one for the import, add and delete, as in the app's container
         let addBook = AddBookToLibraryUseCase(library: library, entitlement: entitlement, lock: lock)
         viewModel = LibraryViewModel(

@@ -1,5 +1,6 @@
 import MirrolitCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The Library (Android's Home without the greeting, Differs 12): "Open book", search, the reading
 /// summary (the week's line and the streak ribbon), the "Continue reading" card with "+N MIN TODAY",
@@ -13,6 +14,8 @@ struct LibraryScreen: View {
     let makeReader: (String) -> ReaderViewModel
 
     @State private var showImporter = false
+    /// What the picker offers, read as it opens (`openPicker`).
+    @State private var pickerTypes: [UTType] = [.item]
     @State private var deleteSheet = DeleteBookSheetState()
 
     var body: some View {
@@ -21,7 +24,7 @@ struct LibraryScreen: View {
                 .navigationTitle("Library")
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Open book") { showImporter = true }
+                        Button("Open book", action: openPicker)
                     }
                 }
                 // Always shown, as on the Words tab (the user's answer of 2026-12-19): the automatic
@@ -39,8 +42,8 @@ struct LibraryScreen: View {
                     }
                 }
         }
-        // Any file: the format is decided by its name and content, as Android's "*/*".
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item]) { result in
+        // Files dims what is no book by its type; the import still judges the name and the content.
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: pickerTypes) { result in
             switch result {
             case .success(let url): viewModel.importBook(url, displayName: url.lastPathComponent)
             case .failure(let error): viewModel.pickerFailed(error)
@@ -76,6 +79,11 @@ struct LibraryScreen: View {
                 onCancel: { deleteSheet.cancel() })
         }
         .task { await summary.follow() }
+    }
+
+    private func openPicker() {
+        pickerTypes = viewModel.pickerTypes()
+        showImporter = true
     }
 
     /// The summary once both its streams have delivered (no "Start your streak" flashing over a reader's
@@ -130,7 +138,7 @@ struct LibraryScreen: View {
         } description: {
             Text("Tap “Open book” to add an EPUB, FB2 or MOBI.")
         } actions: {
-            Button("Open book") { showImporter = true }
+            Button("Open book", action: openPicker)
                 .prominentButton(appearance.palette)
         }
     }
