@@ -1135,6 +1135,25 @@ tab is selected again, once; two waiting come one after the other. "Open in" nev
 that is up (SwiftUI does not present an alert that replaces another): it stays until the reader closes it,
 the Catalog's "Library is full" as the Library's, and the next one follows.
 
+## Open book
+
+The file picker offers book files; Files shows the rest dimmed. The list follows the import's
+extensions (`ImportBookUseCase.fileExtensions`: every parser's, and `fb2.zip`), so a new parser's files
+are offered without another change. Files matches by content type, never by name, and an extension's
+type is whichever an installed app or the system declared for it. So `BookFileTypes` asks the system,
+each time the picker opens, for every type it knows for each extension, not only the app's own: a book
+whose extension another app has claimed stays selectable, and so does one whose extension nobody has
+declared (the system makes a type up from the name). Of a compound extension only the last part has a
+type: `.fb2.zip` offers every zip and `.fb2.xml` every XML file (SVG pictures too). The type only dims; the
+import still judges the name and the content, with the same messages as before ("This archive doesn't
+contain a single FB2 book.").
+
+`BookFileTypesTests` writes a file of each name and compares the type the system gives it. Not
+covered by a test: the picker itself, and a second app that claims an extension.
+
+**Differs from Android.** Android's picker offers every file (`*/*`). Here a book under a name that says
+nothing (no extension, or another format's) is dimmed, though its content would open: rename it.
+
 ## Open in Mirrolit
 
 The app is an alternate viewer for EPUB (`org.idpf.epub-container`), FB2 (`io.mirrolit.fb2`,
