@@ -99,7 +99,7 @@ final class FakeSleeper: @unchecked Sendable {
 /// `holdsSearches` it waits until the test `release`s it. A held search whose task is cancelled
 /// does what `onCancel` says: throws `CancellationError`, fails with an error of its own (a call
 /// not interrupted by the cancel, Kotlin's `failureAfterCancel`), or ignores it and keeps waiting
-/// (an old answer delivered later). A download writes "epub <listKey>" to the file, unless it is
+/// (an old answer delivered later). A download writes "PK epub <listKey>" to the file, unless it is
 /// cancelled (`cancelDownload`) or fails (`downloadFailure`); with `downloadGate` it waits first.
 final class FakeCatalogRepository: CatalogRepository, @unchecked Sendable {
     enum OnCancel {
@@ -126,6 +126,7 @@ final class FakeCatalogRepository: CatalogRepository, @unchecked Sendable {
     private var _downloads: [CatalogBook] = []
     private var _downloadFailure: (any Error)?
     private var _cancelDownload = false
+    private var _downloadedBytes: Data?
     private var _downloadGate: Gate?
     private var _sweepEndedAtDownload: [Bool] = []
 
@@ -163,6 +164,11 @@ final class FakeCatalogRepository: CatalogRepository, @unchecked Sendable {
     var downloadFailure: (any Error)? {
         get { lock.withLock { _downloadFailure } }
         set { lock.withLock { _downloadFailure = newValue } }
+    }
+    /// What every download writes instead of the book's own bytes.
+    var downloadedBytes: Data? {
+        get { lock.withLock { _downloadedBytes } }
+        set { lock.withLock { _downloadedBytes = newValue } }
     }
     var cancelDownload: Bool {
         get { lock.withLock { _cancelDownload } }
@@ -259,7 +265,23 @@ final class FakeCatalogRepository: CatalogRepository, @unchecked Sendable {
         if cancelDownload { throw CancellationError() }
         if let downloadFailure { throw downloadFailure }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("epub \(book.listKey)".utf8).write(to: file)
+        try (downloadedBytes ?? data(book)).write(to: file)
+    }
+}
+
+/// What the fake catalog's download of `book` holds: any bytes that start as a ZIP does.
+private func data(_ book: CatalogBook) -> Data { Data("PK epub \(book.listKey)".utf8) }
+
+/// The system's browser in tests: records the pages asked for and opens none. `available` false: no
+/// browser could open them.
+@MainActor
+final class FakeBrowser {
+    private(set) var pages: [URL] = []
+    var available = true
+
+    func open(_ page: URL) async -> Bool {
+        pages.append(page)
+        return available
     }
 }
 
@@ -277,6 +299,7 @@ final class CatalogHarness {
     let entitlement: FakeEntitlement
     let crashReporter = FakeCrashReporter()
     let sleeper: FakeSleeper
+    let browser = FakeBrowser()
     /// The app's activity the view model hears (active at start).
     let appActivity = FakeAppActivity()
     /// Which tab is selected: the Catalog, unless the test selects another.
@@ -320,7 +343,8 @@ final class CatalogHarness {
         tabs.select(.catalog)
         notice = TransientNotice(clock: noticeClock, announce: { [announced] in announced.texts.append($0) })
         viewModel = CatalogViewModel(
-            catalog: seen, openBook: openBook, startupSweep: startupSweep, appActivity: appActivity,
+            catalog: seen, openBook: openBook, library: library, downloads: downloads,
+            openInBrowser: { [browser] in await browser.open($0) }, startupSweep: startupSweep, appActivity: appActivity,
             tabs: tabs, notice: notice,
             sleep: { try await sleeper.sleep($0) })
     }
@@ -336,7 +360,7 @@ final class CatalogHarness {
 
     /// The library uri a downloaded `book` becomes (the content key of the fake's bytes).
     func uri(of book: CatalogBook) -> String {
-        contentKey(Data("epub \(book.listKey)".utf8))
+        contentKey(data(book))
     }
 
     /// Starts the first search and waits until it has ended.
@@ -355,6 +379,13 @@ func catalogBook(_ id: String = "1661", source: CatalogSource = .gutenberg) -> C
         source: source, id: id, title: "The Adventures of Sherlock Holmes", author: "Arthur Conan Doyle",
         languages: ["en"], coverUrl: nil,
         epubUrl: URL(string: "https://www.gutenberg.org/ebooks/\(id).epub.images")!)
+}
+
+/// A book its source gives only in the browser.
+func browserBook(_ id: String = "jane-austen/emma", title: String = "Emma") -> CatalogBook {
+    CatalogBook(
+        source: .standardEbooks, id: id, title: title, author: "Jane Austen", languages: ["en"], coverUrl: nil,
+        pageUrl: URL(string: "https://standardebooks.org/ebooks/\(id)")!)
 }
 
 /// The catalog's transport in memory: records every URL asked; `get` answers what `answer` set for

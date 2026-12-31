@@ -10,6 +10,8 @@ enum CatalogContent: Equatable {
     case list(label: String, books: [CatalogBook])
 
     static let noBooksFound = "No books found"
+    /// Above the list of a source whose books the app does not download (`CatalogSource.opensInBrowser`).
+    static let browserHint = "Download the EPUB in the browser, then open it in Mirrolit."
     static let searchToBegin = "Search by title or author to begin"
 
     @MainActor
@@ -26,7 +28,9 @@ enum CatalogContent: Equatable {
 /// books to search and read. The system's look ("Differs from Android" 5): a navigation title, the
 /// search field in the navigation bar and a segmented source picker; the copy and the states are
 /// Android's. The first search (the popular list) runs when the screen first appears, never before
-/// the tab is opened. "Read" downloads the book into the library and opens the reader; when the
+/// the tab is opened. "Read" downloads the book into the library and opens the reader; a Standard Ebooks
+/// book the library does not hold opens its page in the browser instead ("Get in browser"), and a line
+/// under the source picker says how that goes; when the
 /// reader closes, `onReaderClosed` runs (the Library re-reads its cards).
 struct CatalogScreen: View {
     @Bindable var viewModel: CatalogViewModel
@@ -101,6 +105,13 @@ struct CatalogScreen: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("catalog_source_picker")
+            if viewModel.selectedSource.opensInBrowser {
+                Text(CatalogContent.browserHint)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("catalog_browser_hint")
+            }
         }
     }
 
@@ -130,8 +141,9 @@ struct CatalogScreen: View {
                     ForEach(books, id: \.listKey) { book in
                         CatalogRow(
                             book: book, isDownloading: viewModel.downloadingKey == book.listKey,
+                            action: viewModel.action(for: book),
                             enabled: viewModel.downloadingKey == nil, covers: covers,
-                            onRead: { viewModel.downloadAndOpen(book) })
+                            onTap: { viewModel.downloadAndOpen(book) })
                     }
                 } header: {
                     Text(label)

@@ -507,13 +507,31 @@ struct CatalogBackgroundDownloadTests {
         weak var released: CatalogViewModel?
         do {
             let viewModel = CatalogViewModel(
-                catalog: h.catalog, openBook: h.openBook, startupSweep: Task {}, appActivity: activity,
+                catalog: h.catalog, openBook: h.openBook, library: h.library, downloads: h.downloads,
+                openInBrowser: { _ in false }, startupSweep: Task {}, appActivity: activity,
                 tabs: h.tabs, notice: h.notice)
             released = viewModel
             #expect(activity.observerCount == 1)
         }
         #expect(released == nil)
         #expect(activity.observerCount == 0, "its observation ends with it")
+    }
+
+    /// Nothing of a browser book is a download: no background work, nothing the cut rule could start again.
+    @Test("a Standard Ebooks book begins no background work, and a trip to the browser and back starts nothing")
+    func browserBookIsNoDownload() async throws {
+        let log = EventLog()
+        let h = try recorded(log)
+        defer { h.close() }
+
+        await h.viewModel.downloadAndOpen(browserBook())?.value
+        h.appActivity.send(.enteredBackground)
+        h.appActivity.send(.becameActive)
+
+        #expect(h.browser.pages == [browserBook().pageUrl])
+        #expect(log.all.isEmpty, "\(log.all)")
+        #expect(h.viewModel.downloadTask == nil)
+        #expect(h.viewModel.downloadingKey == nil)
     }
 
     @Test("a search begins no background work")

@@ -288,7 +288,8 @@ import Testing
         #expect(first.title == "The Mystery of Edwin Drood")
         #expect(first.author == "Charles Dickens")
         #expect(first.languages == ["en"])
-        #expect(first.epubUrl.absoluteString == "https://standardebooks.org/ebooks/charles-dickens/the-mystery-of-edwin-drood/downloads/charles-dickens_the-mystery-of-edwin-drood.epub?source=download")
+        #expect(first.pageUrl?.absoluteString == "https://standardebooks.org/ebooks/charles-dickens/the-mystery-of-edwin-drood")
+        #expect(books.allSatisfy { $0.epubUrl == nil && $0.pageUrl != nil }, "the app asks for no file of this source")
         let cover = try #require(first.coverUrl?.absoluteString)
         #expect(cover.hasPrefix("https://standardebooks.org/images/covers/"))
         #expect(cover.hasSuffix("/cover@2x.jpg"))
@@ -316,6 +317,37 @@ import Testing
 
         #expect(books.count == 12)
         #expect(books.first?.id == "sutton-e-griggs/overshadowed")
+        // A slug with a translator has three segments.
+        #expect(books.first { $0.id.hasPrefix("italo-svevo/") }?.pageUrl?.absoluteString
+            == "https://standardebooks.org/ebooks/italo-svevo/confessions-of-zeno/beryl-de-zoete")
+    }
+
+    /// The slug comes from a web page: nothing but a path under `/ebooks/` may result.
+    static let hostileSlugs = [
+        "", "/", "emma", "jane-austen/", "/emma", "jane-austen//emma", "..", "../emma", "jane-austen/..",
+        "jane-austen/../../donate", "./emma", "jane-austen/emma?x=1", "jane-austen/emma#x", "jane-austen/%2e%2e",
+        "jane-austen/em ma", "jane-austen/emma\n", "jane-austen\\emma", "https://example.com/emma", "//example.com/emma",
+        "javascript:alert(1)/x", "a@example.com/emma", "jane-austen/\u{E9}mma", "jane-austen/emma/downloads/emma.epub",
+    ]
+
+    @Test(arguments: hostileSlugs)
+    func aSlugThatIsNoPlainPathHasNoPage(_ slug: String) {
+        #expect(StandardEbooksListing.pageURL(slug: slug) == nil)
+    }
+
+    @Test func aListingItemWithAHostileSlugIsSkipped() throws {
+        let html = """
+            <html><body><ol>
+            <li typeof="schema:Book" about="https://example.com/jane-austen/emma"><p><span property="schema:name">Elsewhere</span></p></li>
+            <li typeof="schema:Book" about="/ebooks/../donate/now"><p><span property="schema:name">Up</span></p></li>
+            <li typeof="schema:Book" about="https://standardebooks.org/ebooks/jane-austen/emma"><p><span property="schema:name">Emma</span></p></li>
+            </ol></body></html>
+            """
+
+        let books = try StandardEbooksListing.books(fromHTML: html)
+
+        #expect(books.map(\.id) == ["jane-austen/emma"])
+        #expect(books.first?.pageUrl?.absoluteString == "https://standardebooks.org/ebooks/jane-austen/emma")
     }
 
     /// A Wi-Fi portal's login page or a redesigned site: an HTML page with neither books nor the
@@ -379,5 +411,6 @@ import Testing
         #expect(book.with(epubUrl: mirror).title == book.title)
         #expect(CatalogSource.gutenberg.displayName == "Classics")
         #expect(CatalogSource.standardEbooks.displayName == "Standard Ebooks")
+        #expect(CatalogSource.allCases.filter(\.opensInBrowser) == [.standardEbooks])
     }
 }

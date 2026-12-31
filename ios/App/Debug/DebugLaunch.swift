@@ -22,7 +22,8 @@ import MirrolitData
 ///   Apple's translation (`DebugSystemBackend`): nothing reaches the network or the Translation
 ///   framework. The keys are kept in memory (`DebugKeychainItems`), never in the Keychain.
 /// - `-debugCatalog <folder>` answers every catalog request from `<folder>/catalog.json`
-///   (`DebugCatalogTransport`): the catalog never reaches the network.
+///   (`DebugCatalogTransport`): the catalog never reaches the network,
+///   and "Get in browser" opens nothing (the app then says that no browser is available).
 /// - `-debugSpeech` speaks nothing: the real `SystemSpeechSynthesizer` over `DebugSpeechOutput` (a
 ///   voice "debug.<code>" for every language) and `DebugSilentAudioSession`; RootTabs shows the last
 ///   utterance in its `debug_speech` probe.
@@ -166,6 +167,13 @@ struct DebugLaunch {
     func catalogTransport() -> (any CatalogTransport)? {
         guard catalogAsked else { return nil }
         return catalog.map { DebugCatalogTransport(folder: $0) } ?? DebugCatalogTransport.offline
+    }
+
+    /// `-debugCatalog`: a browser that opens nothing, so the run never leaves the app nor reaches a
+    /// catalog's site; nil for the system's.
+    func openInBrowser() -> (@MainActor (URL) async -> Bool)? {
+        guard catalogAsked else { return nil }
+        return { _ in false }
     }
 
     /// -debugSpeech: SystemSpeechSynthesizer(preferences:, output: DebugSpeechOutput(noVoice:),

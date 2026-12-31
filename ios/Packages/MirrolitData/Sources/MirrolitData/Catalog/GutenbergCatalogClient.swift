@@ -4,7 +4,7 @@ import MirrolitCore
 /// gutenberg.org's OPDS feed (Kotlin `GutenbergCatalogClient`): the popular list for a blank query,
 /// otherwise the search feed. One page only (`hasNext` is false, `page` is ignored); the EPUB is
 /// fetched from the book's own address.
-public struct GutenbergCatalogClient: CatalogSourceClient {
+public struct GutenbergCatalogClient: CatalogDownloadClient {
     public let source: CatalogSource = .gutenberg
     private let transport: any CatalogTransport
 
@@ -19,7 +19,8 @@ public struct GutenbergCatalogClient: CatalogSourceClient {
     }
 
     public func downloadEpub(_ book: CatalogBook, to file: URL) async throws {
-        try await catalogCall(source) { try await transport.download(book.epubUrl, to: file) }
+        guard let epub = book.epubUrl else { throw CatalogNoFileError(source: book.source) }
+        try await catalogCall(source) { try await transport.download(epub, to: file) }
     }
 }
 

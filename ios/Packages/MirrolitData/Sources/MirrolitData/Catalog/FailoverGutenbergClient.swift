@@ -29,7 +29,7 @@ public final class GutenbergBreaker: Sendable {
     }
 }
 
-/// The Gutenberg tab's `CatalogSourceClient` (Kotlin `FailoverGutenbergClient`): gutenberg.org
+/// The Gutenberg tab's `CatalogDownloadClient` (Kotlin `FailoverGutenbergClient`): gutenberg.org
 /// (`primary`, OPDS) first; Gutendex + the gutenberg.pglaf.org mirror (`fallback`) when it is down.
 ///
 /// Failures come in three kinds (`CatalogFailureKind`); anything else (a 4xx, a mirror 404, a feed
@@ -46,13 +46,13 @@ public final class GutenbergBreaker: Sendable {
 ///   the fallback (mirror urls) is fetched from gutenberg.org, by id, while the breaker is closed.
 /// - A cancelled call is the cancellation, never an outage: it does not reach the fallback and does
 ///   not open the breaker, even when the backend's call then fails with its own error.
-public struct FailoverGutenbergClient: CatalogSourceClient {
+public struct FailoverGutenbergClient: CatalogDownloadClient {
     public let source: CatalogSource = .gutenberg
-    private let primary: any CatalogSourceClient
-    private let fallback: any CatalogSourceClient
+    private let primary: any CatalogDownloadClient
+    private let fallback: any CatalogDownloadClient
     private let breaker: GutenbergBreaker
 
-    public init(primary: any CatalogSourceClient, fallback: any CatalogSourceClient, breaker: GutenbergBreaker) {
+    public init(primary: any CatalogDownloadClient, fallback: any CatalogDownloadClient, breaker: GutenbergBreaker) {
         self.primary = primary
         self.fallback = fallback
         self.breaker = breaker

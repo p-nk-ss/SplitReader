@@ -128,6 +128,7 @@ struct DebugCatalogTests {
         try await withTempRoot { root in
             let none = DebugLaunch(arguments: ["/path/Mirrolit"])
             #expect(none.catalogTransport() == nil)
+            #expect(none.openInBrowser() == nil, "the system's browser")
             #expect(none.catalogProblem == nil)
 
             try writeManifest([], in: root)
@@ -135,6 +136,8 @@ struct DebugCatalogTests {
             #expect(launch.catalog?.path == root.path)
             #expect(launch.catalogProblem == nil)
             #expect(launch.catalogTransport() is DebugCatalogTransport)
+            let open = try #require(launch.openInBrowser())
+            #expect(await open(URL(string: "https://example.invalid/")!) == false, "nothing leaves the app")
         }
     }
 

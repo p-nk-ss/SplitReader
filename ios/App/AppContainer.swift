@@ -41,6 +41,10 @@ final class AppContainer {
     let catalogTransport: any CatalogTransport
     /// Turns a catalog book into a library book (through `importBook`).
     let openCatalogBook: OpenCatalogBookUseCase
+    /// Which library book each catalog book became.
+    private let catalogDownloads: any CatalogDownloads
+    /// Opens a catalog book's page in the browser.
+    private let openInBrowser: @MainActor (URL) async -> Bool
     /// The app's one synthesizer: every Listen, Pronounce and Test voice speaks through it, so a new
     /// one cuts the one before.
     let speechSynthesizer: any SpeechSynthesizer
@@ -66,19 +70,21 @@ final class AppContainer {
     /// The app's own container, with the `UserDefaults` suites of the reading data, entitlement and
     /// translation. `fetcher`: where packs come from (nil: the network; Debug: `-debugPacks`).
     /// `translators`: nil is production (the network, the Keychain, Apple's translation); Debug:
-    /// `-debugTranslators`. `catalogTransport`: nil is the network. `speech`: the synthesizer made over the
+    /// `-debugTranslators`. `catalogTransport`: nil is the network. `openInBrowser`: see `init` (Debug: under
+    /// `-debugCatalog` nothing opens). `speech`: the synthesizer made over the
     /// container's preferences; nil is the system's (Debug: `-debugSpeech`). `sessionHeadStart`: see `init`
     /// (Debug: `-debugSessionHeadStart`).
     static func live(
         fetcher: (any PackFetcher)? = nil, translators: TranslatorBackends? = nil,
         catalogTransport: (any CatalogTransport)? = nil,
+        openInBrowser: (@MainActor (URL) async -> Bool)? = nil,
         speech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil,
         sessionHeadStart: Duration = .zero
     ) throws -> AppContainer {
         try AppContainer(
             paths: AppPaths.container(), inbox: AppPaths.inbox(), stores: { UserDefaultsStore(suiteName: $0) },
             translators: translators ?? .production(), fetcher: fetcher, catalogTransport: catalogTransport,
-            speech: speech, sessionHeadStart: sessionHeadStart)
+            openInBrowser: openInBrowser, speech: speech, sessionHeadStart: sessionHeadStart)
     }
 
     /// `stores` gives the key-value store for a suite name (`ReadingProgressManager.suiteName`,
@@ -89,6 +95,8 @@ final class AppContainer {
     /// Apple's translation (no default: a test passes fakes, so none touches the real Keychain).
     /// `fetcher`: nil is the network. `catalogTransport`: the catalog's requests (nil: the network,
     /// `URLSessionCatalogTransport`); nothing is asked until the Catalog's first search.
+    /// `openInBrowser`: opens a catalog book's page, false when nothing could (nil: the system's
+    /// browser, `SystemBrowser`; a test passes its own, so none leaves the app).
     /// `background`: where pack downloads, catalog book downloads and reading-session writes run (the
     /// system's background tasks by default; tests record it). `speech`: makes the app's one synthesizer
     /// over the container's preferences (`SystemSpeechSynthesizer` when nil; tests give a fake, so none
@@ -101,6 +109,7 @@ final class AppContainer {
         now: @escaping @Sendable () -> Date = { Date() },
         resources: Bundle = .main, fetcher: (any PackFetcher)? = nil,
         catalogTransport: (any CatalogTransport)? = nil,
+        openInBrowser: (@MainActor (URL) async -> Bool)? = nil,
         background: any BackgroundWork = ApplicationBackgroundWork(),
         speech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil,
         sessionHeadStart: Duration = .zero,
@@ -159,8 +168,11 @@ final class AppContainer {
             background: background)
         self.catalogTransport = catalogTransport
         self.catalog = catalog
+        self.openInBrowser = openInBrowser ?? SystemBrowser.open
+        let catalogDownloads = CatalogDownloadsStore(store: stores(CatalogDownloadsStore.suiteName))
+        self.catalogDownloads = catalogDownloads
         openCatalogBook = OpenCatalogBookUseCase(
-            catalog: catalog, downloads: CatalogDownloadsStore(store: stores(CatalogDownloadsStore.suiteName)),
+            catalog: catalog, downloads: catalogDownloads,
             importBook: importBook, addBook: addBook, library: library, files: files, crashReporter: crashReporter)
         let sweep = SweepOrphanBookFilesUseCase(library: library, files: files)
         startupSweep = Task.detached(priority: .utility) {
@@ -191,7 +203,8 @@ final class AppContainer {
     /// Catalog first appears, not here. It hears the container's one `appActivity` (a cut download's
     /// return).
     private(set) lazy var catalogViewModel = CatalogViewModel(
-        catalog: catalog, openBook: openCatalogBook, startupSweep: startupSweep, appActivity: appActivity,
+        catalog: catalog, openBook: openCatalogBook, library: library, downloads: catalogDownloads,
+        openInBrowser: openInBrowser, startupSweep: startupSweep, appActivity: appActivity,
         tabs: selectedTab, notice: notice)
 
     /// The Words screen's view model: one for the app's life (its streams are followed only while

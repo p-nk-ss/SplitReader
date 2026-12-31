@@ -364,16 +364,19 @@ private struct Harness {
         }
     }
 
-    @Test("an HTML page as the EPUB is the import's failure: no row, no temp")
-    func htmlPageInsteadOfAnEpub() async throws {
+    @Test("an answer that is no ZIP is said to be a web page: no row, no temp, not reported", arguments: [
+        "<html><body>Sign in to the Wi-Fi</body></html>", "", "P", "<PK",
+    ])
+    func webPageInsteadOfAnEpub(_ body: String) async throws {
         try await withTempDir { dir in
             let h = try Harness(dir)
-            h.catalog.script(.write(Data("<html><body>Sign in to the Wi-Fi</body></html>".utf8)))
+            h.catalog.script(.write(Data(body.utf8)))
             let book = Self.gutenberg()
 
             let outcome = try await h.useCase(book)
 
-            #expect(outcome == .failed(message: "Invalid EPUB: missing META-INF/container.xml"))
+            #expect(outcome == .failed(message: "The catalog sent a web page instead of the book. Try again later."))
+            #expect(h.parser.fileNames == [], "the import never saw it")
             #expect(h.library.books.isEmpty)
             #expect(h.files.ownedFiles == [])
             #expect(h.files.tempFiles == [])
@@ -447,20 +450,76 @@ private struct Harness {
         }
     }
 
+    // MARK: A source whose books come through the browser (Standard Ebooks)
+
+    private static let emmaPage = URL(string: "https://standardebooks.org/ebooks/jane-austen/emma")!
+    private static let emma = CatalogBook(
+        source: .standardEbooks, id: "jane-austen/emma", title: "Emma", author: "Jane Austen", languages: ["en"],
+        coverUrl: nil, pageUrl: emmaPage
+    )
+
+    @Test("a Standard Ebooks book not in the library is its page for the browser: nothing is fetched, the limit is not asked",
+          arguments: [0, AddBookToLibraryUseCase.FREE_BOOK_LIMIT])
+    func browserBook(othersInTheLibrary: Int) async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.fill(to: othersInTheLibrary)
+
+            let outcome = try await h.useCase(Self.emma)
+
+            #expect(outcome == .getInBrowser(page: Self.emmaPage))
+            #expect(h.catalog.calls.isEmpty)
+            #expect(h.files.discarded.isEmpty)
+            #expect(h.library.books.count == othersInTheLibrary)
+            #expect(h.downloads.libraryKey(of: Self.emma) == nil)
+            #expect(h.crash.calls.isEmpty)
+        }
+    }
+
+    /// Downloaded by an earlier version: its row and its remembered key are all there is.
+    @Test("a Standard Ebooks book the library already holds opens under its key, also at the limit, with nothing fetched")
+    func ownedBrowserBook() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.library.put(Self.tinyKey)
+            h.downloads.remember(Self.tinyKey, for: Self.emma)
+            h.fill(to: AddBookToLibraryUseCase.FREE_BOOK_LIMIT)
+
+            let outcome = try await h.useCase(Self.emma)
+
+            #expect(outcome == .opened(uri: Self.tinyKey))
+            #expect(h.library.touched == [Self.tinyKey])
+            #expect(h.catalog.calls.isEmpty)
+        }
+    }
+
+    @Test("a removed Standard Ebooks book is not owned: its page again")
+    func removedBrowserBook() async throws {
+        try await withTempDir { dir in
+            let h = try Harness(dir)
+            h.library.put(Self.tinyKey)
+            h.downloads.remember(Self.tinyKey, for: Self.emma)
+            try await h.library.removeBook(Self.tinyKey)
+
+            #expect(try await h.useCase(Self.emma) == .getInBrowser(page: Self.emmaPage))
+            #expect(h.catalog.calls.isEmpty)
+        }
+    }
+
     @Test("the display name is the id with every character outside [A-Za-z0-9._-] replaced by _",
           arguments: [
-              (CatalogSource.standardEbooks, "charles-dickens/the-mystery-of-edwin-drood", "charles-dickens_the-mystery-of-edwin-drood.epub"),
-              (CatalogSource.gutenberg, "1342", "1342.epub"),
+              ("charles-dickens/the-mystery-of-edwin-drood", "charles-dickens_the-mystery-of-edwin-drood.epub"),
+              ("1342", "1342.epub"),
               // One "_" per Unicode scalar, as Java's regex goes by code point: the flag is two.
-              (CatalogSource.standardEbooks, "a b/\u{FC}\u{1F1FA}\u{1F1E6}.X_y-1", "a_b____.X_y-1.epub"),
+              ("a b/\u{FC}\u{1F1FA}\u{1F1E6}.X_y-1", "a_b____.X_y-1.epub"),
           ])
-    func displayName(source: CatalogSource, id: String, expected: String) async throws {
+    func displayName(id: String, expected: String) async throws {
         try await withTempDir { dir in
             let h = try Harness(dir)
             h.catalog.script(.write(Self.tinyBytes))
             let book = CatalogBook(
-                source: source, id: id, title: "T", author: "A", languages: [], coverUrl: nil,
-                epubUrl: URL(string: "https://standardebooks.org/ebooks/x/downloads/x.epub")!
+                source: .gutenberg, id: id, title: "T", author: "A", languages: [], coverUrl: nil,
+                epubUrl: URL(string: "https://example.invalid/x.epub")!
             )
 
             let outcome = try await h.useCase(book)

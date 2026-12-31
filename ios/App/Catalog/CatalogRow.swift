@@ -2,24 +2,25 @@ import MirrolitCore
 import SwiftUI
 
 /// One catalog book (`CatalogScreen.kt`'s `CatalogRow`): the cover, the title (two lines), the
-/// author (italic, one line), the languages and "Read" — a spinner while this book downloads. The
-/// whole row is the button; every row is disabled while any download runs.
+/// author (italic, one line), the languages and `action`'s button ("Read", or "Get in browser" for a
+/// book the app does not download) — a spinner while this book downloads. The whole row is the button; every row is disabled while any download runs.
 ///
-/// VoiceOver reads the row as one element, "<title>, <author>", whose action is "Read"; the
-/// languages line is its value, and "Downloading" is added while this book downloads (Android's
+/// VoiceOver reads the row as one element, "<title>, <author>", whose action is named as the
+/// button; "Get in browser" is its hint too, as it leaves the app. The languages line is its value, and "Downloading" is added while this book downloads (Android's
 /// spinner says nothing). The row is a container (`catalog_row_<listKey>`) around that one element
 /// (`catalog_read_<listKey>`): the identifier of a view inside a single element would not reach
 /// the accessibility tree.
 struct CatalogRow: View {
     let book: CatalogBook
     let isDownloading: Bool
+    let action: CatalogAction
     /// No download runs.
     let enabled: Bool
     let covers: CatalogCovers
-    let onRead: () -> Void
+    let onTap: () -> Void
 
     var body: some View {
-        Button(action: onRead) {
+        Button(action: onTap) {
             HStack(spacing: 12) {
                 CatalogCoverThumb(url: book.coverUrl, covers: covers)
                 VStack(alignment: .leading, spacing: 2) {
@@ -38,7 +39,7 @@ struct CatalogRow: View {
                     }
                 }
                 Spacer(minLength: 8)
-                readControl
+                control
             }
             .contentShape(Rectangle())
         }
@@ -46,18 +47,20 @@ struct CatalogRow: View {
         .disabled(!enabled)
         .accessibilityLabel("\(book.title), \(book.author)")
         .accessibilityValue(Self.accessibilityValue(languages: book.languages, isDownloading: isDownloading))
-        .accessibilityAction(named: "Read", onRead)
+        .accessibilityHint(action == .getInBrowser ? action.title : "")
+        .accessibilityAction(named: action.title, onTap)
         .accessibilityIdentifier("catalog_read_\(book.listKey)")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("catalog_row_\(book.listKey)")
     }
 
     @ViewBuilder
-    private var readControl: some View {
+    private var control: some View {
         ZStack {
-            // "Read" keeps its width under the spinner, so the row does not move.
-            Text("Read")
+            // The text keeps its width under the spinner, so the row does not move.
+            Text(action.title)
                 .font(.footnote.weight(.semibold))
+                .multilineTextAlignment(.center)
                 .opacity(isDownloading ? 0 : 1)
             if isDownloading {
                 ProgressView().controlSize(.small)

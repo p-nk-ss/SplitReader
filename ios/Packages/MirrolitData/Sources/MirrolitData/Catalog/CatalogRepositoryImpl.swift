@@ -22,7 +22,9 @@ public struct CatalogRepositoryImpl: CatalogRepository {
     }
 
     public func downloadEpub(_ book: CatalogBook, to file: URL) async throws {
-        try await client(book.source).downloadEpub(book, to: file)
+        guard let client = try client(book.source) as? any CatalogDownloadClient
+        else { throw CatalogNoFileError(source: book.source) }
+        try await client.downloadEpub(book, to: file)
     }
 
     /// Kotlin `error("No catalog client registered for $source")`: thrown, so the screen shows
@@ -35,5 +37,11 @@ public struct CatalogRepositoryImpl: CatalogRepository {
 
 /// No client was registered for `source` (a composition mistake).
 struct CatalogClientMissingError: Error, Equatable {
+    let source: CatalogSource
+}
+
+/// A download was asked for a book of `source` that the app has no file address for: its source gives
+/// books only in the browser. `OpenCatalogBookUseCase` never asks.
+struct CatalogNoFileError: Error, Equatable {
     let source: CatalogSource
 }
