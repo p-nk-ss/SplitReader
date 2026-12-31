@@ -395,8 +395,10 @@ from one place, `App/Theme/ChromeRole.swift`: a role (screen title, heading, sec
 row subtitle, hint, empty title, error text, badge, buttons …) has one face, size, weight and colour on every
 tab, in the chosen reading palette, and names the grounds it may stand on (`ChromeRoleTests`: at least
 4.5:1 on each, 3:1 for a symbol, in all four palettes). Page, card, row, chip and button put the ground they
-paint into the environment (`chromeGround`), and `chrome(_:_:)` stops a debug build at a role on a ground it
-does not declare, or on none, so any test that shows a screen finds a pair nobody measured. A Swift Charts
+paint into the environment (`chromeGround`), and `ChromeCheck` looks at every role drawn. On a ground it does
+not declare, or on none, a test stops, so any test that shows a screen finds a pair nobody measured: the unit
+tests' host by itself, the app of a UI test because `SmokeTestCase.launch` gives it `-debugChromeStops`. Any
+other debug build logs the pair once (category `chrome`) and goes on; a release build does not look. A Swift Charts
 annotation gets no custom environment value: it names its ground itself. `chromeScreen` is the page (`bg`),
 `chromeCard` and `chromeRow` the cards and list rows (`bg2`), `chromeTitle` the large title in Newsreader
 (the bar's `.largeTitle` placement), `quietButton` and `prominentButton` the buttons. A row of a
@@ -1165,14 +1167,16 @@ each time the picker opens, for every type it knows for each extension, not only
 whose extension another app has claimed stays selectable, and so does one whose extension nobody has
 declared (the system makes a type up from the name). Of a compound extension only the last part has a
 type: `.fb2.zip` offers every zip and `.fb2.xml` every XML file (SVG pictures too). The type only dims; the
-import still judges the name and the content, with the same messages as before ("This archive doesn't
-contain a single FB2 book.").
+import still judges the name and the content, with the same messages as before: a file named `*.fb2.zip`
+that holds no FB2, or several, says "This archive doesn't contain a single FB2 book."; any other zip that is
+no book says "Unsupported format: photos.zip" and lists the formats.
 
 `BookFileTypesTests` writes a file of each name and compares the type the system gives it. Not
 covered by a test: the picker itself, and a second app that claims an extension.
 
 **Differs from Android.** Android's picker offers every file (`*/*`). Here a book under a name that says
-nothing (no extension, or another format's) is dimmed, though its content would open: rename it.
+nothing (no extension, or another format's) is dimmed, though its content would open: rename it. A step
+back from the builds before this list, whose picker offered every file.
 
 ## Open in Mirrolit
 
@@ -1193,6 +1197,7 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 | `-debugFreshData` | Deletes `Application Support/Mirrolit`, `Caches/Mirrolit` and every `UserDefaults` suite the app opens (`DebugLaunch.erasedSuites`) before the library opens; erasing the `translator_keys_check` suite makes that launch remove the translator keys, as a fresh install's first launch does (from the Keychain; with `-debugTranslators`, from the in-memory store, the Keychain untouched): a run that depends on nothing left by an earlier one. A relaunch without it keeps the data. **It erases the app's whole library on whatever simulator (or device) the build runs on**; the smoke test passes it on every launch that starts a test. |
 | `-debugImport <path>[,<path>…]` | Imports those files at start through the Library's own import, in order, without opening any of them (the Library stays on screen). The simulator reads the host's paths, e.g. the fixtures in `e2e/books`. |
 | `-debugPacks <folder>` | Offline HQ downloads come from that host folder instead of the network (`DebugPackFetcher`): `<folder>/<src><tgt>/` with `model.bin`, `vocab.spm` (`vocab.trg.spm`) and `lex.s2t.bin` — the layout of `ios/tools/bergamot/packs` (`fetch-pack.sh en de`). A pair without a folder fails as a download without network does. The folder must be an absolute host path; a missing value, a relative path (the network is used then) or a folder that does not exist is logged at launch (subsystem `io.mirrolit.app`, category `debug`). |
+| `-debugChromeStops` | The app stops at a text on a ground its role does not declare ("The tabs' look"); without, the pair is only logged. `SmokeTestCase.launch` always passes it. |
 | `-debugPackDelay <seconds>` | With `-debugPacks`, the local fetcher waits that long before it serves a pack's model file (once per fetch of it), so a pack's download — "Preparing translation…" — lasts long enough to be seen; `testTranslators` passes 5, the launch of `testTranslation` that drags over awaited rows 12 (its other launches pass 0). Absent, empty, not a number, 0 or negative: no delay (the other smoke tests pass none). |
 | `-debugTarget <language code>` | Stores that target language at launch (`de`, `fr`, …); an unknown code is ignored. |
 | `-debugTranslators` | No translator reaches the network or Apple's Translation framework (`App/Debug/DebugTranslators.swift`). The online engines' transport is `DebugTranslationTransport`: it answers Quick Translate, Google Cloud, DeepL and Azure each in that service's own response format (so the engines' real parsing runs) with the translation `[<PROVIDER>] <original text>` (`[DEEPL] Hello.`), and answers 401 to the key `bad`; it logs nothing. System (Apple) is `DebugSystemBackend`: English, German and Russian; every pair of them is "supported, not installed" until `DebugSystemDownloads.install(source:target:)` marks both languages downloaded (where iOS's sheet would), then it translates as `[SYSTEM] <text>`; before that a translate throws "not downloaded"; any other pair is unsupported. The keys go through the app's one key store as in production, but its items are `DebugKeychainItems`, kept in the process's memory: nothing is written to the Keychain, and the keys are gone when the app ends. Without the flag the Keychain is the real one (`SecItemKeychain`). |
