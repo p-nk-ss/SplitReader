@@ -79,7 +79,9 @@ import Observation
 /// translate" for a System note raise `systemDownloadRequest`, which the view turns into iOS's own
 /// sheet (`systemLanguageDownload`); `systemDownloadFinished` checks again. Still missing then, the pair
 /// is waited for: the banner (or the paragraph's button, `.waiting`) says so, and the system is asked
-/// about it until it is installed, by the banner rule's R-K; nothing downloads without a tap.
+/// about it until it is installed, by the banner rule's R-K; nothing downloads without a tap. A close
+/// ends the questions but keeps the pairs (`keptWait`): the next open with the same source, target and
+/// translator hands them back to the rule, which asks at once; any other reset forgets them.
 @MainActor
 @Observable
 final class ReaderTranslationModel {
@@ -247,6 +249,9 @@ final class ReaderTranslationModel {
     /// The source and target when the model closed: a reopen with the same keeps the snapshot on
     /// screen until its engine opens (another translator resets through `configChanged`).
     @ObservationIgnored private var closedWith: (source: Language?, target: Language)?
+    /// System's pairs waited for at the last close, and the languages whose paragraphs' button said so,
+    /// until the reopen hands them back (the type's notes).
+    @ObservationIgnored private var keptWait: (pairs: [TranslationBannerRule.Pair], paragraphs: Set<Language>)?
     /// The rows of the last close's snapshot that showed a translated text (chapter → paragraph), shown
     /// where the engine has nothing yet (the type's notes say when they go).
     @ObservationIgnored private var kept: [Int: [Int: KeptRow]] = [:]
@@ -441,7 +446,16 @@ final class ReaderTranslationModel {
         preferences.setTargetLanguage(target)
         modelStatus = .unknown
         startFollowingEngine()
-        if let source { openEngine(book, source, keepingKept: reopens) }
+        if let source {
+            // Read before the open's reset, which forgets the rule's (a sheet closed while it reopened).
+            let waited = (keptWait?.pairs ?? []) + rule.waitingPairs
+            openEngine(book, source, keepingKept: reopens)
+            if reopens {
+                if systemDownloadRequest != nil { carryOut(rule.handle(.systemSheet(open: true))) }
+                carryOut(rule.handle(.systemPairsKept(waited)))
+            }
+        }
+        keptWait = nil
         publish()
     }
 
@@ -477,7 +491,9 @@ final class ReaderTranslationModel {
         if let was = closedWith, was.source != source || was.target != target {
             update = TranslationUpdate()
             dropKept()
+            keptWait = nil
         }
+        for language in keptWait?.paragraphs ?? [] { downloads[language] = .waiting }
         // The fallback strip went at the close; it comes back with the new engine's notice, not from the
         // kept snapshot (it would show, go at the open's reset and show again).
         update.notice = nil
@@ -809,6 +825,9 @@ final class ReaderTranslationModel {
         let waiting = configWaiters
         configWaiters = []
         waiting.forEach { $0.resume() }
+        // With those of an earlier close that no reopen has handed back yet.
+        let waited = (keptWait?.pairs ?? []) + rule.waitingPairs
+        keptWait = waited.isEmpty ? nil : (waited, Set(downloads.filter { $0.value == .waiting }.keys))
         forgetDownloads()
         // A reset the closed engine never answered: its translations are in an old language.
         resetToken += 1
@@ -852,7 +871,12 @@ final class ReaderTranslationModel {
         _ resets: Bool = true, keepingKept: Bool = false, _ call: @escaping @Sendable (ReaderTranslationEngine) async -> Void
     ) {
         guard resets else { return send(call) }
-        if !keepingKept { dropKept() }
+        if !keepingKept {
+            dropKept()
+            // The rule's reset below forgets the pairs waited for: no button says otherwise.
+            keptWait = nil
+            downloads = downloads.filter { $0.value != .waiting }
+        }
         resetToken += 1
         awaitingReset = true
         // What the old translations' state said is over: no banner kept, no System pair pending, and

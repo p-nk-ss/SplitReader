@@ -170,7 +170,7 @@ struct TranslationBannersTests {
             == .init(label: "System translation failed (internalError)", chip: "Retry", chevron: false, action: .retry,
                      accessibilityValue: "Translation failed. System translation failed (internalError). Retry, or tap Switch translator.",
                      keepsLabel: true))
-        guard case let .needsDownload(message, _) = Self.waiting else { return }
+        let message = TranslationBannerRule.waitingText(.init(.english, .ukrainian))
         #expect(Text.compactPill(Self.waiting)
             == .init(label: "LANGUAGES NOT DOWNLOADED YET", chip: "Download", chevron: false, action: .download,
                      accessibilityValue: message, keepsLabel: true))

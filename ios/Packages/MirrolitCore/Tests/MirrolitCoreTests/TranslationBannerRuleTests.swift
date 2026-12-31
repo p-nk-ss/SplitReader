@@ -755,6 +755,40 @@ import Testing
         try Self.showNeedsDownload(&rule)
     }
 
+    @Test("the pairs waited for at a close, handed back after the next open: asked at once, the card says waiting, and the wait goes on")
+    func waitHandedBack() throws {
+        var rule = Rule()
+        _ = try Self.startWaiting(&rule)
+        #expect(rule.waitingPairs == [Self.enDe])
+        rule.handle(.closed)
+        #expect(rule.waitingPairs.isEmpty)
+        #expect(rule.handle(.systemPairsKept([Self.enDe])) == [], "asked while closed")
+        rule.handle(.opened)
+        #expect(rule.handle(.systemPairsKept([])) == [])
+
+        let back = rule.handle(.systemPairsKept([Self.enDe, Self.ruDe, Self.enDe]))
+        let token = try #require(Self.waitToken(back))
+        #expect(back == [.waitForSystemPairs([Self.enDe, Self.ruDe], token: token, after: .zero)])
+        let check = try #require(Self.checkToken(rule.handle(Self.state(Self.needsEnDe))))
+        #expect(rule.handle(.systemPairChecked(token: check, .supported)) == [.banner(Self.enDeWaiting)])
+        let next = rule.handle(.systemPairsAnswered(token: token, [Self.enDe: .supported, Self.ruDe: .installed]))
+        #expect(next == [.askEngine(.languageReady(.russian)),
+                         .waitForSystemPairs([Self.enDe], token: try #require(Self.waitToken(next)), after: .seconds(5))])
+    }
+
+    @Test("pairs handed back while the app is not active or a sheet is open are asked about after it")
+    func waitHandedBackAway() throws {
+        var away = Rule()
+        away.handle(.resignedActive)
+        #expect(away.handle(.systemPairsKept([Self.enDe])) == [])
+        #expect(Self.waitToken(away.handle(.foregrounded)) != nil)
+
+        var sheet = Rule()
+        sheet.handle(.systemSheet(open: true))
+        #expect(sheet.handle(.systemPairsKept([Self.enDe])) == [])
+        #expect(Self.waitToken(sheet.handle(.systemSheet(open: false))) != nil)
+    }
+
     // MARK: - R-L A Retry is seen to run
 
     private static func runToken(_ effects: [Rule.Effect]) -> Int? {

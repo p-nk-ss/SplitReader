@@ -202,6 +202,46 @@ struct DownloadParagraphLanguageTests {
         }
     }
 
+    @Test("the paragraph's button still says it waits after a tab switch, and the paragraph is translated once the language is here")
+    func systemParagraphWaitsOverATabSwitch() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .russian)
+            let model = await open(rig, Self.german)
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+            model.download(.german)
+            await model.systemDownloadFinished(.german, .russian)
+
+            model.close()
+            await model.bookLoaded(Self.book(Self.german), at: .START)
+            #expect(model.snapshot.downloads[.german] == .waiting)
+
+            model.resignedActive()
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+            rig.system.downloads.markInstalled(source: .german, target: .russian)
+            model.foregrounded()
+            await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
+            #expect(model.snapshot.note(0, 1) == .translatedFrom(.german))
+            #expect(model.snapshot.downloads[.german] == nil)
+        }
+    }
+
+    @Test("another source language: the wait is over, so the paragraph's button no longer says it waits")
+    func sourceChangeEndsTheParagraphsWait() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .russian)
+            let model = await open(rig, Self.german)
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+            model.download(.german)
+            await model.systemDownloadFinished(.german, .russian)
+            #expect(model.snapshot.downloads[.german] == .waiting)
+
+            model.setSourceLanguage(.french)
+            #expect(model.snapshot.downloads.isEmpty)
+        }
+    }
+
     // MARK: - The sheet's host
 
     @MainActor @Observable

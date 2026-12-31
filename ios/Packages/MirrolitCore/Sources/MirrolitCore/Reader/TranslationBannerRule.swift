@@ -76,11 +76,13 @@ public enum TranslationBanner: Equatable, Sendable {
 ///   still not installed. The card says so (`waiting`) and the system is asked about the pair every
 ///   `systemWaitInterval`, only while the app is active and no sheet is open (a return asks at once);
 ///   installed, the engine takes the languages. A paragraph's pair is waited for the same way without
-///   touching the banner. The wait ends with the pair installed or unsupported, a reset, the close.
-///   Nothing here downloads.
+///   touching the banner. The wait ends with the pair installed or unsupported, a reset, the close;
+///   the model keeps `waitingPairs` over a close and hands them back once the reader is open again for
+///   the same languages and translator (`systemPairsKept`: asked at once). Nothing here downloads.
 /// - R-L a Retry is seen to run (2026-12-31): on a transient failure, or on System's unsupported pair,
 ///   it shows "Translating…" at once, and a failure answered within `retryRun` is held until that time
-///   is over. Any other banner takes its place at once. A persistent failure of another kind keeps
+///   is over (System's needs-download card is held the same way). Work and the empty banner take its
+///   place at once. A persistent failure of another kind keeps
 ///   itself (R-C).
 /// - `closed`: the banner is written empty (always), every flag is forgotten, and every event is
 ///   ignored until `opened`.
@@ -139,6 +141,9 @@ public struct TranslationBannerRule: Equatable, Sendable {
         case systemSheet(open: Bool)
         /// iOS's download sheet for a pair closed, and the system's answer for it then.
         case systemDownloadFinished(Pair, SystemAnswer)
+        /// The pairs waited for when the reader's translation closed: it is open again, for the same
+        /// languages and translator.
+        case systemPairsKept([Pair])
         /// The answers to `.waitForSystemPairs(_, token, _)`.
         case systemPairsAnswered(token: Int, [Pair: SystemAnswer])
         /// The time of `.startRetryRun(token)` is over.
@@ -204,7 +209,7 @@ public struct TranslationBannerRule: Equatable, Sendable {
     /// R-D: the running check, and the state it was asked for.
     private var systemCheck: SystemCheck?
     /// R-K: the pairs waited for, in the order asked; the running wait's token; what holds the wait.
-    private var waitingPairs: [Pair] = []
+    public private(set) var waitingPairs: [Pair] = []
     private var waitToken: Int?
     private var sheetOpen = false
     private var inactive = false
@@ -304,6 +309,10 @@ public struct TranslationBannerRule: Equatable, Sendable {
             pauseWait(&effects)
             answered(pair, answer, &effects)
             resumeWait(after: Self.systemWaitInterval, &effects)
+        case let .systemPairsKept(pairs):
+            for pair in pairs where !waitingPairs.contains(pair) { waitingPairs.append(pair) }
+            pauseWait(&effects)
+            resumeWait(after: .zero, &effects)
         case let .systemPairsAnswered(token, answers):
             guard token == waitToken else { break }
             waitToken = nil

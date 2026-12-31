@@ -254,6 +254,16 @@ struct ReaderViewModelLifecycleTests {
             await eventually { waits.sleeperCount == 1 }
             viewModel.hidden()
             await eventually { waits.sleeperCount == 0 }
+            #expect(waits.sleeperCount == 0)
+
+            // Back on the tab while the app is not active: the card is there, the questions wait.
+            activity.send(.resignedActive)
+            viewModel.shown()
+            await eventually { if case .needsDownload(_, waiting: true) = translation.banner { true } else { false } }
+            #expect(waits.sleeperCount == 0, "asked while the app is not active")
+            activity.send(.becameActive)
+            await eventually { waits.sleeperCount == 1 }
+            #expect(waits.sleeperCount == 1)
         }
     }
 
