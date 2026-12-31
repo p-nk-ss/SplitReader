@@ -38,7 +38,9 @@ class EpubDownloaderTest {
 
     private fun body(text: String): ResponseBody = text.toResponseBody("text/html".toMediaType())
 
-    private suspend fun download(body: ResponseBody) = EpubDownloader(context).download(
+    private suspend fun download(
+        body: ResponseBody, downloader: EpubDownloader = EpubDownloader(context),
+    ) = downloader.download(
         "https://example.invalid/84.epub",
         OkHttpClient.Builder().addInterceptor { chain ->
             requests++
@@ -84,5 +86,25 @@ class EpubDownloaderTest {
 
         assertEquals("cut", e?.message)
         assertEquals(emptyList<String>(), files())
+    }
+
+    @Test fun `a copy cut short after a failed rename keeps nothing, and the next tap asks again`() = runTest {
+        val downloader = EpubDownloader(context)
+        val copy = downloader.copy
+        downloader.rename = { _, _ -> false }
+        downloader.copy = { _, to ->
+            to.writeText("PK ha")
+            throw IOException("disk full")
+        }
+        val e = runCatching { download(body("PK whole"), downloader) }.exceptionOrNull()
+
+        assertEquals("disk full", e?.message)
+        assertEquals(emptyList<String>(), files())
+
+        downloader.copy = copy
+        val uri = download(body("PK whole"), downloader)
+        assertEquals("PK whole", File(uri.path!!).readText())
+        assertEquals(listOf("84.epub"), files())
+        assertEquals(2, requests)
     }
 }

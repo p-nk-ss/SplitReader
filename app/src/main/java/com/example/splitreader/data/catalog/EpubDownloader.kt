@@ -26,6 +26,10 @@ import javax.inject.Singleton
 class EpubDownloader @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
+    /** The last step's file calls; a test puts failing ones here. */
+    internal var rename: (File, File) -> Boolean = File::renameTo
+    internal var copy: (File, File) -> Unit = { from, to -> from.copyTo(to, overwrite = true) }
+
     suspend fun download(
         url: String,
         client: OkHttpClient,
@@ -53,7 +57,14 @@ class EpubDownloader @Inject constructor(
                     tmp.outputStream().use { output -> input.copyTo(output) }
                 }
                 if (!looksLikeZip(tmp)) throw CatalogNotABookException()
-                if (!tmp.renameTo(target)) tmp.copyTo(target, overwrite = true)
+                if (!rename(tmp, target)) {
+                    try {
+                        copy(tmp, target)
+                    } catch (e: Throwable) {
+                        target.delete() // cut short it still begins like a ZIP, and would be reused
+                        throw e
+                    }
+                }
             } finally {
                 tmp.delete() // gone already after a rename
             }
