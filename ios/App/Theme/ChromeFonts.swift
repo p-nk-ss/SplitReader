@@ -23,12 +23,17 @@ enum ChromeFonts {
 
     /// Newsreader as a scaled `UIFont`. Italic comes from the italic file; it has no Light, so a
     /// Light italic is drawn at 400 (Android declares italic 400 and 500 only, and falls back the same way).
+    ///
+    /// Newsreader has no Cyrillic: without `cyrillic` such letters are the system's sans (the reader's sheets).
+    /// With it (the tabs, `ChromeRole`) they are Literata's at the same weight, upright in italics too: only
+    /// Literata's upright file is bundled, and Core Text takes no slant for a fallback.
     static func serifUIFont(
-        _ size: CGFloat, weight: Weight, italic: Bool, traits: UITraitCollection, metrics: UIFontMetrics = .default
+        _ size: CGFloat, weight: Weight, italic: Bool, traits: UITraitCollection, metrics: UIFontMetrics = .default,
+        cyrillic: Bool = false
     ) -> UIFont {
-        let font = italic
-            ? BundledFont.font(postScriptName: "Newsreader16pt-Italic", size: size, weight: max(weight.rawValue, 400))
-            : BundledFont.font(postScriptName: "Newsreader16pt-Regular", size: size, weight: weight.rawValue)
+        let font = BundledFont.font(
+            postScriptName: italic ? "Newsreader16pt-Italic" : "Newsreader16pt-Regular", size: size,
+            weight: italic ? max(weight.rawValue, 400) : weight.rawValue, fallback: cyrillic ? "Literata-Regular" : nil)
         return metrics.scaledFont(for: font, compatibleWith: traits)
     }
 

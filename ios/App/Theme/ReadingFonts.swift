@@ -50,12 +50,19 @@ enum BundledFont {
 
     /// The face named `postScriptName` with its `wght` axis at `weight` (a face without the axis
     /// keeps its one weight). A missing font falls back to the system font, which the tests catch.
-    static func font(postScriptName: String, size: CGFloat, weight: CGFloat) -> UIFont {
+    /// `fallback` names the face, at the same weight, for letters this one has not.
+    static func font(postScriptName: String, size: CGFloat, weight: CGFloat, fallback: String? = nil) -> UIFont {
         guard let base = UIFont(name: postScriptName, size: size) else {
             return UIFont.systemFont(ofSize: size, weight: systemWeight(weight))
         }
         let variation = UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String)
-        let descriptor = base.fontDescriptor.addingAttributes([variation: [NSNumber(value: wghtAxis): NSNumber(value: Double(weight))]])
+        let axes = [NSNumber(value: wghtAxis): NSNumber(value: Double(weight))]
+        var descriptor = base.fontDescriptor.addingAttributes([variation: axes])
+        if let fallback {
+            descriptor = descriptor.addingAttributes([
+                .cascadeList: [UIFontDescriptor(fontAttributes: [.name: fallback, variation: axes])]
+            ])
+        }
         return UIFont(descriptor: descriptor, size: size)
     }
 
