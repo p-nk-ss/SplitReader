@@ -5,6 +5,7 @@ import com.example.splitreader.fakes.sameBookFor
 import android.app.Application
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.splitreader.domain.catalog.CatalogNotABookException
 import com.example.splitreader.domain.catalog.CatalogUnavailableException
 import com.example.splitreader.domain.model.Book
 import com.example.splitreader.domain.model.CatalogBook
@@ -23,7 +24,7 @@ import com.example.splitreader.presentation.reader.MainDispatcherRule
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -111,10 +112,12 @@ class CatalogViewModelTest {
         }
         override suspend fun bookCount(): Int = count
         override suspend fun exists(uri: String): Boolean = uri in existing
-        override fun getAllBooks(): Flow<List<LibraryBook>> = flowOf(emptyList())
+        private val listed = MutableStateFlow(existing.toList())
+        override fun getAllBooks(): Flow<List<LibraryBook>> =
+            listed.map { uris -> uris.map { LibraryBook(it, "T", "A", null, 0, 1, null) } }
         override suspend fun touchBook(uri: String) = Unit
-        override suspend fun deleteBook(uri: String) = Unit
-        override suspend fun removeBook(uri: String) = Unit
+        override suspend fun deleteBook(uri: String) = removeBook(uri)
+        override suspend fun removeBook(uri: String) { existing -= uri; listed.value = existing.toList() }
     }
 
     private class FakeEntitlement(premium: Boolean) : EntitlementRepository {
@@ -149,6 +152,7 @@ class CatalogViewModelTest {
                 FakeCrashReporter(),
             ),
             addBookToLibraryUseCase = AddBookToLibraryUseCase(library, FakeEntitlement(premium), sameBookFor(library)),
+            library = library,
             crashReporter = crash,
         )
     }
@@ -283,6 +287,114 @@ class CatalogViewModelTest {
         assertEquals(down.message, vm.uiState.value.errorMessage)
         assertEquals(null, vm.uiState.value.downloadingId)
         assertTrue("an outage must not be reported as a crash: ${crash.recorded}", crash.recorded.isEmpty())
+    }
+
+    // A login, donation or human-check page sent as the book: its own message, not a crash.
+    @Test
+    fun `a web page sent instead of the book shows its message and is not reported`() = runTest(main.dispatcher) {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val repo = FakeCatalogRepository(File(context.cacheDir, "catalog-test-15").apply { mkdirs() })
+        repo.downloadFailure = CatalogNotABookException()
+        val vm = viewModel(repo, FakeLibrary())
+
+        vm.downloadAndOpen(catalogBook())
+        awaitReal { vm.uiState.value.errorMessage != null }
+
+        assertEquals("The catalog sent a web page instead of the book. Try again later.", vm.uiState.value.errorMessage)
+        assertEquals(null, vm.uiState.value.downloadingId)
+        assertFalse(vm.uiState.value.searchFailed)
+        assertTrue("not a crash report: ${crash.recorded}", crash.recorded.isEmpty())
+    }
+
+    // ── Standard Ebooks through the browser ─────────────────────────────────
+
+    private fun pageBook(id: String = "jane-austen/emma") = CatalogBook(
+        source = CatalogSource.STANDARD_EBOOKS, id = id, title = "Emma", author = "Jane Austen",
+        languages = listOf("en"), coverUrl = null, pageUrl = "https://standardebooks.org/ebooks/$id",
+    )
+
+    @Test
+    fun `a Standard Ebooks book not in the library opens its page, also at the limit, and downloads nothing`() = runTest(main.dispatcher) {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        for (count in listOf(0, FREE_BOOK_LIMIT)) {
+            val repo = FakeCatalogRepository(File(context.cacheDir, "catalog-test-16").apply { mkdirs() })
+            repo.listing = listOf(pageBook())
+            val vm = viewModel(repo, FakeLibrary(count = count))
+            val pages = mutableListOf<String>()
+            val collector = backgroundScope.launch { vm.browserEvent.collect { pages += it } }
+            runCurrent()
+            assertTrue(vm.uiState.value.opensInBrowser(pageBook()))
+
+            vm.downloadAndOpen(pageBook())
+            runCurrent()
+
+            assertEquals(listOf("https://standardebooks.org/ebooks/jane-austen/emma"), pages)
+            assertFalse("the import of the file checks the limit, not the browser", vm.uiState.value.showLimitDialog)
+            assertEquals(null, vm.uiState.value.downloadingId)
+            assertTrue(repo.downloadCalls.isEmpty())
+            collector.cancel()
+        }
+    }
+
+    @Test
+    fun `an owned Standard Ebooks book opens from its own file at the limit, with no download and no browser`() = runTest(main.dispatcher) {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val repo = FakeCatalogRepository(File(context.cacheDir, "catalog-test-17").apply { mkdirs() })
+        repo.listing = listOf(pageBook(), pageBook("jane-austen/persuasion"))
+        val ownedUri = repo.localUriFor(pageBook()).toString()
+        File(Uri.parse(ownedUri).path!!).writeBytes(ByteArray(8))
+        val library = FakeLibrary(count = FREE_BOOK_LIMIT, existing = mutableSetOf(ownedUri, "/a.epub", "/b.epub"))
+        val vm = viewModel(repo, library)
+        val pages = mutableListOf<String>()
+        val navigated = mutableListOf<String>()
+        val collectors = listOf(
+            backgroundScope.launch { vm.browserEvent.collect { pages += it } },
+            backgroundScope.launch { vm.navigationEvent.collect { navigated += it } },
+        )
+        runCurrent()
+        assertEquals(setOf("jane-austen/emma"), vm.uiState.value.ownedPageBooks)
+        assertFalse(vm.uiState.value.opensInBrowser(pageBook()))
+        assertTrue(vm.uiState.value.opensInBrowser(pageBook("jane-austen/persuasion")))
+
+        vm.downloadAndOpen(pageBook())
+        awaitReal { navigated.isNotEmpty() || pages.isNotEmpty() }
+
+        assertEquals(listOf(ownedUri), navigated)
+        assertTrue(pages.isEmpty())
+        assertTrue("no request for its file", repo.downloadCalls.isEmpty())
+        assertFalse(vm.uiState.value.showLimitDialog)
+        assertEquals(null, vm.uiState.value.downloadingId)
+
+        // The reader comes back and removes it in the Library: the row is right at once.
+        library.removeBook(ownedUri)
+        runCurrent()
+        assertTrue(vm.uiState.value.opensInBrowser(pageBook()))
+        vm.downloadAndOpen(pageBook())
+        runCurrent()
+        assertEquals(listOf(pageBook().pageUrl), pages)
+        collectors.forEach { it.cancel() }
+    }
+
+    @Test
+    fun `without a browser there is a message and no Retry, and the next tap clears it`() = runTest(main.dispatcher) {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val repo = FakeCatalogRepository(File(context.cacheDir, "catalog-test-18").apply { mkdirs() })
+        repo.listing = listOf(pageBook())
+        val vm = viewModel(repo, FakeLibrary())
+        runCurrent()
+
+        vm.onNoBrowser()
+        assertEquals("No browser is available to open this page.", vm.uiState.value.errorMessage)
+        assertFalse(vm.uiState.value.searchFailed)
+
+        vm.downloadAndOpen(pageBook())
+        runCurrent()
+        assertEquals(null, vm.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun `a book the app downloads never opens in the browser`() = runTest(main.dispatcher) {
+        assertFalse(CatalogUiState().opensInBrowser(catalogBook()))
     }
 
     // M5: typing cancels the waiting search, and no newer search starts until the debounce ends, so

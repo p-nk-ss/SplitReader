@@ -1,6 +1,7 @@
 package com.example.splitreader.data.repository
 
 import android.net.Uri
+import com.example.splitreader.domain.catalog.CatalogDownloadClient
 import com.example.splitreader.domain.catalog.CatalogSourceClient
 import com.example.splitreader.domain.model.CatalogBook
 import com.example.splitreader.domain.model.CatalogPage
@@ -19,8 +20,11 @@ class CatalogRepositoryImpl @Inject constructor(
     override suspend fun search(query: String, source: CatalogSource, page: Int): CatalogPage =
         client(source).search(query, page)
 
-    override suspend fun downloadEpub(book: CatalogBook): Uri =
-        client(book.source).downloadEpub(book)
+    override suspend fun downloadEpub(book: CatalogBook): Uri {
+        val client = client(book.source) as? CatalogDownloadClient
+            ?: error("${book.source} gives its books only in the browser")
+        return client.downloadEpub(book)
+    }
 
     override fun localUriFor(book: CatalogBook): Uri =
         client(book.source).localUriFor(book)

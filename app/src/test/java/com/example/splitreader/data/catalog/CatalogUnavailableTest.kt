@@ -86,10 +86,6 @@ class CatalogUnavailableTest {
         assertEquals(standardDown, messageOf { standardEbooks(503).search("", 1) }.message)
     }
 
-    @Test fun `a Standard Ebooks download answered 502 says the catalog is temporarily unavailable`() = runTest {
-        assertEquals(standardDown, messageOf { standardEbooks(502).downloadEpub(book(CatalogSource.STANDARD_EBOOKS, "a/b502")) }.message)
-    }
-
     @Test fun `a 404 is not reported as the source being unavailable`() = runTest {
         val search = messageOf { gutenberg(404).search("", 1) }
         assertFalse(search.toString(), search is CatalogUnavailableException)
