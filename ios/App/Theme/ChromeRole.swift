@@ -162,8 +162,15 @@ extension EnvironmentValues {
     @Entry var chromeCheck: ChromeCheck?
 }
 
-/// Told of every role drawn where it may not stand. A test stops there; any other debug run logs the pair
-/// once and goes on, so a build on a device never dies of a colour.
+/// What the unit tests' `ChromeIssueRecorder` is to the app.
+@objc protocol ChromeProblemRecorder {
+    /// Fails the running test with `problem`; false when none is running.
+    static func record(_ problem: String) -> Bool
+}
+
+/// Told of every role drawn where it may not stand. A unit test that draws it fails and the run goes on; the
+/// process stops where no test can be named (a view drawn from the run loop, an app launched by a UI test);
+/// any other debug run logs the pair once and goes on, so a build on a device never dies of a colour.
 @MainActor
 final class ChromeCheck {
     /// Given by the UI tests to the app they launch: it runs in a process of its own and cannot tell.
@@ -172,7 +179,13 @@ final class ChromeCheck {
     static let app = ChromeCheck(
         stops: stops(arguments: ProcessInfo.processInfo.arguments, environment: ProcessInfo.processInfo.environment),
         log: { Logger(subsystem: "io.mirrolit.app", category: "chrome").fault("\($0, privacy: .public)") },
-        stop: { assertionFailure($0) })
+        stop: { if !failsTest($0) { assertionFailure($0) } })
+
+    /// The recorder is found by its name: the app links no test framework. False where there is none (a UI
+    /// test's app), or no test to fail.
+    private static func failsTest(_ problem: String) -> Bool {
+        (NSClassFromString("ChromeIssueRecorder") as? any ChromeProblemRecorder.Type)?.record(problem) ?? false
+    }
 
     private let stops: Bool
     private let log: (String) -> Void

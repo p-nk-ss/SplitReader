@@ -54,7 +54,7 @@ struct ChromeRoleTests {
         return told
     }
 
-    /// Everywhere else in the tests such a pair stops the app, so every test and UI test that shows a tab
+    /// Everywhere else such a pair fails the unit test, or stops a UI test's app, so every test that shows a tab
     /// proves its pairs declared, and `contrast` measures them.
     @Test("a role drawn where it does not declare to stand, or on no known ground, is reported; a declared one is not")
     func undeclaredPairs() async throws {
@@ -66,6 +66,18 @@ struct ChromeRoleTests {
         #expect(try await Self.reports(text).first == "hint drawn on no known ground, which it does not declare")
         let second = try await Self.reports(Text("a").chrome(.rowTitle, palette, also: .badge).chromeCard(palette))
         #expect(second.first == "badge drawn on card, which it does not declare", "\(second)")
+    }
+
+    @Test("the app's own check fails the test that draws such a pair, and the run goes on; with no test to fail it is told so")
+    func failsItsTest() async throws {
+        try withKnownIssue {
+            ChromeCheck.app.draws([.hint], on: .chip)
+        } matching: { $0.comments.contains { $0.rawValue.contains("hint drawn on chip, which it does not declare") } }
+        try await withKnownIssue {
+            _ = try await HostedImage.image(Text("a").chrome(.hint, .of(.PAPER)).environment(\.chromeGround, .chip), dark: false)
+        } matching: { $0.comments.contains { $0.rawValue.contains("hint drawn on chip, which it does not declare") } }
+        let alone = await Task.detached { ChromeIssueRecorder.record("a pair") }.value
+        #expect(!alone, "a pair no test hears of")
     }
 
     @Test("outside a test a pair is logged once and the app goes on; in a test it stops there", arguments: [false, true])
@@ -99,7 +111,8 @@ struct ChromeRoleTests {
     ]
 
     /// Reads the source: `.foregroundStyle` and `.foregroundColor` only, and it knows the line, not where it
-    /// is drawn (the same line twice in one file passes).
+    /// is drawn (the same line twice in one file passes). Not read: `App/Theme` (the shared views, such as
+    /// `ChromeEmptyState`'s symbol), and colours given by `.tint`, `.fill` or `.background`.
     @Test("the tabs colour no text by hand but the listed ones, and take no serif but the tabs' own")
     func nothingByHand() throws {
         let app = repoRoot.appendingPathComponent("ios/App")
