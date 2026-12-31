@@ -56,6 +56,7 @@ struct ReaderScreen: View {
         // again on every appearance, then makes a new one.
         .onAppear { if viewModel?.hasEnded == true { viewModel = nil } }
         .task(id: uri) {
+            guard !Task.isCancelled else { return }  // gone before it began: no reader for nobody
             if viewModel?.uri != uri {
                 // Another book: nothing of the old one runs on once the new one is made.
                 viewModel?.close()
