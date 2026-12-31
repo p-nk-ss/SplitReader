@@ -187,6 +187,31 @@ struct ReaderLifecycleFactsTests {
         }
     }
 
+    /// SwiftUI begins the item's task inside the update that brings the item (seen in iOS 26.5), so the
+    /// second item's reader is made and closes the first even when it is gone in the next update. The
+    /// order in which that task is cancelled before it begins could not be produced here; the screen's
+    /// decision for it is `ReaderViewModelLifecycleTests.whatATaskKeeps`.
+    @Test("another item and back while the first book loads: the book is shown by a new reader, no spinner stays")
+    func anotherItemAndBackWhileLoading() async throws {
+        let gate = Gate()
+        try await Self.hosted(gate: gate) { host, tree, tabs, made, _ in
+            await tree.settle { _ in gate.reached }
+            let first = try #require(made.all.first)
+            try #require(gate.reached && !Self.isReady(first), "precondition: the first book loads")
+
+            tabs.opened = "book-b"
+            tree.window.layoutIfNeeded()
+            tabs.opened = "book-a"
+            tree.window.layoutIfNeeded()
+            gate.open()
+            await tree.settle(until: { _ in Self.translatedTop(host, made.all.last) == 0 }, passes: 1_000)
+
+            #expect(first.hasEnded && made.all.last !== first, "the first reader, its load cancelled, is still the screen's")
+            #expect(made.all.last?.uri == "book-a")
+            #expect(Self.translatedTop(host, made.all.last) == 0, "the book is not shown, or not translated")
+        }
+    }
+
     /// An observed fact, not a guarantee: the return starts the moment an `onDisappear` has been seen
     /// (polled between frames, so SwiftUI has most likely run both by then). The screen has no defence
     /// against a `hidden()` landing after the return's `onAppear`; this test does not reach that order.

@@ -53,12 +53,12 @@ struct ReaderScreen: View {
         // idempotent, so the shown book's own `hidden` may come first.
         .onDisappear { viewModel?.close() }
         // Before the first frame of a return, so the ended reader never shows; the task below, which runs
-        // again on every appearance, then makes a new one.
+        // again on every appearance, makes a new one in any case (`serves`).
         .onAppear { if viewModel?.hasEnded == true { viewModel = nil } }
         .task(id: uri) {
             guard !Task.isCancelled else { return }  // gone before it began: no reader for nobody
-            if viewModel?.uri != uri {
-                // Another book: nothing of the old one runs on once the new one is made.
+            if viewModel?.serves(uri) != true {
+                // Nothing of the old reader runs on once the new one is made.
                 viewModel?.close()
                 let model = makeViewModel(uri)
                 model.onLeft = onLeave

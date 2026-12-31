@@ -207,7 +207,7 @@ final class ReaderTranslationModel {
     /// The top paragraph as last reported (the engine re-opens there after a source change).
     @ObservationIgnored private(set) var position = ReadingPosition.START
     /// The last visible range the list reported: the list does not report an unchanged range again,
-    /// so the model re-sends it after every `open`.
+    /// so the model re-sends it after the engine's `open`.
     @ObservationIgnored private var lastRange: (start: ReadingPosition, end: ReadingPosition)?
     @ObservationIgnored private var downloads: [Language: LanguageDownload] = [:]
     @ObservationIgnored private var downloadJobs: [Language: (id: UUID, task: Task<Void, Never>)] = [:]
@@ -230,9 +230,10 @@ final class ReaderTranslationModel {
     @ObservationIgnored private var awaitingReset = false
     @ObservationIgnored private var resetToken = 0
 
-    // For tests.
-    /// How many times the book was opened: at most once (`bookLoaded`).
+    /// How many times the book was opened: at most once (`bookLoaded`'s guard; tests read it).
     @ObservationIgnored private(set) var opens = 0
+
+    // For tests.
     /// How many times the model asked the engine to retry (or, for System, to take its languages).
     @ObservationIgnored private(set) var engineRetries = 0
     /// How many engine followers have ended.

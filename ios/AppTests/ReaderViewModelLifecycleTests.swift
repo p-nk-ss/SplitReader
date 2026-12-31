@@ -71,7 +71,7 @@ struct ReaderViewModelLifecycleTests {
 
         viewModel.shown()
         clock.advance(2)
-        viewModel.shown()  // shown again (a tab switch under the reader): no new 3.5 s
+        viewModel.shown()  // a second call: no new 3.5 s
         clock.advance(1.49)
         #expect(viewModel.barsVisible)
         clock.advance(0.01)
@@ -938,6 +938,36 @@ struct ReaderViewModelLifecycleTests {
         #expect(!h.viewModel.hasLeft)
         #expect(synthesizer.calls == [.stop])
         #expect(h.failure == "Broken book")
+    }
+
+    // MARK: - What a task of the screen keeps
+
+    @Test("a beginning task keeps the reader of its own book that is shown or failed; a load still running (its task was cancelled), an ended reader and another book's are replaced")
+    func whatATaskKeeps() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let shown = try ReaderHarness(files: files, results: [.success(plainBook())]).viewModel
+        await shown.load()
+        #expect(shown.serves(ReaderHarness.uri))
+        #expect(!shown.serves("another-book"))
+        shown.close()
+        #expect(!shown.serves(ReaderHarness.uri), "an ended reader is kept")
+
+        let failed = try ReaderHarness(files: files, results: [.failure(FakeFailure("Broken book"))]).viewModel
+        await failed.load()
+        #expect(failed.serves(ReaderHarness.uri))
+
+        let gate = Gate()
+        let loading = try ReaderHarness(files: files, results: [.success(plainBook())], parseGate: gate).viewModel
+        let load = Task { await loading.load() }
+        await eventually { gate.reached }
+        load.cancel()
+        // The parse has not noticed the cancel yet: nothing has ended the reader.
+        try #require(!loading.hasEnded)
+        #expect(!loading.serves(ReaderHarness.uri), "a reader whose load was cancelled is kept: it ends under the spinner")
+        gate.open()
+        await load.value
+        #expect(loading.hasEnded)
     }
 
     // MARK: - The reader's tab is left

@@ -149,7 +149,7 @@ final class ReaderViewModel {
     /// session's start, and VoiceOver hears the bubble and the banner.
     @ObservationIgnored private var isShown = false
     @ObservationIgnored private var activityObservation: AppActivityObservation?
-    /// A load is running or the book is loaded: `load` does nothing.
+    /// `load` was called: it does nothing again.
     @ObservationIgnored private var loadStarted = false
     @ObservationIgnored private var following: Task<Void, Never>?
     /// The reader has ended, for good: `hidden`, `close`, `leave`, or a cancelled load (its screen has gone).
@@ -440,15 +440,22 @@ final class ReaderViewModel {
         return content.book.progressAt(position)
     }
 
-    /// Opens the book: once (a repeat call for a book loaded or loading does nothing); a failed load
-    /// can be retried. A cancelled load changes nothing and ends the reader: its screen has gone. A reader
+    /// Whether the screen's task for `uri`, beginning now, keeps this reader: another book's, an ended one
+    /// and one still loading are replaced. A load still running when a task begins is a cancelled task's
+    /// (a screen runs one task at a time): it ends this reader when it notices.
+    func serves(_ uri: String) -> Bool {
+        if case .loading = state { return false }
+        return uri == self.uri && !hasEnded
+    }
+
+    /// Opens the book: once (a repeat call does nothing). A cancelled load changes nothing and ends the reader: its screen has gone. A reader
     /// that has ended loads nothing.
     func load() async {
         guard !loadStarted, !hasEnded else { return }
         loadStarted = true
         state = .loading
         guard let file = await files.bookFile(for: uri) else {
-            fail(Self.fileAccessMessage)
+            state = .failed(Self.fileAccessMessage)
             return
         }
         let result: ParseResult
@@ -459,7 +466,7 @@ final class ReaderViewModel {
         }
         switch result {
         case .error(let message):
-            fail(message)
+            state = .failed(message)
         case .success(let book):
             let content = await ReaderContent.make(
                 book: book, showIllustrations: appearance.showIllustrations, sizes: pictureSizes)
@@ -478,11 +485,6 @@ final class ReaderViewModel {
             let show = appearance.showIllustrations
             state = .ready(content.showIllustrations == show ? content : content.with(showIllustrations: show))
         }
-    }
-
-    private func fail(_ message: String) {
-        loadStarted = false
-        state = .failed(message)
     }
 
     /// The list's top paragraph changed: saved with the progress, and the excerpt for the Library's
