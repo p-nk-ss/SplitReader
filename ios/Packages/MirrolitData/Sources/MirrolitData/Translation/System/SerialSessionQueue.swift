@@ -79,7 +79,9 @@ func firstWithin<T: Sendable>(
 /// - One session per key, made on first use, reused, dropped after any error.
 /// - A caller cancelled is released at once with `CancellationError`; its job is skipped when it had
 ///   not started.
-/// - A job still running when its caller is cancelled, or `deadline` after it started (its caller gets
+/// - A running job whose caller is cancelled has `cancelledCallGrace` to return: then its answer reaches
+///   nobody, the sessions stay (after an error its own goes, as ever) and the next job goes on with them.
+/// - A job still running after that, or `deadline` after it started (its caller gets
 ///   `SystemTranslationUnavailableError`), is abandoned: its serving task is cancelled and dropped with
 ///   every session it owns, a late answer reaches nobody, and a fresh task serves the jobs after it at
 ///   once. A `run` that does not listen to the cancellation may still be busy beside the next job.
@@ -115,6 +117,10 @@ final class SerialSessionQueue<Key: Hashable & Sendable, Session>: Sendable {
     var queuedCount: Int { core.queuedCount }
 }
 
+/// How long a running call may go on after its caller was cancelled before it is abandoned with every
+/// session: a series of cancelled calls (word taps) must not make each next one start a new session.
+let cancelledCallGrace: Duration = .seconds(1)
+
 private final class SessionQueueCore<Key: Hashable & Sendable, Session>: Sendable {
     private struct Job: Sendable {
         let text: String
@@ -133,27 +139,45 @@ private final class SessionQueueCore<Key: Hashable & Sendable, Session>: Sendabl
     }
 
     /// A job's life. One of three ends a running job: the serving task with its answer, the deadline,
-    /// or its caller's cancellation; the last two abandon the serving task.
+    /// or the grace after its caller's cancellation; the last two abandon the serving task.
     private final class Claim: Sendable {
         private enum Stage { case waiting, running, over }
 
-        private let stage = Mutex(Stage.waiting)
+        private struct Life {
+            var stage = Stage.waiting
+            var grace: Task<Void, Never>?
+        }
+
+        private let life = Mutex(Life())
 
         /// False when the caller has gone before.
         func begin() -> Bool {
-            stage.withLock { stage in
-                guard stage == .waiting else { return false }
-                stage = .running
+            life.withLock { life in
+                guard life.stage == .waiting else { return false }
+                life.stage = .running
                 return true
+            }
+        }
+
+        /// The caller is cancelled: a job not started never will be; a running one gets `grace`.
+        func callerGone(grace: () -> Task<Void, Never>) {
+            life.withLock { life in
+                switch life.stage {
+                case .waiting: life.stage = .over
+                case .running: life.grace = grace()
+                case .over: break
+                }
             }
         }
 
         /// The job is over; true when this call ended it while it ran.
         func end() -> Bool {
-            stage.withLock { stage in
-                defer { stage = .over }
-                return stage == .running
+            let (ran, grace) = life.withLock { life in
+                defer { life = Life(stage: .over) }
+                return (life.stage == .running, life.grace)
             }
+            grace?.cancel()
+            return ran
         }
     }
 
@@ -197,7 +221,12 @@ private final class SessionQueueCore<Key: Hashable & Sendable, Session>: Sendabl
             }
         } onCancel: {
             reply.resume(with: .failure(CancellationError()))
-            if claim.end() { abandonServing() }
+            claim.callerGone {
+                Task(priority: .userInitiated) {
+                    guard (try? await self.sleep(cancelledCallGrace)) != nil, claim.end() else { return }
+                    self.abandonServing()
+                }
+            }
         }
     }
 

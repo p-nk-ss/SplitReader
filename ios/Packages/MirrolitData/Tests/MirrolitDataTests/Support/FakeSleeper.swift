@@ -7,6 +7,8 @@ final class FakeSleeper: Sendable {
     private struct State {
         var nextID = 0
         var pending: [Int: CheckedContinuation<Void, any Error>] = [:]
+        /// How long each sleep was asked for, by its id.
+        var lengths: [Int: Duration] = [:]
         var cancelledBeforeWaiting: Set<Int> = []
         var durations: [Duration] = []
     }
@@ -20,6 +22,15 @@ final class FakeSleeper: Sendable {
     /// Every duration asked for, in order.
     var durations: [Duration] { state.withLock { $0.durations } }
 
+    /// Ends the waiting sleeps of `duration` as if it had passed.
+    func fire(_ duration: Duration) {
+        let due = state.withLock { state in
+            let ids = state.pending.keys.filter { state.lengths[$0] == duration }
+            return ids.compactMap { state.pending.removeValue(forKey: $0) }
+        }
+        due.forEach { $0.resume() }
+    }
+
     /// Sleeps waiting now.
     var pendingCount: Int { state.withLock { $0.pending.count } }
 
@@ -27,6 +38,7 @@ final class FakeSleeper: Sendable {
         let id = state.withLock { state -> Int in
             state.nextID += 1
             state.durations.append(duration)
+            state.lengths[state.nextID] = duration
             return state.nextID
         }
         try await withTaskCancellationHandler {
