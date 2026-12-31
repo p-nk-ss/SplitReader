@@ -7,14 +7,15 @@ tags: [smoke, full, library, network, J-LIB-02]
 onFlowComplete:
   - setAirplaneMode: disabled
 ---
-# J-LIB-02 — Catalog evening: search, download from Gutenberg and Standard Ebooks, hit the cap,
-# go offline. Source: docs/e2e/e2e_journeys.md J-LIB-02. No fixtures; live catalog, real network.
+# J-LIB-02 — Catalog evening: search, download from Gutenberg, find a Standard Ebooks book (it comes
+# through the browser), hit the cap, go offline. Source: docs/e2e/e2e_journeys.md J-LIB-02. No
+# fixtures; live catalog, real network.
 #
 # Corrected from the source journey (verified against CatalogScreen.kt/CatalogViewModel.kt):
 #  - There is no single combined "Gutenberg and/or Standard Ebooks" search. Two source pills pick
 #    ONE feed at a time: "Open Library" (default; the Gutenberg OPDS feed under a different
 #    display label — see CatalogSource.kt) and "Standard Ebooks".
-#  - The per-row action is one button labelled "Read" (DownloadButton, CatalogScreen.kt), not
+#  - An "Open Library" row's action is one button labelled "Read" (DownloadButton, CatalogScreen.kt), not
 #    "Download" followed by a separate "Open" — one tap downloads, parses, adds to the library
 #    AND navigates straight into the reader (CatalogViewModel.downloadAndOpen). There is no
 #    second button. Each result row has no distinguishing id, so the (consistently topmost,
@@ -188,54 +189,16 @@ onFlowComplete:
 - runFlow: ../../subflows/leave_reader_from_catalog.yaml
 - assertVisible: "Pride and Prejudice"
 
-# 6. Catalog -> switch to the Standard Ebooks pill -> search "Walden", Read -> downloads, opens,
-#    in the Library (CAT-005)
-# Take 7 (2026-11-10): the index-1 approach above (kept here in history, replaced below) depended
-# on "Read" being individually composed/addressable at a given scroll position, which broke under
-# real keyboard occlusion: a fresh-boot tablet run (`e2e/reports/20261110T121020Z`, step 105)
-# failed with "No visible element found: Read, Index: 1" - the failure screenshot showed only ONE
-# result row ("Poetry" by Ring Lardner) with the keyboard still open covering the rest of the
-# list. Investigated as a possible app/search bug FIRST (CAT-005's own behaviour), per the rule
-# never to fix a real app bug by weakening the flow's assertion:
-#   - Reproduced OUTSIDE the app with curl against the exact URL StandardEbooksCatalogClient
-#     builds (`StandardEbooksCatalogClient.kt:37-39`, "$SE_HOST/ebooks?query=$query"):
-#     `curl "https://standardebooks.org/ebooks?query=Walden"` returns exactly two
-#     `<li typeof="schema:Book">` entries, IN THIS ORDER: "Poetry" / Ring Lardner, then "Walden" /
-#     Henry David Thoreau - the server's own search ranking, not a stale/previous-query race. The
-#     app's parser (`parseListing`) and `CatalogViewModel.runSearch`/`onQueryChange` (searchJob is
-#     cancelled and reassigned on every new query/source change; no stale-result window) just
-#     render that order as-is.
-#   - Verdict: CORRECT (if surprising) behaviour - Standard Ebooks' own full-text search for
-#     "Walden" ranks "Poetry" above "Walden" itself (reproduced 2026-11-09 and again via curl
-#     2026-11-10). NOT an app bug. The single-row screenshot is the keyboard hiding the second
-#     (Walden) row, not a missing result - confirmed below by hiding the keyboard and seeing it.
-# Take 8 (2026-11-11): Take 7's `tapOn: "RESULTS"` workaround (kept in history above) did NOT
-# dismiss the keyboard on a real fresh-boot repro (`e2e/reports/20261111T075520Z`, step 104) - a
-# full-width Gboard panel (with a suggestion strip: "Walden, Waldenses, Warden, Walden's") stayed
-# open and covered the Walden row the whole 60s wait, timing out on
-# `visible: ".*Henry David Thoreau.*"`. Tapping a non-focusable, non-clickable plain `Text`
-# ("RESULTS") does not reliably take focus away from the search field - that Take 7 run must have
-# hit the narrow-toolbar case where there was nothing to dismiss in the first place, not a
-# dismissal this tap actually caused. Re-investigated `hideKeyboard` on the exact frozen failure
-# state (same emulator, same screen) via a standalone one-command probe flow: `hideKeyboard`
-# reported COMPLETED and a follow-up screenshot showed the full-width keyboard gone and BOTH rows
-# ("Poetry" and now "Walden"/"Henry David Thoreau", each with its own enabled "Read") fully
-# visible - confirmed sound for this exact repro, contradicting Take 7's "Couldn't hide the
-# keyboard" rejection (plausibly specific to whatever narrower toolbar state Take 7 saw, or a
-# since-settled transient; not reproduced today). `optional: true` so a run that genuinely has
-# nothing to hide (the narrow-toolbar case) doesn't hard-fail.
-#
-# Also re-confirmed `rightOf`/`below` on the "Read" button itself are still unsound (not just an
-# old finding): a probe `tapOn: { text: "Read", rightOf: "Henry David Thoreau" }` against the
-# live, both-rows-visible screen started POETRY's download (its Read button went into the
-# spinner state; Walden's stayed a plain disabled "Read") - `rightOf` evidently still resolves to
-# the first/topmost "Read" in document order, not the one nearest the anchor on that axis. Kept
-# Take 7's own fix for the actual tap: match the row's unique author text, "Henry David Thoreau"
-# (part of the same `Modifier.clickable(onClick = onDownload)` Row, `CatalogScreen.kt:505-516`,
-# so tapping it fires the identical action a "Read" tap would, with no row ambiguity) - this was
-# never the part that failed; only the keyboard-dismissal step before it needed re-fixing.
+# 6. Catalog -> Standard Ebooks -> search "Walden": the app downloads nothing from this source. The
+#    line above the list says how to get a book, and a row not in the library is "Get in browser"
+#    (CAT-005). It is not tapped: the browser is another app, on a live site that answers with a
+#    human check (docs/e2e/manual_checklist.md M-02 step 7). The rows are found by the author's text
+#    and with the keyboard hidden: the site ranks "Poetry" (Ring Lardner) above "Walden".
 - tapOn: "Catalog"
 - tapOn: "Standard Ebooks"
+- extendedWaitUntil:
+    visible: "Download the EPUB in the browser, then add it with Open book."
+    timeout: 15000
 - runFlow: ../../subflows/tap_catalog_search.yaml
 - inputText: "Walden"
 - pressKey: Enter
@@ -245,9 +208,26 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: ".*Henry David Thoreau.*"
     timeout: 60000
+- assertVisible: "Get in browser"
+- assertNotVisible: "Read"
+- takeScreenshot: J-LIB-02-step6-standard-ebooks
+
+#    The second book of this journey is Walden from Open Library: the pill searches the same words
+#    again. "Get in browser" gone = the Standard Ebooks rows are off the screen.
+- tapOn: "Open Library"
+- extendedWaitUntil:
+    notVisible: "Get in browser"
+    timeout: 15000
+- assertNotVisible: "Download the EPUB in the browser, then add it with Open book."
+- extendedWaitUntil:
+    visible: ".*Henry David Thoreau.*"
+    timeout: 60000
 - runFlow: ../../subflows/dismiss_stylus_popup.yaml
+# The row by its author's text, part of the row's clickable area: `rightOf`/`below` on "Read"
+# resolve to the first "Read" of the list, not the one of the row (seen on-device, 2026-11-11).
 - tapOn:
     text: ".*Henry David Thoreau.*"
+    index: 0
 # dismiss_portrait_hint.yaml - see step 4's comment above for the on-device evidence.
 - runFlow: ../../subflows/dismiss_portrait_hint.yaml
 # The reader opened and its bars come up - see step 4's comment.
@@ -257,12 +237,14 @@ onFlowComplete:
 - runFlow: ../../subflows/dismiss_portrait_hint.yaml
 - runFlow: ../../subflows/show_bars.yaml
 - runFlow: ../../subflows/leave_reader_from_catalog.yaml
-- assertVisible: "Walden"
+- scrollUntilVisible:
+    element: "· 2 VOLUMES"
+    direction: DOWN
+    timeout: 10000
 
-# 7. Catalog -> switch back to Open Library -> search "Frankenstein", Read -> Library shows
+# 7. Catalog (still on Open Library) -> search "Frankenstein", Read -> Library shows
 #    "3 VOLUMES"
 - tapOn: "Catalog"
-- tapOn: "Open Library"
 - runFlow: ../../subflows/tap_catalog_search.yaml
 - inputText: "Frankenstein"
 - pressKey: Enter

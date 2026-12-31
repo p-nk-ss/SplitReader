@@ -248,7 +248,7 @@ backup-rules, но стоит решить осознанно.
 
 - [ ] `./gradlew bundleRelease` собирает подписанный `.aab` с включённым R8.
 - [ ] Smoke-тест release-сборки на физическом устройстве: импорт EPUB/FB2/MOBI, перевод
-      (offline ML Kit + 1 онлайн-движок), каталог (Gutenberg + Standard Ebooks), auth
+      (offline ML Kit + 1 онлайн-движок), каталог (Gutenberg — загрузка в приложении, Standard Ebooks — через браузер), auth
       (регистрация + Google), достижение лимита 3 книги, **покупка премиума + restore**, TTS,
       закладки/заметки, статистика.
 - [ ] Проверить, что debug-`setPremium` недоступен, логирование вырезано.
