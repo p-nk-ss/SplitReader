@@ -1033,14 +1033,32 @@ control at the top:
   is the feed's `…/ebooks/<id>.epub.images` EPUB (gutenberg.org answers it with a 302, which the
   catalog's transport follows).
 - **Standard Ebooks**: the public listing page `standardebooks.org/ebooks[?query=…]` (its OPDS feed
-  is for patrons only); every book is English.
+  is for patrons only); every book is English. The app takes listings and covers from it, never a
+  book file: the site answers a download with a human check, which is not worked around.
 
 Only page 1 is asked for. The first listing is fetched when the tab is first shown, never before;
-a book is fetched only by a tap on its row. Every catalog request goes through one transport
+a Classics book is fetched only by a tap on its row. Every catalog request goes through one transport
 (`URLSessionCatalogTransport`: ephemeral, no cookies, no cache) with the User-Agent
 `Mirrolit/1.0` and a fixed `Accept-Language: en`; an
 answer over 8 MB (a listing, a cover) or 200 MB (a book) is refused. Request URLs are never logged,
 and no message shown names a URL or a source.
+
+**Standard Ebooks books come through the browser.** A book not in the library has "Get in browser":
+its page, `https://standardebooks.org/ebooks/<slug>`, opens in the system's browser
+(`SystemBrowser`), and a line under the picker says how it goes on ("Download the EPUB in the
+browser, then open it in Mirrolit."). No browser is a message. The free tier's limit is not asked
+then; the import of the file asks. A listed book has either a file (`CatalogBook.epubUrl`) or a page
+(`pageUrl`), and only a source with files has a `CatalogDownloadClient`, so neither Read, nor the
+cut rule below, nor Retry can ask the site for a file. The slug comes from a web page:
+`StandardEbooksListing.pageURL` takes plain segments only, and a listing item with any other slug is
+left out. A book an earlier version downloaded keeps "Read" while the library holds it (its key is
+remembered, see 2 below) and opens without the network; the row follows the library, so after a
+removal it is "Get in browser". A file imported from the browser is not tied to its row.
+
+**An answer that is no book.** A download that does not start with a ZIP's `PK` (a login, donation
+or human-check page sent with a 2xx) never reaches the import: "The catalog sent a web page instead
+of the book. Try again later.", nothing kept, nothing reported (`CatalogNotABookError`). It is not an
+outage, so the fallback below is not asked.
 
 **Fallback and breaker.** When gutenberg.org fails as unavailable (HTTP 5xx), offline (no route,
 no DNS) or unreachable (a timeout, a reset, TLS), the Classics tab asks Gutendex
@@ -1098,7 +1116,7 @@ opens without a download.
 
 **Without the network:** `-debugCatalog <folder>` (below) answers every catalog request from a
 manifest; the smoke test `CatalogSmokeUITests` runs the whole journey on it (popular list,
-search, Standard Ebooks, a download that opens the reader, offline, the fallback, the limit). The
+search, Standard Ebooks with a tap on "Get in browser", a download that opens the reader, offline, the fallback, the limit). The
 real servers are not reached by any test.
 
 ## A reader only in the selected tab
@@ -1139,7 +1157,7 @@ Compiled into Debug builds only (`App/Debug/DebugLaunch.swift`):
 | `-debugPackDelay <seconds>` | With `-debugPacks`, the local fetcher waits that long before it serves a pack's model file (once per fetch of it), so a pack's download — "Preparing translation…" — lasts long enough to be seen; `testTranslators` passes 5, the launch of `testTranslation` that drags over awaited rows 12 (its other launches pass 0). Absent, empty, not a number, 0 or negative: no delay (the other smoke tests pass none). |
 | `-debugTarget <language code>` | Stores that target language at launch (`de`, `fr`, …); an unknown code is ignored. |
 | `-debugTranslators` | No translator reaches the network or Apple's Translation framework (`App/Debug/DebugTranslators.swift`). The online engines' transport is `DebugTranslationTransport`: it answers Quick Translate, Google Cloud, DeepL and Azure each in that service's own response format (so the engines' real parsing runs) with the translation `[<PROVIDER>] <original text>` (`[DEEPL] Hello.`), and answers 401 to the key `bad`; it logs nothing. System (Apple) is `DebugSystemBackend`: English, German and Russian; every pair of them is "supported, not installed" until `DebugSystemDownloads.install(source:target:)` marks both languages downloaded (where iOS's sheet would), then it translates as `[SYSTEM] <text>`; before that a translate throws "not downloaded"; any other pair is unsupported. The keys go through the app's one key store as in production, but its items are `DebugKeychainItems`, kept in the process's memory: nothing is written to the Keychain, and the keys are gone when the app ends. Without the flag the Keychain is the real one (`SecItemKeychain`). |
-| `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
+| `-debugCatalog <folder>` | No catalog request reaches the network (`App/Debug/DebugCatalog.swift`): every search, book download and cover is answered from `<folder>/catalog.json`, an array of `{"url": "<absolute URL>", "file": "<absolute path>"}` (a 2xx with that file's bytes), `{"url": …, "status": 503}` (that HTTP status) or `{"url": …, "error": "offline"}` / `"timeout"`, each optionally with `"delaySeconds"`. A URL matches only exactly (the whole string, as the clients build it); a URL not listed fails as a host that cannot be found (offline). "Get in browser" opens nothing either: the app says that no browser is available. The manifest is read at every request, so a test may rewrite it between steps. A missing value, a relative folder or a folder without `catalog.json` is logged at launch (subsystem `io.mirrolit.app`, category `debug`) and every catalog request then fails as offline — never the network. |
 | `-debugSpeech` | Nothing is heard (`App/Debug/DebugSpeech.swift`): the app's real `SystemSpeechSynthesizer` (the trim, the voice choice, the rate mapping, the stops) runs over `DebugSpeechOutput`, which has a voice `debug.<code>` for every language and records each utterance without sound, and over an audio session that does nothing. A Debug-only 1 × 1 element `debug_speech` over the tabs (label "Last speech") reads the last utterance: `<voice>\|<rate>\|<pitch>\|<text>\|speaking`, or `…\|stopped` once it was cut (rate and pitch with two decimals; empty before the first). |
 | `-debugSpeechNoVoice <code>[,<code>…]` | With `-debugSpeech`, those language codes have no voice (`testReadAloud` passes `de`: Test voice and a German word say "No German voice on this device — …"). |
 | `-debugSessionHeadStart <seconds>` | Every reading session starts that long before it really began (the readers' session clock reads early; the end's is the wall clock), so a session lasts that much more than the time really spent and the smoke test can count minutes without waiting. Absent, empty, not a number, not finite or negative: none. |
