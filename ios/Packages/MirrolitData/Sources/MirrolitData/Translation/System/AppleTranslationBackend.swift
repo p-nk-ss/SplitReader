@@ -21,7 +21,9 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
     static let failureStatusDeadline: Duration = .seconds(2)
 
     private let cache = SystemListCache()
-    /// Every `TranslationSession` lives in this queue's serving task (nil before iOS 26 / macOS 26).
+    /// Every `TranslationSession` lives in this queue's serving task (nil before iOS 26 / macOS 26). An
+    /// abandoned call may still run in its own session beside a new one: Apple documents a session per
+    /// pair and no limit on how many there are.
     private let queue: SerialSessionQueue<SessionKey, TranslationSession>?
 
     private struct SessionKey: Hashable, Sendable {
