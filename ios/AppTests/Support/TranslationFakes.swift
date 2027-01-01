@@ -246,56 +246,6 @@ func withTempRoot<T>(
     return try await body(root)
 }
 
-/// A clock that moves only when the test says (`advance`): a sleeper wakes once its deadline is
-/// reached. No real time passes.
-final class TestClock: Clock, Sendable {
-    struct Instant: InstantProtocol {
-        var offset: Swift.Duration
-        func advanced(by duration: Swift.Duration) -> Instant { Instant(offset: offset + duration) }
-        func duration(to other: Instant) -> Swift.Duration { other.offset - offset }
-        static func < (a: Instant, b: Instant) -> Bool { a.offset < b.offset }
-    }
-
-    private struct State {
-        var now = Instant(offset: .zero)
-        var sleepers: [UUID: (deadline: Instant, continuation: CheckedContinuation<Void, any Error>)] = [:]
-    }
-
-    private let state = Mutex(State())
-
-    var now: Instant { state.withLock { $0.now } }
-    var minimumResolution: Swift.Duration { .zero }
-    var sleeperCount: Int { state.withLock { $0.sleepers.count } }
-
-    func sleep(until deadline: Instant, tolerance: Swift.Duration?) async throws {
-        let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let wakeNow = state.withLock { state -> Bool in
-                    if deadline <= state.now || Task.isCancelled { return true }
-                    state.sleepers[id] = (deadline, continuation)
-                    return false
-                }
-                if wakeNow { continuation.resume() }
-            }
-            try Task.checkCancellation()
-        } onCancel: {
-            state.withLock { $0.sleepers.removeValue(forKey: id) }?.continuation.resume(throwing: CancellationError())
-        }
-    }
-
-    func advance(by duration: Swift.Duration) {
-        let due = state.withLock { state -> [CheckedContinuation<Void, any Error>] in
-            state.now = state.now.advanced(by: duration)
-            let now = state.now
-            let due = state.sleepers.filter { $0.value.deadline <= now }
-            for id in due.keys { state.sleepers[id] = nil }
-            return due.values.map(\.continuation)
-        }
-        due.forEach { $0.resume() }
-    }
-}
-
 /// Answers with the code of the language most of a text is marked with ("eng_", "ger_", "fin_",
 /// …), as a detector does for a mixed stretch (Kotlin's `MarkerDetector`). An unmarked text is
 /// `fallback` for `identify` and nil for `identifyConfident`; `always` answers every text;
