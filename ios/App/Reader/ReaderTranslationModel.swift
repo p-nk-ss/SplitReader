@@ -145,7 +145,7 @@ final class ReaderTranslationModel {
             // However the request goes (the sheet's end, another language, this reader's close): the
             // owner is never left with a sheet of a reader that has gone. The owner asks the system.
             let languages = composition.systemLanguages
-            if let asked = systemDownloadRequest { languages.sheetOpened(asked.pair) }
+            if systemDownloadRequest != nil { languages.sheetOpened() }
             if let done = oldValue { Task { await languages.sheetClosed(done.pair) } }
         }
     }

@@ -468,6 +468,9 @@ func withTranslationRig(
             database = rig.database
             defer { rig.closeAll() }
             try await body(rig)
+            rig.closeAll()
+            await eventually { rig.composition.systemLanguages.openSheets == 0 }
+            #expect(rig.composition.systemLanguages.openSheets == 0, "a sheet counted as open for ever: nothing would be asked again")
         }
         // The closed models' engines, downloads and the database let go before the folder goes
         // (SQLite complains about a file deleted under an open connection).

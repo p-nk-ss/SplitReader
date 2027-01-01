@@ -33,7 +33,9 @@ public struct SystemLanguagesUpdate: Equatable, Sendable {
 ///   only when the system says `installed` or `unsupported`. Silence does not change it: the system had
 ///   said `missing` before the sheet. So a request for such a pair is never answered with silence but
 ///   with `missing`, and at once while the last answer was silence (no 10 s limit at every scroll).
-/// - **silent**: a request for it got no answer. It ends with any answer, or when nobody listens.
+/// - **silent**: a request for it got no answer. It ends when a request is answered, or when nobody
+///   listens. An answer to the owner's own question is told and does not end it: the reader it is for may
+///   not have heard of the silence yet, and then hears the answer again at the next turn.
 ///
 /// It asks by itself only while the app is active, no sheet is open and somebody listens (a live
 /// `updates()` stream): at once for a new listener and at a return to active, then every `interval`
@@ -43,8 +45,9 @@ public struct SystemLanguagesUpdate: Equatable, Sendable {
 /// - One question about a pair runs at a time: a request and the owner's own share it. Only the sheet's
 ///   close asks anew; the answer to a question from before it is then recorded nowhere.
 /// - A system that answers the owner but is silent to the next request would have the engine ask again
-///   for ever: after `lateAnswerLimit` such answers in a row the pair is no longer followed (the reader
-///   has the failure's Retry), until a request is answered, somebody new listens or the app returns.
+///   for ever: after `lateAnswerLimit` answers to the owner's own questions the pair is no longer followed
+///   (the reader has the failure's Retry), until a request is answered, somebody new listens or the app
+///   returns. A pair no request asks about any more ends there too.
 /// - Values are yielded under the lock, in order. A stream's end takes only its `StreamEndFlag`; ended
 ///   listeners are dropped at the next use.
 public final class SystemLanguages: Sendable {
@@ -71,9 +74,12 @@ public final class SystemLanguages: Sendable {
         var openSheets = 0
         /// The pairs waited for, each with its last answer (`missing` or `noAnswer`).
         var waiting: [LanguagePair: PairReadiness] = [:]
-        var silent: Set<LanguagePair> = []
-        /// Answers about a silent pair told since a request for it was last answered.
+        /// The silent pairs, each with the answer told since its last silent request (`noAnswer`: none).
+        var silent: [LanguagePair: PairReadiness] = [:]
+        /// How many answers to the owner's own questions a silent pair had since a request for it was
+        /// last answered, and the last one written to the log.
         var lateAnswers: [LanguagePair: Int] = [:]
+        var logged: [LanguagePair: PairReadiness] = [:]
         var listeners: [Listener] = []
         var questions: [LanguagePair: Question] = [:]
         var lastQuestion = 0
@@ -84,7 +90,7 @@ public final class SystemLanguages: Sendable {
 
         mutating func isHeard() -> Bool {
             listeners.removeAll { $0.end.ended }
-            if listeners.isEmpty { silent = [] }
+            if listeners.isEmpty { silent = [:] }
             return !listeners.isEmpty
         }
 
@@ -125,10 +131,12 @@ public final class SystemLanguages: Sendable {
     }
 
     deinit {
-        state.withLock { state in
-            state.schedule?.task.cancel()
+        // Cancelled outside the lock, as in `reschedule`.
+        let schedule = state.withLock { state in
             state.listeners.forEach { $0.continuation.finish() }
+            return state.schedule?.task
         }
+        schedule?.cancel()
     }
 
     // MARK: - What the app says and asks
@@ -144,9 +152,9 @@ public final class SystemLanguages: Sendable {
         return answer == .noAnswer && isWaiting(pair) ? .missing : answer
     }
 
-    /// iOS's download sheet for `pair` was asked for: nothing is asked while it is open. Each opening is
-    /// followed by one `sheetClosed`.
-    public func sheetOpened(_ pair: LanguagePair) {
+    /// iOS's download sheet was asked for: nothing is asked while it is open, whatever its pair. Each
+    /// opening is followed by one `sheetClosed`.
+    public func sheetOpened() {
         reschedule { state in
             state.openSheets += 1
             return .zero
@@ -176,6 +184,9 @@ public final class SystemLanguages: Sendable {
             return .zero
         }
     }
+
+    /// For tests: the sheets open now (one left open would silence the owner for the app's life).
+    public var openSheets: Int { state.withLock { $0.openSheets } }
 
     public func isWaiting(_ pair: LanguagePair) -> Bool {
         state.withLock { $0.waiting[pair] != nil }
@@ -229,24 +240,34 @@ public final class SystemLanguages: Sendable {
         reschedule { state in
             guard let question = state.questions[pair], question.number == number else { return nil }
             state.questions[pair] = nil
-            if question.requested, answer != .noAnswer { state.lateAnswers[pair] = nil }
             let isOver = answer == .installed || answer == .unsupported
             let before = state.waiting[pair]
             if question.afterSheet || before != nil {
                 state.waiting[pair] = isOver ? nil : answer
-                state.silent.remove(pair)
+                state.silent[pair] = nil
                 if question.afterSheet || before != answer {
                     logged = question.afterSheet ? "after the download sheet" : "while waiting"
                     state.publish(.init(pair, answer))
                 }
-            } else if state.silent.contains(pair), answer != .noAnswer {
-                state.silent.remove(pair)
-                if !question.requested { state.lateAnswers[pair, default: 0] += 1 }
-                logged = "while waiting"
-                state.publish(.init(pair, answer))
+            } else if let told = state.silent[pair], answer != .noAnswer {
+                if question.requested {
+                    state.silent[pair] = nil
+                } else {
+                    state.lateAnswers[pair, default: 0] += 1
+                    state.silent[pair] = state.lateAnswers[pair, default: 0] < Self.lateAnswerLimit ? answer : nil
+                }
+                if !question.requested || told != answer {
+                    if state.logged[pair] != answer { logged = "while waiting" }
+                    state.logged[pair] = answer
+                    state.publish(.init(pair, answer))
+                }
             } else if answer == .noAnswer, question.requested, state.isHeard(),
                       state.lateAnswers[pair, default: 0] < Self.lateAnswerLimit {
-                state.silent.insert(pair)
+                state.silent[pair] = .noAnswer
+            }
+            if question.requested, answer != .noAnswer {
+                state.lateAnswers[pair] = nil
+                state.logged[pair] = nil
             }
             if question.afterSheet || (question.requested && answer == .noAnswer) {
                 state.eagerSince = now()
@@ -277,7 +298,7 @@ public final class SystemLanguages: Sendable {
             state.schedule = (number, Task { [weak self, sleep] in
                 var delay: Duration? = delay
                 while let wait = delay {
-                    if wait > .zero { do { try await sleep(wait) } catch { return } }
+                    if wait > .zero { do { try await sleep(wait) } catch { self?.sleepEnded(number); return } }
                     guard let questions = self?.turn(number) else { return }
                     for question in questions { _ = await question.value }
                     delay = self?.nextDelay(number)
@@ -296,8 +317,14 @@ public final class SystemLanguages: Sendable {
                 state.schedule = nil
                 return nil
             }
-            return state.silent.union(state.waiting.keys).map { ask($0, requested: false, &state) }
+            return Set(state.silent.keys).union(state.waiting.keys).map { ask($0, requested: false, &state) }
         }
+    }
+
+    /// A sleep that threw: a cancelled schedule has been replaced or stopped already; any other failure
+    /// ends the schedule, so that none stays set that never asks.
+    private func sleepEnded(_ number: Int) {
+        state.withLock { if $0.schedule?.number == number { $0.schedule = nil } }
     }
 
     private func nextDelay(_ number: Int) -> Duration? {

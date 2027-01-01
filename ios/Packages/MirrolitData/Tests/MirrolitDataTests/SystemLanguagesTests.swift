@@ -95,7 +95,7 @@ import Testing
         /// The sheet for en→de opened and closed.
         @discardableResult
         func sheet(_ pair: LanguagePair = enDe) async -> PairReadiness {
-            owner.sheetOpened(pair)
+            owner.sheetOpened()
             return await owner.sheetClosed(pair)
         }
     }
@@ -205,7 +205,69 @@ import Testing
         rig.clock.advance(by: .seconds(5))
         await heard.waitFor(count: 2)
         #expect(heard.values == [Self.update([]), Self.update([], answer)])
-        #expect(!rig.owner.isScheduled, "followed after its answer")
+
+        // The engine, asked again, hears the same: the pair is over, and nothing is told a second time.
+        #expect(await rig.owner.readiness(Self.enDe) == answer)
+        #expect(!rig.owner.isScheduled, "followed after the engine's answer")
+        #expect(!rig.owner.isWaiting(Self.enDe))
+        // The marker: a sheet's answer comes through the same stream after it.
+        await rig.sheet(Self.deRu)
+        await heard.waitFor(count: 3)
+        #expect(heard.values.last == Self.update([Self.deRu], .missing, Self.deRu))
+        #expect(heard.values.count == 3, "told twice: \(heard.values)")
+    }
+
+    /// The engine's silence is still on its way to the reader when the return's question is answered:
+    /// that answer finds no reader that stands still, and has to be told again.
+    @Test("an answer that overtakes the engine's own silence is told again at the next turn; with nobody asking it ends after three")
+    func overtakingAnswer() async {
+        let rig = Rig()
+        let heard = rig.listen()
+        rig.backend.set(.noAnswer)
+        _ = await rig.owner.readiness(Self.enDe)
+        rig.backend.set(.missing)
+        rig.owner.setActive(false)
+        rig.owner.setActive(true)
+        for told in 1...3 {
+            await heard.waitFor(count: told + 1)
+            #expect(heard.values.last == Self.update([], .missing))
+            #expect(rig.owner.isScheduled == (told < 3), "after answer \(told)")
+            if told < 3 {
+                await rig.sleeping()
+                rig.clock.advance(by: .seconds(5))
+            }
+        }
+        #expect(rig.logged == ["status=missing pair=en-de asked while waiting"], "a line per answer")
+    }
+
+    @Test("the answer to another request is told when the one before it was silent: whoever heard the silence hears the end of it")
+    func answerAfterASecondSilence() async {
+        let rig = Rig()
+        let heard = rig.listen()
+        rig.backend.set(.noAnswer)
+        _ = await rig.owner.readiness(Self.enDe)
+        await rig.sleeping()
+        rig.backend.set(.installed)
+        rig.clock.advance(by: .seconds(5))
+        await heard.waitFor(count: 2)
+        rig.backend.set(.noAnswer)
+        _ = await rig.owner.readiness(Self.enDe)
+        rig.backend.set(.installed)
+        _ = await rig.owner.readiness(Self.enDe)
+        await heard.waitFor(count: 3)
+        #expect(heard.values == [Self.update([]), Self.update([], .installed), Self.update([], .installed)])
+        #expect(!rig.owner.isScheduled)
+        let line = "status=installed pair=en-de asked while waiting"
+        #expect(rig.logged == [line])
+
+        // A request was answered: the next silence is a story of its own, with its own line.
+        rig.backend.set(.noAnswer)
+        _ = await rig.owner.readiness(Self.enDe)
+        await rig.sleeping()
+        rig.backend.set(.installed)
+        rig.clock.advance(by: .seconds(5))
+        await waitUntil { rig.logged.count == 2 }
+        #expect(rig.logged == [line, line])
     }
 
     @Test("nobody listening: a silent pair is not followed, and not remembered for the next listener")
@@ -333,7 +395,7 @@ import Testing
         #expect(rig.clock.sleeperCount == 1)
         #expect(rig.backend.asked() == asked + 1)
 
-        rig.owner.sheetOpened(Self.enDe)
+        rig.owner.sheetOpened()
         #expect(!rig.owner.isScheduled, "the schedule goes on under the sheet")
         rig.owner.setActive(false)
         rig.owner.setActive(true)  // iOS's sheet takes the app's activity and gives it back
@@ -392,7 +454,8 @@ import Testing
         rig.backend.hold()
         let before = Task { await rig.owner.readiness(Self.enDe) }
         await waitUntil { rig.backend.heldCount == 1 }
-        rig.owner.sheetOpened(Self.enDe)
+        rig.owner.sheetOpened()
+        #expect(rig.owner.openSheets == 1)
         let closed = Task { await rig.owner.sheetClosed(Self.enDe) }
         await waitUntil { rig.backend.heldCount == 2 }
         rig.backend.release(.installed)
@@ -400,6 +463,7 @@ import Testing
         #expect(heard.values.allSatisfy { $0.answer == nil }, "an old answer was told")
         rig.backend.release(.missing)
         #expect(await closed.value == .missing)
+        #expect(rig.owner.openSheets == 0)
         #expect(rig.owner.isWaiting(Self.enDe))
         heard.stop()
     }
@@ -435,6 +499,29 @@ import Testing
         owner = nil
         await heard.waitForEnd()
         #expect(clock.sleeperCount == 0)
+    }
+
+    /// A clock whose sleep fails, which is no cancellation.
+    private struct BrokenClock: Clock {
+        struct Failure: Error {}
+        let inner = TestClock()
+        var now: TestClock.Instant { inner.now }
+        var minimumResolution: Duration { .zero }
+        func sleep(until deadline: TestClock.Instant, tolerance: Duration?) async throws { throw Failure() }
+    }
+
+    @Test("a sleep that fails ends the schedule for real: the next listener starts another")
+    func sleepFails() async {
+        let backend = Backend()
+        let owner = SystemLanguages(backend: backend, clock: BrokenClock()) { _, _, _ in }
+        let heard = StreamCollector(owner.updates())
+        await owner.sheetClosed(Self.enDe)
+        await waitUntil("a dead schedule stays set") { !owner.isScheduled }
+        let asked = backend.asked()
+        let next = StreamCollector(owner.updates())
+        await waitUntil { backend.asked() == asked + 1 }
+        heard.stop()
+        next.stop()
     }
 
     /// As the other `*StreamEndTests`: a listener cancelled while an update is yielded to it must not wait

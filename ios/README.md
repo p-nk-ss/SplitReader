@@ -434,9 +434,9 @@ plain Download card. A paragraph in another language says the same on its own bu
 is seen as a new answer. System's failures name their reason: languages not downloaded, a pair the
 device does not support, no answer in time, or a short code. A question about the pair's status that gets no
 answer in time is that failure too ("took too long", with Retry), never "doesn't support"; the pair is asked
-about again under the same conditions, and a late answer shows itself without a tap (at most three times in
-a row while the system answers that question but stays silent to the translation; then Retry). A pair waited for
-keeps its waiting card while the system is silent: it was missing before the sheet. The word
+about again under the same conditions, and a late answer shows itself without a tap. The app goes on
+asking until the translation's own question is answered, and stops after three late answers without that
+(then Retry). A pair waited for keeps its waiting card while the system is silent: it was missing before the sheet. The word
 bubble and a paragraph in another language say the same: a download is offered only for a pair the system
 called missing (while it is waited for, its later silence changes nothing), a paragraph whose pair it does not support is shown as it is, and the language picker's line claims
 nothing about a pair that is unsupported or got no answer. An error of Apple's that says "not installed" while
