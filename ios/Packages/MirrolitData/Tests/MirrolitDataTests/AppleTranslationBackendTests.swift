@@ -80,11 +80,16 @@ struct AppleTranslationBackendMappingTests {
     }
 
     @available(iOS 26.0, macOS 26.0, *)
-    @Test("TranslationError.notInstalled becomes SystemLanguagesNotInstalledError for the pair asked")
+    @Test("Apple's notInstalled is a missing download only when the system says so; installed or silent, a Retry may cure it; unsupported stays unsupported")
     func notInstalled() {
-        let mapped = AppleTranslationBackend.mapped(
-            TranslationError.notInstalled, .english, .japanese, status: .installed, cancelled: false)
-        #expect(mapped as? SystemLanguagesNotInstalledError == SystemLanguagesNotInstalledError(source: .english, target: .japanese))
+        func mapped(_ status: PairReadiness) -> any Error {
+            AppleTranslationBackend.mapped(TranslationError.notInstalled, .english, .japanese, status: status, cancelled: false)
+        }
+        #expect(mapped(.missing) as? SystemLanguagesNotInstalledError == .init(source: .english, target: .japanese))
+        for status in [PairReadiness.installed, .noAnswer] {
+            #expect(mapped(status) as? SystemTranslationUnavailableError == .init(.failed(code: "notInstalled")), "\(status)")
+        }
+        #expect(mapped(.unsupported) as? SystemTranslationUnavailableError == .init(.pairUnsupported(.english, .japanese)))
     }
 
     @available(iOS 26.0, macOS 26.0, *)

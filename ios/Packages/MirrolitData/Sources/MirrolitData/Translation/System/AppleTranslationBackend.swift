@@ -159,17 +159,18 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
     }
 
     /// The only errors that leave this backend: `CancellationError` for a cancelled task;
-    /// `SystemLanguagesNotInstalledError` for `TranslationError.notInstalled`, and for any failure while
-    /// the system says the languages are not downloaded; else `SystemTranslationUnavailableError` with
-    /// its reason: the pair unsupported (by Apple's error or by `status`), timed out, or Apple's error by
-    /// its short code (`translate` asks `unchanged` first, so `nothingToTranslate` is no error).
+    /// `SystemLanguagesNotInstalledError` for any failure while the system says the languages are not
+    /// downloaded; else `SystemTranslationUnavailableError` with its reason: the pair unsupported (by
+    /// Apple's error or by `status`), timed out, or Apple's error by its short code (`translate` asks
+    /// `unchanged` first, so `nothingToTranslate` is no error). Apple's `notInstalled` alone is no missing
+    /// download: it comes for installed languages too, and is then a failure a Retry may cure.
     /// `status`: what the system said about the pair right after the failure.
     static func mapped(
         _ error: any Error, _ source: Language, _ target: Language, status: PairReadiness, cancelled: Bool
     ) -> any Error {
         if cancelled { return CancellationError() }
         let name = SystemTranslationLog.translationCase(error)
-        if name == "notInstalled" || status == .missing {
+        if status == .missing {
             return SystemLanguagesNotInstalledError(source: source, target: target)
         }
         if status == .unsupported || name?.hasPrefix("unsupported") == true {
