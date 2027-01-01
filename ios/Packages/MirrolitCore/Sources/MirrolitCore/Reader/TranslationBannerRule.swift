@@ -290,6 +290,8 @@ public struct TranslationBannerRule: Equatable, Sendable {
             }
         case let .error(message, persistent, short, systemPair):
             // The system had said "missing" before iOS's sheet: its silence now leaves that card as it is.
+            // Reached only when the wait began between that silence and this state: about a pair already
+            // waited for the engine hears `missing` (`SystemLanguages`), never silence.
             if let pair = systemPair, !persistent, waited, pair == cardPair { return showNeedsDownload(pair, waited: true, &effects) }
             if systemPair != nil { needsDownloadPair = nil }
             if !persistent, hiddenByBackground(&effects) { return }
@@ -370,6 +372,8 @@ public struct TranslationBannerRule: Equatable, Sendable {
             ask(.languageReady(pair.source), &effects)
         case .unsupported where pair == cardPair:
             showSystemUnsupported(pair, &effects)
+        case .unsupported where (heldFailure ?? banner) == Self.unsupportedFailure(pair):
+            break  // The engine has said so already: asked again, the card would blink and be announced twice.
         case .missing, .unsupported:
             if pair == silentPair {
                 keepThroughRelaunch = true
@@ -384,10 +388,14 @@ public struct TranslationBannerRule: Equatable, Sendable {
     /// Listed by the system, but not a pair this device translates: its sheet could never succeed.
     private mutating func showSystemUnsupported(_ pair: Pair, _ effects: inout [Effect]) {
         needsDownloadPair = nil
-        let error = SystemTranslationUnavailableError(.pairUnsupported(pair.source, pair.target))
-        let failure = TranslationBanner.failed(message: error.description, short: error.short, persistent: true)
+        let failure = Self.unsupportedFailure(pair)
         unsupportedPairFailure = failure
         write(failure, &effects)
+    }
+
+    private static func unsupportedFailure(_ pair: Pair) -> TranslationBanner {
+        let error = SystemTranslationUnavailableError(.pairUnsupported(pair.source, pair.target))
+        return .failed(message: error.description, short: error.short, persistent: true)
     }
 
     private mutating func ask(_ ask: Ask, _ effects: inout [Effect]) {

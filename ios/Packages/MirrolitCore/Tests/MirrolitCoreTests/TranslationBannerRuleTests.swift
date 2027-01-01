@@ -603,6 +603,24 @@ import Testing
         #expect(!rule.concerns(Self.enDe))
     }
 
+    /// The engine's own word and the owner's arrive in either order.
+    @Test("unsupported told when its failure already shows, or is held behind a Retry, does nothing: no blink, no second announcement")
+    func unsupportedToldAfterTheEnginesWord() throws {
+        var rule = Rule()
+        try Self.startWaiting(&rule)
+        rule.handle(Self.state(Self.enDeUnsupportedState))
+        #expect(rule.handle(.systemAnswered(Self.enDe, .unsupported)) == [])
+        #expect(rule.handle(.systemAnswered(Self.ruDe, .unsupported)) == [.askEngine(.languageReady(.russian))],
+                "a paragraph's pair hidden by the book's failure")
+
+        var held = Rule()
+        held.handle(Self.state(Self.enDeUnsupportedState))
+        let run = try #require(Self.runToken(held.handle(.retry)))
+        held.handle(Self.state(Self.enDeUnsupportedState))
+        #expect(held.handle(.systemAnswered(Self.enDe, .unsupported)) == [])
+        #expect(held.handle(.retryRunElapsed(token: run)) == [.banner(Self.enDeUnsupported)])
+    }
+
     @Test("the waiting card stays through the return's relaunch")
     func noBlinkAtTheReturn() throws {
         var rule = Rule()
