@@ -9,15 +9,16 @@ import SwiftUI
 /// every save that arrives later (`ReaderViewModel.hidden`): the Library re-reads its cards whatever
 /// the order.
 /// Another `uri` makes another view model; the old book's list goes, reporting its place to the old
-/// book.
+/// book. A reader is shown once: should SwiftUI show this screen again after its reader ended (no such
+/// path is known in the app), it makes a new one and loads the book.
 struct ReaderScreen: View {
     let uri: String
     let makeViewModel: (String) -> ReaderViewModel
     let appearance: LiveAppearance
     var onLeave: () -> Void = {}
 
-    /// Made when the screen first appears and again for another `uri` (the destination's builder
-    /// runs on every update of the Library, so not in `init`).
+    /// Made when the screen appears and again for another `uri` (the destination's builder runs on
+    /// every update of the Library, so not in `init`).
     @State private var viewModel: ReaderViewModel?
     @Environment(\.dismiss) private var dismiss
 
@@ -51,9 +52,13 @@ struct ReaderScreen: View {
         // Leaving from any state (a book, its loading, its failure) closes the reader; `close` is
         // idempotent, so the shown book's own `hidden` may come first.
         .onDisappear { viewModel?.close() }
+        // Before the first frame of a return, so the ended reader never shows; the task below, which runs
+        // again on every appearance, makes a new one in any case (`serves`).
+        .onAppear { if viewModel?.hasEnded == true { viewModel = nil } }
         .task(id: uri) {
-            if viewModel?.uri != uri {
-                // Another book: nothing of the old one runs on once the new one is made.
+            guard !Task.isCancelled else { return }  // gone before it began: no reader for nobody
+            if viewModel?.serves(uri) != true {
+                // Nothing of the old reader runs on once the new one is made.
                 viewModel?.close()
                 let model = makeViewModel(uri)
                 model.onLeft = onLeave
@@ -204,11 +209,9 @@ private struct ReaderReady: View {
             ReaderSheetContent(sheet: sheet, viewModel: viewModel, book: content.book, palette: palette)
         }
         // iOS's own sheet for System's languages, asked for by a tap (the paragraph's "Download and
-        // translate", the banner's Download); when it is done the model asks again. Its opening
-        // closes the selection (the view model hears the request).
-        .systemLanguageDownload(systemDownloadRequest) { request in
-            Task { await translation?.systemDownloadFinished(request.source, request.target) }
-        }
+        // translate", the banner's Download). Its opening closes the selection (the view model hears
+        // the request); its end sets the request back, which is all the model needs.
+        .systemLanguageDownload(systemDownloadRequest)
         // The bars' timer and the reading session (the view model hears the app's activity itself).
         .onAppear { viewModel.shown() }
         // The book's bookmarks from the moment it shows: the top bar's button is right before the
@@ -412,13 +415,6 @@ final class ReaderBars {
     func start() {
         guard !started else { return }
         started = true
-        restartTimer()
-    }
-
-    /// The book is on screen again after it was hidden (a tab switch under the reader): shown, with
-    /// the full delay, as at the first show.
-    func reshow() {
-        visible = true
         restartTimer()
     }
 

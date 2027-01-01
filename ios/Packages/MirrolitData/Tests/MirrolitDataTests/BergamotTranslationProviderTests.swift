@@ -146,13 +146,13 @@ struct BergamotTranslationProviderTests {
 
     // MARK: iOS
 
-    @Test("isReady asks the store for every leg and downloads nothing")
-    func isReady() async {
+    @Test("readiness asks the store for every leg and downloads nothing")
+    func readiness() async {
         let store = FakeStore(installed: [ModelPair(source: .russian, target: .english)!])
         let p = Self.provider(store: store)
-        #expect(await !p.isReady(.russian, .german))
+        #expect(await p.readiness(.russian, .german) == .missing)
         store.installedPairs = [ModelPair(source: .russian, target: .english)!, ModelPair(source: .english, target: .german)!]
-        #expect(await p.isReady(.russian, .german))
+        #expect(await p.readiness(.russian, .german) == .installed)
         #expect(store.ensured == [])
     }
 

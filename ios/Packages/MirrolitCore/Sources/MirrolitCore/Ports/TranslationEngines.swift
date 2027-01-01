@@ -1,7 +1,7 @@
 import Foundation
 
 /// One translation engine (`domain/translator/TranslationProviderApi.kt`). `supports`, `prepare`
-/// and `isReady` have Android's defaults in the extension below.
+/// and `readiness` have Android's defaults in the extension below.
 public protocol TranslationProviderApi: Sendable {
     var id: TranslationProvider { get }
     /// Usable now: a key provider has its key; a keyless engine runs.
@@ -11,8 +11,8 @@ public protocol TranslationProviderApi: Sendable {
     /// Gets an on-device engine ready for the pair (downloads its models), reporting progress 0…1.
     func prepare(_ source: Language, _ target: Language) -> AsyncThrowingStream<Float, any Error>
     func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String
-    /// Ready to translate the pair without downloading anything.
-    func isReady(_ source: Language, _ target: Language) async -> Bool
+    /// Whether the pair can be translated now, without downloading anything.
+    func readiness(_ source: Language, _ target: Language) async -> PairReadiness
 }
 
 extension TranslationProviderApi {
@@ -22,7 +22,7 @@ extension TranslationProviderApi {
         AsyncThrowingStream { $0.finish() }
     }
 
-    public func isReady(_ source: Language, _ target: Language) async -> Bool { true }
+    public func readiness(_ source: Language, _ target: Language) async -> PairReadiness { .installed }
 }
 
 /// Offline HQ's packs on disk (`domain/translator/OfflineModelStore.kt`).

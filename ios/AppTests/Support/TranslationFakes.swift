@@ -246,56 +246,6 @@ func withTempRoot<T>(
     return try await body(root)
 }
 
-/// A clock that moves only when the test says (`advance`): a sleeper wakes once its deadline is
-/// reached. No real time passes.
-final class TestClock: Clock, Sendable {
-    struct Instant: InstantProtocol {
-        var offset: Swift.Duration
-        func advanced(by duration: Swift.Duration) -> Instant { Instant(offset: offset + duration) }
-        func duration(to other: Instant) -> Swift.Duration { other.offset - offset }
-        static func < (a: Instant, b: Instant) -> Bool { a.offset < b.offset }
-    }
-
-    private struct State {
-        var now = Instant(offset: .zero)
-        var sleepers: [UUID: (deadline: Instant, continuation: CheckedContinuation<Void, any Error>)] = [:]
-    }
-
-    private let state = Mutex(State())
-
-    var now: Instant { state.withLock { $0.now } }
-    var minimumResolution: Swift.Duration { .zero }
-    var sleeperCount: Int { state.withLock { $0.sleepers.count } }
-
-    func sleep(until deadline: Instant, tolerance: Swift.Duration?) async throws {
-        let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let wakeNow = state.withLock { state -> Bool in
-                    if deadline <= state.now || Task.isCancelled { return true }
-                    state.sleepers[id] = (deadline, continuation)
-                    return false
-                }
-                if wakeNow { continuation.resume() }
-            }
-            try Task.checkCancellation()
-        } onCancel: {
-            state.withLock { $0.sleepers.removeValue(forKey: id) }?.continuation.resume(throwing: CancellationError())
-        }
-    }
-
-    func advance(by duration: Swift.Duration) {
-        let due = state.withLock { state -> [CheckedContinuation<Void, any Error>] in
-            state.now = state.now.advanced(by: duration)
-            let now = state.now
-            let due = state.sleepers.filter { $0.value.deadline <= now }
-            for id in due.keys { state.sleepers[id] = nil }
-            return due.values.map(\.continuation)
-        }
-        due.forEach { $0.resume() }
-    }
-}
-
 /// Answers with the code of the language most of a text is marked with ("eng_", "ger_", "fin_",
 /// …), as a detector does for a mixed stretch (Kotlin's `MarkerDetector`). An unmarked text is
 /// `fallback` for `identify` and nil for `identifyConfident`; `always` answers every text;
@@ -329,42 +279,6 @@ final class GatedDetector: LanguageDetector {
         reached.withLock { $0 = true }
         await gate.wait()
         return await MarkerDetector().identify(text)
-    }
-
-    func identifyConfident(_ text: String) async -> String? { await MarkerDetector().identifyConfident(text) }
-}
-
-/// A `MarkerDetector` whose `identify` waits at `hold` once the test sets one (after saying it
-/// `arrived`); before that it answers at once: a later detection (a reopened translation's) the
-/// test holds while the first one ran freely.
-final class HeldDetector: LanguageDetector {
-    private struct State {
-        var hold: AsyncGate?
-        var arrived = false
-    }
-
-    private let state = Mutex(State())
-    /// The language every book sample is identified as (`MarkerDetector.book`), nil for the markers.
-    private let book: String?
-
-    init(book: String? = nil) {
-        self.book = book
-    }
-
-    var hold: AsyncGate? {
-        get { state.withLock { $0.hold } }
-        set { state.withLock { $0.hold = newValue } }
-    }
-
-    var arrived: Bool { state.withLock { $0.arrived } }
-
-    func identify(_ text: String) async -> String? {
-        let hold = state.withLock { state -> AsyncGate? in
-            if state.hold != nil { state.arrived = true }
-            return state.hold
-        }
-        await hold?.wait()
-        return await MarkerDetector(book: book).identify(text)
     }
 
     func identifyConfident(_ text: String) async -> String? { await MarkerDetector().identifyConfident(text) }
@@ -435,6 +349,8 @@ final class TranslationRig {
     let database: AppDatabase
     let transport = RecordingTransport()
     let system = FakeSystemBackend()
+    /// The clock of the composition's `systemLanguages`: the system is asked again only when a test advances it.
+    let systemClock = TestClock()
     /// The app's activity of the models made without one of their own (`model`, `opened`). A model
     /// asks it whether the app is in the background when a download is cut; `toBackground` and
     /// `toForeground` move it and tell the model, as the reader's view model does.
@@ -459,7 +375,8 @@ final class TranslationRig {
             stores: { _ in InMemoryKeyValueStore() }, crashReporter: FakeCrashReporter(),
             manifest: manifest, prefixDirectory: try TranslationAssets.bundled().prefixDirectory,
             fetcher: fetcher, background: background, transport: transport,
-            keyItems: FakeKeychainItems(), systemBackend: system, bridge: bridge, detector: detector,
+            keyItems: FakeKeychainItems(), systemBackend: system, systemClock: systemClock, bridge: bridge,
+            detector: detector,
             notifications: NotificationCenter())
         self.preferences = preferences
         live = LiveAppearance(preferences: preferences)
@@ -482,16 +399,18 @@ final class TranslationRig {
         return model
     }
 
-    /// The app enters the background (the rig's `activity`), and `model` is told, as the reader's
-    /// view model tells it.
+    /// The app enters the background (the rig's `activity`), and `systemLanguages` and `model` are told,
+    /// as the container and the reader's view model tell them.
     func toBackground(_ model: ReaderTranslationModel) {
         activity.send(.resignedActive, .enteredBackground)
+        composition.systemLanguages.setActive(false)
         model.backgrounded()
     }
 
-    /// The app becomes active again (the rig's `activity`), and `model` is told.
+    /// The app becomes active again (the rig's `activity`), and both are told.
     func toForeground(_ model: ReaderTranslationModel) {
         activity.send(.becameActive)
+        composition.systemLanguages.setActive(true)
         model.foregrounded()
     }
 
@@ -503,6 +422,24 @@ final class TranslationRig {
         let model = model(uri, clock: clock, settings: settings)
         await model.bookLoaded(book, at: .START)
         return model
+    }
+
+    /// iOS's sheet `model` asked for closes (the view sets the request back) and the system has answered
+    /// what it says then. Only the sheet: whether the languages are here is `system`'s.
+    func closeSheet(_ model: ReaderTranslationModel) async {
+        guard let pair = model.systemDownloadRequest?.pair else {
+            Issue.record("no sheet asked for")
+            return
+        }
+        let answers = composition.systemLanguages.updates()
+        model.systemDownloadRequest = nil
+        for await update in answers where update.answer?.pair == pair { break }
+    }
+
+    /// The time to the next question about System's languages passes (once the schedule sleeps).
+    func systemTime(passes duration: Duration = .seconds(5)) async {
+        await eventually { systemClock.sleeperCount == 1 }
+        systemClock.advance(by: duration)
     }
 
     /// How many pieces of background work began for `name` ("Offline HQ en→de").
@@ -531,6 +468,9 @@ func withTranslationRig(
             database = rig.database
             defer { rig.closeAll() }
             try await body(rig)
+            rig.closeAll()
+            await eventually { rig.composition.systemLanguages.openSheets == 0 }
+            #expect(rig.composition.systemLanguages.openSheets == 0, "a sheet counted as open for ever: nothing would be asked again")
         }
         // The closed models' engines, downloads and the database let go before the folder goes
         // (SQLite complains about a file deleted under an open connection).
@@ -669,40 +609,29 @@ final class RecordingTransport: HTTPTransport {
 }
 
 /// Apple's translation played by the debug backend over a private downloads object (English,
-/// German and Russian; a pair of them "supported" until `downloads` has both its languages); logs
-/// "languages" to `log` on every list read and counts every status asked. `unsupported`: every
-/// status answers `.unsupported` while the languages stay listed (a device that lists a pair it
-/// cannot translate).
+/// German and Russian; a pair of them missing until `downloads` has both its languages); logs
+/// "languages" to `log` on every list read and counts every status asked. `answer`: every status
+/// answers that while the languages stay listed (a device that lists a pair it cannot translate, a
+/// system past the backend's own limit).
 final class FakeSystemBackend: SystemTranslationBackend {
     let log: EventLog
     let downloads = DebugSystemDownloads()
-    private let state = Mutex((unsupported: false, silent: false, statuses: [String]()))
-    private let held = Mutex<AsyncGate?>(nil)
-    private let answered = Mutex(0)
+    private let state = Mutex((answer: PairReadiness?.none, pairs: [LanguagePair: PairReadiness](), statuses: [String]()))
 
     init(log: EventLog = EventLog()) {
         self.log = log
     }
 
-    /// When set, every `status` waits here after it was counted.
-    var statusHold: AsyncGate? {
-        get { held.withLock { $0 } }
-        set { held.withLock { $0 = newValue } }
+    var answer: PairReadiness? {
+        get { state.withLock { $0.answer } }
+        set { state.withLock { $0.answer = newValue } }
     }
 
-    var unsupported: Bool {
-        get { state.withLock { $0.unsupported } }
-        set { state.withLock { $0.unsupported = newValue } }
+    /// The answers for single pairs, before `answer`.
+    var pairAnswers: [LanguagePair: PairReadiness] {
+        get { state.withLock { $0.pairs } }
+        set { state.withLock { $0.pairs = newValue } }
     }
-
-    /// Every `status` ends without an answer, as past the backend's own limit.
-    var silent: Bool {
-        get { state.withLock { $0.silent } }
-        set { state.withLock { $0.silent = newValue } }
-    }
-
-    /// How many `status` calls have returned their answer (any pair).
-    var statusAnswers: Int { answered.withLock { $0 } }
 
     /// How many times `status` was asked for `source` → `target`.
     func statusCalls(_ source: Language, _ target: Language) -> Int {
@@ -715,20 +644,17 @@ final class FakeSystemBackend: SystemTranslationBackend {
         return DebugSystemBackend.languages
     }
 
-    func status(_ source: Language, _ target: Language) async -> SystemPairStatus {
-        let (unsupported, silent) = state.withLock { state in
+    func status(_ source: Language, _ target: Language) async -> PairReadiness {
+        let answer = state.withLock { state in
             state.statuses.append("\(source.code)>\(target.code)")
-            return (state.unsupported, state.silent)
+            return state.pairs[LanguagePair(source, target)] ?? state.answer
         }
-        if let hold = statusHold { await hold.wait() }
-        defer { answered.withLock { $0 += 1 } }
-        if silent { return .noAnswer }
-        if unsupported { return .unsupported }
+        if let answer { return answer }
         return await DebugSystemBackend(downloads: downloads).status(source, target)
     }
 
     func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {
-        if unsupported { throw SystemTranslationUnavailableError() }
+        if answer == .unsupported { throw SystemTranslationUnavailableError() }
         return try await DebugSystemBackend(downloads: downloads).translate(text, source, target)
     }
 }

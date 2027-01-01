@@ -237,7 +237,7 @@ struct AppContainerTests {
             _ = container.catalogViewModel
             _ = container.librarySummary
             _ = container.almanacViewModel
-            #expect(activity.observerCount == 4)
+            #expect(activity.observerCount == 5)
             await container.startupSweep.value
             released = container
         }
@@ -570,6 +570,117 @@ struct AppContainerTests {
         }
     }
 
+    private static let enDeWaiting = TranslationBanner.needsDownload(
+        message: TranslationBannerRule.waitingText(LanguagePair(.english, .german)), waiting: true)
+
+    /// The reader's wait for System's languages used to end with the reader: the book opened again said
+    /// "tap Download" and never started by itself.
+    @Test("iOS's sheet closed while it downloads, a look at another tab, then the book again or another of the same languages: it waits at once, and is translated without a tap when the languages are here",
+          .timeLimit(.minutes(1)), arguments: ["en-novel.epub", "short-novel.epub"])
+    func systemWaitOutlivesTheReader(reopened: String) async throws {
+        let system = FakeSystemBackend()
+        let clock = TestClock()
+        try await withContainer(
+            plant: { _ in () }, translators: Self.fakeTranslators(system: system), appActivity: FakeAppActivity(),
+            systemClock: clock
+        ) { container, _ in
+            container.preferences.setTargetLanguage(.german)
+            await container.translation.settings.select(.system)
+            let first = try await imported("en-novel.epub", container)
+            let second = try await imported(reopened, container)
+            let (old, _) = await reader(container, first, in: .library)
+            let translation = try #require(old.translation)
+            await eventually { if case .needsDownload = translation.banner { true } else { false } }
+            translation.downloadSystemLanguages()
+            try #require(translation.systemDownloadRequest != nil)
+            translation.systemDownloadRequest = nil // iOS's sheet closed: its download goes on
+            await eventually { translation.banner == Self.enDeWaiting }
+
+            container.selectedTab.select(.words)
+            container.selectedTab.select(.library)
+            let (new, _) = await reader(container, second, in: .library)
+            let reading = try #require(new.translation)
+            var written: [TranslationBanner] = []
+            reading.onBannerChange = { written.append($1) }
+            await eventually { if case .needsDownload = reading.banner { true } else { false } }
+            #expect(reading.banner == Self.enDeWaiting)
+            #expect(!written.contains { if case .needsDownload(_, waiting: false) = $0 { true } else { false } }, "the plain card first: \(written)")
+
+            system.downloads.markInstalled(source: .english, target: .german)
+            await eventually { clock.sleeperCount == 1 }
+            clock.advance(by: .seconds(5))
+            await eventually { self.reading(reading) }
+            #expect(reading.systemDownloadRequest == nil)
+        }
+    }
+
+    @Test("Control Centre over a waiting reader, or the app away: System's languages are not asked about; at the return at once, and the card does not blink",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func systemWaitFollowsTheActivity(away: Bool) async throws {
+        let system = FakeSystemBackend()
+        let activity = FakeAppActivity()
+        let clock = TestClock()
+        try await withContainer(
+            plant: { _ in () }, translators: Self.fakeTranslators(system: system), appActivity: activity, systemClock: clock
+        ) { container, _ in
+            container.preferences.setTargetLanguage(.german)
+            await container.translation.settings.select(.system)
+            let book = try await imported("en-novel.epub", container)
+            let (viewModel, _) = await reader(container, book, in: .library)
+            let translation = try #require(viewModel.translation)
+            await eventually { if case .needsDownload = translation.banner { true } else { false } }
+            translation.downloadSystemLanguages()
+            translation.systemDownloadRequest = nil
+            await eventually { translation.banner == Self.enDeWaiting }
+            await eventually { clock.sleeperCount == 1 }
+            var written: [TranslationBanner] = []
+            translation.onBannerChange = { written.append($1) }
+
+            activity.send(.resignedActive)
+            if away { activity.send(.enteredBackground) }
+            await eventually { clock.sleeperCount == 0 }
+            let asked = system.statusCalls(.english, .german)
+            clock.advance(by: .seconds(60))
+            #expect(system.statusCalls(.english, .german) == asked, "asked while not active")
+
+            activity.send(.becameActive)
+            await eventually { system.statusCalls(.english, .german) > asked }
+            await eventually { clock.sleeperCount == 1 }
+            system.downloads.markInstalled(source: .english, target: .german)
+            clock.advance(by: .seconds(5))
+            await eventually { reading(translation) }
+            #expect(!written.drop { $0 == Self.enDeWaiting }.contains(Self.enDeWaiting), "the card blinked: \(written)")
+        }
+    }
+
+    @Test("an app that starts not active: a silent System is asked again only from the first became-active, at once")
+    func startsInactive() async throws {
+        let system = FakeSystemBackend()
+        system.answer = .noAnswer
+        let activity = FakeAppActivity(phase: .inactive)
+        let clock = TestClock()
+        try await withContainer(
+            plant: { _ in () }, translators: Self.fakeTranslators(system: system), appActivity: activity, systemClock: clock
+        ) { container, _ in
+            container.preferences.setTargetLanguage(.german)
+            await container.translation.settings.select(.system)
+            let (viewModel, _) = await reader(container, try await imported("en-novel.epub", container), in: .library)
+            let translation = try #require(viewModel.translation)
+            await eventually { if case .failed = translation.banner { true } else { false } }
+            #expect(clock.sleeperCount == 0)
+            let asked = system.statusCalls(.english, .german)
+            activity.send(.becameActive)
+            await eventually { system.statusCalls(.english, .german) == asked + 1 }
+            // A schedule that ran while not active would have stood on the clock, which nobody moves.
+            await eventually { clock.sleeperCount == 1 }
+        }
+    }
+
+    /// The reader shows System's translation.
+    private func reading(_ model: ReaderTranslationModel) -> Bool {
+        model.snapshot.translations.values.contains { $0.contains { $0.hasPrefix("[SYSTEM] ") } }
+    }
+
     @Test("a book deleted with its reading data right after its Catalog reader was left stays forgotten: imported again it is new", .timeLimit(.minutes(1)))
     func deletedRightAfterTheSwitch() async throws {
         try await withContainer(plant: { _ in () }) { container, _ in
@@ -888,7 +999,7 @@ struct AppContainerTests {
         background: any BackgroundWork = ApplicationBackgroundWork(),
         speech: any SpeechSynthesizer = FakeSpeechSynthesizer(),
         makeSpeech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil, sessionHeadStart: Duration = .zero,
-        appActivity: (any AppActivity)? = nil,
+        appActivity: (any AppActivity)? = nil, systemClock: TestClock = TestClock(),
         _ body: (AppContainer, P) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory
@@ -904,14 +1015,15 @@ struct AppContainerTests {
             paths: paths, inbox: root.appendingPathComponent("Documents/Inbox", isDirectory: true),
             stores: { suites.store($0) }, translators: translators, now: now, fetcher: fetcher,
             catalogTransport: catalogTransport, openInBrowser: { await browser.open($0) }, background: background, speech: makeSpeech ?? { _ in speech }, sessionHeadStart: sessionHeadStart,
-            appActivity: appActivity)
+            appActivity: appActivity, systemClock: systemClock)
         try await body(container, planted)
     }
 
     /// Fakes for the network, the Keychain and Apple's translation: no test touches the real ones.
     private static func fakeTranslators(
-        transport: RecordingTransport = RecordingTransport(), keyItems: FakeKeychainItems = FakeKeychainItems()
+        transport: RecordingTransport = RecordingTransport(), keyItems: FakeKeychainItems = FakeKeychainItems(),
+        system: FakeSystemBackend = FakeSystemBackend()
     ) -> TranslatorBackends {
-        TranslatorBackends(transport: transport, keyItems: keyItems, systemBackend: FakeSystemBackend())
+        TranslatorBackends(transport: transport, keyItems: keyItems, systemBackend: system)
     }
 }

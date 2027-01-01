@@ -181,7 +181,7 @@ import Foundation
                 case .partial(_, let text, _):
                     ended = true
                     self.apply(mine, selection, .ready(text: text, notice: notice))
-                case .error(_, _, let short):
+                case .error(_, _, let short, _):
                     if !ended { self.apply(mine, selection, .failed(short)) }
                     ended = true
                 case let .needsDownload(source, target, provider):

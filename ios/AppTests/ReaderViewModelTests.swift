@@ -269,21 +269,6 @@ struct ReaderViewModelTests {
         #expect(h.parser.calls == 0)
     }
 
-    @Test("a parse error shows its message and a retry that succeeds shows the book")
-    func parseErrorThenRetry() async throws {
-        let files = try ReaderTestFiles()
-        defer { files.close() }
-        let h = try ReaderHarness(files: files, results: [.failure(FakeFailure("Book is too large to open safely.")), .success(plainBook())])
-
-        await h.viewModel.load()
-        #expect(h.failure == "Book is too large to open safely.")
-
-        await h.viewModel.load()
-        #expect(h.content != nil)
-        #expect(h.failure == nil)
-        #expect(h.parser.calls == 2)
-    }
-
     @Test("load twice parses once")
     func loadTwiceParsesOnce() async throws {
         let files = try ReaderTestFiles()
@@ -297,7 +282,7 @@ struct ReaderViewModelTests {
         #expect(h.content != nil)
     }
 
-    @Test("a cancelled parse changes nothing, and a later open loads the book")
+    @Test("a cancelled parse changes nothing and ends the reader")
     func cancelledParse() async throws {
         let files = try ReaderTestFiles()
         defer { files.close() }
@@ -320,10 +305,9 @@ struct ReaderViewModelTests {
         #expect(h.viewModel.pendingJump == nil)
         #expect(!h.viewModel.startsAtTop)
 
+        #expect(h.viewModel.hasEnded)
         await h.viewModel.load()
-        #expect(h.content != nil)
-        #expect(h.parser.calls == 2)
-        #expect(h.viewModel.pendingJump == ReaderJump(position: saved))
+        #expect(h.parser.calls == 1, "an ended reader loaded again")
     }
 
     // ── Leaving ─────────────────────────────────────────────────────────────

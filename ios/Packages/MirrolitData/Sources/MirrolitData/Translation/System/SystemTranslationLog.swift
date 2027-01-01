@@ -21,8 +21,9 @@ public enum SystemTranslationLog {
         note(sheetLine(source, target, error: error))
     }
 
-    /// The system's answer about a pair, and why it was asked ("after the sheet", "while waiting").
-    public static func status(_ status: SystemPairStatus, _ source: Language, _ target: Language, asked: String) {
+    /// The system's answer about a pair, and why it was asked: "after the download sheet" (always), "while
+    /// waiting" (a new answer only). Written by `SystemLanguages`.
+    static func status(_ status: PairReadiness, _ source: Language, _ target: Language, asked: String) {
         note(statusLine(status, source, target, asked: asked))
     }
 
@@ -31,7 +32,7 @@ public enum SystemTranslationLog {
     /// `locales`: the pair as the framework was given it. `after`: since the paragraph was asked,
     /// the wait for the paragraphs before it included.
     static func failureLine(
-        _ error: any Error, _ source: Language, _ target: Language, locales: String, status: SystemPairStatus, after: Duration
+        _ error: any Error, _ source: Language, _ target: Language, locales: String, status: PairReadiness, after: Duration
     ) -> String {
         let seconds = String(format: "%.2f", after / .seconds(1))
         return "translate failed pair=\(pair(source, target)) locales=\(locales) status=\(status) after=\(seconds)s \(describe(error))"
@@ -41,7 +42,7 @@ public enum SystemTranslationLog {
         "download sheet ended pair=\(pair(source, target))" + (error.map { " \(describe($0))" } ?? "")
     }
 
-    static func statusLine(_ status: SystemPairStatus, _ source: Language, _ target: Language, asked: String) -> String {
+    static func statusLine(_ status: PairReadiness, _ source: Language, _ target: Language, asked: String) -> String {
         "status=\(status) pair=\(pair(source, target)) asked \(asked)"
     }
 

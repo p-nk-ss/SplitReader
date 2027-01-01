@@ -36,14 +36,13 @@ struct ReaderViewModelLifecycleTests {
     /// With `sessions`, its tracker writes there; the app's activity is `activity`.
     private static func reader(
         _ rig: TranslationRig, files: ReaderTestFiles, book: Book? = runBook, clock: ManualClock,
-        translationClock: any Clock<Duration> = ContinuousClock(),
         announcements: Announcements = Announcements(), voiceOver: @escaping @MainActor () -> Bool = { false },
         sessions: Sessions? = nil, activity: FakeAppActivity = FakeAppActivity(),
         speech: FakeSpeechSynthesizer? = nil
     ) async throws -> ReaderViewModel {
         let h = try ReaderHarness(
             files: files, results: [.success(book ?? runBook)], preferences: rig.preferences, live: rig.live,
-            makeTranslation: { rig.model($0, clock: translationClock, activity: $1) }, makeSpeech: speech.map { speech in { Self.speech(speech) } },
+            makeTranslation: { rig.model($0, activity: $1) }, makeSpeech: speech.map { speech in { Self.speech(speech) } },
             makeSessions: sessions.map { sessions in { sessions.make($0) } },
             activity: activity, clock: clock, voiceOverRunning: voiceOver,
             announce: { announcements.texts.append($0) })
@@ -71,7 +70,7 @@ struct ReaderViewModelLifecycleTests {
 
         viewModel.shown()
         clock.advance(2)
-        viewModel.shown()  // shown again (a tab switch under the reader): no new 3.5 s
+        viewModel.shown()  // a second call: no new 3.5 s
         clock.advance(1.49)
         #expect(viewModel.barsVisible)
         clock.advance(0.01)
@@ -201,8 +200,7 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
-    /// The bars' hold for System's needs-download card through the model's banner listener (the
-    /// card comes from the model's System check, not a `receive`d banner).
+    /// The bars' hold for System's needs-download card through the model's banner listener.
     @Test("System's needs-download card holds the shown bars through the banner listener; when it goes the full 3.5 s start again")
     func needsDownloadHoldsBars() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
@@ -224,46 +222,6 @@ struct ReaderViewModelLifecycleTests {
             #expect(viewModel.barsVisible, "the card's end hid the bars before the full delay")
             clock.advance(0.1)
             #expect(!viewModel.barsVisible)
-        }
-    }
-
-    @Test("while shown, losing the front (Control Centre) stops the wait for System's languages; coming back asks at once")
-    func systemWaitFollowsTheActivity() async throws {
-        try await withTranslationRig(preferences: Self.preferences()) { rig in
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let activity = FakeAppActivity()
-            let waits = TestClock()
-            await rig.composition.settings.select(.system)
-            let viewModel = try await Self.reader(
-                rig, files: files, clock: ManualClock(), translationClock: waits, activity: activity)
-            let translation = try #require(viewModel.translation)
-            viewModel.shown()
-            await eventually { if case .needsDownload = translation.banner { true } else { false } }
-            translation.downloadSystemLanguages()
-            await translation.systemDownloadFinished(.english, .german)
-            await eventually { waits.sleeperCount == 1 }
-            let asked = rig.system.statusCalls(.english, .german)
-
-            activity.send(.resignedActive)
-            await eventually { waits.sleeperCount == 0 }
-            #expect(rig.system.statusCalls(.english, .german) == asked)
-
-            activity.send(.becameActive)
-            await eventually { rig.system.statusCalls(.english, .german) == asked + 1 }
-            await eventually { waits.sleeperCount == 1 }
-            viewModel.hidden()
-            await eventually { waits.sleeperCount == 0 }
-            #expect(waits.sleeperCount == 0)
-
-            // Back on the tab while the app is not active: the card is there, the questions wait.
-            activity.send(.resignedActive)
-            viewModel.shown()
-            await eventually { if case .needsDownload(_, waiting: true) = translation.banner { true } else { false } }
-            #expect(waits.sleeperCount == 0, "asked while the app is not active")
-            activity.send(.becameActive)
-            await eventually { waits.sleeperCount == 1 }
-            #expect(waits.sleeperCount == 1)
         }
     }
 
@@ -848,7 +806,7 @@ struct ReaderViewModelLifecycleTests {
         #expect(viewModel.position == .START)
     }
 
-    @Test("rule 8: the session reads the view model's own place and language (\"und\" without a translation); shown again after hidden(), a new session starts")
+    @Test("rule 8: the session reads the view model's own place and language (\"und\" without a translation)")
     func sessionReadsTheViewModel() async throws {
         let files = try ReaderTestFiles()
         defer { files.close() }
@@ -857,7 +815,6 @@ struct ReaderViewModelLifecycleTests {
             files: files, results: [.success(plainBook())], makeSessions: { sessions.make($0) })
         await h.viewModel.load()
         let book = try #require(h.content?.book)
-        let tracker = try #require(h.viewModel.sessions)
         let place = ReadingPosition(chapter: 1, paragraph: 2, offset: 0)
         let advanced = book.paragraphsAdvanced(from: .START, to: place)
         try #require(advanced > 0)
@@ -869,11 +826,6 @@ struct ReaderViewModelLifecycleTests {
         #expect(sessions.repository.recorded.map(\.sourceLang) == ["und"])
         #expect(sessions.repository.recorded.map(\.bookTitle) == [book.title])
         #expect(sessions.repository.recorded.map(\.paragraphsRead) == [advanced])
-
-        // A tab switch under the reader: shown again on the same view model.
-        sessions.at(50)
-        h.viewModel.shown()
-        #expect(tracker.startedAt == Self.t0 + 50_000, "shown again started no session")
     }
 
     // MARK: - Rules 10 and 11: close, whileShown
@@ -955,6 +907,36 @@ struct ReaderViewModelLifecycleTests {
         #expect(h.failure == "Broken book")
     }
 
+    // MARK: - What a task of the screen keeps
+
+    @Test("a beginning task keeps the reader of its own book that is shown or failed; a load still running (its task was cancelled), an ended reader and another book's are replaced")
+    func whatATaskKeeps() async throws {
+        let files = try ReaderTestFiles()
+        defer { files.close() }
+        let shown = try ReaderHarness(files: files, results: [.success(plainBook())]).viewModel
+        await shown.load()
+        #expect(shown.serves(ReaderHarness.uri))
+        #expect(!shown.serves("another-book"))
+        shown.close()
+        #expect(!shown.serves(ReaderHarness.uri), "an ended reader is kept")
+
+        let failed = try ReaderHarness(files: files, results: [.failure(FakeFailure("Broken book"))]).viewModel
+        await failed.load()
+        #expect(failed.serves(ReaderHarness.uri))
+
+        let gate = Gate()
+        let loading = try ReaderHarness(files: files, results: [.success(plainBook())], parseGate: gate).viewModel
+        let load = Task { await loading.load() }
+        await eventually { gate.reached }
+        load.cancel()
+        // The parse has not noticed the cancel yet: nothing has ended the reader.
+        try #require(!loading.hasEnded)
+        #expect(!loading.serves(ReaderHarness.uri), "a reader whose load was cancelled is kept: it ends under the spinner")
+        gate.open()
+        await load.value
+        #expect(loading.hasEnded)
+    }
+
     // MARK: - The reader's tab is left
 
     @Test("leave() stores the place on top, ends the session, closes the translation and stops the speech within the call; nothing that comes later — SwiftUI's disappearances, the list's reports, a show — writes or runs anything")
@@ -1010,7 +992,7 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
-    @Test("leave() of a reader already closed (Back, the model still alive) leaves the app's one speech alone: another reader's Listen may run; shown again and left, it stops its own")
+    @Test("leave() of a reader already closed (Back, the model still alive) leaves the app's one speech alone: another reader's Listen may run; one hidden and not closed yet stops its own")
     func leaveAfterClose() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let files = try ReaderTestFiles()
@@ -1030,12 +1012,10 @@ struct ReaderViewModelLifecycleTests {
             #expect(synthesizer.calls == [.stop], "a closed reader's leave stopped the speech")
             #expect(closed.translation?.isClosed == true)
 
-            let returned = try await shownReader()
-            returned.hidden()
-            returned.close()
-            returned.shown()
-            returned.leave()
-            #expect(synthesizer.calls == [.stop, .stop, .stop], "a reader shown again keeps speaking after it left")
+            let hidden = try await shownReader()
+            hidden.hidden()
+            hidden.leave()
+            #expect(synthesizer.calls == [.stop, .stop], "a hidden reader keeps speaking after it left")
         }
     }
 
@@ -1150,236 +1130,80 @@ struct ReaderViewModelLifecycleTests {
         #expect(activity.observerCount == 0)
     }
 
-    // MARK: - A return after a tab switch (F1)
-
-    /// "p<i> run fast now" × 60: DeepL answers "[DEEPL] p<i> run fast now".
-    private static let longBook = Book(
-        title: "T", author: "A",
-        chapters: [Chapter(index: 0, title: "C0", paragraphs: (0..<60).map { "p\($0) run fast now" })], filePath: "book")
+    // MARK: - Shown once
 
     private static func at(_ paragraph: Int) -> ReadingPosition {
         ReadingPosition(chapter: 0, paragraph: paragraph, offset: 0)
     }
 
-    @Test("shown again after a tab switch (close, hidden, shown): the same translation opens again for the same book, the same languages and translator, cached paragraphs not asked again, new ones translated; a new session; the bars as at a first show; Listen speaks; Back then closes it")
-    func returnReopensTheTranslation() async throws {
+    enum End: CaseIterable { case hidden, close, leave }
+
+    @Test("a reader that has ended — hidden, closed or left — is over: shown or loaded again it starts no session, tells no activity and opens no translation", arguments: End.allCases)
+    func endedReaderIsOver(_ end: End) async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
-            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
             let files = try ReaderTestFiles()
             defer { files.close() }
-            let clock = ManualClock()
             let sessions = Sessions()
-            let synthesizer = FakeSpeechSynthesizer()
-            var made: [ReaderTranslationModel] = []
+            let activity = FakeAppActivity()
             let h = try ReaderHarness(
-                files: files, results: [.success(Self.longBook)], preferences: rig.preferences, live: rig.live,
-                makeTranslation: { uri, activity in
-                    let model = rig.model(uri, activity: activity)
-                    made.append(model)
-                    return model
-                },
-                makeSpeech: { Self.speech(synthesizer) }, makeSessions: { sessions.make($0) }, clock: clock)
+                files: files, results: [.success(Self.runBook)], preferences: rig.preferences, live: rig.live,
+                makeTranslation: { rig.model($0, activity: $1) }, makeSessions: { sessions.make($0) }, activity: activity)
             let viewModel = h.viewModel
             await viewModel.load()
-            let first = try #require(viewModel.translation)
-            let tracker = try #require(viewModel.sessions)
-            var left = 0
-            viewModel.onLeft = { left += 1 }
             viewModel.shown()
-            viewModel.visibleRange(Self.at(0), Self.at(2))
-            await eventually { first.snapshot.text(0, 2) != "" }
-            let before = (source: first.source, target: first.target, provider: first.provider, banner: first.banner)
-            try #require(before.provider == .deepl && first.snapshot.text(0, 40) == "", "precondition")
-            clock.advance(3.5)
-            try #require(!viewModel.barsVisible, "precondition: the bars hid before the switch")
-            sessions.at(20)
-
-            // The tab switch: ReaderScreen's onDisappear, then ReaderReady's.
-            viewModel.close()
-            viewModel.hidden()
-            try #require(first.isClosed && left == 1)
-            await eventually { sessions.repository.recorded.count == 1 }
-            // The language is read at the session's end, from a translation close() has already closed.
-            #expect(sessions.repository.recorded.map(\.sourceLang) == ["en"])
-            clock.advance(2)  // time away
-
-            sessions.at(100)
-            viewModel.shown()
-            #expect(viewModel.barsVisible, "the bars did not show on return")
-            #expect(!viewModel.hasLeft)
-            #expect(tracker.startedAt == Self.t0 + 100_000, "no new session on return")
-            // The list scrolls before the translation has opened again: it starts from that range.
-            viewModel.visibleRange(Self.at(40), Self.at(42))
-            await first.untilOpened()
-            let again = try #require(viewModel.translation)
-            #expect(again === first, "the reader's translation was replaced")
-            #expect(made.count == 1)
-            #expect(again.opens == 2, "the translation did not open again")
-            #expect(!again.isClosed)
-            #expect(again.source == before.source && again.target == before.target)
-            #expect(again.provider == before.provider)
-            await eventually { again.snapshot.text(0, 41) == "[DEEPL] p41 run fast now" }
-            #expect(again.snapshot.text(0, 41) == "[DEEPL] p41 run fast now", "the range shown on return was not translated")
-            // Back where it was: what was translated before the switch comes from the cache.
-            viewModel.visibleRange(Self.at(0), Self.at(2))
-            await eventually { again.snapshot.text(0, 2) == "[DEEPL] p2 run fast now" }
-            #expect(again.snapshot.text(0, 2) == "[DEEPL] p2 run fast now")
-            #expect(again.banner == before.banner)
-            let asked = rig.transport.deeplRequests.map(\.text)
-            #expect(Set(asked).count == asked.count, "a paragraph was asked twice (not from the cache): \(asked)")
-
-            clock.advance(3.4)
-            #expect(viewModel.barsVisible, "the bars hid before the full delay after the return")
-            clock.advance(0.1)
-            #expect(!viewModel.barsVisible)
-
-            again.selectWord(chapter: 0, paragraph: 2, utf16Offset: 4)
-            try #require(again.selection != nil && viewModel.bubble != nil, "precondition: a selection on return")
-            viewModel.listen()
-            #expect(synthesizer.calls.last == .speak(text: "run", code: "en"))
-
-            // Back: a real leave closes it again, and reopens nothing.
-            viewModel.close()
-            viewModel.hidden()
-            #expect(again.isClosed)
-            #expect(again.opens == 2)
-            #expect(left == 2)
-        }
-    }
-
-    @Test("closed while it reopens, the translation stays closed and nothing runs on; a reader never shown again reopens nothing")
-    func closedWhileReopening() async throws {
-        try await withTranslationRig(preferences: Self.preferences()) { rig in
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let activity = FakeAppActivity()
-            let viewModel = try await Self.reader(rig, files: files, clock: ManualClock(), activity: activity)
             let translation = try #require(viewModel.translation)
-            viewModel.shown()
-            viewModel.close()
-            viewModel.hidden()
-            viewModel.shown()  // back, and away again before it has opened
-            try #require(translation.opens == 2 && !translation.isClosed, "precondition: a reopen started")
-            viewModel.close()
-            viewModel.hidden()
-            #expect(translation.isClosed, "the reopening translation was not closed")
-            await translation.untilOpened()
-            #expect(translation.isClosed, "a translation closed while it reopened opened anyway")
-
-            // Never shown again: the app's activity reopens nothing.
-            activity.send(.resignedActive, .enteredBackground, .becameActive)
-            #expect(translation.opens == 2)
-            #expect(translation.isClosed)
-        }
-    }
-
-    @Test("a view model released while its translation reopens closes that translation at once")
-    func releasedWhileReopening() async throws {
-        let detector = HeldDetector()
-        try await withTranslationRig(detector: detector, preferences: Self.preferences()) { rig in
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let hold = AsyncGate()
-            defer { hold.open() }
-            weak var translation: ReaderTranslationModel?
-            do {
-                let h = try ReaderHarness(
-                    files: files, results: [.success(Self.runBook)], preferences: rig.preferences, live: rig.live,
-                    makeTranslation: { rig.model($0, activity: $1) })
-                let viewModel = h.viewModel
-                await viewModel.load()
-                translation = viewModel.translation
-                viewModel.shown()
+            #expect(!viewModel.hasEnded)
+            switch end {
+            case .hidden: viewModel.hidden()
+            case .close:
                 viewModel.close()
                 viewModel.hidden()
-                detector.hold = hold  // the reopen's detection waits
-                viewModel.shown()
-                await eventually { detector.arrived }
-                try #require(translation?.isClosed == false, "precondition: the translation is reopening")
+            case .leave: viewModel.leave()
             }
-            // The view model is gone; the reopen still waits at the detection (its task holds the model).
-            await eventually { translation?.isClosed != false }
-            #expect(translation?.isClosed != false, "the reopening translation outlived its view model")
-        }
-    }
+            #expect(viewModel.hasEnded)
+            let list = FakeReaderList(for: viewModel)
+            sessions.at(100)
 
-    @Test("a tab switch while the book loads (close, the load cancelled), then the return (load again, shown): the load opens the closed translation with the book, two columns from the first show, and shown() reopens nothing")
-    func closedWhileLoadingThenReturn() async throws {
-        try await withTranslationRig(preferences: Self.preferences()) { rig in
-            await rig.composition.settings.saveKey(.deepl, key: "k", secondary: nil)
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let gate = Gate()
-            var made: [ReaderTranslationModel] = []
-            let h = try ReaderHarness(
-                files: files, results: [.success(Self.longBook)], parseGate: gate, preferences: rig.preferences,
-                live: rig.live,
-                makeTranslation: { uri, activity in
-                    let model = rig.model(uri, activity: activity)
-                    made.append(model)
-                    return model
-                })
-            let viewModel = h.viewModel
-            let first = try #require(viewModel.translation)
-            let load = Task { await viewModel.load() }
-            await eventually { gate.reached }
-            viewModel.close()  // ReaderScreen.onDisappear, then SwiftUI cancels the `.task`
-            load.cancel()
-            gate.open()
-            await load.value
-            try #require(first.isClosed, "precondition: the switch closed the translation")
-
-            // The return: ReaderScreen's `.task(id:)` loads again, then ReaderReady appears.
+            viewModel.shown()
             await viewModel.load()
-            guard case .ready = viewModel.state else {
-                Issue.record("precondition: the book loaded on return: \(viewModel.state)")
-                return
-            }
-            // The book is ready: its translation is already open with it, so the list's first layout
-            // has both columns (no one column, then a re-lay at a reopen).
-            let again = try #require(viewModel.translation)
-            #expect(again === first)
-            #expect(!again.isClosed, "the load left the translation closed during the switch")
-            #expect(again.translatable && again.source == .english && again.target == .german)
-            #expect(again.snapshot.shown, "the book is ready with one column")
-            #expect(made.count == 1)
-            #expect(again.opens == 1, "the cancelled load opened it too")
+            activity.send(.resignedActive, .enteredBackground, .becameActive)
 
-            viewModel.shown()
-            #expect(again.opens == 1, "shown() reopened a translation that was open")
-            viewModel.visibleRange(Self.at(0), Self.at(2))
-            await eventually { again.snapshot.text(0, 1) == "[DEEPL] p1 run fast now" }
-            #expect(again.snapshot.text(0, 1) == "[DEEPL] p1 run fast now")
+            #expect(viewModel.sessions?.startedAt == nil, "a session runs in an ended reader")
+            #expect(list.flushes == 0, "an ended reader hears the activity")
+            #expect(translation.isClosed && translation.opens == 1, "the translation opened again")
+            #expect(h.parser.calls == 1)
         }
     }
 
-    @Test("a translation opened again by the load hears no app activity before the book is shown: loaded in the background, active again before shown(), it is not left cut by the background")
-    func reopenedByLoadHearsNoActivityBeforeShown() async throws {
+    /// Back runs `close` first (seen on both simulators, 2026-12-31), and the list may report its last
+    /// place after both.
+    @Test("closed before it is hidden: the place on top is still saved, the session ends with the book's language, onLeft runs, and again after the list's last report")
+    func closedThenHidden() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let files = try ReaderTestFiles()
             defer { files.close() }
-            let gate = Gate()
-            let activity = FakeAppActivity()
-            let h = try ReaderHarness(
-                files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
-                live: rig.live, makeTranslation: { rig.model($0, activity: $1) }, activity: activity)
-            let viewModel = h.viewModel
-            let first = try #require(viewModel.translation)
-            let load = Task { await viewModel.load() }
-            await eventually { gate.reached }
-            viewModel.close()  // a tab switch during the load
-            load.cancel()
-            gate.open()
-            await load.value
-
-            activity.send(.resignedActive, .enteredBackground)
-            await viewModel.load()  // the return's load ends while the app is in the background
-            let fresh = try #require(viewModel.translation)
-            try #require(fresh === first && !fresh.isClosed, "precondition: the load opened the closed translation")
-            activity.send(.becameActive)  // active again before the book is shown
+            let sessions = Sessions()
+            let viewModel = try await Self.reader(
+                rig, files: files, book: plainBook(), clock: ManualClock(), sessions: sessions)
+            var left: [ReadingPosition] = []
+            viewModel.onLeft = { left.append(rig.preferences.getReadingPosition(ReaderHarness.uri)) }
             viewModel.shown()
+            let list = FakeReaderList(for: viewModel)
+            list.place = Self.onTop
+            sessions.at(40)
 
-            #expect(!Self.heardBackground(fresh), "the shown reader's translation is still cut by a background it never saw end")
+            viewModel.close()
+            #expect(left.isEmpty)
+            viewModel.hidden()
+            #expect(left == [Self.onTop], "the place was not saved before onLeft")
+            await eventually { !sessions.repository.recorded.isEmpty }
+            #expect(sessions.spans == [[Self.t0, 40]])
+            #expect(sessions.repository.recorded.map(\.sourceLang) == ["en"])
+
+            let last = ReadingPosition(chapter: 2, paragraph: 1, offset: 0)
+            list.place = last
+            list.flushPosition()  // the list's own going
+            #expect(left == [Self.onTop, last], "the last report was lost, or the Library did not hear of it")
         }
     }
 
@@ -1412,36 +1236,8 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
-    @Test("a return's load that starts before the cancelled load has ended waits for it, then loads the book")
-    func returnLoadWaitsForTheCancelledOne() async throws {
-        try await withTranslationRig(preferences: Self.preferences()) { rig in
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let gate = Gate()
-            let h = try ReaderHarness(
-                files: files, results: [.success(Self.runBook)], parseGate: gate, preferences: rig.preferences,
-                live: rig.live, makeTranslation: { rig.model($0, activity: $1) })
-            let viewModel = h.viewModel
-            let first = Task { await viewModel.load() }
-            await eventually { gate.reached }
-            viewModel.close()  // a fast tab flip: the first load's task is cancelled …
-            first.cancel()
-            let second = Task { await viewModel.load() }  // … and the return's starts while it still parses
-            for _ in 0..<20 { await Task.yield() }
-            gate.open()
-            await first.value
-            await second.value
-
-            guard case .ready = viewModel.state else {
-                Issue.record("the book never loaded: \(viewModel.state)")
-                return
-            }
-            #expect(viewModel.translation?.isClosed == false)
-        }
-    }
-
-    @Test("a selection showing when the tab switches goes with the close, and the bars' pause with it; on return none is back")
-    func selectionAtTabSwitch() async throws {
+    @Test("a selection showing when the reader closes goes with it, and the bars' pause too")
+    func selectionAtClose() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let files = try ReaderTestFiles()
             defer { files.close() }
@@ -1459,18 +1255,11 @@ struct ReaderViewModelLifecycleTests {
             #expect(viewModel.bubble == nil, "the bubble outlived the closed translation")
             clock.advance(3.5)
             #expect(!viewModel.barsVisible, "the gone bubble still pauses the bars")
-
-            viewModel.shown()
-            await first.untilOpened()
-            try #require(first.opens == 2 && !first.isClosed, "precondition: reopened")
-            try #require(viewModel.barsVisible, "precondition: the bars show on return")
-            clock.advance(3.5)
-            #expect(!viewModel.barsVisible, "a bubble's pause came back with the return")
         }
     }
 
-    @Test("a persistent failure showing when the tab switches: its hold goes with the close; on return the bars are held again and VoiceOver says the failure once more, once the reopened translation meets it")
-    func persistentFailureAtTabSwitch() async throws {
+    @Test("a persistent failure showing when the reader closes: its hold goes with the close, and nothing is said again")
+    func persistentFailureAtClose() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             await rig.composition.settings.saveKey(.deepl, key: "bad", secondary: nil)
             let files = try ReaderTestFiles()
@@ -1494,48 +1283,19 @@ struct ReaderViewModelLifecycleTests {
             clock.advance(3.5)
             #expect(!viewModel.barsVisible, "the closed translation's failure still holds the bars")
             #expect(announcements.texts.filter { $0 == said }.count == 1, "the close said the failure again")
-
-            viewModel.shown()
-            await first.untilOpened()
-            try #require(first.opens == 2, "precondition: reopened")
-            await eventually { first.banner.isPersistent }
-            try #require(first.banner.isPersistent, "precondition: the reopened translation meets the failure")
-            clock.advance(60)
-            #expect(viewModel.barsVisible, "the reopened translation's failure does not hold the bars")
-            #expect(announcements.texts.filter { $0 == said }.count == 2,
-                    "the failure met again on return was not said once more: \(announcements.texts)")
         }
     }
 
     /// Spec D6 (2026-12-25-ios-app-activity): as the session tracker is told at `shown()` (rule 8),
-    /// so is the translation — for a book first shown while the app is in the background, and for one
-    /// whose closed translation the load opened again in the background.
-    @Test("a book shown while the app is in the background: its translation hears the background, then the return", arguments: [false, true])
-    func shownInBackgroundTellsTheTranslation(openedByLoad: Bool) async throws {
+    /// so is the translation.
+    @Test("a book first shown while the app is in the background: its translation hears the background, then the return")
+    func shownInBackgroundTellsTheTranslation() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let files = try ReaderTestFiles()
             defer { files.close() }
-            let gate = Gate()
-            let activity = FakeAppActivity(phase: openedByLoad ? .active : .background)
-            let h = try ReaderHarness(
-                files: files, results: [.success(Self.runBook)], parseGate: openedByLoad ? gate : nil,
-                preferences: rig.preferences, live: rig.live, makeTranslation: { rig.model($0, activity: $1) },
-                activity: activity)
-            let viewModel = h.viewModel
+            let activity = FakeAppActivity(phase: .background)
+            let viewModel = try await Self.reader(rig, files: files, clock: ManualClock(), activity: activity)
             let translation = try #require(viewModel.translation)
-            if openedByLoad {
-                let load = Task { await viewModel.load() }
-                await eventually { gate.reached }
-                viewModel.close()  // a tab switch during the load
-                load.cancel()
-                gate.open()
-                await load.value
-                activity.send(.resignedActive, .enteredBackground)
-            }
-            gate.open()
-            await viewModel.load()
-            try #require(!translation.isClosed, "precondition: the load opened the translation")
-            try #require(activity.phase == .background, "precondition: in the background")
             let retries = translation.engineRetries
 
             viewModel.shown()
@@ -1544,134 +1304,6 @@ struct ReaderViewModelLifecycleTests {
             activity.send(.becameActive)
             #expect(translation.engineRetries == retries + 1, "the return was not heard as a return from the background")
         }
-    }
-
-    @Test("R7 on a reopened translation: a return while the app is in the background, and a background while it reopens, reach it")
-    func reopenedTranslationHearsTheBackground() async throws {
-        try await withTranslationRig(preferences: Self.preferences()) { rig in
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let activity = FakeAppActivity()
-            let viewModel = try await Self.reader(rig, files: files, clock: ManualClock(), activity: activity)
-            viewModel.shown()
-            viewModel.close()
-            viewModel.hidden()
-            activity.send(.resignedActive, .enteredBackground)  // away: heard by no translation
-
-            let translation = try #require(viewModel.translation)
-            viewModel.shown()  // shown while the app is in the background
-            // Probed as soon as the reopen ends (`untilOpened`; awaiting it resumes in a later
-            // main-actor job, not in the open's turn): a translation arriving in between clears the
-            // background flag (R7), so a slow run could fail here falsely — never pass falsely. A
-            // poll would widen that window.
-            await translation.untilOpened()
-            try #require(translation.opens == 2, "precondition: reopened")
-            #expect(Self.heardBackground(translation), "a return in the background was not heard by the reopened translation")
-
-            activity.send(.becameActive)
-            viewModel.close()
-            viewModel.hidden()
-            viewModel.shown()
-            activity.send(.resignedActive, .enteredBackground)  // while it reopens
-            await translation.untilOpened()
-            try #require(translation.opens == 3, "precondition: reopened again")
-            #expect(Self.heardBackground(translation), "the background during the reopen did not reach the translation")
-        }
-    }
-    // MARK: - Right after a return (behaviour deltas 1 and 2)
-
-    @Test("right after shown() on a return: a word selected, a target chosen and a chapter picked reach the reopening translation; its engine starts at that chapter, in that language, and the word stays")
-    func actionsRightAfterReturn() async throws {
-        let detector = HeldDetector()
-        try await withTranslationRig(detector: detector, preferences: Self.preferences()) { rig in
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let viewModel = try await Self.reader(
-                rig, files: files, book: TranslationBooks.numbered(10, 10, 10), clock: ManualClock())
-            let translation = try #require(viewModel.translation)
-            viewModel.shown()
-            viewModel.visibleRange(Self.at(0), Self.at(4))
-            await eventually { translation.snapshot.text(0, 4) == "[en-de]c0p4" }
-            // Not before a rule: the first engine's look-ahead settles before `asked` is read; a text it
-            // asks late fails the "first text" check below, never passes it.
-            await settle()
-            viewModel.close()
-            viewModel.hidden()
-            let gate = AsyncGate()
-            defer { gate.open() }
-            detector.hold = gate  // the reopen waits at the book's detection
-            let asked = rig.bridge.texts.count
-
-            viewModel.shown()
-            translation.setTargetLanguage(.french)
-            translation.selectWord(chapter: 0, paragraph: 1, utf16Offset: 1)
-            viewModel.selectChapter(2)
-            #expect(translation.target == .french, "the target chosen right after the return was dropped")
-            #expect(translation.selection != nil && viewModel.bubble != nil, "the word selected right after the return was dropped")
-
-            gate.open()
-            await translation.untilOpened()
-            #expect(translation.selection != nil, "the reopen dropped the word selected meanwhile")
-            await eventually { translation.snapshot.text(2, 0) == "[en-fr]c2p0" }
-            // The engine's first text (the word's lookup is not the engine's).
-            let engineTexts = rig.bridge.texts.dropFirst(asked).filter { $0 != "c0p1" }
-            #expect(engineTexts.first == "c2p0", "the chapter picked right after the return was not translated first: \(engineTexts)")
-        }
-    }
-
-    @Test("right after shown() on a return: a paragraph's Download reaches the reopening translation and the paragraph is translated")
-    func downloadRightAfterReturn() async throws {
-        let detector = HeldDetector(book: "en")
-        let preferences = FakeReadingPreferences()
-        preferences.setTargetLanguage(.french)
-        let tail = " — long enough to be told apart from a short reply or a name, by some margin."
-        let book = Book(
-            title: "T", author: "A",
-            chapters: [Chapter(index: 0, title: "C", paragraphs: ["An English paragraph" + tail, "ger_ Ein Brief" + tail])],
-            filePath: "book")
-        try await withTranslationRig(detector: detector, preferences: preferences) { rig in
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let viewModel = try await Self.reader(rig, files: files, book: book, clock: ManualClock())
-            let translation = try #require(viewModel.translation)
-            viewModel.shown()
-            viewModel.visibleRange(Self.at(0), Self.at(1))
-            await eventually { translation.snapshot.note(0, 1) == .needsModel(.german, .bergamot) }
-            viewModel.close()
-            viewModel.hidden()
-            let gate = AsyncGate()
-            defer { gate.open() }
-            detector.hold = gate
-
-            viewModel.shown()
-            translation.download(.german)
-            await eventually { rig.log.all.contains { $0.hasPrefix("fetch model.deen") } }
-            #expect(rig.log.all.contains { $0.hasPrefix("fetch model.deen") }, "the Download tapped right after the return was dropped")
-
-            gate.open()
-            await translation.untilOpened()
-            await eventually { translation.snapshot.text(0, 1).hasPrefix("[en-fr][de-en]") }
-            #expect(translation.snapshot.text(0, 1).hasPrefix("[en-fr][de-en]"))
-        }
-    }
-
-    @Test("a load waiting for a running one returns without loading when its own task was cancelled meanwhile")
-    func cancelledWaiterReturns() async throws {
-        let files = try ReaderTestFiles()
-        defer { files.close() }
-        let gate = Gate()
-        let h = try ReaderHarness(files: files, results: [.success(Self.runBook)], parseGate: gate)
-        let first = Task { await h.viewModel.load() }
-        await eventually { gate.reached }
-        let second = Task { await h.viewModel.load() }
-        for _ in 0..<20 { await Task.yield() }
-        second.cancel()
-        first.cancel()
-        gate.open()
-        await first.value
-        await second.value
-
-        #expect(h.parser.calls == 1, "a cancelled waiter went on to load the book")
     }
 }
 #endif

@@ -154,7 +154,7 @@ struct DownloadParagraphLanguageTests {
             #expect(model.snapshot.downloads.isEmpty, "the app downloads nothing for System")
 
             rig.system.downloads.markInstalled(source: .german, target: .russian)  // iOS's sheet
-            await model.systemDownloadFinished(.german, .russian)
+            await rig.closeSheet(model)
 
             await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
             #expect(model.snapshot.text(0, 1) == "[SYSTEM] " + Self.german)
@@ -162,20 +162,43 @@ struct DownloadParagraphLanguageTests {
         }
     }
 
-    /// Ruling T7-a for a paragraph: its sheet could never succeed, so the button says it failed.
-    @Test("a System note's pair the device lists but cannot translate: after the sheet the button says the download failed")
+    /// Ruling T7-a for a paragraph: its sheet could never succeed, so nothing is offered any more.
+    @Test("a System note's pair the device lists but cannot translate: after the sheet the paragraph is shown as it is, without a button")
     func systemNotePairUnsupported() async throws {
         try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
             await rig.composition.settings.select(.system)
             rig.system.downloads.markInstalled(source: .english, target: .russian)
             let model = await open(rig, Self.german)
             await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
-            rig.system.unsupported = true
 
             model.download(.german)
-            await model.systemDownloadFinished(.german, .russian)
+            rig.system.pairAnswers = [LanguagePair(.german, .russian): .unsupported]
+            await rig.closeSheet(model)
 
-            #expect(model.snapshot.downloads[.german] == .failed)
+            await eventually { model.snapshot.note(0, 1) == .original("de") }
+            #expect(model.snapshot.downloads[.german] == nil, "a retry offered for a download that cannot succeed")
+            #expect(model.snapshot.text(0, 1) == Self.german)
+        }
+    }
+
+    @Test("a paragraph's own System pair without an answer: took too long, no button; the late answer flags the paragraph without a tap")
+    func systemParagraphSilent() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .russian)
+            rig.system.pairAnswers = [LanguagePair(.german, .russian): .noAnswer]
+            let model = await open(rig, Self.german)
+            await eventually { if case .failed = model.banner { true } else { false } }
+            #expect(model.banner == .failed(
+                message: "System translation took too long to answer. Retry, or tap Switch translator.",
+                short: "System translation took too long", persistent: false))
+            #expect(model.snapshot.note(0, 1) == nil && model.snapshot.text(0, 0).hasPrefix("[SYSTEM] "))
+
+            rig.system.pairAnswers = [:]
+            await rig.systemTime()
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+            #expect(model.snapshot.note(0, 1) == .needsModel(.german, .system))
+            await eventually { model.banner == .none }
             #expect(model.banner == .none)
         }
     }
@@ -189,56 +212,37 @@ struct DownloadParagraphLanguageTests {
             await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
 
             model.download(.german)
-            await model.systemDownloadFinished(.german, .russian)
-            #expect(model.snapshot.downloads[.german] == .waiting)
+            await rig.closeSheet(model)
+            await eventually { model.snapshot.downloads[.german] == .waiting }
             #expect(model.banner == .none)
 
             rig.system.downloads.markInstalled(source: .german, target: .russian)
-            model.resignedActive()
-            model.foregrounded()  // the return asks at once
+            await rig.systemTime()
             await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
             #expect(model.snapshot.note(0, 1) == .translatedFrom(.german))
             #expect(model.snapshot.downloads[.german] == nil)
         }
     }
 
-    @Test("the paragraph's button still says it waits after a tab switch, and the paragraph is translated once the language is here")
-    func systemParagraphWaitsOverATabSwitch() async throws {
+    /// Spec D8, D10: the button says what is waited for, and the wait is the pair's.
+    @Test("a paragraph waited for, another source language and back: no button in between, then it waits at once")
+    func sourceChangeKeepsTheParagraphsWait() async throws {
         try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
             await rig.composition.settings.select(.system)
             rig.system.downloads.markInstalled(source: .english, target: .russian)
             let model = await open(rig, Self.german)
             await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
             model.download(.german)
-            await model.systemDownloadFinished(.german, .russian)
-
-            model.close()
-            await model.bookLoaded(Self.book(Self.german), at: .START)
-            #expect(model.snapshot.downloads[.german] == .waiting)
-
-            model.resignedActive()
-            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
-            rig.system.downloads.markInstalled(source: .german, target: .russian)
-            model.foregrounded()
-            await eventually { model.snapshot.note(0, 1) == .translatedFrom(.german) }
-            #expect(model.snapshot.note(0, 1) == .translatedFrom(.german))
-            #expect(model.snapshot.downloads[.german] == nil)
-        }
-    }
-
-    @Test("another source language: the wait is over, so the paragraph's button no longer says it waits")
-    func sourceChangeEndsTheParagraphsWait() async throws {
-        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
-            await rig.composition.settings.select(.system)
-            rig.system.downloads.markInstalled(source: .english, target: .russian)
-            let model = await open(rig, Self.german)
-            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
-            model.download(.german)
-            await model.systemDownloadFinished(.german, .russian)
-            #expect(model.snapshot.downloads[.german] == .waiting)
+            await rig.closeSheet(model)
+            await eventually { model.snapshot.downloads[.german] == .waiting }
 
             model.setSourceLanguage(.french)
             #expect(model.snapshot.downloads.isEmpty)
+            var buttons: [LanguageDownload?] = []
+            model.didPublish = { if $0.note(0, 1) == .needsModel(.german, .system) { buttons.append($0.downloads[.german]) } }
+            model.setSourceLanguage(nil)
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+            #expect(!buttons.isEmpty && buttons.allSatisfy { $0 == .waiting }, "\(buttons)")
         }
     }
 
@@ -248,35 +252,32 @@ struct DownloadParagraphLanguageTests {
     final class RequestBox {
         var request: SystemDownloadRequest?
         var installed: [SystemDownloadRequest] = []
-        var finished: [SystemDownloadRequest] = []
     }
 
-    /// The debug form (`-debugTranslators`): no sheet, the pair "installed", then finished once.
-    @Test("the host finishes each request once and lets it go")
+    /// The debug form (`-debugTranslators`): no sheet, the pair "installed", then the request let go.
+    @Test("the host runs each request once and lets it go")
     func hostFinishesOnce() async throws {
         let box = RequestBox()
         let host = UIHostingController(rootView: Color.clear.modifier(SystemLanguageDownload(
             request: Binding(get: { box.request }, set: { box.request = $0 }),
-            debugInstall: { box.installed.append($0) }, onFinished: { box.finished.append($0) })))
+            debugInstall: { box.installed.append($0) })))
         try await HostedTree.host(host, key: true) { _ in
             let first = SystemDownloadRequest(source: .english, target: .german)
             let second = SystemDownloadRequest(source: .german, target: .russian)
 
             box.request = first
             await eventually { box.request == nil }
-            // No signal: a second finish would come from SwiftUI running the modifier's change handler
+            // No signal: a second run would come from SwiftUI running the modifier's change handler
             // again on a later update of the hosted view; nothing says no update is pending (seam: a
             // count of the requests the modifier has handled).
             await settle(.milliseconds(100))
             #expect(box.installed == [first])
-            #expect(box.finished == [first])
 
             box.request = second
             await eventually { box.request == nil }
             // No signal: as above (seam: the modifier's handled-request count).
             await settle(.milliseconds(100))
             #expect(box.installed == [first, second])
-            #expect(box.finished == [first, second])
         }
     }
 }

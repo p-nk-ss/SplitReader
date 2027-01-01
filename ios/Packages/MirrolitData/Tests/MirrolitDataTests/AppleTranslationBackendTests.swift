@@ -75,16 +75,21 @@ struct AppleTranslationBackendMappingTests {
     @Test("Apple's three statuses map one to one")
     func statuses() {
         #expect(AppleTranslationBackend.pairStatus(.installed) == .installed)
-        #expect(AppleTranslationBackend.pairStatus(.supported) == .supported)
+        #expect(AppleTranslationBackend.pairStatus(.supported) == .missing)
         #expect(AppleTranslationBackend.pairStatus(.unsupported) == .unsupported)
     }
 
     @available(iOS 26.0, macOS 26.0, *)
-    @Test("TranslationError.notInstalled becomes SystemLanguagesNotInstalledError for the pair asked")
+    @Test("Apple's notInstalled is a missing download only when the system says so; installed or silent, a Retry may cure it; unsupported stays unsupported")
     func notInstalled() {
-        let mapped = AppleTranslationBackend.mapped(
-            TranslationError.notInstalled, .english, .japanese, status: .installed, cancelled: false)
-        #expect(mapped as? SystemLanguagesNotInstalledError == SystemLanguagesNotInstalledError(source: .english, target: .japanese))
+        func mapped(_ status: PairReadiness) -> any Error {
+            AppleTranslationBackend.mapped(TranslationError.notInstalled, .english, .japanese, status: status, cancelled: false)
+        }
+        #expect(mapped(.missing) as? SystemLanguagesNotInstalledError == .init(source: .english, target: .japanese))
+        for status in [PairReadiness.installed, .noAnswer] {
+            #expect(mapped(status) as? SystemTranslationUnavailableError == .init(.failed(code: "notInstalled")), "\(status)")
+        }
+        #expect(mapped(.unsupported) as? SystemTranslationUnavailableError == .init(.pairUnsupported(.english, .japanese)))
     }
 
     @available(iOS 26.0, macOS 26.0, *)
@@ -145,7 +150,7 @@ struct AppleTranslationBackendMappingTests {
     @Test("any other error (transport-like, Cocoa, a raw domain error) keeps a short code, whatever the status says")
     func otherErrors() {
         for (error, code) in Self.otherCodes {
-            for status in [SystemPairStatus.installed, .noAnswer] {
+            for status in [PairReadiness.installed, .noAnswer] {
                 let mapped = AppleTranslationBackend.mapped(error, .english, .japanese, status: status, cancelled: false)
                 #expect(mapped as? SystemTranslationUnavailableError == .init(.failed(code: code)))
             }
@@ -156,7 +161,7 @@ struct AppleTranslationBackendMappingTests {
     func statusDecides() {
         let engine = NSError(domain: "TranslationErrorDomain", code: 16)
         for error in [engine, SystemTranslationUnavailableError(.timedOut)] as [any Error] {
-            #expect(AppleTranslationBackend.mapped(error, .english, .japanese, status: .supported, cancelled: false)
+            #expect(AppleTranslationBackend.mapped(error, .english, .japanese, status: .missing, cancelled: false)
                 as? SystemLanguagesNotInstalledError == .init(source: .english, target: .japanese))
         }
         #expect(AppleTranslationBackend.mapped(engine, .english, .japanese, status: .unsupported, cancelled: false)
@@ -173,7 +178,7 @@ struct AppleTranslationBackendMappingTests {
     @Test("any error of a cancelled task becomes CancellationError")
     func cancelledTask() {
         for error in [URLError(.timedOut), CancellationError()] as [any Error] {
-            #expect(AppleTranslationBackend.mapped(error, .english, .german, status: .supported, cancelled: true)
+            #expect(AppleTranslationBackend.mapped(error, .english, .german, status: .missing, cancelled: true)
                 is CancellationError)
         }
     }
@@ -223,8 +228,8 @@ struct AppleTranslationBackendMappingTests {
         #expect(SystemTranslationLog.sheetLine(.english, .ukrainian, error: nil) == "download sheet ended pair=en-uk")
         #expect(SystemTranslationLog.sheetLine(.english, .ukrainian, error: CocoaError(.userCancelled))
             == "download sheet ended pair=en-uk type=NSError error=NSCocoaErrorDomain#3072")
-        #expect(SystemTranslationLog.statusLine(.supported, .english, .ukrainian, asked: "after the sheet")
-            == "status=supported pair=en-uk asked after the sheet")
+        #expect(SystemTranslationLog.statusLine(.missing, .english, .ukrainian, asked: "after the sheet")
+            == "status=missing pair=en-uk asked after the sheet")
     }
 }
 

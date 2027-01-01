@@ -2,47 +2,40 @@ import Foundation
 import MirrolitCore
 import Synchronization
 
-/// What the system says about a language pair (Apple's `LanguageAvailability.Status`).
-public enum SystemPairStatus: Sendable {
-    /// Supported and downloaded: translates now.
-    case installed
-    /// Supported, but its languages are not downloaded (only iOS's own sheet downloads them).
-    case supported
-    case unsupported
-    /// The system did not answer in time.
-    case noAnswer
-}
-
 /// Apple's translation, behind a seam so the provider can be tested without it (the engine does not
 /// run in the simulator). The real one is `AppleTranslationBackend`.
 public protocol SystemTranslationBackend: Sendable {
     /// The app's languages the system translates at all (one cheap query).
     func supportedLanguages() async -> Set<Language>
-    /// Never shows UI and never downloads.
-    func status(_ source: Language, _ target: Language) async -> SystemPairStatus
+    /// What the system says about the pair now, `.noAnswer` when it does not say in time. Never shows UI
+    /// and never downloads.
+    func status(_ source: Language, _ target: Language) async -> PairReadiness
     /// Throws SystemLanguagesNotInstalledError or SystemTranslationUnavailableError.
     func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String
 }
 
 /// System (Apple), the second on-device engine (iOS only; "Differs from Android" 1–3): a choice only,
 /// never a default or a fallback. `supports` and `isConfigured` answer from the languages the last
-/// `refresh` read (nothing before the first); readiness is asked live. It never downloads — `prepare`
+/// `refresh` read (nothing before the first); readiness is asked of the app's one `SystemLanguages`. It never downloads — `prepare`
 /// finishes at once — and translates a paragraph whole.
 public final class SystemTranslationProvider: TranslationProviderApi {
     public let id: TranslationProvider = .system
     private let backend: any SystemTranslationBackend
+    private let systemLanguages: SystemLanguages
     /// How long `refresh` waits for the system's languages before keeping the snapshot it has.
     static let refreshDeadline: Duration = .seconds(10)
 
     private let languages = Mutex<Set<Language>>([])
     private let sleep: DeadlineSleep
 
-    public convenience init(backend: any SystemTranslationBackend) {
-        self.init(backend: backend, sleep: taskSleep)
+    /// `languages`: the app's one owner of the pairs' readiness, over the same `backend`.
+    public convenience init(backend: any SystemTranslationBackend, languages: SystemLanguages) {
+        self.init(backend: backend, languages: languages, sleep: taskSleep)
     }
 
-    init(backend: any SystemTranslationBackend, sleep: @escaping DeadlineSleep) {
+    init(backend: any SystemTranslationBackend, languages: SystemLanguages, sleep: @escaping DeadlineSleep) {
         self.backend = backend
+        systemLanguages = languages
         self.sleep = sleep
     }
 
@@ -69,8 +62,8 @@ public final class SystemTranslationProvider: TranslationProviderApi {
         AsyncThrowingStream { $0.finish() }
     }
 
-    public func isReady(_ source: Language, _ target: Language) async -> Bool {
-        await backend.status(source, target) == .installed
+    public func readiness(_ source: Language, _ target: Language) async -> PairReadiness {
+        await systemLanguages.readiness(LanguagePair(source, target))
     }
 
     public func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {

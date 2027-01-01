@@ -211,28 +211,6 @@ struct ReaderSelectionModelTests {
         }
     }
 
-    /// The list sends no drag end for a drag a book change cut short, and pushes the owner's selection
-    /// back on every update: the model drops it itself.
-    @Test("a new book drops the selection, a handle drag cut short included; the late release asks nothing")
-    func newBookDropsTheSelection() async throws {
-        try await withTranslationRig(preferences: Self.preferences()) { rig in
-            let model = await Self.deeplSelection(rig)
-            model.dragSelection(start: 0, end: 8)
-            #expect(model.selection?.translation == .pending, "precondition")
-
-            await model.bookLoaded(Self.alphaBook(3), at: .START)
-
-            #expect(model.selection == nil)
-            model.dragSelection(start: 0, end: 5)
-            model.selectionDragEnded()
-            // Decided in the calls: a release asks only for a selection it finds, and a request goes through `SelectionTranslator.launch`, and its callers set the selection's state in the same call.
-            #expect(model.selection == nil)
-            // Read before any task could have sent anything: this rests on the check above.
-            let asked = rig.transport.deeplRequests.map(\.text)
-            #expect(!asked.contains("run fast") && !asked.contains("alpha"), "the old book's drag was translated: \(asked)")
-        }
-    }
-
     /// The model once its engine has translated the whole (short) book and gone quiet: the notes are
     /// then the ones the test publishes.
     private static func quietDeeplModel(_ rig: TranslationRig) async -> ReaderTranslationModel {

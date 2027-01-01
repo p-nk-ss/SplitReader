@@ -15,7 +15,8 @@ extension URLError: TranslationNetworkFailure {}
 /// missing its API key emits an error and translates nothing; one that can't serve the pair or the
 /// device emits a single `fallbackNotice` and the segment is translated by Offline HQ. The engine
 /// that serves decides whether its model packs are prepared first (Offline HQ), whether its languages
-/// must be downloaded by iOS first (System: `.needsDownload`, nothing translated), which provider
+/// must be downloaded by iOS first (System: `.needsDownload`, nothing translated; a pair it does not
+/// translate, or one it gives no answer about, is an error at once), which provider
 /// translates, and how errors are worded. A damaged Offline HQ pack is downloaded again (`prepare`,
 /// its progress shown) and the paragraph asked once more — at most once per segment: a repair that
 /// did not cure the pack ends the segment (Retry starts a fresh one).
@@ -48,9 +49,9 @@ public struct TranslateTextUseCase: Sendable {
         repository.prepare(language, target, provider)
     }
 
-    /// Whether `p` can translate `s` → `t` now without downloading anything.
-    public func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool {
-        await repository.isReady(s, t, p)
+    /// Whether `p` can translate `s` → `t` now, without downloading anything.
+    public func readiness(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> PairReadiness {
+        await repository.readiness(s, t, p)
     }
 
     /// Translates the paragraphs in the given index range. When `endIndex < 0` the whole list is
@@ -121,17 +122,24 @@ public struct TranslateTextUseCase: Sendable {
 
         // System's languages are downloaded only by iOS's own sheet, at the reader's tap: until they
         // are here nothing is translated and nothing is prepared.
-        if served == .system, await !repository.isReady(sourceLanguage, targetLanguage, served) {
+        if served == .system {
+            let readiness = await repository.readiness(sourceLanguage, targetLanguage, served)
             if Task.isCancelled { return }
-            emit(.needsDownload(source: sourceLanguage, target: targetLanguage, provider: served))
-            return
+            switch readiness {
+            case .installed: break
+            case .missing: return emit(.needsDownload(source: sourceLanguage, target: targetLanguage, provider: served))
+            case .unsupported:
+                return emit(Self.friendlyError(
+                    SystemTranslationUnavailableError(.pairUnsupported(sourceLanguage, targetLanguage)), served))
+            case .noAnswer: return emit(Self.noAnswer(LanguagePair(sourceLanguage, targetLanguage)))
+            }
         }
 
         // An engine with model packs may have to fetch its pack first; the banner shows that wait,
         // and a failure here is the reader's to see (an unreported pack download looks like a hang).
         if served.usesModelPacks {
             do {
-                let fetching = await !repository.isReady(sourceLanguage, targetLanguage, served)
+                let fetching = await repository.readiness(sourceLanguage, targetLanguage, served) != .installed
                 if !preparesMissingPacks {
                     // A selection lookup: the pack is the reader's to download, never the lookup's;
                     // an installed one is used without `prepare`, which is the only door to a fetch.
@@ -181,6 +189,10 @@ public struct TranslateTextUseCase: Sendable {
                 if Task.isCancelled { return }
                 emit(.needsDownload(source: e.source, target: e.target, provider: served))
                 return
+            } catch let e as SystemGaveNoAnswer {
+                if Task.isCancelled { return }
+                emit(Self.noAnswer(e.pair))
+                return
             } catch let e as SystemTranslationUnavailableError where Self.endsSegment(e, sourceLanguage) {
                 if Task.isCancelled { return }
                 emit(Self.friendlyError(e, served))
@@ -202,6 +214,9 @@ public struct TranslateTextUseCase: Sendable {
     private static func endsSegment(_ error: SystemTranslationUnavailableError, _ bookSource: Language) -> Bool {
         switch error.reason {
         case .timedOut: true
+        // Apple's "not installed" while the system says the languages are here: the next paragraph fails
+        // the same way, each after a status question of its own.
+        case .failed(code: "notInstalled"): true
         case let .pairUnsupported(source, _): source == bookSource
         case .unavailable, .failed: false
         }
@@ -244,8 +259,14 @@ public struct TranslateTextUseCase: Sendable {
             if case .ready = repository.resolve(served, language, target) {} else {
                 return .partial(index: index, text: paragraph, note: .original(language.code))
             }
-            if !served.requiresNetwork, await !repository.isReady(language, target, served) {
-                return .partial(index: index, text: paragraph, note: .needsModel(language, served))
+            if !served.requiresNetwork {
+                switch await repository.readiness(language, target, served) {
+                case .installed: break
+                case .missing: return .partial(index: index, text: paragraph, note: .needsModel(language, served))
+                // Listed, but not a pair this device translates: shown as it is, like an unlisted one.
+                case .unsupported: return .partial(index: index, text: paragraph, note: .original(language.code))
+                case .noAnswer: throw SystemGaveNoAnswer(pair: LanguagePair(language, target))
+                }
             }
             do {
                 return .partial(
@@ -254,7 +275,7 @@ public struct TranslateTextUseCase: Sendable {
                     note: .translatedFrom(language)
                 )
             } catch let e as SystemTranslationUnavailableError where e.isPersistent {
-                // Listed, but not a pair this device translates: shown as it is, like an unlisted one.
+                // Found only by the translation itself: the same.
                 return .partial(index: index, text: paragraph, note: .original(language.code))
             }
         }
@@ -285,6 +306,17 @@ public struct TranslateTextUseCase: Sendable {
     /// A damaged pack found under `preparesMissingPacks == false`: the request ends asking for it.
     private struct PackDownloadRefused: Error {
         let source, target: Language
+    }
+
+    /// System gave no answer about a paragraph's own language: the segment ends with `noAnswer`.
+    private struct SystemGaveNoAnswer: Error {
+        let pair: LanguagePair
+    }
+
+    /// The system's silence about `pair`: the transient "took too long", with the pair to ask about again.
+    private static func noAnswer(_ pair: LanguagePair) -> TranslationState {
+        let error = SystemTranslationUnavailableError(.timedOut)
+        return .error(message: error.description, persistent: error.isPersistent, short: error.short, systemPair: pair)
     }
 
     /// The segment's repair did not cure the pack (or it was already used): `cause` is what the
@@ -389,7 +421,9 @@ public struct TranslateTextUseCase: Sendable {
         case is OfflineEngineUnavailableError:
             text = "Offline HQ isn't available on this device."
         case let e as SystemTranslationUnavailableError:
-            return .error(message: e.description, persistent: e.isPersistent, short: e.short)
+            var pair: LanguagePair?
+            if case let .pairUnsupported(source, target) = e.reason { pair = LanguagePair(source, target) }
+            return .error(message: e.description, persistent: e.isPersistent, short: e.short, systemPair: pair)
         case let e as TranslationHTTPError:
             if e.status == 429 {
                 // Quick Translate has no quota to exhaust: its 429 is the free endpoint asking for a

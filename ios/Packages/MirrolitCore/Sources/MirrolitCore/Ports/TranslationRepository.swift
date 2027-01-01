@@ -13,8 +13,8 @@ public protocol TranslationRepository: Sendable {
     func translate(_ text: String, _ s: Language, _ t: Language, _ p: TranslationProvider) async throws -> String
     /// Gets `p` ready for the pair (on-device: downloads its models), progress 0…1.
     func prepare(_ s: Language, _ t: Language, _ p: TranslationProvider) -> AsyncThrowingStream<Float, any Error>
-    /// `p` can translate the pair without downloading anything.
-    func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool
+    /// Whether `p` can translate the pair now, without downloading anything.
+    func readiness(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> PairReadiness
     /// The number of cached translations now, then after every change (an equal count is not
     /// delivered again). Never ends by itself: a failed read is reported and observed again after a
     /// pause; it ends only when the iteration stops.

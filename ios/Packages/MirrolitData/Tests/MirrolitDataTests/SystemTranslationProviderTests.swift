@@ -9,15 +9,19 @@ import Testing
 struct SystemTranslationProviderTests {
     private struct Boom: Error {}
 
+    private static func provider(_ backend: FakeSystemBackend, sleep: @escaping DeadlineSleep = taskSleep) -> SystemTranslationProvider {
+        SystemTranslationProvider(backend: backend, languages: SystemLanguages(backend: backend), sleep: sleep)
+    }
+
     @Test("its id is .system")
     func id() {
-        #expect(SystemTranslationProvider(backend: FakeSystemBackend()).id == .system)
+        #expect(Self.provider(FakeSystemBackend()).id == .system)
     }
 
     @Test("before the first refresh: not configured, supports nothing")
     func beforeRefresh() {
         let backend = FakeSystemBackend(languages: [.english, .german, .russian])
-        let provider = SystemTranslationProvider(backend: backend)
+        let provider = Self.provider(backend)
 
         #expect(!provider.isConfigured())
         #expect(!provider.supports(.english, .german))
@@ -26,7 +30,7 @@ struct SystemTranslationProviderTests {
     @Test("after a refresh it supports exactly the pairs of the reported set, never a language to itself")
     func supportsReportedPairs() async {
         let reported: Set<Language> = [.english, .german, .russian]
-        let provider = SystemTranslationProvider(backend: FakeSystemBackend(languages: reported))
+        let provider = Self.provider(FakeSystemBackend(languages: reported))
         await provider.refresh()
 
         #expect(provider.isConfigured())
@@ -40,7 +44,7 @@ struct SystemTranslationProviderTests {
 
     @Test("an empty or one-language set is not configured", arguments: [Set<Language>(), [.english]])
     func tooFewLanguages(_ languages: Set<Language>) async {
-        let provider = SystemTranslationProvider(backend: FakeSystemBackend(languages: languages))
+        let provider = Self.provider(FakeSystemBackend(languages: languages))
         await provider.refresh()
 
         #expect(!provider.isConfigured())
@@ -50,7 +54,7 @@ struct SystemTranslationProviderTests {
     @Test("a later refresh replaces the set")
     func refreshReplaces() async {
         let backend = FakeSystemBackend(languages: [.english, .german])
-        let provider = SystemTranslationProvider(backend: backend)
+        let provider = Self.provider(backend)
         await provider.refresh()
         backend.setLanguages([.french])
         await provider.refresh()
@@ -59,25 +63,21 @@ struct SystemTranslationProviderTests {
         #expect(!provider.supports(.english, .german))
     }
 
-    @Test("isReady follows the live status, not the snapshot")
-    func isReadyLive() async {
+    @Test("readiness is the system's own live answer, each of the four, not the snapshot",
+          arguments: [PairReadiness.installed, .missing, .unsupported, .noAnswer])
+    func readinessLive(_ answer: PairReadiness) async {
         let backend = FakeSystemBackend(languages: [.english, .german])
-        let provider = SystemTranslationProvider(backend: backend)
-        // Not refreshed: the snapshot is empty, yet an installed pair is ready.
-        backend.setStatus(.installed, .english, .german)
-        #expect(await provider.isReady(.english, .german))
-
-        backend.setStatus(.supported, .english, .german)
-        #expect(!(await provider.isReady(.english, .german)))
-        backend.setStatus(.unsupported, .english, .german)
-        #expect(!(await provider.isReady(.english, .german)))
-        #expect(backend.calls == [.status(.english, .german), .status(.english, .german), .status(.english, .german)])
+        let provider = Self.provider(backend)
+        // Not refreshed: the snapshot is empty, yet the system is asked.
+        backend.setStatus(answer, .english, .german)
+        #expect(await provider.readiness(.english, .german) == answer)
+        #expect(backend.calls == [.status(.english, .german)])
     }
 
     @Test("prepare finishes at once with no progress and makes no backend call")
     func prepareDoesNothing() async throws {
         let backend = FakeSystemBackend(languages: [.english, .german])
-        let provider = SystemTranslationProvider(backend: backend)
+        let provider = Self.provider(backend)
 
         var progress: [Float] = []
         for try await value in provider.prepare(.english, .german) { progress.append(value) }
@@ -90,7 +90,7 @@ struct SystemTranslationProviderTests {
     func translateWhole() async throws {
         let backend = FakeSystemBackend()
         backend.setTranslation(.success("Erster Satz. Zweiter Satz.\nDritter."))
-        let provider = SystemTranslationProvider(backend: backend)
+        let provider = Self.provider(backend)
         let paragraph = "First sentence. Mr. Smith's second sentence.\nThird."
 
         let result = try await provider.translate(paragraph, .english, .german)
@@ -103,7 +103,7 @@ struct SystemTranslationProviderTests {
     func notInstalledPasses() async {
         let backend = FakeSystemBackend()
         backend.setTranslation(.failure(SystemLanguagesNotInstalledError(source: .english, target: .japanese)))
-        let provider = SystemTranslationProvider(backend: backend)
+        let provider = Self.provider(backend)
 
         await #expect(throws: SystemLanguagesNotInstalledError(source: .english, target: .japanese)) {
             try await provider.translate("Hello", .english, .japanese)
@@ -114,7 +114,7 @@ struct SystemTranslationProviderTests {
     func unavailablePasses() async {
         let backend = FakeSystemBackend()
         backend.setTranslation(.failure(SystemTranslationUnavailableError()))
-        let provider = SystemTranslationProvider(backend: backend)
+        let provider = Self.provider(backend)
 
         await #expect(throws: SystemTranslationUnavailableError()) {
             try await provider.translate("Hello", .english, .japanese)
@@ -124,7 +124,7 @@ struct SystemTranslationProviderTests {
     @Test("a hanging supportedLanguages does not block supports: it answers from the last snapshot")
     func hangingRefresh() async {
         let backend = FakeSystemBackend(languages: [.english, .german])
-        let provider = SystemTranslationProvider(backend: backend)
+        let provider = Self.provider(backend)
         await provider.refresh()
 
         backend.holdLanguages()
@@ -145,7 +145,7 @@ struct SystemTranslationProviderTests {
     func refreshDeadline() async throws {
         let backend = FakeSystemBackend(languages: [.english, .german])
         let sleeper = FakeSleeper()
-        let provider = SystemTranslationProvider(backend: backend, sleep: { try await sleeper.sleep($0) })
+        let provider = Self.provider(backend, sleep: { try await sleeper.sleep($0) })
         await provider.refresh()
 
         backend.holdLanguages()

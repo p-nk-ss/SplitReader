@@ -12,19 +12,17 @@ struct SystemDownloadRequest: Equatable, Identifiable, Sendable {
     let target: Language
 
     var id: String { "\(source.code)→\(target.code)" }
+    var pair: LanguagePair { LanguagePair(source, target) }
 }
 
 extension View {
     /// Hosts iOS's download sheet for `request`: while it is set, the system asks the reader to
     /// download the pair's languages (`prepareTranslation()`). However that ends — downloaded, the
     /// reader's refusal, the progress view dismissed while the download goes on, the view gone —
-    /// `onFinished` is called once with the request and `request` is set back to nil (unless another
-    /// request took its place). With `-debugTranslators` (Debug builds) no sheet shows: the debug
+    /// `request` is set back to nil (unless another request took its place). With `-debugTranslators` (Debug builds) no sheet shows: the debug
     /// System engine "installs" the pair (`DebugSystemDownloads.install`) instead.
-    func systemLanguageDownload(
-        _ request: Binding<SystemDownloadRequest?>, onFinished: @escaping (SystemDownloadRequest) -> Void
-    ) -> some View {
-        modifier(SystemLanguageDownload(request: request, debugInstall: SystemLanguageDownload.debugInstall, onFinished: onFinished))
+    func systemLanguageDownload(_ request: Binding<SystemDownloadRequest?>) -> some View {
+        modifier(SystemLanguageDownload(request: request, debugInstall: SystemLanguageDownload.debugInstall))
     }
 }
 
@@ -33,7 +31,6 @@ extension View {
 struct SystemLanguageDownload: ViewModifier {
     @Binding var request: SystemDownloadRequest?
     let debugInstall: ((SystemDownloadRequest) -> Void)?
-    let onFinished: (SystemDownloadRequest) -> Void
 
     /// `-debugTranslators`: the debug System engine's downloads; nil otherwise (and in Release).
     static var debugInstall: ((SystemDownloadRequest) -> Void)? {
@@ -59,8 +56,8 @@ struct SystemLanguageDownload: ViewModifier {
             let asked = request
             content.translationTask(asked.map(Self.configuration)) { session in
                 guard let asked else { return }
-                // Success, refusal and cancellation end alike: the reader's model asks the system
-                // what is installed now. Apple documents that dismissing the progress view throws
+                // Success, refusal and cancellation end alike: the app's `SystemLanguages`
+                // asks the system what is installed now. Apple documents that dismissing the progress view throws
                 // `userCancelled` while the download goes on, but not what a refusal throws, and that
                 // the call returns at once, without a sheet, for languages already downloading: the
                 // end tells nothing certain, so it only goes to the log.
@@ -78,7 +75,6 @@ struct SystemLanguageDownload: ViewModifier {
     @MainActor
     private func finish(_ asked: SystemDownloadRequest) {
         if request == asked { request = nil }
-        onFinished(asked)
     }
 
     /// The pair as the framework names it: the plain code, Chinese as Simplified (the framework

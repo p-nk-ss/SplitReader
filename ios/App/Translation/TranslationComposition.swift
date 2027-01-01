@@ -37,10 +37,11 @@ final class TranslationComposition {
     let repository: any TranslationRepository
     let detector: any LanguageDetector
     let cache: any TranslationCache
-    /// System (Apple), registered in the repository: the reader asks it again after iOS's download
-    /// sheet closes (`refresh`, then readiness).
+    /// System (Apple), registered in the repository.
     let systemProvider: SystemTranslationProvider
-    private let systemBackend: any SystemTranslationBackend
+    /// The one owner of what iOS says about System's language pairs, and of the pairs waited for
+    /// after iOS's download sheet: it outlives every reader.
+    let systemLanguages: SystemLanguages
     private let settingsBuild: Task<TranslatorSettingsImpl, Never>
     private let notifications: NotificationCenter
     nonisolated(unsafe) private let memoryWarnings: any NSObjectProtocol
@@ -55,6 +56,7 @@ final class TranslationComposition {
     ///   - keyItems: the Keychain under the key store (`SecItemKeychain`; tests pass a fake, so no
     ///     test touches the real Keychain).
     ///   - systemBackend: Apple's translation (`AppleTranslationBackend`; Debug: `DebugSystemBackend`).
+    ///   - systemClock: how `systemLanguages` measures the time between its questions.
     ///   - bridge, detector, notifications: tests pass their own; the app passes none.
     init(
         paths: AppPaths,
@@ -69,6 +71,7 @@ final class TranslationComposition {
         transport: any HTTPTransport,
         keyItems: any KeychainItems,
         systemBackend: any SystemTranslationBackend,
+        systemClock: some Clock<Duration> = ContinuousClock(),
         bridge: (any NativeBridge)? = BergamotEngine.linkedBridge,
         detector: any LanguageDetector = NLLanguageDetector(),
         notifications: NotificationCenter = .default
@@ -82,7 +85,8 @@ final class TranslationComposition {
         // The one key store of the process: the engines and the settings share it.
         let keys = KeychainKeyStore(items: keyItems)
         let keysCheck = stores(Self.keysCheckSuiteName)
-        let system = SystemTranslationProvider(backend: systemBackend)
+        let systemLanguages = SystemLanguages(backend: systemBackend, clock: systemClock)
+        let system = SystemTranslationProvider(backend: systemBackend, languages: systemLanguages)
         let providers: [TranslationProvider: any TranslationProviderApi] = [
             .bergamot: BackgroundPreparedProvider(inner: offlineHQ.provider, background: background),
             .system: system,
@@ -97,7 +101,7 @@ final class TranslationComposition {
         self.detector = detector
         self.notifications = notifications
         systemProvider = system
-        self.systemBackend = systemBackend
+        self.systemLanguages = systemLanguages
         repository = TranslationRepositoryImpl(
             providers: providers, cache: cache, usage: usage, abbreviations: offlineHQ.prefixes)
         settingsBuild = Task.detached(priority: .userInitiated) {
@@ -125,7 +129,7 @@ final class TranslationComposition {
 
     /// A reader's translation engine over the shared repository, with a `ParagraphLanguage` of its
     /// own (its memory of the detector's answers belongs to one reader). `useCase` is the one the
-    /// engine runs (the reader asks it `isReady`).
+    /// engine runs (the reader asks it `readiness`).
     func makeEngine() -> (engine: ReaderTranslationEngine, useCase: TranslateTextUseCase) {
         let useCase = TranslateTextUseCase(repository: repository, paragraphLanguage: ParagraphLanguage(detector: detector))
         return (ReaderTranslationEngine(translateText: useCase), useCase)
@@ -151,13 +155,6 @@ final class TranslationComposition {
     /// Offline HQ's installed packs now, then after every change.
     var installedPacks: AsyncStream<[InstalledPack]> {
         offlineHQ.store.installed()
-    }
-
-    /// What the system says about `source` → `target` now, asked live: `systemProvider.supports`
-    /// answers from the languages listed, while a listed pair may still be `.unsupported` (always so
-    /// in the simulator) or `.supported` but not installed (iOS's sheet downloads it).
-    func systemStatus(_ source: Language, _ target: Language) async -> SystemPairStatus {
-        await systemBackend.status(source, target)
     }
 
     /// The first launch of an install removes every key an earlier install left, then sets the flag;
