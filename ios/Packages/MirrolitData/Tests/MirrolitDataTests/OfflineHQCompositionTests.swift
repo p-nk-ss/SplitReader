@@ -112,7 +112,7 @@ struct OfflineHQCompositionTests {
             await hq.delete(Self.enRu)
 
             #expect(!hq.store.isInstalled(Self.enRu))
-            #expect(await !hq.provider.isReady(.english, .russian))
+            #expect(await hq.provider.readiness(.english, .russian) == .missing)
             #expect(!FileManager.default.fileExists(atPath: hq.store.packDir(Self.enRu).path))
             #expect(await lists.next() == [])
             #expect(await hq.engine.loadedKeys == [], "the deleted pack's model is unloaded")

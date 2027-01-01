@@ -2,24 +2,14 @@ import Foundation
 import MirrolitCore
 import Synchronization
 
-/// What the system says about a language pair (Apple's `LanguageAvailability.Status`).
-public enum SystemPairStatus: Sendable {
-    /// Supported and downloaded: translates now.
-    case installed
-    /// Supported, but its languages are not downloaded (only iOS's own sheet downloads them).
-    case supported
-    case unsupported
-    /// The system did not answer in time.
-    case noAnswer
-}
-
 /// Apple's translation, behind a seam so the provider can be tested without it (the engine does not
 /// run in the simulator). The real one is `AppleTranslationBackend`.
 public protocol SystemTranslationBackend: Sendable {
     /// The app's languages the system translates at all (one cheap query).
     func supportedLanguages() async -> Set<Language>
-    /// Never shows UI and never downloads.
-    func status(_ source: Language, _ target: Language) async -> SystemPairStatus
+    /// What the system says about the pair now, `.noAnswer` when it does not say in time. Never shows UI
+    /// and never downloads.
+    func status(_ source: Language, _ target: Language) async -> PairReadiness
     /// Throws SystemLanguagesNotInstalledError or SystemTranslationUnavailableError.
     func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String
 }
@@ -69,8 +59,8 @@ public final class SystemTranslationProvider: TranslationProviderApi {
         AsyncThrowingStream { $0.finish() }
     }
 
-    public func isReady(_ source: Language, _ target: Language) async -> Bool {
-        await backend.status(source, target) == .installed
+    public func readiness(_ source: Language, _ target: Language) async -> PairReadiness {
+        await backend.status(source, target)
     }
 
     public func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {

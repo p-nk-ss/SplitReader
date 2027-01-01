@@ -416,6 +416,36 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         #expect(repo.served == [.system, .system])
     }
 
+    private static let enRu = LanguagePair(.english, .russian)
+    private static let tookTooLong = TranslationState.error(
+        message: "System translation took too long to answer. Retry, or tap Switch translator.", persistent: false,
+        short: "System translation took too long", systemPair: enRu)
+    private static let unsupportedPair = TranslationState.error(
+        message: "System (Apple) doesn't support EN→RU on this device — tap Switch translator", persistent: true,
+        short: "System (Apple) doesn't support EN→RU", systemPair: enRu)
+    private static let systemsNo: [(PairReadiness, TranslationState)] = [
+        (.missing, .needsDownload(source: .english, target: .russian, provider: .system)),
+        (.unsupported, unsupportedPair), (.noAnswer, tookTooLong),
+    ]
+
+    @Test("System's three ways not to be ready each say what they are, for the book's pair and a word lookup alike; nothing is translated",
+          arguments: systemsNo)
+    func systemNotReady(_ answer: PairReadiness, _ said: TranslationState) async {
+        let repo = ScriptedTranslationRepository(readiness: { _ in answer })
+        #expect(await run(repo, ["a", "b"], .system, 0, 1) == [said])
+        #expect(await lookup(repo, .system) == [said])
+        #expect(repo.calls.isEmpty && repo.prepared.isEmpty)
+    }
+
+    @Test("Offline HQ prepares for every answer but installed, and an online engine asks nothing",
+          arguments: [PairReadiness.missing, .unsupported, .noAnswer])
+    func otherEnginesKnowNoSilence(_ answer: PairReadiness) async {
+        let repo = ScriptedTranslationRepository(prepareProgress: [1], readiness: { _ in answer })
+        #expect(await run(repo, ["a"], .bergamot, 0, 0)
+            == [.fetchingModel(nil), .fetchingModel(1), .partial(index: 0, text: "t:a", note: nil)])
+        #expect(await run(repo, ["a"], .deepl, 0, 0) == [.partial(index: 0, text: "t:a", note: nil)])
+    }
+
     @Test("System's languages found missing by a translate end the segment asking for the download")
     func systemNotInstalledOnTranslate() async {
         let repo = ScriptedTranslationRepository(
@@ -449,7 +479,7 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
             short: "System translation failed (internalError)"))
         #expect(shown(.pairUnsupported(.english, .ukrainian)) == .error(
             message: "System (Apple) doesn't support EN→UK on this device — tap Switch translator", persistent: true,
-            short: "System (Apple) doesn't support EN→UK"))
+            short: "System (Apple) doesn't support EN→UK", systemPair: LanguagePair(.english, .ukrainian)))
         #expect(TranslateTextUseCase.friendlyError(Transport(), .system) == .transientError("The connection went away"))
     }
 

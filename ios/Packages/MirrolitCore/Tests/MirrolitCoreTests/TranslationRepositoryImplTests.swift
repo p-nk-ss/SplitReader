@@ -211,7 +211,7 @@ import Testing
         await #expect(throws: OfflineEngineUnavailableError(detail: "BERGAMOT is not available")) {
             for try await _ in empty.prepare(.english, .russian, .bergamot) {}
         }
-        #expect(await empty.isReady(.english, .russian, .bergamot) == false)
+        #expect(await empty.readiness(.english, .russian, .bergamot) == .missing)
     }
 
     @Test("a missing online provider throws a plain error naming it")
@@ -227,16 +227,16 @@ import Testing
         #expect(TranslateTextUseCase.message(of: TranslationProviderMissingError(provider: .deepl)) == "DEEPL is missing")
     }
 
-    @Test("prepare, isReady, the count and clearing go to the provider and the cache")
+    @Test("prepare, readiness, the count and clearing go to the provider and the cache")
     func passThrough() async throws {
         var progress: [Float] = []
         for try await p in repo.prepare(.english, .russian, .bergamot) { progress.append(p) }
         #expect(progress == [0.5])
 
         bergamot.ready = false
-        #expect(await repo.isReady(.english, .russian, .bergamot) == false)
+        #expect(await repo.readiness(.english, .russian, .bergamot) == .missing)
         bergamot.ready = true
-        #expect(await repo.isReady(.english, .russian, .bergamot))
+        #expect(await repo.readiness(.english, .russian, .bergamot) == .installed)
 
         _ = try await repo.translate("a", .english, .russian, .deepl)
         // The count's stream never ends by itself (as Data's): its first value is the count now.

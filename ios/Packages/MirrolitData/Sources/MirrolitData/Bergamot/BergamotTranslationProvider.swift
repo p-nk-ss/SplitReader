@@ -81,8 +81,8 @@ public final class BergamotTranslationProvider: TranslationProviderApi {
     }
 
     /// Never downloads.
-    public func isReady(_ source: Language, _ target: Language) async -> Bool {
-        routeFor(source, target).allSatisfy { store.isInstalled($0) }
+    public func readiness(_ source: Language, _ target: Language) async -> PairReadiness {
+        routeFor(source, target).allSatisfy { store.isInstalled($0) } ? .installed : .missing
     }
 
     public func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {

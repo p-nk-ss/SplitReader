@@ -61,7 +61,7 @@ final class FakeProviderApi: TranslationProviderApi, @unchecked Sendable {
         return !unsupported.contains(source) && !unsupported.contains(target)
     }
 
-    func isReady(_ source: Language, _ target: Language) async -> Bool { ready }
+    func readiness(_ source: Language, _ target: Language) async -> PairReadiness { ready ? .installed : .missing }
 
     func prepare(_ source: Language, _ target: Language) -> AsyncThrowingStream<Float, any Error> {
         let failure = prepareError
@@ -148,7 +148,8 @@ struct ByPrefixDetector: LanguageDetector {
 /// for every call of a text in `failOn` and for the first N calls of a text in `transientFailures`.
 /// Ignores cancellation: `onTranslate` runs inside each call (after it is recorded), and with
 /// `prepareNeverEnds` the prepare stream yields its progress and never finishes. `prepareErrorOnCall`
-/// ends the prepare calls it names (1-based) with their error instead of `prepareError`.
+/// ends the prepare calls it names (1-based) with their error instead of `prepareError`. `ready` is the
+/// yes-or-no form of `readiness` (installed / missing), which wins when given.
 final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sendable {
     private let lock = NSLock()
     private let failOn: Set<String>
@@ -158,7 +159,7 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
     private let prepareError: (any Error)?
     private let prepareErrorOnCall: [Int: any Error]
     private let resolution: @Sendable (TranslationProvider, Language) -> Resolution
-    private let ready: @Sendable (Language) -> Bool
+    private let readiness: @Sendable (Language) -> PairReadiness
     private let prepareNeverEnds: Bool
     private let onTranslate: @Sendable (String) async -> Void
     private var _calls: [String] = []
@@ -176,6 +177,7 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
         prepareErrorOnCall: [Int: any Error] = [:],
         resolution: @escaping @Sendable (TranslationProvider, Language) -> Resolution = { p, _ in .ready(p) },
         ready: @escaping @Sendable (Language) -> Bool = { _ in true },
+        readiness: (@Sendable (Language) -> PairReadiness)? = nil,
         prepareNeverEnds: Bool = false,
         onTranslate: @escaping @Sendable (String) async -> Void = { _ in }
     ) {
@@ -186,7 +188,7 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
         self.prepareError = prepareError
         self.prepareErrorOnCall = prepareErrorOnCall
         self.resolution = resolution
-        self.ready = ready
+        self.readiness = readiness ?? { ready($0) ? .installed : .missing }
         self.prepareNeverEnds = prepareNeverEnds
         self.onTranslate = onTranslate
     }
@@ -236,7 +238,7 @@ final class ScriptedTranslationRepository: TranslationRepository, @unchecked Sen
         }
     }
 
-    func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool { ready(s) }
+    func readiness(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> PairReadiness { readiness(s) }
 
     func cachedCount() -> AsyncStream<Int> { AsyncStream { $0.yield(0) } }
 
@@ -286,7 +288,7 @@ extension TranslationState {
 
     /// `(message, persistent, short)` of an `.error`, else nil.
     var errorFields: (message: String, persistent: Bool, short: String)? {
-        if case .error(let message, let persistent, let short) = self { return (message, persistent, short) }
+        if case .error(let message, let persistent, let short, _) = self { return (message, persistent, short) }
         return nil
     }
 }

@@ -47,8 +47,9 @@ public enum TranslationState: Equatable, Sendable {
     case partial(index: Int, text: String, note: ParagraphNote?)
     /// A failure: `message` for the banner (may name its buttons); `persistent` when retrying will
     /// not help (no or invalid key) so scrolling does not clear it; `short` without button
-    /// references, for the popup (Kotlin defaults it to `message`).
-    case error(message: String, persistent: Bool = false, short: String)
+    /// references, for the popup (Kotlin defaults it to `message`). `systemPair`: the pair System
+    /// (Apple) gave no answer about, or (persistent) does not translate; nil for any other failure.
+    case error(message: String, persistent: Bool = false, short: String, systemPair: LanguagePair? = nil)
     /// The chosen provider cannot serve this segment; `servedBy` translated it instead.
     case fallbackNotice(requested: TranslationProvider, servedBy: TranslationProvider, reason: FallbackReason)
     /// `provider` (System) can translate `source` → `target`, but iOS has not downloaded those

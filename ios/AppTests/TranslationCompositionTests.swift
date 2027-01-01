@@ -89,7 +89,7 @@ struct TranslationCompositionTests {
         var texts: [Int: String] = [:]
         for await state in useCase(paragraphs: paragraphs, sourceLanguage: .english, targetLanguage: .german, provider: .bergamot) {
             if case .partial(let index, let text, _) = state { texts[index] = text }
-            if case .error(let message, _, _) = state { Issue.record("error: \(message)") }
+            if case .error(let message, _, _, _) = state { Issue.record("error: \(message)") }
         }
         return texts
     }
@@ -108,7 +108,7 @@ struct TranslationCompositionTests {
             await engine.viewport(start: .START, end: .START)
             var translated: String?
             for await update in engine.updates() {
-                if case .error(let message, _, _) = update.state { Issue.record("error: \(message)"); break }
+                if case .error(let message, _, _, _) = update.state { Issue.record("error: \(message)"); break }
                 if let text = update.translations[0]?.first, !text.isEmpty { translated = text; break }
             }
             await engine.shutdown()
@@ -502,17 +502,17 @@ struct TranslationCompositionTests {
         }
     }
 
-    @Test("systemStatus asks the backend live: listed but unsupported, supported, installed")
+    @Test("systemStatus asks the backend live: listed but unsupported, missing, installed")
     func systemStatus() async throws {
         try await withRig { rig in
             let composition = rig.composition
             _ = await composition.settings
             #expect(composition.systemProvider.supports(.english, .german))
-            #expect(await composition.systemStatus(.english, .german) == .supported)
+            #expect(await composition.systemStatus(.english, .german) == .missing)
             #expect(await composition.systemStatus(.english, .french) == .unsupported)
             rig.system.downloads.markInstalled(source: .english, target: .german)
             #expect(await composition.systemStatus(.english, .german) == .installed)
-            #expect(await composition.systemProvider.isReady(.english, .german))
+            #expect(await composition.systemProvider.readiness(.english, .german) == .installed)
         }
     }
 

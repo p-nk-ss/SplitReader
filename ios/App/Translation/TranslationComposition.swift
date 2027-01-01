@@ -125,7 +125,7 @@ final class TranslationComposition {
 
     /// A reader's translation engine over the shared repository, with a `ParagraphLanguage` of its
     /// own (its memory of the detector's answers belongs to one reader). `useCase` is the one the
-    /// engine runs (the reader asks it `isReady`).
+    /// engine runs (the reader asks it `readiness`).
     func makeEngine() -> (engine: ReaderTranslationEngine, useCase: TranslateTextUseCase) {
         let useCase = TranslateTextUseCase(repository: repository, paragraphLanguage: ParagraphLanguage(detector: detector))
         return (ReaderTranslationEngine(translateText: useCase), useCase)
@@ -155,8 +155,8 @@ final class TranslationComposition {
 
     /// What the system says about `source` → `target` now, asked live: `systemProvider.supports`
     /// answers from the languages listed, while a listed pair may still be `.unsupported` (always so
-    /// in the simulator) or `.supported` but not installed (iOS's sheet downloads it).
-    func systemStatus(_ source: Language, _ target: Language) async -> SystemPairStatus {
+    /// in the simulator) or `.missing` (iOS's sheet downloads it).
+    func systemStatus(_ source: Language, _ target: Language) async -> PairReadiness {
         await systemBackend.status(source, target)
     }
 

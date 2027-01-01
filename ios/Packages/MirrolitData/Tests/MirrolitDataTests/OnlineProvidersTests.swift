@@ -447,7 +447,7 @@ struct QuickTranslatePiecesUseCaseTests {
         let transport = EchoQuickTransport(fail: (requests: [2, 3, 4], status: 429))
         let (states, useCaseSleeps) = await run(transport)
         let errors = states.compactMap { state -> String? in
-            if case .error(let message, let persistent, _) = state { return "\(message) \(persistent)" }
+            if case .error(let message, let persistent, _, _) = state { return "\(message) \(persistent)" }
             return nil
         }
         #expect(errors == [

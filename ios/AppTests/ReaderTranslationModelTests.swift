@@ -1142,20 +1142,23 @@ struct ReaderTranslatorTests {
 
     /// Final review M3: a reset (a target A → B → A, System → another → System) clears the banner's
     /// pair, and the new subscription's first value can already be the same `.needsDownload` as the
-    /// last one seen (the engine checked before the model followed it). That value must still ask
-    /// the system about its pair, which gives the banner its pair back; else Download does nothing.
-    @Test("after a reset, the same needs-download state as before asks about its pair again")
+    /// last one seen (the engine checked before the model followed it). That value must still give the
+    /// banner its pair back; else Download does nothing.
+    @Test("after a reset, the same needs-download state as before gives the card its Download again")
     func resetThenTheSameNeedsDownload() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             let model = rig.model()
             model.receive(TranslationUpdate(state: Self.needsEnDe))
-            await eventually { model.banner == Self.enDeNeedsDownload }
-            let statuses = rig.system.statusCalls(.english, .german)
+            #expect(model.banner == Self.enDeNeedsDownload)
 
             model.setTargetLanguage(.french)  // a reset: the banner's pair is forgotten
+            model.downloadSystemLanguages()
+            #expect(model.systemDownloadRequest == nil, "a Download for the pair left")
             model.receive(TranslationUpdate(state: Self.needsEnDe))  // the same state, first after it
 
-            await eventually { rig.system.statusCalls(.english, .german) == statuses + 1 }
+            model.downloadSystemLanguages()
+            #expect(model.systemDownloadRequest == SystemDownloadRequest(source: .english, target: .german))
+            #expect(rig.system.statusCalls(.english, .german) == 0, "the system asked for what the engine has said")
         }
     }
 
@@ -1349,7 +1352,7 @@ struct ReaderTranslatorTests {
     func systemPairUnsupported() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
             await rig.composition.settings.select(.system)
-            rig.system.unsupported = true
+            rig.system.answer = .unsupported
             let model = await rig.opened(TranslationBooks.numbered(5))
             model.visibleRange(Self.at(0, 0), Self.at(0, 4))
 
@@ -1364,7 +1367,7 @@ struct ReaderTranslatorTests {
             model.onBannerChange = { _, new in writes.append(new) }
             model.retry()
             // Seen to run ("Translating…", written once more by the relaunch when the model catches it),
-            // then the System check's answer.
+            // then the system's answer.
             await eventually { model.banner == unsupported }
             #expect(writes.first == .translating(0) && writes.last == unsupported, "\(writes)")
             #expect(writes.count { $0 == unsupported } == 1, "\(writes)")
@@ -1380,7 +1383,7 @@ struct ReaderTranslatorTests {
             let clock = TestClock()
             await rig.composition.settings.select(.system)
             rig.system.downloads.markInstalled(source: .english, target: .german)
-            rig.system.silent = true
+            rig.system.answer = .noAnswer
             let model = await rig.opened(TranslationBooks.numbered(5), clock: clock)
             model.visibleRange(Self.at(0, 0), Self.at(0, 4))
             let tookTooLong = Banner.failed(
@@ -1398,7 +1401,7 @@ struct ReaderTranslatorTests {
             await eventually { clock.sleeperCount == 1 }
             #expect(model.banner == tookTooLong)
 
-            rig.system.silent = false
+            rig.system.answer = nil
             if retry {
                 model.retry()
                 #expect(model.banner == .translating(0), "the Retry is not seen")
@@ -1436,32 +1439,6 @@ struct ReaderTranslatorTests {
         }
     }
 
-    /// The System check runs here, its answer goes to the rule, which drops it when the engine has
-    /// moved on meanwhile.
-    @Test("a System check answered after the engine moved on is dropped")
-    func staleSystemCheckDropped() async throws {
-        try await withTranslationRig { rig in
-            let model = rig.model()
-            let gate = AsyncGate()
-            rig.system.statusHold = gate
-            model.receive(TranslationUpdate(state: Self.needsEnDe))
-            await eventually { rig.system.statusCalls(.english, .german) == 1 }
-
-            model.receive(TranslationUpdate(state: .translating(30)))
-            gate.open()
-            // The held answer has returned; its task's hop to the main actor comes next (FIFO).
-            await eventually { rig.system.statusAnswers == 1 }
-            for _ in 0..<20 { await Task.yield() }
-
-            #expect(model.banner == .translating(30))
-            rig.system.statusHold = nil
-            model.receive(TranslationUpdate(state: Self.needsEnDe))
-            await eventually { model.banner == Self.enDeNeedsDownload }
-        }
-    }
-
-    /// D6, D8: every write reaches the listener, an equal one and the close's included; a closed
-    /// model's Retry does nothing.
     @Test("the banner listener hears every write, an equal one and the close's; Retry after the close does nothing")
     func listenerHearsEveryWrite() async throws {
         try await withTranslationRig { rig in

@@ -94,12 +94,13 @@ private struct RussianDetector: LanguageDetector {
         error: @escaping @Sendable (String) -> any Error = { _ in URLError(.notConnectedToInternet) },
         prepareProgress: [Float] = [],
         resolution: @escaping @Sendable (TranslationProvider, Language) -> Resolution = { p, _ in .ready(p) },
-        ready: @escaping @Sendable (Language) -> Bool = { _ in true }
+        ready: @escaping @Sendable (Language) -> Bool = { _ in true },
+        readiness: (@Sendable (Language) -> PairReadiness)? = nil
     ) -> ScriptedTranslationRepository {
         let held = held
         return ScriptedTranslationRepository(
             failOn: failOn, error: error, prepareProgress: prepareProgress, resolution: resolution, ready: ready,
-            onTranslate: { await held.onTranslate($0) }
+            readiness: readiness, onTranslate: { await held.onTranslate($0) }
         )
     }
 
@@ -530,17 +531,19 @@ private struct RussianDetector: LanguageDetector {
         #expect(t.state?.translation == ready("t:run fast"))
     }
 
-    @Test("System languages not downloaded fail the lookup, and nothing is downloaded")
-    func needsDownloadFails() async {
-        let repo = repo(ready: { _ in false })
+    @Test("a System pair that is not ready fails the lookup with what the system said, and nothing is downloaded",
+          arguments: [
+              (PairReadiness.missing, "System (Apple) needs the English and Russian languages — download them from the reader's banner"),
+              (.unsupported, "System (Apple) doesn't support EN→RU"), (.noAnswer, "System translation took too long"),
+          ])
+    func systemNotReadyFails(_ answer: PairReadiness, _ text: String) async {
+        let repo = repo(readiness: { _ in answer })
         let t = translator(repo)
 
         pick(t, "run", provider: .system)
         await settle(t)
 
-        #expect(t.state?.translation == .failed(
-            "System (Apple) needs the English and Russian languages — download them from the reader's banner"
-        ))
+        #expect(t.state?.translation == .failed(text))
         #expect(repo.prepared.isEmpty, "a download was started: \(repo.prepared)")
     }
 

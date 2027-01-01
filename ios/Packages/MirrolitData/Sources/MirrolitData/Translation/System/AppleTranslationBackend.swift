@@ -49,23 +49,23 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
         return Set(list.compactMap(Self.language(of:)))
     }
 
-    public func status(_ source: Language, _ target: Language) async -> SystemPairStatus {
+    public func status(_ source: Language, _ target: Language) async -> PairReadiness {
         guard #available(iOS 26.0, macOS 26.0, *) else { return .unsupported }
         let list = await knownList()
         return await Self.liveStatus(SessionKey(source: Self.locale(for: source, in: list), target: Self.locale(for: target, in: list)))
     }
 
-    private static func liveStatus(_ key: SessionKey, within limit: Duration = listDeadline) async -> SystemPairStatus {
+    private static func liveStatus(_ key: SessionKey, within limit: Duration = listDeadline) async -> PairReadiness {
         await boundedStatus(within: limit) {
             pairStatus(await LanguageAvailability().status(from: key.source, to: key.target))
         }
     }
 
     /// `query`'s answer, or `.noAnswer` when it has not come within `limit` (never a segment left
-    /// "Translating…" for ever; the banner rule decides what the reader is told).
+    /// "Translating…" for ever; the reader is told that it took too long).
     static func boundedStatus(
-        within limit: Duration = listDeadline, sleep: @escaping DeadlineSleep = taskSleep, _ query: @escaping @Sendable () async -> SystemPairStatus
-    ) async -> SystemPairStatus {
+        within limit: Duration = listDeadline, sleep: @escaping DeadlineSleep = taskSleep, _ query: @escaping @Sendable () async -> PairReadiness
+    ) async -> PairReadiness {
         await firstWithin(limit, sleep: sleep, query) ?? .noAnswer
     }
 
@@ -127,10 +127,10 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
             ?? Locale.Language(identifier: language == .chinese ? "zh-Hans" : language.code)
     }
 
-    static func pairStatus(_ status: LanguageAvailability.Status) -> SystemPairStatus {
+    static func pairStatus(_ status: LanguageAvailability.Status) -> PairReadiness {
         switch status {
         case .installed: .installed
-        case .supported: .supported
+        case .supported: .missing
         case .unsupported: .unsupported
         @unknown default: .unsupported
         }
@@ -150,7 +150,7 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
     /// question, no line.
     static func explained(
         _ error: any Error, _ source: Language, _ target: Language, locales: String, after: Duration,
-        cancelled: () -> Bool, status: () async -> SystemPairStatus, log: (String) -> Void
+        cancelled: () -> Bool, status: () async -> PairReadiness, log: (String) -> Void
     ) async -> any Error {
         if cancelled() { return CancellationError() }
         let now = await status()
@@ -165,11 +165,11 @@ public struct AppleTranslationBackend: SystemTranslationBackend {
     /// its short code (`translate` asks `unchanged` first, so `nothingToTranslate` is no error).
     /// `status`: what the system said about the pair right after the failure.
     static func mapped(
-        _ error: any Error, _ source: Language, _ target: Language, status: SystemPairStatus, cancelled: Bool
+        _ error: any Error, _ source: Language, _ target: Language, status: PairReadiness, cancelled: Bool
     ) -> any Error {
         if cancelled { return CancellationError() }
         let name = SystemTranslationLog.translationCase(error)
-        if name == "notInstalled" || status == .supported {
+        if name == "notInstalled" || status == .missing {
             return SystemLanguagesNotInstalledError(source: source, target: target)
         }
         if status == .unsupported || name?.hasPrefix("unsupported") == true {

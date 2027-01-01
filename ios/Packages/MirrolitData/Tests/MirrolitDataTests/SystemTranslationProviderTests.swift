@@ -59,19 +59,15 @@ struct SystemTranslationProviderTests {
         #expect(!provider.supports(.english, .german))
     }
 
-    @Test("isReady follows the live status, not the snapshot")
-    func isReadyLive() async {
+    @Test("readiness is the system's own live answer, each of the four, not the snapshot",
+          arguments: [PairReadiness.installed, .missing, .unsupported, .noAnswer])
+    func readinessLive(_ answer: PairReadiness) async {
         let backend = FakeSystemBackend(languages: [.english, .german])
         let provider = SystemTranslationProvider(backend: backend)
-        // Not refreshed: the snapshot is empty, yet an installed pair is ready.
-        backend.setStatus(.installed, .english, .german)
-        #expect(await provider.isReady(.english, .german))
-
-        backend.setStatus(.supported, .english, .german)
-        #expect(!(await provider.isReady(.english, .german)))
-        backend.setStatus(.unsupported, .english, .german)
-        #expect(!(await provider.isReady(.english, .german)))
-        #expect(backend.calls == [.status(.english, .german), .status(.english, .german), .status(.english, .german)])
+        // Not refreshed: the snapshot is empty, yet the system is asked.
+        backend.setStatus(answer, .english, .german)
+        #expect(await provider.readiness(.english, .german) == answer)
+        #expect(backend.calls == [.status(.english, .german)])
     }
 
     @Test("prepare finishes at once with no progress and makes no backend call")

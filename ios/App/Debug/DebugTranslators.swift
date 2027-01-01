@@ -124,7 +124,7 @@ final class DebugSystemDownloads: Sendable {
 }
 
 /// The System engine without Apple's framework: English, German and Russian are supported; a pair of
-/// them is "supported, not installed" until `DebugSystemDownloads` has both its languages, then
+/// them is missing until `DebugSystemDownloads` has both its languages, then
 /// "installed". Translate before that throws `SystemLanguagesNotInstalledError`, after it answers
 /// `"[SYSTEM] <text>"`; any other pair is unsupported.
 struct DebugSystemBackend: SystemTranslationBackend {
@@ -138,15 +138,15 @@ struct DebugSystemBackend: SystemTranslationBackend {
 
     func supportedLanguages() async -> Set<Language> { Self.languages }
 
-    func status(_ source: Language, _ target: Language) async -> SystemPairStatus {
+    func status(_ source: Language, _ target: Language) async -> PairReadiness {
         guard source != target, Self.languages.contains(source), Self.languages.contains(target) else { return .unsupported }
-        return downloads.isInstalled(source, target) ? .installed : .supported
+        return downloads.isInstalled(source, target) ? .installed : .missing
     }
 
     func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {
         switch await status(source, target) {
         case .installed: return DebugTranslationTransport.translated(.system, text)
-        case .supported: throw SystemLanguagesNotInstalledError(source: source, target: target)
+        case .missing: throw SystemLanguagesNotInstalledError(source: source, target: target)
         case .unsupported, .noAnswer: throw SystemTranslationUnavailableError()
         }
     }

@@ -90,6 +90,31 @@ import Testing
         #expect(out.map(\.text)[1] == para("de"))
     }
 
+    @Test("a paragraph's own System pair: missing is flagged, unsupported is shown as it is, and the book goes on",
+          arguments: [(PairReadiness.missing, ParagraphNote.needsModel(.german, .system)), (.unsupported, .original("de"))])
+    func systemPairNotReady(_ answer: PairReadiness, _ note: ParagraphNote) async {
+        let repo = ScriptedTranslationRepository(readiness: { $0 == .german ? answer : .installed })
+        let out = await partials(repo, .system, ["en", "de", "en"])
+
+        #expect(out.map(\.note) == [nil, note, nil])
+        #expect(out.map(\.text)[1] == para("de"))
+        #expect(sources(repo) == ["en en", "en en"], "the paragraph was asked of the engine")
+    }
+
+    @Test("a paragraph's own System pair without an answer ends the segment as a timed-out translation does, naming the pair")
+    func systemPairSilent() async {
+        let repo = ScriptedTranslationRepository(readiness: { $0 == .german ? .noAnswer : .installed })
+        let states = await collect(useCase(repo)(
+            paragraphs: ["en", "de", "en"].map(para), sourceLanguage: .english, targetLanguage: .russian, provider: .system))
+
+        #expect(states == [
+            .partial(index: 0, text: "t:\(para("en"))", note: nil),
+            .error(message: "System translation took too long to answer. Retry, or tap Switch translator.", persistent: false,
+                   short: "System translation took too long", systemPair: LanguagePair(.german, .russian)),
+        ])
+        #expect(sources(repo) == ["en en"])
+    }
+
     @Test("an online engine translates another language without asking about models")
     func onlineOtherLanguage() async {
         let repo = ScriptedTranslationRepository(ready: { _ in false })

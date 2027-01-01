@@ -162,20 +162,45 @@ struct DownloadParagraphLanguageTests {
         }
     }
 
-    /// Ruling T7-a for a paragraph: its sheet could never succeed, so the button says it failed.
-    @Test("a System note's pair the device lists but cannot translate: after the sheet the button says the download failed")
+    /// Ruling T7-a for a paragraph: its sheet could never succeed, so nothing is offered any more.
+    @Test("a System note's pair the device lists but cannot translate: after the sheet the paragraph is shown as it is, without a button")
     func systemNotePairUnsupported() async throws {
         try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
             await rig.composition.settings.select(.system)
             rig.system.downloads.markInstalled(source: .english, target: .russian)
             let model = await open(rig, Self.german)
             await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
-            rig.system.unsupported = true
 
             model.download(.german)
+            rig.system.pairAnswers = [LanguagePair(.german, .russian): .unsupported]
             await model.systemDownloadFinished(.german, .russian)
+            #expect(model.snapshot.downloads[.german] == nil, "a retry offered for a download that cannot succeed")
 
-            #expect(model.snapshot.downloads[.german] == .failed)
+            await eventually { model.snapshot.note(0, 1) == .original("de") }
+            #expect(model.snapshot.note(0, 1) == .original("de"))
+            #expect(model.snapshot.text(0, 1) == Self.german)
+        }
+    }
+
+    @Test("a paragraph's own System pair without an answer: took too long, no button; the late answer flags the paragraph without a tap")
+    func systemParagraphSilent() async throws {
+        try await withTranslationRig(detector: MarkerDetector(book: "en"), preferences: preferences(.russian)) { rig in
+            await rig.composition.settings.select(.system)
+            rig.system.downloads.markInstalled(source: .english, target: .russian)
+            rig.system.pairAnswers = [LanguagePair(.german, .russian): .noAnswer]
+            let model = await open(rig, Self.german)
+            await eventually { if case .failed = model.banner { true } else { false } }
+            #expect(model.banner == .failed(
+                message: "System translation took too long to answer. Retry, or tap Switch translator.",
+                short: "System translation took too long", persistent: false))
+            #expect(model.snapshot.note(0, 1) == nil && model.snapshot.text(0, 0).hasPrefix("[SYSTEM] "))
+
+            rig.system.pairAnswers = [:]
+            model.resignedActive()
+            model.foregrounded()  // the return asks at once
+            await eventually { model.snapshot.note(0, 1) == .needsModel(.german, .system) }
+            #expect(model.snapshot.note(0, 1) == .needsModel(.german, .system))
+            await eventually { model.banner == .none }
             #expect(model.banner == .none)
         }
     }

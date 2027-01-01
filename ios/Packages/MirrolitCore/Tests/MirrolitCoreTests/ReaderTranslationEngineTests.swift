@@ -87,7 +87,7 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
         return h
     }
 
-    /// Holds the next `isReady` of `language` after its answer was read, before it returns.
+    /// Holds the next `readiness` of `language` after its answer was read, before it returns.
     func holdReady(_ language: Language) -> Hold {
         let h = Hold()
         lock.withLock { readyHolds[language] = h }
@@ -195,8 +195,8 @@ private final class EngineRepo: TranslationRepository, @unchecked Sendable {
         }
     }
 
-    func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool {
-        let answer = ready(s)
+    func readiness(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> PairReadiness {
+        let answer: PairReadiness = ready(s) ? .installed : .missing
         if let held = lock.withLock({ readyHolds.removeValue(forKey: s) }) {
             held.arrived.open()
             await waitUnlessTimedOut(held.release)

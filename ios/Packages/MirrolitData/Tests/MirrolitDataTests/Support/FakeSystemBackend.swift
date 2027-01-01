@@ -15,7 +15,7 @@ final class FakeSystemBackend: SystemTranslationBackend, Sendable {
 
     private struct State {
         var languages: Set<Language> = []
-        var statuses: [String: SystemPairStatus] = [:]
+        var statuses: [String: PairReadiness] = [:]
         var translation: Result<String, any Error> = .success("")
         var calls: [Call] = []
         var holdsLanguages = false
@@ -35,7 +35,7 @@ final class FakeSystemBackend: SystemTranslationBackend, Sendable {
     var languagesAsked: AsyncStream<Void> { asked.stream }
 
     func setLanguages(_ languages: Set<Language>) { state.withLock { $0.languages = languages } }
-    func setStatus(_ status: SystemPairStatus, _ source: Language, _ target: Language) {
+    func setStatus(_ status: PairReadiness, _ source: Language, _ target: Language) {
         state.withLock { $0.statuses["\(source.code)-\(target.code)"] = status }
     }
     func setTranslation(_ result: Result<String, any Error>) { state.withLock { $0.translation = result } }
@@ -63,7 +63,7 @@ final class FakeSystemBackend: SystemTranslationBackend, Sendable {
         }
     }
 
-    func status(_ source: Language, _ target: Language) async -> SystemPairStatus {
+    func status(_ source: Language, _ target: Language) async -> PairReadiness {
         state.withLock { state in
             state.calls.append(.status(source, target))
             return state.statuses["\(source.code)-\(target.code)"] ?? .unsupported

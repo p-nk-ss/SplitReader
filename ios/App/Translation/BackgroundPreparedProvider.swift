@@ -29,7 +29,9 @@ struct BackgroundPreparedProvider: TranslationProviderApi {
         try await inner.translate(text, source, target)
     }
 
-    func isReady(_ source: Language, _ target: Language) async -> Bool { await inner.isReady(source, target) }
+    func readiness(_ source: Language, _ target: Language) async -> PairReadiness {
+        await inner.readiness(source, target)
+    }
 
     func prepare(_ source: Language, _ target: Language) -> AsyncThrowingStream<Float, any Error> {
         let inner = inner
@@ -37,7 +39,7 @@ struct BackgroundPreparedProvider: TranslationProviderApi {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    if await inner.isReady(source, target) {
+                    if await inner.readiness(source, target) == .installed {
                         for try await progress in inner.prepare(source, target) { continuation.yield(progress) }
                     } else {
                         try await background.run("Offline HQ \(source.code)→\(target.code)") {

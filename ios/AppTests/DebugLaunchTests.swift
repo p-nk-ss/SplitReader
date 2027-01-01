@@ -172,8 +172,8 @@ struct DebugTranslatorsTests {
         let downloads = DebugSystemDownloads()
         let backend = DebugSystemBackend(downloads: downloads)
         #expect(await backend.supportedLanguages() == [.english, .german, .russian])
-        #expect(await backend.status(.english, .german) == .supported)
-        #expect(await backend.status(.german, .russian) == .supported)
+        #expect(await backend.status(.english, .german) == .missing)
+        #expect(await backend.status(.german, .russian) == .missing)
         #expect(await backend.status(.english, .french) == .unsupported)
         #expect(await backend.status(.english, .english) == .unsupported)
         await #expect(throws: SystemLanguagesNotInstalledError(source: .english, target: .german)) {
@@ -184,7 +184,7 @@ struct DebugTranslatorsTests {
 
         #expect(await backend.status(.english, .german) == .installed)
         #expect(await backend.status(.german, .english) == .installed)
-        #expect(await backend.status(.english, .russian) == .supported)
+        #expect(await backend.status(.english, .russian) == .missing)
         #expect(try await backend.translate("Hi.", .english, .german) == "[SYSTEM] Hi.")
         await #expect(throws: SystemTranslationUnavailableError()) {
             try await backend.translate("Hi.", .english, .french)

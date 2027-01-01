@@ -633,40 +633,29 @@ final class RecordingTransport: HTTPTransport {
 }
 
 /// Apple's translation played by the debug backend over a private downloads object (English,
-/// German and Russian; a pair of them "supported" until `downloads` has both its languages); logs
-/// "languages" to `log` on every list read and counts every status asked. `unsupported`: every
-/// status answers `.unsupported` while the languages stay listed (a device that lists a pair it
-/// cannot translate).
+/// German and Russian; a pair of them missing until `downloads` has both its languages); logs
+/// "languages" to `log` on every list read and counts every status asked. `answer`: every status
+/// answers that while the languages stay listed (a device that lists a pair it cannot translate, a
+/// system past the backend's own limit).
 final class FakeSystemBackend: SystemTranslationBackend {
     let log: EventLog
     let downloads = DebugSystemDownloads()
-    private let state = Mutex((unsupported: false, silent: false, statuses: [String]()))
-    private let held = Mutex<AsyncGate?>(nil)
-    private let answered = Mutex(0)
+    private let state = Mutex((answer: PairReadiness?.none, pairs: [LanguagePair: PairReadiness](), statuses: [String]()))
 
     init(log: EventLog = EventLog()) {
         self.log = log
     }
 
-    /// When set, every `status` waits here after it was counted.
-    var statusHold: AsyncGate? {
-        get { held.withLock { $0 } }
-        set { held.withLock { $0 = newValue } }
+    var answer: PairReadiness? {
+        get { state.withLock { $0.answer } }
+        set { state.withLock { $0.answer = newValue } }
     }
 
-    var unsupported: Bool {
-        get { state.withLock { $0.unsupported } }
-        set { state.withLock { $0.unsupported = newValue } }
+    /// The answers for single pairs, before `answer`.
+    var pairAnswers: [LanguagePair: PairReadiness] {
+        get { state.withLock { $0.pairs } }
+        set { state.withLock { $0.pairs = newValue } }
     }
-
-    /// Every `status` ends without an answer, as past the backend's own limit.
-    var silent: Bool {
-        get { state.withLock { $0.silent } }
-        set { state.withLock { $0.silent = newValue } }
-    }
-
-    /// How many `status` calls have returned their answer (any pair).
-    var statusAnswers: Int { answered.withLock { $0 } }
 
     /// How many times `status` was asked for `source` → `target`.
     func statusCalls(_ source: Language, _ target: Language) -> Int {
@@ -679,20 +668,17 @@ final class FakeSystemBackend: SystemTranslationBackend {
         return DebugSystemBackend.languages
     }
 
-    func status(_ source: Language, _ target: Language) async -> SystemPairStatus {
-        let (unsupported, silent) = state.withLock { state in
+    func status(_ source: Language, _ target: Language) async -> PairReadiness {
+        let answer = state.withLock { state in
             state.statuses.append("\(source.code)>\(target.code)")
-            return (state.unsupported, state.silent)
+            return state.pairs[LanguagePair(source, target)] ?? state.answer
         }
-        if let hold = statusHold { await hold.wait() }
-        defer { answered.withLock { $0 += 1 } }
-        if silent { return .noAnswer }
-        if unsupported { return .unsupported }
+        if let answer { return answer }
         return await DebugSystemBackend(downloads: downloads).status(source, target)
     }
 
     func translate(_ text: String, _ source: Language, _ target: Language) async throws -> String {
-        if unsupported { throw SystemTranslationUnavailableError() }
+        if answer == .unsupported { throw SystemTranslationUnavailableError() }
         return try await DebugSystemBackend(downloads: downloads).translate(text, source, target)
     }
 }

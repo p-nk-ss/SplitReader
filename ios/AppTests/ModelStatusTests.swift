@@ -93,6 +93,27 @@ struct ModelStatusTests {
         }
     }
 
+    @Test("the line claims what the system said: installed, missing; nothing for a pair it lacks or did not answer about",
+          arguments: [(PairReadiness.installed, "SYSTEM · DOWNLOADED"), (.missing, "SYSTEM · NOT DOWNLOADED"),
+                      (.unsupported, nil), (.noAnswer, nil)] as [(PairReadiness, String?)])
+    func systemAnswers(_ answer: PairReadiness, _ line: String?) async throws {
+        try await withTranslationRig(preferences: preferences(.german)) { rig in
+            await rig.composition.settings.select(.system)
+            let model = await rig.opened(TranslationBooks.numbered(3))
+            // A claim made before is taken back too.
+            rig.system.answer = .missing
+            await model.checkModel()
+            try #require(model.modelStatus == .notDownloaded)
+
+            rig.system.answer = answer
+            await model.checkModel()
+            let content = LanguagePickerContent(
+                tab: .target, detection: model.detection, chosenSource: model.chosenSource, target: model.target,
+                provider: model.answering, modelStatus: model.modelStatus, fallbackFrom: nil)
+            #expect(content.statusLine == line)
+        }
+    }
+
     @Test("the strip names the on-device engine and its state; an online engine has none", arguments: TranslationProvider.allCases)
     func label(provider: TranslationProvider) {
         typealias Status = ReaderTranslationModel.ModelStatus
@@ -158,7 +179,8 @@ struct ModelStatusTests {
         try await withTranslationRig(preferences: preferences(.french)) { rig in
             await rig.composition.settings.select(.system)
             let model = await rig.opened(TranslationBooks.numbered(3))
-            await model.checkModel()  // before any segment: System is asked, and lacks French
+            rig.system.answer = .missing
+            await model.checkModel()  // before any segment: System is asked
             #expect(model.fallback == nil)
             #expect(model.modelStatus == .notDownloaded)
 

@@ -201,8 +201,7 @@ struct ReaderViewModelLifecycleTests {
         }
     }
 
-    /// The bars' hold for System's needs-download card through the model's banner listener (the
-    /// card comes from the model's System check, not a `receive`d banner).
+    /// The bars' hold for System's needs-download card through the model's banner listener.
     @Test("System's needs-download card holds the shown bars through the banner listener; when it goes the full 3.5 s start again")
     func needsDownloadHoldsBars() async throws {
         try await withTranslationRig(preferences: Self.preferences()) { rig in
@@ -1347,7 +1346,7 @@ struct ReaderViewModelLifecycleTests {
             let activity = FakeAppActivity(phase: .inactive)
             let waits = TestClock()
             await rig.composition.settings.select(.system)
-            rig.system.silent = true
+            rig.system.answer = .noAnswer
             let viewModel = try await Self.reader(
                 rig, files: files, clock: ManualClock(), translationClock: waits, activity: activity)
             let translation = try #require(viewModel.translation)

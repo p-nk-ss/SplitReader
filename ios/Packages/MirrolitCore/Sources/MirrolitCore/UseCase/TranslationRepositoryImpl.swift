@@ -2,7 +2,7 @@ import Foundation
 
 /// `data/repository/TranslationRepositoryImpl.kt`: translation through the engines, the cache and
 /// the usage counters. It never reads preferences and never picks a provider: `translate`,
-/// `prepare` and `isReady` use exactly the provider they are given; `resolve` only says who would
+/// `prepare` and `readiness` use exactly the provider they are given; `resolve` only says who would
 /// serve, and the caller announces a replacement.
 ///
 /// Differs from Android: the fallback engine is Offline HQ, and Offline HQ itself always resolves
@@ -77,8 +77,8 @@ public final class TranslationRepositoryImpl: TranslationRepository {
         }
     }
 
-    public func isReady(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> Bool {
-        await providers[p]?.isReady(s, t) ?? false
+    public func readiness(_ s: Language, _ t: Language, _ p: TranslationProvider) async -> PairReadiness {
+        await providers[p]?.readiness(s, t) ?? .missing
     }
 
     public func cachedCount() -> AsyncStream<Int> { cache.count() }

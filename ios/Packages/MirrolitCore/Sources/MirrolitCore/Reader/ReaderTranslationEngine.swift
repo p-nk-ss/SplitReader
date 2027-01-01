@@ -303,7 +303,7 @@ public actor ReaderTranslationEngine {
                 } else {
                     foregroundError = error
                     switch error {
-                    case .error(_, let persistent, _): foregroundErrorPersistent = persistent
+                    case .error(_, let persistent, _, _): foregroundErrorPersistent = persistent
                     case .needsDownload: foregroundErrorPersistent = true
                     default: break
                     }
