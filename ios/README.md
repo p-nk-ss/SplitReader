@@ -409,11 +409,11 @@ progress pill ("Preparing translation… N%", "Translating… N%"), the failure 
 the bars show, a one-line pill while they are hidden; a System failure's pill says the reason) and "NOT TRANSLATED" for a book in a language
 with no pack. The banner rule is one value, `TranslationBannerRule` (`MirrolitCore`): it holds the
 banner and every flag it depends on (the background, the 300 ms delay before "Preparing
-translation…", a persistent banner kept through a Retry's relaunch, the wait for System's languages,
-a Retry's shortest time, a reset, the failing / recovered state for the word lookup's re-ask, a close),
+translation…", a persistent banner kept through a Retry's relaunch, a Retry's shortest time, a reset, the failing / recovered state for the word lookup's re-ask, a close),
 takes one event at a time and returns effects. It starts no task and reads no clock: the model runs the
-timers (on its injected clock), the wait's questions to the system and the engine calls, and reports
-their ends as events. A close
+timers (on its injected clock) and the engine calls, and reports
+their ends as events. Which of System's language pairs are waited for, and what the system answered, it
+is told (`SystemLanguages`, below). A close
 writes an empty banner and the rule ignores everything after it. It is tested as
 a value (`TranslationBannerRuleTests`); the model's tests keep only the wiring. The top bar's language chip opens the picker (FROM: the book's language or
 "Automatic"; TO: the language to translate into); the footer reads "EN → DE". The Display sheet's
@@ -423,17 +423,22 @@ grip, or "Split position").
 **System's languages and failures.** iOS downloads System (Apple) languages from its own sheet, which
 the app asks for only on a tap, and tells the app nothing about the download afterwards. When the sheet
 has closed and the pair is still missing, the banner says the languages aren't downloaded yet (words
-true both for a download that goes on and for a refusal) and offers Download again; the app asks for
-the pair's status every 5 s, only while the reader is shown, the app is active and no sheet is open,
-and the translation starts once the pair is installed. The questions end with the reader: the
-book opened again shows the plain Download card if the languages are still missing. A paragraph in another language says the same on
-its own button. A Retry shows "Translating…" for at least 0.8 s, so a failure that comes back at once
+true both for a download that goes on and for a refusal) and offers Download again; the
+translation starts by itself once the pair is installed. `SystemLanguages` (`MirrolitData`), one for the
+app's life, keeps the pairs waited for and alone asks the system about them: only while a reader listens, the
+app is active and no sheet is open, at once for a new reader or at a return, then every 5 s for a minute,
+then every 30 s. The wait belongs to the pair, not to the reader, and is over when the system says installed or
+unsupported: after a look at another tab, the book opened again (or another book of the same languages)
+shows the waiting card at once and is translated without a tap. It is not stored: a new start of the app shows the
+plain Download card. A paragraph in another language says the same on its own button. A Retry shows "Translating…" for at least 0.8 s, so a failure that comes back at once
 is seen as a new answer. System's failures name their reason: languages not downloaded, a pair the
 device does not support, no answer in time, or a short code. A question about the pair's status that gets no
 answer in time is that failure too ("took too long", with Retry), never "doesn't support"; the pair is asked
-about again every 5 s under the same conditions, and a late answer shows itself without a tap. The word
-bubble and a paragraph in another language say the same: only a pair the system calls missing offers a
-download, a paragraph whose pair it does not support is shown as it is, and the language picker's line claims
+about again under the same conditions, and a late answer shows itself without a tap (at most three times in
+a row while the system answers that question but stays silent to the translation; then Retry). A pair waited for
+keeps its waiting card while the system is silent: it was missing before the sheet. The word
+bubble and a paragraph in another language say the same: a download is offered only for a pair the system
+called missing (while it is waited for, its later silence changes nothing), a paragraph whose pair it does not support is shown as it is, and the language picker's line claims
 nothing about a pair that is unsupported or got no answer. An error of Apple's that says "not installed" while
 the system says the languages are installed is a failure with Retry (`notInstalled`), not a download
 card. Each failure also writes one line to the unified log (subsystem `io.mirrolit.app`, category
