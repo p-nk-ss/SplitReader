@@ -409,11 +409,11 @@ progress pill ("Preparing translation… N%", "Translating… N%"), the failure 
 the bars show, a one-line pill while they are hidden; a System failure's pill says the reason) and "NOT TRANSLATED" for a book in a language
 with no pack. The banner rule is one value, `TranslationBannerRule` (`MirrolitCore`): it holds the
 banner and every flag it depends on (the background, the 300 ms delay before "Preparing
-translation…", a persistent banner kept through a Retry's relaunch, System's live check and its one
-retry, the wait for System's languages, a Retry's shortest time, a reset, the failing / recovered
-state for the word lookup's re-ask, a close), takes one event at a time and returns effects. It starts
-no task and reads no clock: the model runs the timers (on its injected clock), the System check, the
-wait's questions to the system and the engine calls, and reports their ends as events. A close
+translation…", a persistent banner kept through a Retry's relaunch, the wait for System's languages,
+a Retry's shortest time, a reset, the failing / recovered state for the word lookup's re-ask, a close),
+takes one event at a time and returns effects. It starts no task and reads no clock: the model runs the
+timers (on its injected clock), the wait's questions to the system and the engine calls, and reports
+their ends as events. A close
 writes an empty banner and the rule ignores everything after it. It is tested as
 a value (`TranslationBannerRuleTests`); the model's tests keep only the wiring. The top bar's language chip opens the picker (FROM: the book's language or
 "Automatic"; TO: the language to translate into); the footer reads "EN → DE". The Display sheet's
@@ -431,8 +431,13 @@ its own button. A Retry shows "Translating…" for at least 0.8 s, so a failure 
 is seen as a new answer. System's failures name their reason: languages not downloaded, a pair the
 device does not support, no answer in time, or a short code. A question about the pair's status that gets no
 answer in time is that failure too ("took too long", with Retry), never "doesn't support"; the pair is asked
-about again every 5 s under the same conditions, and a late answer shows itself without a tap. Each failure also writes one line to the
-unified log (subsystem `io.mirrolit.app`, category `system-translation`): Apple's error (type, case,
+about again every 5 s under the same conditions, and a late answer shows itself without a tap. The word
+bubble and a paragraph in another language say the same: only a pair the system calls missing offers a
+download, a paragraph whose pair it does not support is shown as it is, and the language picker's line claims
+nothing about a pair that is unsupported or got no answer. An error of Apple's that says "not installed" while
+the system says the languages are installed is a failure with Retry (`notInstalled`), not a download
+card. Each failure also writes one line to the unified log (subsystem `io.mirrolit.app`, category
+`system-translation`): Apple's error (type, case,
 domain and code), the pair, its status at that moment and the time since the paragraph was asked for (the
 wait for the paragraphs before it included; `case=timedOut` is the app's own limit), never book text. To
 read it from a device: Console.app, choose the device, Start streaming, filter by the subsystem.

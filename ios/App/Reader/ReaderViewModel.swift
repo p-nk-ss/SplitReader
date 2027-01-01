@@ -448,8 +448,8 @@ final class ReaderViewModel {
         return uri == self.uri && !hasEnded
     }
 
-    /// Opens the book: once (a repeat call does nothing). A cancelled load changes nothing and ends the reader: its screen has gone. A reader
-    /// that has ended loads nothing.
+    /// Opens the book: once (a repeat call does nothing). A cancelled load changes nothing and ends the
+    /// reader: its screen has gone. A reader that has ended loads nothing.
     func load() async {
         guard !loadStarted, !hasEnded else { return }
         loadStarted = true
