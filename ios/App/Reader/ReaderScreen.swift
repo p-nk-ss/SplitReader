@@ -209,11 +209,9 @@ private struct ReaderReady: View {
             ReaderSheetContent(sheet: sheet, viewModel: viewModel, book: content.book, palette: palette)
         }
         // iOS's own sheet for System's languages, asked for by a tap (the paragraph's "Download and
-        // translate", the banner's Download); when it is done the model asks again. Its opening
-        // closes the selection (the view model hears the request).
-        .systemLanguageDownload(systemDownloadRequest) { request in
-            Task { await translation?.systemDownloadFinished(request.source, request.target) }
-        }
+        // translate", the banner's Download). Its opening closes the selection (the view model hears
+        // the request); its end sets the request back, which is all the model needs.
+        .systemLanguageDownload(systemDownloadRequest)
         // The bars' timer and the reading session (the view model hears the app's activity itself).
         .onAppear { viewModel.shown() }
         // The book's bookmarks from the moment it shows: the top bar's button is right before the

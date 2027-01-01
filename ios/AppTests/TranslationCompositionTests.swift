@@ -502,16 +502,20 @@ struct TranslationCompositionTests {
         }
     }
 
-    @Test("systemStatus asks the backend live: listed but unsupported, missing, installed")
-    func systemStatus() async throws {
+    @Test("the System provider's readiness is the one owner's: live, and a pair waited for stays missing while the system is silent")
+    func systemLanguagesAreShared() async throws {
         try await withRig { rig in
             let composition = rig.composition
             _ = await composition.settings
             #expect(composition.systemProvider.supports(.english, .german))
-            #expect(await composition.systemStatus(.english, .german) == .missing)
-            #expect(await composition.systemStatus(.english, .french) == .unsupported)
+            #expect(await composition.systemProvider.readiness(.english, .german) == .missing)
+            #expect(await composition.systemProvider.readiness(.english, .french) == .unsupported)
+
+            await composition.systemLanguages.sheetClosed(LanguagePair(.english, .german))
+            rig.system.answer = .noAnswer
+            #expect(await composition.systemProvider.readiness(.english, .german) == .missing, "another owner answers the provider")
+            rig.system.answer = nil
             rig.system.downloads.markInstalled(source: .english, target: .german)
-            #expect(await composition.systemStatus(.english, .german) == .installed)
             #expect(await composition.systemProvider.readiness(.english, .german) == .installed)
         }
     }

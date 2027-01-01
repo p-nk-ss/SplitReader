@@ -21,8 +21,9 @@ public enum SystemTranslationLog {
         note(sheetLine(source, target, error: error))
     }
 
-    /// The system's answer about a pair, and why it was asked ("after the sheet", "while waiting").
-    public static func status(_ status: PairReadiness, _ source: Language, _ target: Language, asked: String) {
+    /// The system's answer about a pair, and why it was asked: "after the download sheet" (always), "while
+    /// waiting" (a new answer only). Written by `SystemLanguages`.
+    static func status(_ status: PairReadiness, _ source: Language, _ target: Language, asked: String) {
         note(statusLine(status, source, target, asked: asked))
     }
 

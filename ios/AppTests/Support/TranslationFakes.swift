@@ -349,6 +349,8 @@ final class TranslationRig {
     let database: AppDatabase
     let transport = RecordingTransport()
     let system = FakeSystemBackend()
+    /// The clock of the composition's `systemLanguages`: the system is asked again only when a test advances it.
+    let systemClock = TestClock()
     /// The app's activity of the models made without one of their own (`model`, `opened`). A model
     /// asks it whether the app is in the background when a download is cut; `toBackground` and
     /// `toForeground` move it and tell the model, as the reader's view model does.
@@ -373,7 +375,8 @@ final class TranslationRig {
             stores: { _ in InMemoryKeyValueStore() }, crashReporter: FakeCrashReporter(),
             manifest: manifest, prefixDirectory: try TranslationAssets.bundled().prefixDirectory,
             fetcher: fetcher, background: background, transport: transport,
-            keyItems: FakeKeychainItems(), systemBackend: system, bridge: bridge, detector: detector,
+            keyItems: FakeKeychainItems(), systemBackend: system, systemClock: systemClock, bridge: bridge,
+            detector: detector,
             notifications: NotificationCenter())
         self.preferences = preferences
         live = LiveAppearance(preferences: preferences)
@@ -396,16 +399,18 @@ final class TranslationRig {
         return model
     }
 
-    /// The app enters the background (the rig's `activity`), and `model` is told, as the reader's
-    /// view model tells it.
+    /// The app enters the background (the rig's `activity`), and `systemLanguages` and `model` are told,
+    /// as the container and the reader's view model tell them.
     func toBackground(_ model: ReaderTranslationModel) {
         activity.send(.resignedActive, .enteredBackground)
+        composition.systemLanguages.setActive(false)
         model.backgrounded()
     }
 
-    /// The app becomes active again (the rig's `activity`), and `model` is told.
+    /// The app becomes active again (the rig's `activity`), and both are told.
     func toForeground(_ model: ReaderTranslationModel) {
         activity.send(.becameActive)
+        composition.systemLanguages.setActive(true)
         model.foregrounded()
     }
 
@@ -417,6 +422,24 @@ final class TranslationRig {
         let model = model(uri, clock: clock, settings: settings)
         await model.bookLoaded(book, at: .START)
         return model
+    }
+
+    /// iOS's sheet `model` asked for closes (the view sets the request back) and the system has answered
+    /// what it says then. Only the sheet: whether the languages are here is `system`'s.
+    func closeSheet(_ model: ReaderTranslationModel) async {
+        guard let pair = model.systemDownloadRequest?.pair else {
+            Issue.record("no sheet asked for")
+            return
+        }
+        let answers = composition.systemLanguages.updates()
+        model.systemDownloadRequest = nil
+        for await update in answers where update.answer?.pair == pair { break }
+    }
+
+    /// The time to the next question about System's languages passes (once the schedule sleeps).
+    func systemTime(passes duration: Duration = .seconds(5)) async {
+        await eventually { systemClock.sleeperCount == 1 }
+        systemClock.advance(by: duration)
     }
 
     /// How many pieces of background work began for `name` ("Offline HQ en→de").

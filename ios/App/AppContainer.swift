@@ -51,7 +51,7 @@ final class AppContainer {
     /// The reading sessions on the app database: each reader's `ReaderSessionTracker` writes through it.
     let readingSessionRepository: any ReadingSessionRepository
     /// The app's activity from UIKit's notifications: one for the app's life; every reader, the
-    /// Catalog, the Library summary, the Almanac and the speech stop hear it.
+    /// Catalog, the Library summary, the Almanac, the speech stop and System's languages hear it.
     let appActivity: any AppActivity
     /// Which tab is selected: `RootTabs` binds to it, the Catalog and the Library ask it before they
     /// open a book, and leaving a tab closes that tab's reader (`SelectedTab`).
@@ -61,6 +61,9 @@ final class AppContainer {
     let notice = TransientNotice()
     /// The speech stop (`SpeechLifecycle`): heard for the container's life.
     private var speechStop: AppActivityObservation?
+    /// `translation.systemLanguages` asks the system only while the app is active: heard for the
+    /// container's life.
+    private var systemLanguagesActivity: AppActivityObservation?
     private let catalog: any CatalogRepository
     /// Where pack downloads, catalog book downloads and reading-session writes run.
     private let background: any BackgroundWork
@@ -103,6 +106,7 @@ final class AppContainer {
     /// speaks). `sessionHeadStart`: every reading session starts this much earlier than it really
     /// began, so it lasts that much longer (the smoke test's minutes without waiting); its end is the
     /// wall clock. `appActivity`: nil is UIKit's (`UIKitAppActivity`); tests give a fake.
+    /// `systemClock`: the time between the questions about System's languages (`SystemLanguages`).
     init(
         paths: AppPaths, inbox: URL, stores: (_ suiteName: String) -> any KeyValueStore,
         translators: TranslatorBackends,
@@ -113,7 +117,8 @@ final class AppContainer {
         background: any BackgroundWork = ApplicationBackgroundWork(),
         speech: ((any ReadingPreferences) -> any SpeechSynthesizer)? = nil,
         sessionHeadStart: Duration = .zero,
-        appActivity: (any AppActivity)? = nil
+        appActivity: (any AppActivity)? = nil,
+        systemClock: some Clock<Duration> = ContinuousClock()
     ) throws {
         let assets = try TranslationAssets.bundled(resources)
         self.paths = paths
@@ -155,7 +160,7 @@ final class AppContainer {
             crashReporter: crashReporter, manifest: assets.manifest, prefixDirectory: assets.prefixDirectory,
             fetcher: fetcher ?? URLSessionPackFetcher(session: URLSessionPackFetcher.productionSession()),
             background: background, transport: translators.transport,
-            keyItems: translators.keyItems, systemBackend: translators.systemBackend)
+            keyItems: translators.keyItems, systemBackend: translators.systemBackend, systemClock: systemClock)
         let catalogTransport = catalogTransport ?? URLSessionCatalogTransport()
         // A book download survives a short trip to the background; searches and covers do not need to.
         let catalog = BackgroundCatalogRepository(
@@ -185,6 +190,10 @@ final class AppContainer {
         // Speech stops when the app enters the background (Android never stops).
         speechStop = appActivity.observe { [speechSynthesizer] event in
             if SpeechLifecycle.stops(at: event) { speechSynthesizer.stop() }
+        }
+        translation.systemLanguages.setActive(appActivity.phase == .active)
+        systemLanguagesActivity = appActivity.observe { [systemLanguages = translation.systemLanguages] event in
+            systemLanguages.setActive(event == .becameActive)
         }
     }
 

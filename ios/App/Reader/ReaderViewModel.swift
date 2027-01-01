@@ -243,13 +243,8 @@ final class ReaderViewModel {
         bars.start()
         guard case .ready(let content) = state else { return }
         // First shown while the app is in the background: the translation hears it now, as the session
-        // tracker does below (spec D6, 2026-12-25), and the return at the next became-active. Inactive
-        // (Control Centre over the reader) likewise: System's languages are not asked about.
-        switch appActivity.phase {
-        case .background: translation?.backgrounded()
-        case .inactive: translation?.resignedActive()
-        case .active: break
-        }
+        // tracker does below (spec D6, 2026-12-25), and the return at the next became-active.
+        if appActivity.phase == .background { translation?.backgrounded() }
         // The tracker keeps these closures until `hidden`, so they hold the view model weakly.
         sessions?.bookShown(
             content.book, appActive: appActivity.phase != .background,
@@ -329,7 +324,6 @@ final class ReaderViewModel {
         case .resignedActive:
             guard isShown else { return }
             flushPlace()
-            translation?.resignedActive()
         case .enteredBackground:
             if isShown {
                 flushPlace()

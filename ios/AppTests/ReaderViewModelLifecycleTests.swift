@@ -36,14 +36,13 @@ struct ReaderViewModelLifecycleTests {
     /// With `sessions`, its tracker writes there; the app's activity is `activity`.
     private static func reader(
         _ rig: TranslationRig, files: ReaderTestFiles, book: Book? = runBook, clock: ManualClock,
-        translationClock: any Clock<Duration> = ContinuousClock(),
         announcements: Announcements = Announcements(), voiceOver: @escaping @MainActor () -> Bool = { false },
         sessions: Sessions? = nil, activity: FakeAppActivity = FakeAppActivity(),
         speech: FakeSpeechSynthesizer? = nil
     ) async throws -> ReaderViewModel {
         let h = try ReaderHarness(
             files: files, results: [.success(book ?? runBook)], preferences: rig.preferences, live: rig.live,
-            makeTranslation: { rig.model($0, clock: translationClock, activity: $1) }, makeSpeech: speech.map { speech in { Self.speech(speech) } },
+            makeTranslation: { rig.model($0, activity: $1) }, makeSpeech: speech.map { speech in { Self.speech(speech) } },
             makeSessions: sessions.map { sessions in { sessions.make($0) } },
             activity: activity, clock: clock, voiceOverRunning: voiceOver,
             announce: { announcements.texts.append($0) })
@@ -223,37 +222,6 @@ struct ReaderViewModelLifecycleTests {
             #expect(viewModel.barsVisible, "the card's end hid the bars before the full delay")
             clock.advance(0.1)
             #expect(!viewModel.barsVisible)
-        }
-    }
-
-    @Test("while shown, losing the front (Control Centre) stops the wait for System's languages; coming back asks at once")
-    func systemWaitFollowsTheActivity() async throws {
-        try await withTranslationRig(preferences: Self.preferences()) { rig in
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let activity = FakeAppActivity()
-            let waits = TestClock()
-            await rig.composition.settings.select(.system)
-            let viewModel = try await Self.reader(
-                rig, files: files, clock: ManualClock(), translationClock: waits, activity: activity)
-            let translation = try #require(viewModel.translation)
-            viewModel.shown()
-            await eventually { if case .needsDownload = translation.banner { true } else { false } }
-            translation.downloadSystemLanguages()
-            await translation.systemDownloadFinished(.english, .german)
-            await eventually { waits.sleeperCount == 1 }
-            let asked = rig.system.statusCalls(.english, .german)
-
-            activity.send(.resignedActive)
-            await eventually { waits.sleeperCount == 0 }
-            #expect(rig.system.statusCalls(.english, .german) == asked)
-
-            activity.send(.becameActive)
-            await eventually { rig.system.statusCalls(.english, .german) == asked + 1 }
-            await eventually { waits.sleeperCount == 1 }
-            viewModel.hidden()
-            await eventually { waits.sleeperCount == 0 }
-            #expect(waits.sleeperCount == 0)
         }
     }
 
@@ -1335,30 +1303,6 @@ struct ReaderViewModelLifecycleTests {
 
             activity.send(.becameActive)
             #expect(translation.engineRetries == retries + 1, "the return was not heard as a return from the background")
-        }
-    }
-
-    @Test("a book first shown while the app is not active (Control Centre): a silent System is not asked again until it is")
-    func shownInactiveAsksNothing() async throws {
-        try await withTranslationRig(preferences: Self.preferences()) { rig in
-            let files = try ReaderTestFiles()
-            defer { files.close() }
-            let activity = FakeAppActivity(phase: .inactive)
-            let waits = TestClock()
-            await rig.composition.settings.select(.system)
-            rig.system.answer = .noAnswer
-            let viewModel = try await Self.reader(
-                rig, files: files, clock: ManualClock(), translationClock: waits, activity: activity)
-            let translation = try #require(viewModel.translation)
-            viewModel.shown()
-            await eventually { if case .failed = translation.banner { true } else { false } }
-            let asked = rig.system.statusCalls(.english, .german)
-
-            // Only a wait held while the app was not active asks at once now; one already running would
-            // stand on the clock, which nobody moves.
-            activity.send(.becameActive)
-            await eventually { rig.system.statusCalls(.english, .german) == asked + 1 }
-            #expect(rig.system.statusCalls(.english, .german) == asked + 1, "the wait ran while the app was not active")
         }
     }
 }
