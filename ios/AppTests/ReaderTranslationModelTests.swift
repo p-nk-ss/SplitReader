@@ -1439,6 +1439,8 @@ struct ReaderTranslatorTests {
         }
     }
 
+    /// D6, D8: every write reaches the listener, an equal one and the close's included; a closed
+    /// model's Retry does nothing.
     @Test("the banner listener hears every write, an equal one and the close's; Retry after the close does nothing")
     func listenerHearsEveryWrite() async throws {
         try await withTranslationRig { rig in

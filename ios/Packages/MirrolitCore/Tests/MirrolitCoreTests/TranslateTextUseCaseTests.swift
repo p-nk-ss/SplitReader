@@ -483,8 +483,8 @@ private let packFailureText = "Couldn't download the Offline HQ language pack (e
         #expect(TranslateTextUseCase.friendlyError(Transport(), .system) == .transientError("The connection went away"))
     }
 
-    @Test("a System translation that timed out, or a pair it lacks, ends the segment: the next paragraph would only wait again",
-          arguments: [SystemTranslationUnavailableError.Reason.timedOut, .pairUnsupported(.english, .russian)])
+    @Test("a System translation that timed out, a pair it lacks, or Apple's \"not installed\" for installed languages ends the segment: the next paragraph would only wait again",
+          arguments: [SystemTranslationUnavailableError.Reason.timedOut, .pairUnsupported(.english, .russian), .failed(code: "notInstalled")])
     func systemStopsTheSegment(reason: SystemTranslationUnavailableError.Reason) async {
         let error = SystemTranslationUnavailableError(reason)
         let repo = ScriptedTranslationRepository(failOn: ["b"], error: { _ in error })

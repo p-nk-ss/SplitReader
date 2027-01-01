@@ -214,6 +214,9 @@ public struct TranslateTextUseCase: Sendable {
     private static func endsSegment(_ error: SystemTranslationUnavailableError, _ bookSource: Language) -> Bool {
         switch error.reason {
         case .timedOut: true
+        // Apple's "not installed" while the system says the languages are here: the next paragraph fails
+        // the same way, each after a status question of its own.
+        case .failed(code: "notInstalled"): true
         case let .pairUnsupported(source, _): source == bookSource
         case .unavailable, .failed: false
         }

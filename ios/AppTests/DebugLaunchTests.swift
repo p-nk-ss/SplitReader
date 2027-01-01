@@ -167,7 +167,7 @@ struct DebugTranslatorsTests {
         }
     }
 
-    @Test("the System double: en, de, ru; supported until installed, then [SYSTEM]; other pairs unsupported")
+    @Test("the System double: en, de, ru; missing until installed, then [SYSTEM]; other pairs unsupported")
     func system() async throws {
         let downloads = DebugSystemDownloads()
         let backend = DebugSystemBackend(downloads: downloads)

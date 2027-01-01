@@ -40,8 +40,8 @@ import Observation
 /// it passes it straight to the settings.
 ///
 /// System (Apple): the engine's states say what the system answered about a pair (missing, unsupported,
-/// no answer in time); only after iOS's sheet, and while a pair is waited for, does the model ask the
-/// system itself (`composition.systemStatus`, its one door to it).
+/// no answer in time); only after iOS's sheet, while a pair is waited for, and about a pair the engine
+/// said was silent, does the model ask the system itself (`composition.systemStatus`, its one door to it).
 /// Its languages are never downloaded here: the banner's Download and a paragraph's "Download and
 /// translate" for a System note raise `systemDownloadRequest`, which the view turns into iOS's own
 /// sheet (`systemLanguageDownload`); `systemDownloadFinished` checks again. Still missing then, the pair
